@@ -1,4 +1,8 @@
 //! Render templates for successive generations of one static representation.
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -146,16 +150,7 @@ async fn observe(startup: bool) -> Observation {
     }
 }
 fn run(startup: bool) -> Observation {
-    ntex::rt::System::build()
-        .testing()
-        .build(leptos_ntex_unofficial::RequestRuntime::new(
-            ntex::rt::DefaultRuntime,
-        ))
-        .block_on(async move {
-            ntex::time::timeout(ntex::time::Millis(5000), observe(startup))
-                .await
-                .expect("generation scenario must progress")
-        })
+    support::runtime::run(move || observe(startup))
 }
 fn uses_updated_template(body: &String) -> AssertionResult {
     let expected = "marker:Some(20);method:Some(Get);source:updated;path:/template";

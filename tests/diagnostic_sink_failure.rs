@@ -364,6 +364,10 @@ fn route_listing_after_foreign_executor() -> String {
     format!("{first} and {second} routes listed")
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child observes its stderr and the panics of its tracing subscriber, which a run of support::runtime would count"
+)]
 fn static_generation_after_foreign_executor() -> String {
     any_spawner::Executor::init_custom_executor(OnNtexRuntime)
         .expect("the first executor installs");
@@ -423,6 +427,10 @@ fn docs() -> impl IntoView {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child observes its stderr and the panics of its tracing subscriber, which a run of support::runtime would count"
+)]
 fn static_path_never_admitted() -> String {
     ntex::rt::System::new(
         "scoped",
@@ -445,6 +453,10 @@ fn static_path_never_admitted() -> String {
 }
 
 #[cfg(feature = "tracing")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child observes its stderr and the panics of its tracing subscriber, which a run of support::runtime would count"
+)]
 fn page_route() -> String {
     ntex::rt::System::new(
         "scoped",

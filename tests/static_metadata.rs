@@ -1,5 +1,9 @@
 //! Static representation metadata at the public HTTP boundary.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, ResponseOptions, register_leptos_routes};
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
@@ -164,11 +168,7 @@ struct Observation {
 }
 
 fn run_case(case: RequestCase) -> Observation {
-    ntex::rt::System::new(
-        "static-metadata-contract",
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(observe(case))
+    support::runtime::run(move || observe(case))
 }
 
 async fn observe(case: RequestCase) -> Observation {
@@ -782,11 +782,7 @@ mod revalidation {
     }
 
     fn run(method: HttpMethod, record: Record, second: Second) -> Revalidation {
-        ntex::rt::System::new(
-            "static-revalidation",
-            leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-        .block_on(revalidate(method, record, second))
+        crate::support::runtime::run(move || revalidate(method, record, second))
     }
 
     async fn revalidate(method: HttpMethod, record: Record, second: Second) -> Revalidation {

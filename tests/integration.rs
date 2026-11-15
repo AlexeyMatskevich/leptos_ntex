@@ -29,10 +29,7 @@ use ntex::http::{
 use ntex::web::{App as NtexApp, test};
 use server_fn::ServerFn;
 use server_fn::codec::Cbor;
-use std::{
-    future::Future,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[component]
 fn App() -> impl IntoView {
@@ -106,23 +103,6 @@ pub async fn mul_two_auto_inventory(a: i32, b: i32) -> Result<i32, ServerFnError
 )]
 pub async fn sum_cbor(a: i32, b: i32) -> Result<i32, ServerFnError> {
     Ok(a + b)
-}
-
-// Every subject owns a new ntex runtime and real TCP server. The macro stays
-// synchronous: enabling its Tokio runtime would change the runtime being tested.
-// No panic may begin on the thread of the run, as `support::panics::under`
-// counts them; the server runs on threads of its own.
-fn run_ntex<F: Future + 'static>(future: F) -> F::Output
-where
-    F::Output: 'static,
-{
-    support::panics::under(0, || {
-        ntex::rt::System::new(
-            "wire-spec",
-            leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-        .block_on(future)
-    })
 }
 
 #[derive(Debug)]
@@ -405,7 +385,7 @@ fn mirror_get(expected_status: StatusCode) -> impl Fn(&HeadPair) -> AssertionRes
 }
 
 lets_expect! {
-    expect(run_ntex(get_page(Registration::Config, path, None))) as wire_ssr {
+    expect(support::runtime::run(move || get_page(Registration::Config, path, None))) as wire_ssr {
         let path = "/";
         to render_home { have_status(StatusCode::OK), contain_html("<h1>Integration Home</h1>"), contain_html("<title>Home</title>") }
         when route_is_about {
@@ -421,10 +401,10 @@ lets_expect! {
             to reject_unknown_route { have_status(StatusCode::NOT_FOUND) }
         }
     }
-    expect(run_ntex(get_page(Registration::App, "/", None))) as wire_app_registration {
+    expect(support::runtime::run(move || get_page(Registration::App, "/", None))) as wire_app_registration {
         to render_home { have_status(StatusCode::OK), contain_html("<h1>Integration Home</h1>"), contain_html("<title>Home</title>") }
     }
-    expect(run_ntex(head_pair(registration, path))) as wire_head_parity {
+    expect(support::runtime::run(move || head_pair(registration, path))) as wire_head_parity {
         let registration = Registration::Config;
         let path = "/";
         to omit_body_and_preserve_metadata { mirror_get(StatusCode::OK) }
@@ -438,7 +418,7 @@ lets_expect! {
             to preserve_not_found { mirror_get(StatusCode::NOT_FOUND) }
         }
     }
-    expect(run_ntex(function_response(Registration::Catchall, method, path))) as wire_catchall_function {
+    expect(support::runtime::run(move || function_response(Registration::Catchall, method, path))) as wire_catchall_function {
         let method = Method::POST;
         let path = SumTwo::PATH;
         to return_sum { have_status(StatusCode::OK), have_body("7") }
@@ -451,7 +431,7 @@ lets_expect! {
             to reject_unknown_function { have_status(StatusCode::BAD_REQUEST) }
         }
     }
-    expect(run_ntex(function_response(Registration::App, method, SumTwo::PATH))) as wire_method_specific_function {
+    expect(support::runtime::run(move || function_response(Registration::App, method, SumTwo::PATH))) as wire_method_specific_function {
         let method = Method::POST;
         to return_sum { have_status(StatusCode::OK), have_body("7") }
         when method_is_wrong {
@@ -460,10 +440,10 @@ lets_expect! {
         }
     }
     // No code in this binary calls register_explicit::<MulTwo>().
-    expect(run_ntex(function_response(Registration::Catchall, Method::POST, MulTwo::PATH))) as wire_inventory_function {
+    expect(support::runtime::run(move || function_response(Registration::Catchall, Method::POST, MulTwo::PATH))) as wire_inventory_function {
         to find_inventory_entry { have_status(StatusCode::OK), have_body("12") }
     }
-    expect(run_ntex(codec_response(codec))) as wire_function_codec {
+    expect(support::runtime::run(move || codec_response(codec))) as wire_function_codec {
         let codec = Codec::Json;
         to roundtrip_json { have_status(StatusCode::OK), have_body("7") }
         when codec_is_cbor {
@@ -471,7 +451,7 @@ lets_expect! {
             to roundtrip_cbor { have_status(StatusCode::OK), have_header("content-type", "application/cbor"), decode_cbor_as(14) }
         }
     }
-    expect(run_ntex(get_page(Registration::Files, path, None))) as wire_file_fallback {
+    expect(support::runtime::run(move || get_page(Registration::Files, path, None))) as wire_file_fallback {
         let path = "/robots.txt";
         to serve_file { have_status(StatusCode::OK), have_body("User-agent: *\n") }
         when file_is_missing {
@@ -479,7 +459,7 @@ lets_expect! {
             to render_not_found { have_status(StatusCode::NOT_FOUND), contain_html("Not Found") }
         }
     }
-    expect(run_ntex(get_page(Registration::Package, path, None))) as wire_package_lookup {
+    expect(support::runtime::run(move || get_page(Registration::Package, path, None))) as wire_package_lookup {
         let path = "/pkg/app.js";
         to serve_asset { have_status(StatusCode::OK), have_body("console.log('hi');") }
         when asset_is_nested {
@@ -491,7 +471,7 @@ lets_expect! {
             to return_not_found { have_status(StatusCode::NOT_FOUND) }
         }
     }
-    expect(run_ntex(get_page(Registration::Package, "/pkg/app.js", encoding))) as wire_package_representation {
+    expect(support::runtime::run(move || get_page(Registration::Package, "/pkg/app.js", encoding))) as wire_package_representation {
         let encoding = None;
         to serve_identity { have_status(StatusCode::OK), have_body("console.log('hi');") }
         when representation_is_br {

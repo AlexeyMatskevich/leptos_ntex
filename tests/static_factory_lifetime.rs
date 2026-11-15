@@ -6,8 +6,12 @@
 //! which the root future of a System opened and drops, that close cleans up
 //! the Owner, and then drops them.
 //!
-//! Each run takes a thread of its own, [`observe`]; a run that ends with a
-//! panic is observed as the text of that panic.
+//! A run that ends with a panic is observed as the text of that panic,
+//! [`observe`].
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use futures::{Stream, channel::oneshot};
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{
@@ -176,32 +180,33 @@ enum Installed {
 /// what the render that installed the regeneration ended with.
 type Observed = (Vec<Option<usize>>, usize, usize, Installed);
 
-/// What a run of the regeneration of the page observed, as the run goes on
-/// a thread of its own, or the text of what ended the run instead: a panic,
-/// a run that made no progress within its wait, a render that ended without
-/// its cleanup, or, with [`StreamEnding::Waits`], a render that was cleaned
-/// up before the scope that owns the generation closed.
+/// What a run of the regeneration of the page observed, or the text of
+/// what ended the run instead: a panic, a run that made no progress within
+/// the limit of `support::runtime`, a render that ended without its
+/// cleanup, or, with [`StreamEnding::Waits`], a render that was cleaned up
+/// before the scope that owns the generation closed.
 fn observe(
     startup: bool,
     outcome: FactoryOutcome,
     ending: StreamEnding,
 ) -> Result<Observed, String> {
-    std::thread::spawn(move || run(startup, outcome, ending))
-        .join()
-        .unwrap_or_else(|payload| {
-            Err(payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "a payload that is not text".to_owned()))
-        })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(startup, outcome, ending)
+    }))
+    .unwrap_or_else(|payload| {
+        Err(payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_else(|| "a payload that is not text".to_owned()))
+    })
 }
 
-/// The run of [`observe`], on the thread that calls it. With
+/// The run of [`observe`] on a System of `support::runtime`. With
 /// [`StreamEnding::EndsAtItsFirstPoll`], the System runs under
 /// `RequestRuntime`, its root future returns once the render was cleaned
 /// up, and the drops and cleanups are read after the System returned; with
@@ -226,75 +231,67 @@ fn run(startup: bool, outcome: FactoryOutcome, ending: StreamEnding) -> Result<O
         .output_name("factory_lifetime")
         .site_root(root.0.to_string_lossy().into_owned())
         .build();
-    let system = ntex::rt::System::build().testing();
-    let system = match ending {
-        StreamEnding::EndsAtItsFirstPoll => {
-            system.build(RequestRuntime::new(ntex::rt::DefaultRuntime))
-        }
-        StreamEnding::Waits => system.build(ntex::rt::DefaultRuntime),
-    };
-    let installed = system.block_on(async move {
+    let make = move || async move {
         let scope = (ending == StreamEnding::Waits).then(RequestScope::new);
-        ntex::time::timeout(ntex::time::Millis(5000), async move {
-            let cleanups = events.clone();
-            let app_fn = move || shell(events.clone(), outcome, ending);
-            let (routes, generator) = generate_route_list_with_exclusions_and_ssg_and_context(
-                app_fn.clone(),
-                None,
-                || {},
-            );
-            let installed = if startup {
-                Installed::Generated(match generator.try_generate(&options).await {
-                    Ok(report) => Ok(report.completed),
-                    Err(error) => Err(error
-                        .failures()
-                        .iter()
-                        .map(|(path, _)| path.clone())
-                        .collect()),
-                })
-            } else {
-                drop(generator);
-                let app = test::init_service(
-                    App::new()
-                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
-                        .leptos_routes(routes, app_fn),
-                )
-                .await;
-                let response = test::call_service(
-                    &app,
-                    test::TestRequest::with_uri("/parent/child").to_request(),
-                )
-                .await;
-                let status = response.status().as_u16();
-                let _ = test::read_body(response).await;
-                Installed::Answered(status)
-            };
-            match ending {
-                StreamEnding::EndsAtItsFirstPoll => complete
-                    .await
-                    .map(|()| (installed, None))
-                    .map_err(|_| "the render ended without its cleanup".to_owned()),
-                StreamEnding::Waits => {
-                    for _ in 0..streams {
-                        futures::StreamExt::next(&mut first_polls).await;
+        let cleanups = events.clone();
+        let app_fn = move || shell(events.clone(), outcome, ending);
+        let (routes, generator) =
+            generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
+        let installed = if startup {
+            Installed::Generated(match generator.try_generate(&options).await {
+                Ok(report) => Ok(report.completed),
+                Err(error) => Err(error
+                    .failures()
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect()),
+            })
+        } else {
+            drop(generator);
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                    .leptos_routes(routes, app_fn),
+            )
+            .await;
+            let response = test::call_service(
+                &app,
+                test::TestRequest::with_uri("/parent/child").to_request(),
+            )
+            .await;
+            let status = response.status().as_u16();
+            let _ = test::read_body(response).await;
+            Installed::Answered(status)
+        };
+        match ending {
+            StreamEnding::EndsAtItsFirstPoll => complete
+                .await
+                .map(|()| (installed, None))
+                .map_err(|_| "the render ended without its cleanup".to_owned()),
+            StreamEnding::Waits => {
+                for _ in 0..streams {
+                    futures::StreamExt::next(&mut first_polls).await;
+                }
+                match cleanups.cleanups.load(Ordering::SeqCst) {
+                    0 => {
+                        drop(scope);
+                        let at_the_close = (
+                            cleanups.drops.lock().unwrap().clone(),
+                            cleanups.cleanups.load(Ordering::SeqCst),
+                        );
+                        Ok((installed, Some(at_the_close)))
                     }
-                    match cleanups.cleanups.load(Ordering::SeqCst) {
-                        0 => {
-                            drop(scope);
-                            let at_the_close = (
-                                cleanups.drops.lock().unwrap().clone(),
-                                cleanups.cleanups.load(Ordering::SeqCst),
-                            );
-                            Ok((installed, Some(at_the_close)))
-                        }
-                        _ => Err("the render was cleaned up before its scope closed".to_owned()),
-                    }
+                    _ => Err("the render was cleaned up before its scope closed".to_owned()),
                 }
             }
-        })
-        .await
-        .unwrap_or_else(|_| Err("the run made no progress within 5 s".to_owned()))
-    })?;
+        }
+    };
+    let installed = match ending {
+        StreamEnding::EndsAtItsFirstPoll => {
+            support::runtime::run_with(RequestRuntime::new(ntex::rt::DefaultRuntime), make)
+        }
+        StreamEnding::Waits => support::runtime::run_with(ntex::rt::DefaultRuntime, make),
+    }?;
     let (installed, at_the_close) = installed;
     let (drops, cleanups) = at_the_close.unwrap_or_else(|| {
         (

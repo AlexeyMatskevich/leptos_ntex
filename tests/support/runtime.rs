@@ -351,7 +351,7 @@ fn start<T>(
 /// them.
 #[allow(
     clippy::disallowed_methods,
-    reason = "the run of a System that ci/clippy-library-tests/clippy.toml names"
+    reason = "the run of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
 )]
 fn on_a_system<R, T, F>(panics: usize, runner: R, make: impl FnOnce() -> F) -> T
 where
@@ -389,7 +389,7 @@ where
 /// of its blocking pool end when the last clone drops.
 #[allow(
     clippy::disallowed_methods,
-    reason = "the builder of a System that ci/clippy-library-tests/clippy.toml names"
+    reason = "the builder of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
 )]
 pub fn system<R: ntex::rt::Runner>(
     name: &str,

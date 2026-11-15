@@ -1,5 +1,9 @@
 //! Behavior when the reserved metadata directory or its entries are damaged.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, ResponseOptions, register_leptos_routes};
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
@@ -60,11 +64,7 @@ struct Observation {
     primary_is_regular: bool,
 }
 fn run(existing: bool, obstruction: Obstruction) -> Observation {
-    ntex::rt::System::new(
-        "static-namespace",
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(async move {
+    support::runtime::run(move || async move {
         let root = Root::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let render_calls = calls.clone();
@@ -321,11 +321,7 @@ mod metadata_namespace {
 
     fn observe(namespace: Namespace, environment: RecoveryEnvironment) -> ResponseObservation {
         let read_only = matches!(environment, RecoveryEnvironment::ReadOnly);
-        ntex::rt::System::new(
-            "static-metadata-namespace",
-            leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-        .block_on(async move {
+        crate::support::runtime::run(move || async move {
             let root = FixtureRoot(Root::new());
             let path = &root.0.0;
             let segment = "page";

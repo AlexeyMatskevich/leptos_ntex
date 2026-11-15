@@ -41,6 +41,10 @@ enum Answer {
 /// The output of `scenario`, run on an ntex System on this thread, or the
 /// message of the panic of the build of the application in it, which
 /// `build` makes. No panic of this thread prints.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the panic of the build begins on the thread of the System and is caught in its future, which a run of support::runtime would count"
+)]
 fn built<A, B, S, T>(build: B, scenario: impl FnOnce(A) -> S + 'static) -> Result<T, String>
 where
     A: 'static,

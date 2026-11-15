@@ -97,29 +97,26 @@ fn answer(when: When) -> u16 {
     let options = LeptosOptions::builder()
         .output_name("response_options_late_write")
         .build();
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(async move {
-            let app = test::init_service(
-                App::new()
-                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
-                    .route("/late/{tail}*", adapter::handle_server_fns()),
-            )
-            .await;
-            let request = test::TestRequest::with_uri(KeepsItsOptions::PATH)
-                .method(HttpMethod::POST)
-                .header("content-type", "application/x-www-form-urlencoded")
-                .to_request();
-            let response = test::call_service(&app, request).await;
-            let status = response.status().as_u16();
-            let _ = test::read_body(response).await;
-            if matches!(when, When::AfterTheResponseArrived) {
-                let kept = KEPT.lock().unwrap().take();
-                write_twice_of_each_kind(&kept.expect("the function kept its options"));
-            }
-            status
-        })
+    support::runtime::run(move || async move {
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .route("/late/{tail}*", adapter::handle_server_fns()),
+        )
+        .await;
+        let request = test::TestRequest::with_uri(KeepsItsOptions::PATH)
+            .method(HttpMethod::POST)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let status = response.status().as_u16();
+        let _ = test::read_body(response).await;
+        if matches!(when, When::AfterTheResponseArrived) {
+            let kept = KEPT.lock().unwrap().take();
+            write_twice_of_each_kind(&kept.expect("the function kept its options"));
+        }
+        status
+    })
 }
 
 fn scenario(case: &str) {

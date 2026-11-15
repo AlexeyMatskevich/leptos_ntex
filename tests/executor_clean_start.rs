@@ -100,22 +100,16 @@ fn Page() -> impl IntoView {
     view! { <p>"page"</p> }
 }
 
-/// Runs `future` on a System whose runner opens a request scope.
-fn on_ntex<F: std::future::Future + 'static>(future: F) -> F::Output {
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(future)
-}
-
 fn static_generation() {
     let root = support::root::TempRoot::new("executor_clean_start");
     let options = LeptosOptions::builder()
         .output_name("executor_clean_start")
         .site_root(root.path().to_string_lossy().into_owned())
         .build();
-    let generator = adapter::StaticRouteGenerator::new(&RouteList::default(), Page, || {});
-    let _ = on_ntex(async move { generator.try_generate(&options).await });
+    support::runtime::run(move || async move {
+        let generator = adapter::StaticRouteGenerator::new(&RouteList::default(), Page, || {});
+        let _ = generator.try_generate(&options).await;
+    });
 }
 
 /// A server-function middleware that passes the service through unchanged.
@@ -176,7 +170,7 @@ fn no_stream(
 }
 
 fn response_of_an_application_handler() {
-    on_ntex(async {
+    support::runtime::run(|| async {
         // The call is the start; the response is not polled.
         drop(adapter::handle_response_inner(
             || {},
@@ -201,7 +195,7 @@ fn page_listing() -> Vec<adapter::NtexRouteListing> {
 
 /// Builds the route that `route` gives on a System, without a request.
 fn registration(route: fn() -> ntex::web::Route<()>) {
-    on_ntex(async move { drop(route()) });
+    support::runtime::run(move || async move { drop(route()) });
 }
 
 /// A GET of a file that is not there to the route of `site_pkg_dir_service`.
@@ -212,7 +206,7 @@ fn package_request() {
         .site_root(root.path().to_string_lossy().into_owned())
         .site_pkg_dir("pkg")
         .build();
-    on_ntex(async move {
+    support::runtime::run(move || async move {
         let app = test::init_service(
             App::new().service(adapter::site_pkg_dir_service::<(), ()>(&options)),
         )
@@ -297,15 +291,17 @@ fn start(name: &str) -> Option<fn()> {
         }
         "LeptosRoutes" => || {
             use adapter::LeptosRoutes;
-            on_ntex(async { drop(App::default().leptos_routes(page_listing(), Page)) });
+            support::runtime::run(|| async {
+                drop(App::default().leptos_routes(page_listing(), Page))
+            });
         },
         "leptos_routes_service" => || {
-            on_ntex(async {
+            support::runtime::run(|| async {
                 drop(App::default().service(adapter::leptos_routes_service(page_listing(), Page)))
             });
         },
         "leptos_routes_service_with_context" => || {
-            on_ntex(async {
+            support::runtime::run(|| async {
                 drop(
                     App::default().service(adapter::leptos_routes_service_with_context(
                         page_listing(),
@@ -316,13 +312,8 @@ fn start(name: &str) -> Option<fn()> {
             });
         },
         "site_pkg_dir_service" => package_request,
-        "RequestRuntime" => || on_ntex(async {}),
-        "REQUEST_RUNTIME" => || {
-            ntex::rt::System::build()
-                .testing()
-                .build(adapter::REQUEST_RUNTIME)
-                .block_on(async {})
-        },
+        "RequestRuntime" => || support::runtime::run(|| async {}),
+        "REQUEST_RUNTIME" => || support::runtime::run_with(adapter::REQUEST_RUNTIME, || async {}),
         "extract" => || {
             drop(futures::executor::block_on(adapter::extract::<
                 ntex::web::HttpRequest,
@@ -345,7 +336,7 @@ fn start(name: &str) -> Option<fn()> {
         },
         "register_leptos_routes" => {
             || {
-                on_ntex(async {
+                support::runtime::run(|| async {
                     drop(App::default().configure(|cfg| {
                         adapter::register_leptos_routes(cfg, page_listing(), Page)
                     }))

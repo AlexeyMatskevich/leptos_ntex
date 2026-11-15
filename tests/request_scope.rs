@@ -168,18 +168,6 @@ fn collect(
         body,
     }
 }
-/// Runs a subject on a System of its own; no panic may begin on the thread
-/// of the run, as `support::panics::under` counts them.
-fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
-    support::panics::under(0, || {
-        ntex::rt::System::build()
-            .testing()
-            .build(leptos_ntex_unofficial::RequestRuntime::new(
-                ntex::rt::DefaultRuntime,
-            ))
-            .block_on(future)
-    })
-}
 fn caller_scope(present: bool) -> Option<Owner> {
     present.then(|| {
         let owner = Owner::new_root(None);
@@ -188,7 +176,7 @@ fn caller_scope(present: bool) -> Option<Owner> {
     })
 }
 fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
@@ -335,7 +323,7 @@ async fn context_output() -> Result<server_fn::codec::TextStream, ServerFnError>
     )))
 }
 fn server_output(stage: Stage, caller_present: bool) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
@@ -403,7 +391,7 @@ async fn context_task() -> Result<String, ServerFnError> {
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 fn server_task(caller_present: bool) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
@@ -445,7 +433,7 @@ lets_expect! {
 }
 
 fn unscoped_task(change_caller: bool) -> (bool, Option<u8>) {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         use server_fn::server::Server;
         let original = caller_scope(change_caller);
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -506,7 +494,7 @@ struct DetachedResult {
     cleanup_before_release: usize,
 }
 fn detached_task(caller_present: bool) -> DetachedResult {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
@@ -587,7 +575,7 @@ async fn pending_context() -> Result<(), ServerFnError> {
     futures::future::pending().await
 }
 fn pending_dispatch(caller_present: bool) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
@@ -658,7 +646,7 @@ impl Drop for StaticSite {
     }
 }
 fn static_generation(caller_present: bool) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         use leptos_ntex_unofficial::{LeptosRoutes, NtexRouteListing, ResponseOptions};
         use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
         use ntex::http::header::{HeaderName, HeaderValue};
@@ -743,7 +731,7 @@ lets_expect! {
 }
 
 fn pending_static_parameters(caller_present: bool) -> ResultState {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         use leptos_ntex_unofficial::StaticRouteGenerator;
         use leptos_router::{
             Method, RouteList, RouteListing, SsrMode,

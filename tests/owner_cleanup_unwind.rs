@@ -8,12 +8,15 @@
 //! one page inside `catch_unwind` and prints what it observed on stdout, and
 //! the parent reads that line and the child's exit code.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use futures::StreamExt;
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_ntex_unofficial::{
-    NtexRouteListing, Request, RequestRuntime, RequestScope, handle_response_inner,
-    register_leptos_routes,
+    NtexRouteListing, Request, RequestScope, handle_response_inner, register_leptos_routes,
 };
 use leptos_router::{Method, SsrMode};
 use lets_expect::*;
@@ -201,13 +204,6 @@ fn run_child() -> ! {
     std::process::exit(0)
 }
 
-fn system() -> ntex::rt::SystemRunner {
-    ntex::rt::System::new(
-        "owner-cleanup-unwind",
-        RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-}
-
 /// Registers the `on_cleanup` hook of the page, which panics with
 /// [`HOOK_PANIC`] when `panics`.
 fn register_hook(panics: bool) {
@@ -222,7 +218,9 @@ fn register_hook(panics: bool) {
 /// Serves one request for the page and returns the status of its response,
 /// whose body it reads to the end.
 fn serve(page: Page, hook: Hook) -> u16 {
-    system().block_on(async move {
+    let panics =
+        usize::from(matches!(page, Page::Panics)) + usize::from(matches!(hook, Hook::Panics));
+    support::runtime::run_expecting_panics(panics, move || async move {
         let root = std::env::temp_dir().join(format!(
             "leptos_ntex_owner_cleanup_unwind_{}",
             std::process::id()
@@ -298,7 +296,9 @@ fn waiting_body(
 /// Gets the response of a page from `handle_response_inner`, whose stream
 /// waits after its first chunk, and drops it as `drop` says.
 fn dropped(step: Step, drop: Drop) {
-    system().block_on(async move {
+    // The panic of the caller leaves the run, so it is not counted.
+    let panics = usize::from(!matches!(step, Step::None));
+    support::runtime::run_expecting_panics(panics, move || async move {
         let response = handle_response_inner(
             move || register_hook(matches!(step, Step::Hook)),
             || "page",

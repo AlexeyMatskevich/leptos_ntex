@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_macros,
+    reason = "an allow on a function does not reach the use of an attribute macro on it; the System::build and block_on of each expansion stay disallowed, and the function under the macro allows them with a reason"
+)]
+
 mod support;
 
 use leptos_ntex_unofficial as adapter;
@@ -306,6 +311,10 @@ enum Entry {
     NtexMain,
 }
 const ENTRIES: [Entry; 2] = [Entry::Build, Entry::NtexMain];
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the leaf observes the form in which the application builds its System, on the thread of the leaf"
+)]
 fn runtime<T: 'static>(entry: Entry, future: impl Future<Output = T> + 'static) -> T {
     match entry {
         Entry::Build => ntex::rt::System::build()
@@ -315,6 +324,10 @@ fn runtime<T: 'static>(entry: Entry, future: impl Future<Output = T> + 'static) 
         Entry::NtexMain => under_ntex_main(future),
     }
 }
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the leaf observes the form Entry::NtexMain, which is this macro"
+)]
 #[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]
 async fn under_ntex_main<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
     future.await
@@ -550,6 +563,7 @@ fn wakeup(window: DropWindow) -> (usize, usize, usize, bool) {
         window,
         polls: 0,
     });
+    // The Runner is the subject of the leaf, so it runs the future without a System.
     ntex::rt::Runner::block_on(&runner, future).expect("controlled runtime completes successfully");
     fixture.result.lock().unwrap().take().unwrap()
 }
@@ -662,6 +676,7 @@ mod fallible_runner {
         let seen = Seen::default();
         let inner_seen = seen.clone();
         let origin = thread::current().id();
+        // The Runner is the subject of the leaf, so it runs the future without a System.
         let result = ntex::rt::Runner::block_on(
             &RequestRuntime::new(ResultRunner(fails)),
             Box::pin(async move {
@@ -1328,6 +1343,10 @@ mod server_fn_values {
         }
     }
 
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the leaf observes the thread of this System as the origin thread of the cell"
+    )]
     fn observe(cell: Cell) -> Observed {
         match cell.kind {
             ScopeKind::Manual => observe_here(cell),

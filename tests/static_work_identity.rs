@@ -1,13 +1,15 @@
 //! Identity of long-lived static work across filesystem publication.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use futures::{
     Stream,
     channel::{mpsc, oneshot},
 };
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{
-    LeptosRoutes, NtexRouteListing, Request, RequestRuntime, generate_route_list,
-};
+use leptos_ntex_unofficial::{LeptosRoutes, NtexRouteListing, Request, generate_route_list};
 use leptos_router::{
     SsrMode,
     components::{Route, Router, Routes},
@@ -156,16 +158,6 @@ fn options_path(root: &std::path::Path) -> LeptosOptions {
         .site_root(root.to_string_lossy().into_owned())
         .build()
 }
-fn run<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
-    ntex::rt::System::build()
-        .testing()
-        .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(async move {
-            ntex::time::timeout(ntex::time::Millis(10_000), future)
-                .await
-                .expect("TECHNICAL DEADLINE: static identity scenario did not progress")
-        })
-}
 
 #[derive(Debug, PartialEq)]
 struct RootObservation {
@@ -181,7 +173,7 @@ enum RootSuffix {
     ParentSymlink,
 }
 fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObservation {
-    run(async move {
+    support::runtime::run(move || async move {
         let routes = listings();
         let root = Root::new(relative, existing);
         // `site` and the directory that it names, where a `..` after a
@@ -260,7 +252,7 @@ fn damaged_metadata(root: &std::path::Path, html_name: &str) {
     std::fs::write(directory.join(html_name), "invalid-metadata").unwrap();
 }
 fn namespace_identity(symlinks: bool) -> NamespaceObservation {
-    run(async move {
+    support::runtime::run(move || async move {
         let routes = listings();
         let root = Root::new(false, true);
         std::fs::write(root.0.join("seed.html"), "seed-original").unwrap();
@@ -406,7 +398,7 @@ mod file_alias {
         seed_unchanged: bool,
     }
     fn observe(symlink: bool, unicode: bool) -> Observation {
-        run(async move {
+        crate::support::runtime::run(move || async move {
             let routes = listings();
             let root = Root::new(false, true);
             let (stored, alias) = if unicode {
@@ -570,7 +562,7 @@ mod lookup_error {
     /// sets the status 404, whether its body is the view, and the renders
     /// of the view, where a regular file is where `file` says.
     fn observe(file: Below) -> (StatusCode, bool, usize) {
-        run(async move {
+        crate::support::runtime::run(move || async move {
             let root = Root::new(false, true);
             let storage = root.0.join("not-a-directory");
             std::fs::write(&storage, "ordinary-file-below-the-site-root").unwrap();

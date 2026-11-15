@@ -20,6 +20,11 @@
 //! [`process_role`] and the name of a case, the child runs the case and
 //! prints what it observed, and the parent reads the child's stderr.
 
+#![allow(
+    clippy::disallowed_macros,
+    reason = "an allow on a function does not reach the use of an attribute macro on it; the System::build and block_on of each expansion stay disallowed, and the function under the macro allows them with a reason"
+)]
+
 mod support;
 
 use leptos_ntex_unofficial as adapter;
@@ -464,6 +469,10 @@ fn status_over_tcp(address: std::net::SocketAddr, call: Call) -> u16 {
 }
 
 /// The child of the forms other than [`Form::NtexTest`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the leaf observes the form in which the application starts its System without RequestRuntime"
+)]
 fn serve_in(form: &str) -> Vec<String> {
     let system = || ntex::rt::System::new("plain", ntex::rt::DefaultRuntime);
     match form {
@@ -487,12 +496,20 @@ fn serve_in(form: &str) -> Vec<String> {
 }
 
 /// The child of [`Form::NtexMain`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the leaf observes the form Form::NtexMain, which is this macro"
+)]
 #[ntex::main]
 async fn served_under_ntex_main() -> Vec<String> {
     unserved_by_a_server().await
 }
 
 /// The child of [`Form::NtexTest`]; a no-op in the parent.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the leaf observes the form Form::NtexTest, which is this macro"
+)]
 #[ntex::test]
 async fn served_under_ntex_test() {
     if process::case().is_some() {
@@ -853,9 +870,12 @@ fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
     let (generated, generator) = adapter::generate_route_list_with_ssg(two_pages);
     if ask == "StoredPage" {
         let options = options.clone();
-        ntex::rt::System::new("publish", ntex::rt::DefaultRuntime)
-            .block_on(async move { generator.try_generate(&options).await })
-            .expect("the pages are published");
+        support::runtime::run_with(ntex::rt::DefaultRuntime, move || async move {
+            generator
+                .try_generate(&options)
+                .await
+                .expect("the pages are published");
+        });
     } else {
         drop(generator);
     }
@@ -907,7 +927,7 @@ fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
 /// Where static generation runs.
 #[derive(Clone, Copy, Debug)]
 enum Generation {
-    /// On the thread of `System::new(.., DefaultRuntime).block_on`.
+    /// On the thread of a System whose Runner is `DefaultRuntime`.
     OnASystem,
     /// On the thread of that System, inside a `RequestScope` opened by hand.
     OnASystemInAScopeOpenedByHand,
@@ -1040,21 +1060,23 @@ fn generate(generation: &str, routes: &str) -> (Option<Vec<String>>, Vec<String>
                 paths
             })
         };
-    let system = || ntex::rt::System::new("plain", ntex::rt::DefaultRuntime);
-    let refused =
-        match generation {
-            "OnASystem" => {
-                system().block_on(async move { refused(generator.try_generate(&options).await) })
-            }
-            "OnASystemInAScopeOpenedByHand" => system().block_on(async move {
+    let refused = match generation {
+        "OnASystem" => support::runtime::run_with(ntex::rt::DefaultRuntime, move || async move {
+            refused(generator.try_generate(&options).await)
+        }),
+        "OnASystemInAScopeOpenedByHand" => {
+            support::runtime::run_with(ntex::rt::DefaultRuntime, move || async move {
                 let _scope = adapter::RequestScope::new();
                 refused(generator.try_generate(&options).await)
-            }),
-            "WithoutASystem" => futures::executor::block_on(async move {
-                refused(generator.try_generate(&options).await)
-            }),
-            other => panic!("this spec has no generation named {other}"),
-        };
+            })
+        }
+        "WithoutASystem" => {
+            futures::executor::block_on(
+                async move { refused(generator.try_generate(&options).await) },
+            )
+        }
+        other => panic!("this spec has no generation named {other}"),
+    };
     (refused, pages(root.path()))
 }
 
@@ -1083,41 +1105,37 @@ fn caught<T: std::fmt::Debug>(attempt: impl FnOnce() -> T) -> String {
 /// function give, each then taken, on the thread of an ntex System without
 /// `RequestRuntime` and without a route of the adapter.
 fn server_fn_values_on_a_system() -> Vec<String> {
-    std::thread::spawn(|| {
-        ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on(async {
-            let parts = || {
-                let (req, payload, ()) = test::TestRequest::with_uri("/plain").to_http_parts();
-                (req, payload)
-            };
-            vec![
-                format!(
-                    "NtexRequest::from {}",
-                    caught(|| adapter::NtexRequest::from(parts())
+    support::runtime::run_with(ntex::rt::DefaultRuntime, || async {
+        let parts = || {
+            let (req, payload, ()) = test::TestRequest::with_uri("/plain").to_http_parts();
+            (req, payload)
+        };
+        vec![
+            format!(
+                "NtexRequest::from {}",
+                caught(|| adapter::NtexRequest::from(parts())
+                    .try_take()
+                    .map(|(req, _)| req.path().to_owned()))
+            ),
+            format!(
+                "NtexServerResponse::from {}",
+                caught(
+                    || adapter::NtexServerResponse::from(web::HttpResponse::Ok().build())
                         .try_take()
-                        .map(|(req, _)| req.path().to_owned()))
-                ),
-                format!(
-                    "NtexServerResponse::from {}",
-                    caught(
-                        || adapter::NtexServerResponse::from(web::HttpResponse::Ok().build())
-                            .try_take()
-                            .map(|response| response.status().as_u16())
-                    )
-                ),
-                format!(
-                    "generate_request_and_parts {}",
-                    caught(|| {
-                        let (req, payload) = parts();
-                        adapter::generate_request_and_parts(req, payload)
-                            .and_then(|(request, _)| request.try_take())
-                            .map(|(req, _)| req.path().to_owned())
-                    })
-                ),
-            ]
-        })
+                        .map(|response| response.status().as_u16())
+                )
+            ),
+            format!(
+                "generate_request_and_parts {}",
+                caught(|| {
+                    let (req, payload) = parts();
+                    adapter::generate_request_and_parts(req, payload)
+                        .and_then(|(request, _)| request.try_take())
+                        .map(|(req, _)| req.path().to_owned())
+                })
+            ),
+        ]
     })
-    .join()
-    .expect("the System returns")
 }
 
 /// The role of a child process.

@@ -311,6 +311,10 @@ fn register(registration: Registration, options: &LeptosOptions, cfg: &mut Servi
 /// Runs `future` on a System whose runner opens a request scope, after
 /// installing [`Recording`] and emptying the journal of this thread; then
 /// the journal.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the journal belongs to the thread of the System and is read after the System returned"
+)]
 fn journal_of<F: std::future::Future + 'static>(future: F) -> Vec<String> {
     install();
     JOURNAL.with(|journal| journal.borrow_mut().clear());

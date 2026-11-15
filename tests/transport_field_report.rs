@@ -181,34 +181,31 @@ fn panic_answers(place: Place, status: u16) -> Vec<(u16, String)> {
         Place::BodySize => AnswersWithABodyWhoseSizePanics::PATH,
         Place::Service => "/own",
     };
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(async move {
-            let app = test::init_service(
-                App::new()
-                    .with_config(
-                        ntex::web::WebAppConfig::new()
-                            .set_value(options)
-                            .set_value(answer),
-                    )
-                    .route("/panic/{tail}*", adapter::handle_server_fns())
-                    .route("/own", ntex::web::post().to(own_service)),
-            )
-            .await;
-            let mut answers = Vec::new();
-            for _ in 0..2 {
-                let request = test::TestRequest::with_uri(path)
-                    .method(HttpMethod::POST)
-                    .header("content-type", "application/x-www-form-urlencoded")
-                    .to_request();
-                let response = test::call_service(&app, request).await;
-                let status = response.status().as_u16();
-                let body = test::read_body(response).await;
-                answers.push((status, String::from_utf8_lossy(&body).into_owned()));
-            }
-            answers
-        })
+    support::runtime::run(move || async move {
+        let app = test::init_service(
+            App::new()
+                .with_config(
+                    ntex::web::WebAppConfig::new()
+                        .set_value(options)
+                        .set_value(answer),
+                )
+                .route("/panic/{tail}*", adapter::handle_server_fns())
+                .route("/own", ntex::web::post().to(own_service)),
+        )
+        .await;
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let request = test::TestRequest::with_uri(path)
+                .method(HttpMethod::POST)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status().as_u16();
+            let body = test::read_body(response).await;
+            answers.push((status, String::from_utf8_lossy(&body).into_owned()));
+        }
+        answers
+    })
 }
 
 /// The name of the case of a `PanicResponse` that answers with `status` a
@@ -277,26 +274,23 @@ fn answers(first: Set, second: Set) -> Vec<u16> {
     let options = LeptosOptions::builder()
         .output_name("transport_field_report")
         .build();
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(async move {
-            let app = test::init_service(
-                App::new()
-                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
-                    .route("/first", page_setting(first))
-                    .route("/second", page_setting(second)),
-            )
-            .await;
-            let mut statuses = Vec::new();
-            for path in ["/first", "/second"] {
-                let response =
-                    test::call_service(&app, test::TestRequest::with_uri(path).to_request()).await;
-                statuses.push(response.status().as_u16());
-                let _ = test::read_body(response).await;
-            }
-            statuses
-        })
+    support::runtime::run(move || async move {
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .route("/first", page_setting(first))
+                .route("/second", page_setting(second)),
+        )
+        .await;
+        let mut statuses = Vec::new();
+        for path in ["/first", "/second"] {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(path).to_request()).await;
+            statuses.push(response.status().as_u16());
+            let _ = test::read_body(response).await;
+        }
+        statuses
+    })
 }
 
 fn scenario(case: &str) {

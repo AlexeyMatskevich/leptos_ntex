@@ -7,6 +7,11 @@
 //! Each observation runs on a thread of its own, with the runtime that the
 //! features of this build select.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the order in which ntex-rt ends the threads of a System is the subject of each leaf"
+)]
+
 use lets_expect::*;
 use ntex::rt::{Arbiter, DefaultRuntime, Runner, System};
 use std::sync::mpsc;

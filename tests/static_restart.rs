@@ -381,6 +381,10 @@ struct RestartObservation {
     artifacts_unchanged: bool,
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the child observes its System and the end of that System, under a watchdog of its own"
+)]
 fn restart_observation(mode: ServingMode) -> RestartObservation {
     if let Ok(role) = std::env::var(CHILD_ROLE) {
         let root = std::env::var(CHILD_ROOT).expect("child root");

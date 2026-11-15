@@ -1,5 +1,9 @@
 //! Static artifact publication and representation metadata at the public HTTP boundary.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, ResponseOptions, register_leptos_routes};
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
@@ -53,11 +57,7 @@ enum Condition {
     NotModified,
 }
 fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> Observation {
-    ntex::rt::System::new(
-        "static-artifacts",
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(async move {
+    support::runtime::run(move || async move {
         let root = Root::new();
         let uri = format!(
             "/{}",

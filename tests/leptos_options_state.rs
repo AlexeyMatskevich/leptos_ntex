@@ -59,24 +59,16 @@ fn Page() -> impl IntoView {
     view! { <p>"page"</p> }
 }
 
-/// Runs `future` on a System whose runner opens a request scope.
-fn on_ntex<F: std::future::Future + 'static>(future: F) -> F::Output {
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(future)
-}
-
 /// The status and the body of each of [`REQUESTS`] to an application with
 /// the state `state`, with the options in its configuration when
 /// `registered` holds.
-fn answers<St: State + Clone>(state: St, registered: bool) -> Vec<(u16, Body)> {
+fn answers<St: State + Clone + Send>(state: St, registered: bool) -> Vec<(u16, Body)> {
     let root = support::root::TempRoot::new("leptos_options_state");
     let options = LeptosOptions::builder()
         .output_name("leptos_options_state")
         .site_root(root.path().to_string_lossy().into_owned())
         .build();
-    on_ntex(async move {
+    support::runtime::run(move || async move {
         let static_page = |path: &str| {
             vec![adapter::NtexRouteListing::new(
                 path.to_owned(),
