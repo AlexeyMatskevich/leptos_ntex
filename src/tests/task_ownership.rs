@@ -59,7 +59,7 @@
 //!   of its page: the static generation of the page, not the response, holds
 //!   that scope, so one row covers the ends of the response.
 
-use super::run_ntex;
+use super::support;
 use super::support::runtime::within;
 use crate::handle_response_inner;
 use leptos::prelude::*;
@@ -424,7 +424,7 @@ async fn end_response(
 /// Drives the work of a scope of `kind` to `end` while the task that `api`
 /// spawned in it waits, then lets the task finish.
 fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let (probe, mut events) = TaskProbe::new(
             api,
             matches!(end, End::CancelledBeforeHeaders | End::EndedBeforeFirstPoll),

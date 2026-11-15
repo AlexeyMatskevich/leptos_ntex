@@ -1075,7 +1075,7 @@ fn owns_incoming_payloads(actual: &IncomingStorage) -> AssertionResult {
 }
 
 lets_expect! {
-    expect(crate::tests::run_ntex(incoming_storage(text))) as incoming_message_storage {
+    expect(crate::tests::support::runtime::run(move || incoming_storage(text))) as incoming_message_storage {
         let text = false;
         to releases_transport_storage_for_retained_payloads { owns_incoming_payloads }
         when the_message_is_text {

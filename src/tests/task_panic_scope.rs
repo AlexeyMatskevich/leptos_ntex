@@ -403,12 +403,13 @@ async fn ended_within(entry: impl std::future::Future<Output = Ended>) -> Ended 
     }
 }
 
-/// What the future that `run` makes returned, as [`run_ntex`] runs it on a
-/// thread of its own, or the text of the panic that ended the run.
+/// What the future that `run` makes returned, as `support::runtime::run`
+/// runs it from a thread of its own, or the text of the panic that ended
+/// the run.
 fn ran<T: Send + 'static, F: std::future::Future<Output = T> + 'static>(
     run: impl FnOnce() -> F + Send + 'static,
 ) -> Result<T, String> {
-    std::thread::spawn(move || run_ntex(run()))
+    std::thread::spawn(move || support::runtime::run(run))
         .join()
         .map_err(|payload| {
             payload

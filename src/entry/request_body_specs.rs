@@ -857,7 +857,7 @@ lets_expect! {
             to is_that_wait { equal(Some(Millis(100))) }
         }
     }
-    expect(crate::tests::run_ntex(discard_of(head, given, before, then))) as the_discard_of_a_request_body {
+    expect(crate::tests::support::runtime::run(move || discard_of(head, given, before, then))) as the_discard_of_a_request_body {
         let head = Head::Plain;
         let given = Given::Producer;
         let before = ReaderBefore::NotIssued;
@@ -948,7 +948,7 @@ lets_expect! {
             }
         }
     }
-    expect(crate::tests::run_ntex(unread_of(head, given, before, then))) as the_read_of_a_request_body_while_its_handler_works {
+    expect(crate::tests::support::runtime::run(move || unread_of(head, given, before, then))) as the_read_of_a_request_body_while_its_handler_works {
         let head = Head::Plain;
         let given = Given::Producer;
         let before = ReaderBefore::NotIssued;
@@ -1013,7 +1013,7 @@ lets_expect! {
             }
         }
     }
-    expect(crate::tests::run_ntex(after_the_reader(after))) as the_wait_of_the_read_for_the_reader_of_a_request_body {
+    expect(crate::tests::support::runtime::run(move || after_the_reader(after))) as the_wait_of_the_read_for_the_reader_of_a_request_body {
         let after = ReaderAfter::Holds;
 
         to goes_on_while_the_reader_holds_it { equal((false, 0, Some(BodyState::Reading))) }
@@ -1030,7 +1030,7 @@ lets_expect! {
             to ends_with_nothing_left_to_read { equal((true, 0, Some(BodyState::Ended))) }
         }
     }
-    expect(crate::tests::run_ntex(while_unread_of(then, work))) as the_work_of_a_handler_while_its_request_body_is_read {
+    expect(crate::tests::support::runtime::run(move || while_unread_of(then, work))) as the_work_of_a_handler_while_its_request_body_is_read {
         let then = Then::Ends(2);
         let work = Work::Ready;
 
@@ -1044,7 +1044,7 @@ lets_expect! {
             }
         }
     }
-    expect(crate::tests::run_ntex(readers_of(head))) as the_readers_of_a_request_body {
+    expect(crate::tests::support::runtime::run(move || readers_of(head))) as the_readers_of_a_request_body {
         let head = Head::Plain;
 
         to are_the_first_that_takes_it_and_none_other { equal((16, 0)) }
@@ -1060,7 +1060,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(crate::tests::run_ntex(panicking(head, moment, panic))) as a_request_body_whose_payload_panics {
+    expect(crate::tests::support::runtime::run(move || panicking(head, moment, panic))) as a_request_body_whose_payload_panics {
         let head = Head::Plain;
         let moment = Moment::WhileTheHandlerWorks;
         let panic = Panic::AtTheFirstPoll;
@@ -1407,7 +1407,7 @@ lets_expect! {
             }
         }
     }
-    expect(crate::tests::run_ntex(the_read_after_a_reader_whose_payload_panics(panic))) as the_read_that_waits_for_a_reader_whose_payload_panics {
+    expect(crate::tests::support::runtime::run(move || the_read_after_a_reader_whose_payload_panics(panic))) as the_read_that_waits_for_a_reader_whose_payload_panics {
         let panic = Panic::AtTheFirstPoll;
 
         to is_woken { be_true }

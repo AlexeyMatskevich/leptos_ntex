@@ -394,7 +394,7 @@ fn after_the_walk(work: WalkWork, runtime: WalkRuntime, call: WalkCall) -> After
         after
     };
     match runtime {
-        WalkRuntime::Running => super::run_ntex(async move { observe() }),
+        WalkRuntime::Running => super::support::runtime::run(move || async move { observe() }),
         WalkRuntime::Absent => super::support::panics::under(0, observe),
     }
 }

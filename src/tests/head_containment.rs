@@ -77,7 +77,7 @@ fn get_renders_the_fragment((status, rendered, length): &(u16, bool, usize)) -> 
 }
 
 lets_expect! {
-    expect(crate::tests::run_ntex(deferred_fragment(method))) as the_streamed_route {
+    expect(crate::tests::support::runtime::run(move || deferred_fragment(method))) as the_streamed_route {
         let method = Method::HEAD;
         to answers_head_without_running_deferred_work { head_skips_the_body }
         when the_method_is_get {

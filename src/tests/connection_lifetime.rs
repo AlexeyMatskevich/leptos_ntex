@@ -149,7 +149,7 @@ async fn lifetime(body_pending: bool, transport_disconnect: bool) -> LifetimeObs
 }
 
 lets_expect! {
-    expect(run_ntex(lifetime(body_pending, transport_disconnect))) as connection_lifetime {
+    expect(support::runtime::run(move || lifetime(body_pending, transport_disconnect))) as connection_lifetime {
         let body_pending = false;
         let transport_disconnect = false;
         to drops_pending_output_before_cleaning_its_context {

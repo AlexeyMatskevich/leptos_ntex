@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::LeptosRoutes;
-use crate::tests::{run_ntex, temp_site_root};
+use crate::tests::{support, temp_site_root};
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_router::{
     SsrMode,
@@ -1832,7 +1832,7 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
 }
 
 lets_expect! {
-    expect(run_ntex(second_answer(first, reader, between))) as the_site_root_representative {
+    expect(support::runtime::run(move || second_answer(first, reader, between))) as the_site_root_representative {
         let first = First::Answer(reader);
         let between = Between::Nothing;
 
@@ -2169,16 +2169,16 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(fallback_below_an_unsearchable_directory())) as the_file_fallback_of_a_site_root_below_a_directory_that_cannot_be_searched {
+    expect(support::runtime::run(fallback_below_an_unsearchable_directory)) as the_file_fallback_of_a_site_root_below_a_directory_that_cannot_be_searched {
         to fails_the_lookup { equal(500) }
     }
-    expect(run_ntex(fallback_through_a_missing_directory())) as the_file_fallback_of_a_site_root_spelled_through_a_missing_directory_and_its_parent {
+    expect(support::runtime::run(fallback_through_a_missing_directory)) as the_file_fallback_of_a_site_root_spelled_through_a_missing_directory_and_its_parent {
         to serves_the_file_of_the_directory_above_without_making_the_missing_one { equal((200, Body::Before, false)) }
     }
-    expect(run_ntex(package_through_a_link())) as the_package_directory_behind_a_link {
+    expect(support::runtime::run(package_through_a_link)) as the_package_directory_behind_a_link {
         to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }
     }
-    expect(run_ntex(fallback_through_a_link_up_from_a_regular_file())) as the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file {
+    expect(support::runtime::run(fallback_through_a_link_up_from_a_regular_file)) as the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file {
         to answers_both_targets_with_404_without_the_content_of_x { equal([(404, false), (404, false)]) }
     }
 

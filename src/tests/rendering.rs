@@ -96,7 +96,7 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
 }
 
 lets_expect! {
-    expect(run_ntex(registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages {
+    expect(support::runtime::run(move || registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages {
         let registration = Registration::App;
         let uri = "/";
         to renders_the_root { render_page("Leptos over ntex") }
@@ -109,7 +109,7 @@ lets_expect! {
             to falls_through_to_the_app_default { have(status) equal(StatusCode::NOT_FOUND) }
         }
     }
-    expect(run_ntex(registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages_via_service_config {
         let registration = Registration::ServiceConfig;
         let uri = "/";
 
@@ -124,7 +124,7 @@ lets_expect! {
         }
 
     }
-    expect(run_ntex(registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching {
+    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching {
         let registration = Registration::App;
         let uri = "/users/42";
         to matches_one_segment { render_page("User Param") }
@@ -137,7 +137,7 @@ lets_expect! {
             to rejects_more_than_one_segment { have(status) equal(StatusCode::NOT_FOUND) }
         }
     }
-    expect(run_ntex(registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching_via_service_config {
         let registration = Registration::ServiceConfig;
         let uri = "/users/42";
 
@@ -152,7 +152,7 @@ lets_expect! {
         }
 
     }
-    expect(run_ntex(registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching {
+    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching {
         let registration = Registration::App;
         let uri = "/files/report.txt";
         to matches_one_segment { render_page("Splat Files") }
@@ -161,7 +161,7 @@ lets_expect! {
             to matches_the_complete_tail { render_page("Splat Files") }
         }
     }
-    expect(run_ntex(registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching_via_service_config {
         let registration = Registration::ServiceConfig;
         let uri = "/files/report.txt";
 
@@ -191,7 +191,7 @@ fn partially_blocked_shell() -> impl IntoView {
 // below observes each mode's distinct Suspense result. PartiallyBlocked's
 // replace_blocks argument is currently a documented no-op upstream.
 lets_expect! {
-    expect(run_ntex(registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes {
+    expect(support::runtime::run(move || registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes {
         let registration = Registration::App;
         let uri = "/out";
         to renders_out_of_order { render_page("OutOfOrder") }
@@ -204,7 +204,7 @@ lets_expect! {
             to renders_async { render_page("Async") }
         }
     }
-    expect(run_ntex(registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes_via_service_config {
         let registration = Registration::ServiceConfig;
         let uri = "/out";
 
@@ -219,11 +219,11 @@ lets_expect! {
         }
 
     }
-    expect(run_ntex(registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch {
+    expect(support::runtime::run(move || registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch {
         let registration = Registration::App;
         to reaches_the_renderer { render_page("PartiallyBlocked") }
     }
-    expect(run_ntex(registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch_via_service_config {
         let registration = Registration::ServiceConfig;
 
         to reaches_the_renderer { render_page("PartiallyBlocked") }
@@ -246,7 +246,7 @@ fn render_suspense(fallback: bool) -> impl Fn(&Page) -> AssertionResult {
 }
 
 lets_expect! {
-    expect(run_ntex(registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr {
+    expect(support::runtime::run(move || registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr {
         let registration = Registration::App;
         let uri = "/out";
         to retains_fallback_and_resolved_content { render_suspense(true) }
@@ -259,7 +259,7 @@ lets_expect! {
             to resolves_the_value_without_the_fallback { render_suspense(false) }
         }
     }
-    expect(run_ntex(registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr_via_service_config {
+    expect(support::runtime::run(move || registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr_via_service_config {
         let registration = Registration::ServiceConfig;
         let uri = "/out";
 
@@ -279,7 +279,7 @@ lets_expect! {
 // The in-memory service bypasses the wire encoder. Body suppression for HEAD
 // is checked over a real connection in integration.rs.
 fn head_parity(registration: Registration, uri: &'static str) -> (StatusCode, StatusCode, bool) {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let get = registered_page(
             registration,
             MixedApp,
@@ -367,7 +367,7 @@ async fn helper_page(helper: Helper) -> Page {
     }
 }
 lets_expect! {
-    expect(run_ntex(helper_page(helper))) as public_render_helpers {
+    expect(support::runtime::run(move || helper_page(helper))) as public_render_helpers {
         let helper = Helper::Stream;
         to renders_the_app { render_page("Leptos over ntex") }
         when using_the_in_order_helper {
@@ -547,7 +547,7 @@ fn prefetch_page_with(
     let read_nonce = ReadNonce::default();
     let read = std::sync::Arc::clone(&read_nonce);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let route = ntex::web::get().to(move |req: ntex::web::HttpRequest| {
                 let read = std::sync::Arc::clone(&read);
                 crate::handle_response_inner(
@@ -919,7 +919,7 @@ mod keyed_lists {
     // of the fallback, so the fallback of that `<Suspense>` while it is pending
     // is a place of the out-of-order and partially blocked routes only.
     lets_expect! {
-        expect(run_ntex(keyed_list_page(mode, place, keys))) as keyed_list_markers {
+        expect(support::runtime::run(move || keyed_list_page(mode, place, keys))) as keyed_list_markers {
             let mode = Mode::OutOfOrder;
             let place = Place::Page;
             let keys = Keys::Integers;

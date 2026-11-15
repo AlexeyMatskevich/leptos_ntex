@@ -232,7 +232,7 @@ fn after_a_killed_publisher(
         .site_root(root.to_string_lossy().into_owned())
         .build();
     let site = root.to_path_buf();
-    let published = crate::tests::run_ntex(async move {
+    let published = crate::tests::support::runtime::run(move || async move {
         let policy = StaticRoutePolicy::open(&site, limits, StaticWorkLimits::new())
             .await
             .unwrap();
@@ -370,7 +370,7 @@ fn unbound_into_a_managed_directory() -> PublicationIntoAManagedDirectory {
         .site_root(root.to_string_lossy().into_owned())
         .build();
     let managed = sub.clone();
-    let published = crate::tests::run_ntex(async move {
+    let published = crate::tests::support::runtime::run(move || async move {
         let _policy = StaticRoutePolicy::open(
             &managed,
             StaticStorageLimits::new(),
@@ -452,7 +452,7 @@ fn over_a_remnant_that_cannot_be_removed(
         StaticPolicyError::Storage(error) => error,
         other => panic!("the publication failed outside storage: {other}"),
     };
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let policy = match limits {
             Some(limits) => Some(
                 StaticRoutePolicy::open(&site, limits, StaticWorkLimits::new())

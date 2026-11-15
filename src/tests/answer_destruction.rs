@@ -25,7 +25,7 @@
 //! poll, inside the boundary of the handler, as in the row of the future of
 //! `crate::entry::serve` destroyed after its output.
 
-use super::run_ntex;
+use super::support;
 use crate::owner::{Boundary, journal::reports_on};
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
@@ -345,7 +345,7 @@ fn service_future() -> Pin<Box<dyn Future<Output = crate::NtexServerResponse> + 
 /// what `effect` says.
 fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
     let payload = format!("answer destruction: {held:?} {destroyed:?}");
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let caller = Owner::new_root(None);
         caller.with(|| provide_context(CallerMarker(7)));
         caller.set();

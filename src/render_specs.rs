@@ -2,7 +2,7 @@
 //! `Vary` of the response of a page.
 
 use super::*;
-use crate::tests::run_ntex;
+use crate::tests::support;
 use lets_expect::lets_expect;
 use ntex::http::StatusCode;
 use ntex::web::{App, test};
@@ -64,7 +64,7 @@ fn page_vary(entry: PageEntry, with_header: bool) -> (StatusCode, Vec<String>) {
     use crate::LeptosRoutes;
     use crate::tests::support::root::TempRoot;
     use leptos::prelude::*;
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let page = || view! { <p>"page"</p> };
         let root = TempRoot::new("page_vary");
         let options = leptos::config::LeptosOptions::builder()

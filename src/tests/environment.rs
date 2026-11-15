@@ -6,7 +6,10 @@
 //! `additional_context` callback, in its `app_fn` (the view of a page), and
 //! in the `prerender_params` of its static route.
 
-use crate::tests::{run_ntex, step_deadline, support::root::TempRoot};
+use crate::tests::{
+    step_deadline,
+    support::{self, root::TempRoot},
+};
 use crate::{LeptosRoutes, NtexRouteListing};
 use futures::{StreamExt, channel::mpsc};
 use leptos::config::LeptosOptions;
@@ -298,7 +301,7 @@ fn options(root: &TempRoot) -> LeptosOptions {
 /// What the probe found for a request to `entry`, with the header
 /// `Islands-Router` when `islands`.
 fn observe(entry: Entry, islands: bool) -> Observations {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         ntex::time::timeout(step_deadline(), observed(entry, islands))
             .await
             .expect("the row must progress")

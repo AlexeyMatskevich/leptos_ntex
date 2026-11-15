@@ -154,7 +154,7 @@ fn reports_by_access() -> (Vec<String>, Vec<String>, Vec<String>) {
 /// body.
 fn answer(function: Option<Function>, method: HttpMethod) -> Option<String> {
     let function = function?;
-    Some(crate::tests::run_ntex(async move {
+    Some(crate::tests::support::runtime::run(move || async move {
         let req = test::TestRequest::with_uri(PATH)
             .method(method)
             .to_http_request();

@@ -1074,7 +1074,7 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
 const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route /api/does_not_exist. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.";
 
 lets_expect! {
-    expect(run_ntex(on_every_mount_answer(spec))) as server_function_dispatch {
+    expect(support::runtime::run(move || on_every_mount_answer(spec))) as server_function_dispatch {
         let method = Method::POST;
         let spec = RequestSpec { method: method.clone(), ..Default::default() };
         to dispatch_post { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Alice\"")) }
@@ -1120,15 +1120,15 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, Mount::CatchAll))) as a_call_of_a_path_without_a_function_to_the_catch_all {
+    expect(support::runtime::run(move || response(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, Mount::CatchAll))) as a_call_of_a_path_without_a_function_to_the_catch_all {
         to explain_missing_registration { have_status(StatusCode::BAD_REQUEST), have_body(MISSING_DIAGNOSTIC) }
     }
     // The default service of an application without one of its own answers
     // a path that no route of the application takes with an empty 404.
-    expect(run_ntex(by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
+    expect(support::runtime::run(move || by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
         to reach_the_default_service_of_the_application { on_every_mount(have_status(StatusCode::NOT_FOUND)), on_every_mount(have_body("")) }
     }
-    expect(run_ntex(unused_body(case, flag, Mount::CatchAll))) as unused_request_body {
+    expect(support::runtime::run(move || unused_body(case, flag, Mount::CatchAll))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
         let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
@@ -1141,7 +1141,7 @@ lets_expect! {
             to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, false)) }
         }
     }
-    expect(run_ntex(unused_body_on(UnusedBody::WrongMethod, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+    expect(support::runtime::run(move || unused_body_on(UnusedBody::WrongMethod, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
         let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection_on_every_mount {
             equal(vec![
@@ -1161,7 +1161,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(allowed_at_a_path_of_two_methods())) as a_wrong_method_at_a_path_of_two_functions {
+    expect(support::runtime::run(allowed_at_a_path_of_two_methods)) as a_wrong_method_at_a_path_of_two_functions {
         to is_answered_405_with_both_methods_on_every_mount {
             equal(vec![
                 (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
@@ -1170,7 +1170,7 @@ lets_expect! {
             ])
         }
     }
-    expect(run_ntex(factory_runs_for_two_calls())) as a_middleware_factory {
+    expect(support::runtime::run(factory_runs_for_two_calls)) as a_middleware_factory {
         to runs_for_every_request_on_every_mount {
             equal(vec![(Mount::CatchAll, 2), (Mount::PerPathConfig, 2), (Mount::PerPathApp, 2)])
         }
@@ -1184,7 +1184,7 @@ lets_expect! {
             ])
         }
     }
-    expect(run_ntex(answers_after_a_late_registration(late))) as a_function_registered_after_the_build {
+    expect(support::runtime::run(move || answers_after_a_late_registration(late))) as a_function_registered_after_the_build {
         let late = LateRegistration::ReplacesTheFunctionOfAMethod;
         to is_the_function_that_answers_on_every_mount {
             equal(vec![
@@ -1214,10 +1214,10 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(answer_inside_a_scope())) as a_function_registered_by_path_inside_a_scope {
+    expect(support::runtime::run(answer_inside_a_scope)) as a_function_registered_by_path_inside_a_scope {
         to answer_under_the_prefix_of_the_scope { have_status(StatusCode::OK), have_body("\"Hello, Bob\"") }
     }
-    expect(run_ntex(handled_alongside(alongside, after))) as a_handler_of_the_application_for_another_method_of_the_path_of_a_function {
+    expect(support::runtime::run(move || handled_alongside(alongside, after))) as a_handler_of_the_application_for_another_method_of_the_path_of_a_function {
         let alongside = Alongside::TheSamePath;
         let after = true;
         to is_not_reached_when_registered_after_the_routes {
@@ -1254,7 +1254,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(on_every_mount_answer(payload_spec(false, length, limit)))) as buffered_payload {
+    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(false, length, limit)))) as buffered_payload {
         let length = 8usize;
         let limit = 32usize;
         to accept_small_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, AAA\"")) }
@@ -1271,19 +1271,19 @@ lets_expect! {
             to report_configured_limit { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
     }
-    expect(run_ntex(on_every_mount_answer(payload_spec(true, length, 16)))) as drained_stream_payload {
+    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(true, length, 16)))) as drained_stream_payload {
         let length = 8usize;
         to drain_all_bytes { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("8")) }
         when size_equals_limit { let length = 16usize; to accept_inclusive_limit { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("16")) } }
         when size_is_one_above_limit { let length = 17usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
         when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
     }
-    expect(run_ntex(on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
         let declared = None;
         to accept_small_actual_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Bob\"")) }
         when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
     }
-    expect(run_ntex(response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept, ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
+    expect(support::runtime::run(move || response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept, ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
         let accept = vec!["text/html"];
         to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")) }
         when client_accepts_json { let accept = vec!["application/json"]; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
@@ -1292,7 +1292,7 @@ lets_expect! {
             to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
         }
     }
-    expect(run_ntex(response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
+    expect(support::runtime::run(move || response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
         let mount = Mount::CatchAll;
@@ -1316,20 +1316,20 @@ lets_expect! {
             when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
     }
-    expect(run_ntex(response(RequestSpec { accept: vec!["application/json", "text/html"], ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as form_fallback_with_html_on_the_second_accept_line {
+    expect(support::runtime::run(move || response(RequestSpec { accept: vec!["application/json", "text/html"], ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as form_fallback_with_html_on_the_second_accept_line {
         to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
     }
-    expect(run_ntex(response(form_spec_with_two_host_lines(referer, error), Mount::CatchAll))) as form_fallback_with_two_host_lines {
+    expect(support::runtime::run(move || response(form_spec_with_two_host_lines(referer, error), Mount::CatchAll))) as form_fallback_with_two_host_lines {
         let referer = Some("http://example.test:8080/form");
         let error = false;
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
         when referer_is_a_path { let referer = Some("/form"); to keep_the_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) } }
         when the_function_fails { let error = true; to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
     }
-    expect(run_ntex(response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as different_scheme_form {
+    expect(support::runtime::run(move || response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as different_scheme_form {
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
     }
-    expect(run_ntex(response(form_spec(accept, referer, true), mount))) as failed_form_fallback {
+    expect(support::runtime::run(move || response(form_spec(accept, referer, true), mount))) as failed_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
         let mount = Mount::CatchAll;
@@ -1350,7 +1350,7 @@ lets_expect! {
             when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
     }
-    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: vec![accept], referer, ..Default::default() }))) as middleware_redirect {
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: vec![accept], referer, ..Default::default() }))) as middleware_redirect {
         let accept = "application/json";
         let referer = None;
         to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
@@ -1360,10 +1360,10 @@ lets_expect! {
             to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
         }
     }
-    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }))) as middleware_not_modified {
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }))) as middleware_not_modified {
         to preserve_middleware_response { on_every_mount(have_status(StatusCode::NOT_MODIFIED)), on_every_mount(have_header("location", None)) }
     }
-    expect(run_ntex(served(answered_spec(answer, form), registration))) as middleware_answers {
+    expect(support::runtime::run(move || served(answered_spec(answer, form), registration))) as middleware_answers {
         let answer = Answer::RedirectsToAnotherOrigin;
         let form: Option<&'static str> = None;
         let registration = Registration::Mounted(Mount::CatchAll);
@@ -1409,7 +1409,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(served(form_spec("text/html", referer, error), Registration::OwnHandler))) as form_redirect_of_a_service_run_by_the_application {
+    expect(support::runtime::run(move || served(form_spec("text/html", referer, error), Registration::OwnHandler))) as form_redirect_of_a_service_run_by_the_application {
         let referer = Some("http://example.test:8080/form");
         let error = false;
         to redirect_to_the_page_by_its_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
@@ -1422,7 +1422,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(layered_spec(layers), mount))) as middleware_layers {
+    expect(support::runtime::run(move || response(layered_spec(layers), mount))) as middleware_layers {
         let layers = Layers::None;
         let mount = Mount::CatchAll;
         to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
@@ -1447,16 +1447,16 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: Vec::new(), ..Default::default() }, Mount::CatchAll))) as raw_function_error {
+    expect(support::runtime::run(move || response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: Vec::new(), ..Default::default() }, Mount::CatchAll))) as raw_function_error {
         to report_error_encoding { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("content-type", Some("text/plain")) }
     }
-    expect(run_ntex(response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
+    expect(support::runtime::run(move || response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
         to replace_singleton { have_status(StatusCode::OK), have_single_location }
     }
-    expect(run_ntex(response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as request_path_extraction {
+    expect(support::runtime::run(move || response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as request_path_extraction {
         to return_request_path { have_status(StatusCode::OK), have_body("\"/api/probe_path\"") }
     }
-    expect(run_ntex(async move { redirect_parts(path, accept) })) as redirect_options {
+    expect(support::runtime::run(move || async move { redirect_parts(path, accept) })) as redirect_options {
         let path = "/about";
         let accept: &'static [&'static [u8]] = &[b"text/html"];
         to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) }
@@ -1517,7 +1517,7 @@ fn get_spec(accept: &'static [&'static str], referer: Option<&'static str>) -> R
 }
 
 lets_expect! {
-    expect(run_ntex(served(spec, registration))) as the_vary_of_the_response_of_a_server_function {
+    expect(support::runtime::run(move || served(spec, registration))) as the_vary_of_the_response_of_a_server_function {
         let accept: &'static [&'static str] = &["application/json"];
         let referer: Option<&'static str> = None;
         let spec = get_spec(accept, referer);
@@ -1573,7 +1573,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(served(spec, registration))) as the_vary_of_the_response_of_a_server_function_to_a_post {
+    expect(support::runtime::run(move || served(spec, registration))) as the_vary_of_the_response_of_a_server_function_to_a_post {
         let spec = form_spec("application/json", None, false);
         let registration = Registration::Mounted(Mount::CatchAll);
 
@@ -1798,7 +1798,7 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
 }
 
 lets_expect! {
-    expect(run_ntex(rejected_response(rejection, per_path))) as rejected_server_response_completion {
+    expect(support::runtime::run(move || rejected_response(rejection, per_path))) as rejected_server_response_completion {
         let rejection = Rejection::MissingUpgrade;
         let per_path = false;
         to preserves_application_headers_and_the_handshake_error { completed_rejection(rejection) }

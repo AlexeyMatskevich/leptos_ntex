@@ -9,11 +9,10 @@
 //!
 //! The runs that go through it are `super::runtime::run`, `run_with`,
 //! `run_with_deadline_ms`, `run_expecting_panics` and `worker`, and the
-//! `run_ntex` and `run_ntex_expecting_panics` of the specifications of the
-//! library and of the targets `integration` and `request_scope`. Panics on
-//! other threads, such as the worker threads of a server that
-//! `ntex::web::test::server` starts, are not counted: a leaf that expects
-//! them observes them itself.
+//! runners that the targets `integration` and `request_scope` define for
+//! their specifications. Panics on other threads, such as the worker
+//! threads of a server that `ntex::web::test::server` starts, are not
+//! counted: a leaf that expects them observes them itself.
 //!
 //! The count comes from a panic hook, installed once per process, that
 //! counts a panic on its thread when the panic begins, whoever catches it,

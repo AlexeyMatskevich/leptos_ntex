@@ -31,7 +31,7 @@ struct StreamedStorage {
 /// `capacities` reads the buffer of each item through `Vec::from`.
 fn streamed_storage(sizes: &[usize], last: LastCut, limit: usize) -> StreamedStorage {
     let sizes = sizes.to_vec();
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let http_req = test::TestRequest::default()
             .app_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
             .to_http_request();

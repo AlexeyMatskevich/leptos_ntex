@@ -253,7 +253,7 @@ fn contains_token(expected: String) -> impl Fn(&Vec<String>) -> lets_expect::Ass
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_fallback_response {
+    expect(support::runtime::run(move || file_request(request))) as the_fallback_response {
         let request = FileRequest::default();
         to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
         to reports_the_file_mime { have(content_type) equal(Some("text/plain".to_owned())) }
@@ -310,7 +310,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_rejected_file_path_response {
+    expect(support::runtime::run(move || file_request(request))) as the_rejected_file_path_response {
         let uri = "/../secret.txt";
         let request = FileRequest { uri: uri.into(), ..Default::default() };
         to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
@@ -363,13 +363,13 @@ lets_expect! {
 
 #[cfg(all(test, unix))]
 lets_expect! {
-    expect(run_ntex(file_request(FileRequest { uri: "/escape.txt".into(), ..Default::default() }))) as the_external_symlink_response {
+    expect(support::runtime::run(move || file_request(FileRequest { uri: "/escape.txt".into(), ..Default::default() }))) as the_external_symlink_response {
         to keeps_the_external_file_private { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
     }
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_negotiated_file_response {
+    expect(support::runtime::run(move || file_request(request))) as the_negotiated_file_response {
         let encodings = "";
         let package = false;
         let request = negotiated_request(encodings, package);
@@ -441,7 +441,7 @@ fn conditional_negotiated_request(
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_content_encoding_of_a_precompressed_file {
+    expect(support::runtime::run(move || file_request(request))) as the_content_encoding_of_a_precompressed_file {
         let encodings = "br";
         let condition = None;
         let method = HttpMethod::GET;
@@ -572,7 +572,7 @@ fn request_after_a_content_type(
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_content_type_that_the_context_sets_for_a_found_file {
+    expect(support::runtime::run(move || file_request(request))) as the_content_type_that_the_context_sets_for_a_found_file {
         let method = HttpMethod::GET;
         let condition = None;
         let set_status = None;
@@ -654,7 +654,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as a_found_file_whose_context_set_a_status {
+    expect(support::runtime::run(move || file_request(request))) as a_found_file_whose_context_set_a_status {
         let set_status = StatusCode::IM_A_TEAPOT;
         let method = HttpMethod::GET;
         let condition = None;
@@ -770,7 +770,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request)).vary) as the_vary_of_a_response_of_a_negotiated_file {
+    expect(support::runtime::run(move || file_request(request)).vary) as the_vary_of_a_response_of_a_negotiated_file {
         let encodings = "br";
         let condition = None;
         let method = HttpMethod::GET;
@@ -797,7 +797,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request)).vary) as the_vary_of_a_refusal_of_a_negotiated_file {
+    expect(support::runtime::run(move || file_request(request)).vary) as the_vary_of_a_refusal_of_a_negotiated_file {
         let encodings = "br";
         let condition = Some(("if-match", "\"not-current\""));
         let package = false;
@@ -819,7 +819,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_file_conditional_response {
+    expect(support::runtime::run(move || file_request(request))) as the_file_conditional_response {
         let headers = Vec::new();
         let method = HttpMethod::GET;
         let request = FileRequest { headers, method, ..Default::default() };
@@ -852,7 +852,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as the_conditions_and_the_range_that_the_adapter_evaluates {
+    expect(support::runtime::run(move || file_request(request))) as the_conditions_and_the_range_that_the_adapter_evaluates {
         let uri = "/hello.txt";
         let headers = Vec::new();
         let request = FileRequest { uri: uri.into(), headers, ..Default::default() };
@@ -933,7 +933,7 @@ mod conditional_fields {
         (status, body, range)
     }
     fn run(kind: u8) -> (StatusCode, String, bool) {
-        crate::tests::run_ntex(response(kind))
+        crate::tests::support::runtime::run(move || response(kind))
     }
     lets_expect! {
         expect(run(0)) as unknown_range_unit { to ignore_it { equal((StatusCode::OK,"world!".to_owned(),false)) } }
@@ -987,13 +987,13 @@ async fn boundary_file_response(pre_epoch: bool) -> (StatusCode, String, bool, b
     (status, body, range, etag, modified)
 }
 lets_expect::lets_expect! {
-    expect(run_ntex(boundary_file_response(false))) as the_full_cover_file_range {
+    expect(support::runtime::run(move || boundary_file_response(false))) as the_full_cover_file_range {
         to keeps_partial_response_semantics { equal((StatusCode::PARTIAL_CONTENT,"world!".to_owned(),true,true,true)) }
     }
 }
 #[cfg(all(test, unix))]
 lets_expect::lets_expect! {
-    expect(run_ntex(boundary_file_response(true))) as the_pre_epoch_file_timestamp {
+    expect(support::runtime::run(move || boundary_file_response(true))) as the_pre_epoch_file_timestamp {
         to serves_without_panicking_in_etag_generation { equal((StatusCode::OK,"world!".to_owned(),false,false,false)) }
     }
 }
@@ -1042,7 +1042,7 @@ mod date_ranges {
     }
 
     lets_expect! {
-        expect(run_ntex(dated_range(condition))) as the_date_conditioned_file_range {
+        expect(support::runtime::run(move || dated_range(condition))) as the_date_conditioned_file_range {
             let condition = "Sun, 06 Nov 1994 08:49:37 GMT";
             to serves_the_requested_bytes { equal((StatusCode::PARTIAL_CONTENT, "or".to_owned(), Some("bytes 1-2/6".to_owned()))) }
             when the_condition_date_is_earlier {
@@ -1058,7 +1058,7 @@ mod date_ranges {
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request))) as file_context_on_negotiation_failure {
+    expect(support::runtime::run(move || file_request(request))) as file_context_on_negotiation_failure {
         let method = HttpMethod::GET;
         let request = FileRequest { method, context: true, headers: vec![("accept-encoding", "identity;q=0,*;q=0")], ..Default::default() };
         to preserves_the_context_headers_on_get {
@@ -1139,7 +1139,7 @@ async fn found_file_with_context_fields(
 }
 
 lets_expect! {
-    expect(run_ntex(found_file_with_context_fields(vary, headers))) as the_fields_that_the_context_sets_for_a_found_file {
+    expect(support::runtime::run(move || found_file_with_context_fields(vary, headers))) as the_fields_that_the_context_sets_for_a_found_file {
         let vary = "Accept-Encoding";
         let headers = Vec::new();
 
@@ -1252,7 +1252,7 @@ async fn named_file_response(uri: &'static str) -> NamedFileResponse {
 }
 
 lets_expect! {
-    expect(run_ntex(named_file_response(uri))) as the_named_file_request {
+    expect(support::runtime::run(move || named_file_response(uri))) as the_named_file_request {
         let uri = "/plain.txt";
         let content = "FILE plain";
         to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
@@ -1957,7 +1957,7 @@ mod methods {
     }
 
     lets_expect! {
-        expect(run_ntex(other_method_answers(target, body, state))) as the_answer_of_the_fallback_to_a_method_other_than_get_or_head {
+        expect(support::runtime::run(move || other_method_answers(target, body, state))) as the_answer_of_the_fallback_to_a_method_other_than_get_or_head {
             let target = Target::Nothing;
             let body = RequestBody::WithinTheLimit;
             let state = State::WithLeptosOptions;
@@ -2062,7 +2062,7 @@ mod methods {
     }
 
     lets_expect! {
-        expect(run_ntex(own_route_answers(target, place, order))) as the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route {
+        expect(support::runtime::run(move || own_route_answers(target, place, order))) as the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route {
             let target = Target::Nothing;
             let place = Place::TheSamePath;
             let order = Order::BeforeThePages;
@@ -2119,7 +2119,7 @@ mod methods {
     }
 
     lets_expect! {
-        expect(run_ntex(get_or_head_answers(target, method, body))) as the_answer_to_get_or_head {
+        expect(support::runtime::run(move || get_or_head_answers(target, method, body))) as the_answer_to_get_or_head {
             let target = Target::AFile;
             let method = "GET";
             let body = RequestBody::None;
@@ -2494,7 +2494,7 @@ fn a_405_below_the_package_directory() -> Vec<(&'static str, &'static str, u16, 
 }
 
 lets_expect! {
-    expect(run_ntex(package_mount_answers(mount, spelling))) as the_package_scope_mount {
+    expect(support::runtime::run(move || package_mount_answers(mount, spelling))) as the_package_scope_mount {
         let mount = Mount::TheApp;
         let spelling = Spelling::AsNamed;
         to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
@@ -3175,7 +3175,7 @@ mod lookup {
         "file lookup did not complete: its blocking task panicked or its thread pool stopped";
 
     lets_expect! {
-        expect(run_ntex(answer(route, page, storage, method))) as the_asset_lookup_outcome {
+        expect(support::runtime::run(move || answer(route, page, storage, method))) as the_asset_lookup_outcome {
             let route = Route::Fallback;
             let page = Page::None;
             let storage = Storage::ReadableFile;

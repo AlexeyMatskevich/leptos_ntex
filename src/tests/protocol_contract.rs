@@ -107,7 +107,7 @@ async fn handshake_with_protocol(
 }
 
 lets_expect! {
-    expect(run_ntex(configured_handshake(configured))) as configured_subprotocol_response {
+    expect(support::runtime::run(move || configured_handshake(configured))) as configured_subprotocol_response {
         let configured = Some("chat");
         to selects_the_matching_valid_protocol {
             have(status) equal(101), have(subprotocol) equal(Some("chat".to_owned()))
@@ -995,7 +995,7 @@ fn interrupted(opening: u8, interrupting: u8, length: usize) -> Vec<u8> {
 }
 
 lets_expect! {
-    expect(run_ntex(frame_exchange(bytes))) as complete_frame_contract {
+    expect(support::runtime::run(move || frame_exchange(bytes))) as complete_frame_contract {
         let bytes = frame(0x82, "hello".as_bytes());
         to echo_binary { equal(FrameObservation::Binary("hello".as_bytes().to_vec())) }
         when reserved_bit_is_set { let bytes = frame(0xc2, "hello".as_bytes()); to close_protocol_error { equal(close(1002)) } }
@@ -1003,7 +1003,7 @@ lets_expect! {
         when opcode_is_unknown { let bytes = frame(0x83, &[]); to close_protocol_error { equal(close(1002)) } }
         when length_is_not_minimal { let bytes = vec![0x82, 0xfe, 0, 0, 0, 0, 0, 0]; to close_protocol_error { equal(close(1002)) } }
     }
-    expect(run_ntex(frame_exchange(bytes))) as control_frame_contract {
+    expect(support::runtime::run(move || frame_exchange(bytes))) as control_frame_contract {
         let bytes = frame(0x89, "ping".as_bytes());
         to preserve_pong_payload { equal(FrameObservation::Pong("ping".as_bytes().to_vec())) }
         when ping_is_fragmented { let bytes = frame(0x09, "ping".as_bytes()); to close_protocol_error { equal(close(1002)) } }
@@ -1015,7 +1015,7 @@ lets_expect! {
             when description_is_invalid_utf8 { let bytes = frame(0x88, &[3, 232, 255]); to close_invalid_payload { equal(close(1007)) } }
         }
     }
-    expect(run_ntex(frame_exchange_under(client_frame(opcode, &[b'x'; 126]), limit))) as a_control_frame_longer_than_125_bytes {
+    expect(support::runtime::run(move || frame_exchange_under(client_frame(opcode, &[b'x'; 126]), limit))) as a_control_frame_longer_than_125_bytes {
         let limit = 16;
         let opcode = 0x89;
         to close_protocol_error { equal(close(1002)) }
@@ -1028,13 +1028,13 @@ lets_expect! {
             when it_is_a_close { let opcode = 0x88; to close_protocol_error { equal(close(1002)) } }
         }
     }
-    expect(run_ntex(frame_exchange(bytes))) as fragment_transition_contract {
+    expect(support::runtime::run(move || frame_exchange(bytes))) as fragment_transition_contract {
         let bytes = joined(frame(0x02, "hel".as_bytes()), frame(0x80, "lo".as_bytes()));
         to echo_reassembled_binary { equal(FrameObservation::Binary("hello".as_bytes().to_vec())) }
         when data_interrupts_the_fragment { let bytes = joined(frame(0x02, "hel".as_bytes()), frame(0x82, "lo".as_bytes())); to close_protocol_error { equal(close(1002)) } }
         when final_has_no_opening_fragment { let bytes = frame(0x80, "lo".as_bytes()); to close_protocol_error { equal(close(1002)) } }
     }
-    expect(run_ntex(frame_exchange_under(interrupted(opening, interrupting, length), limit))) as a_fragmented_message_interrupted_by_a_data_frame {
+    expect(support::runtime::run(move || frame_exchange_under(interrupted(opening, interrupting, length), limit))) as a_fragmented_message_interrupted_by_a_data_frame {
         let limit = 16;
         let opening = 0x02;
         let interrupting = 0x82;
@@ -1164,7 +1164,7 @@ async fn large_message(size: usize) -> FrameObservation {
 }
 
 lets_expect! {
-    expect(run_ntex(large_message(size))) as configured_frame_size {
+    expect(support::runtime::run(move || large_message(size))) as configured_frame_size {
         let size = 16;
         to preserve_payload { equal(FrameObservation::Binary(vec![65; 16])) }
         when size_exceeds_old_codec_default { let size = 65537; to preserve_payload { equal(FrameObservation::Binary(vec![65; 65537])) } }
@@ -1293,7 +1293,7 @@ fn terminate_without_replacing_response(actual: &InputResponseObservation) -> As
 }
 
 lets_expect! {
-    expect(run_ntex(input_response(DrainStreamingInput::PATH, input))) as streaming_input_before_response {
+    expect(support::runtime::run(move || input_response(DrainStreamingInput::PATH, input))) as streaming_input_before_response {
         let input = "abcd";
         to returns_the_complete_success_response {
             have(status_lines) equal(1),
@@ -1311,7 +1311,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(input_response(MirrorResponse::PATH, input))) as streaming_input_in_first_response_poll {
+    expect(support::runtime::run(move || input_response(MirrorResponse::PATH, input))) as streaming_input_in_first_response_poll {
         let input = "abcd";
         to returns_the_complete_success_response {
             have(status_lines) equal(1),
@@ -1384,7 +1384,7 @@ async fn streamed_response(overflows: bool) -> ResponseObservation {
 }
 
 lets_expect! {
-    expect(run_ntex(streamed_response(overflows))) as response_stream_contract {
+    expect(support::runtime::run(move || streamed_response(overflows))) as response_stream_contract {
         let overflows = false;
         to complete_the_original_response { equal(ResponseObservation { status_lines: 1, original_status: true, first_chunk: true, successful_end: true }) }
         when input_fails_after_wire_commit {

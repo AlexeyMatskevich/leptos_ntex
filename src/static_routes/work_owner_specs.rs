@@ -623,18 +623,6 @@ async fn until(step: &'static str, mut ready: impl FnMut() -> bool) {
     .await;
 }
 
-fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
-    if fate == Fate::ClosesItsScopeWhileRunning {
-        system("owner", identity, ntex::rt::DefaultRuntime)
-    } else {
-        system(
-            "owner",
-            identity,
-            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-    }
-}
-
 /// The panic of a worker whose fate is [`Fate::Panics`].
 const WORKER_PANIC: &str = "the worker panics";
 
@@ -946,7 +934,23 @@ async fn joiner(
     (answer, next)
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject is the end of the Systems of the joiner, the owner and the visitor, each on a thread of its own"
+)]
 fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
+    fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
+        if fate == Fate::ClosesItsScopeWhileRunning {
+            system("owner", identity, ntex::rt::DefaultRuntime)
+        } else {
+            system(
+                "owner",
+                identity,
+                crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+            )
+        }
+    }
+
     let gate = Arc::new(Gate::default());
     let site = Site::new(gate.clone());
     let joining = (standing == Standing::RenderingForACaller).then(|| {
@@ -1204,6 +1208,10 @@ struct RenderRequest {
 /// generation of the page, holds the render that `render` names at the gate
 /// with `scopes` open, closes the nested scope there when `scopes` says so,
 /// and then releases the render.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject is a System, not built for testing, under a scope that the fixture opens by hand"
+)]
 fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
     crate::entry::process();
     let gate = Arc::new(Gate::default());
@@ -1591,7 +1599,7 @@ enum AfterTheClose {
 /// resolves; and, when `after` polls the render then, the error of its
 /// failure, or `None` while it waits.
 fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<StaticPolicyError>) {
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         // The precondition of the render, as `entry::process` says.
         crate::entry::process();
         let scope = crate::RequestScope::new();

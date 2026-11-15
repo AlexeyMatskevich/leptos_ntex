@@ -390,7 +390,7 @@ mod page {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(answer(status, pad))) as two_requests_of_a_page_whose_render_gives_a_long_metadata_record {
+        expect(crate::tests::support::runtime::run(move || answer(status, pad))) as two_requests_of_a_page_whose_render_gives_a_long_metadata_record {
             let status = Status::Unset;
 
             when the_record_is_1_mib_long {
@@ -452,7 +452,7 @@ mod page {
             }
         }
 
-        expect(crate::tests::run_ntex(generated(pad))) as try_generate_of_a_page_whose_render_gives_a_long_metadata_record {
+        expect(crate::tests::support::runtime::run(move || generated(pad))) as try_generate_of_a_page_whose_render_gives_a_long_metadata_record {
             when the_record_is_1_mib_long {
                 let pad = Pad::To1Mib;
                 to publishes_the_page {

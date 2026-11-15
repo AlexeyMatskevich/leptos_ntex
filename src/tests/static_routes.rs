@@ -339,7 +339,7 @@ fn contains_html(text: &'static str) -> impl Fn(&String) -> lets_expect::Asserti
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(generation_observation(kind))) as the_static_generation {
+    expect(support::runtime::run(move || generation_observation(kind))) as the_static_generation {
         let kind = StaticAppKind::Home;
         to writes_the_home_page { have(index) be_some_and contains_html("Static Home") }
         to writes_the_other_declared_page { have(about) be_some_and contains_html("Static About") }
@@ -417,13 +417,13 @@ async fn statuses_kept_out_of_the_site_root() -> Vec<u16> {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(statuses_kept_out_of_the_site_root())) as the_statuses_whose_static_render_stays_out_of_the_site_root {
+    expect(support::runtime::run(statuses_kept_out_of_the_site_root)) as the_statuses_whose_static_render_stays_out_of_the_site_root {
         to are_exactly_the_client_and_server_errors { equal((400..=599).collect::<Vec<u16>>()) }
     }
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(request))) as the_static_http_response {
+    expect(support::runtime::run(move || static_request(request))) as the_static_http_response {
         let request = StaticRequest::default();
         to serves_the_pregenerated_page { have(status) equal(StatusCode::OK), have(body) contains_html("Static Home"), have(rendered_on_request) equal(0_usize) }
         when the_method_is_head {
@@ -463,7 +463,7 @@ lets_expect::lets_expect! {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(request))) as the_captured_static_status {
+    expect(support::runtime::run(move || static_request(request))) as the_captured_static_status {
         let constraint = Constraint::None;
         let pregenerate = true;
         let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", pregenerate, constraint, ..Default::default() };
@@ -501,7 +501,7 @@ lets_expect::lets_expect! {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(request))) as the_static_redirect {
+    expect(support::runtime::run(move || static_request(request))) as the_static_redirect {
         let constraint = Constraint::None;
         let pregenerate = true;
         let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", pregenerate, constraint, ..Default::default() };
@@ -524,7 +524,7 @@ lets_expect::lets_expect! {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(request))) as the_static_error_response {
+    expect(support::runtime::run(move || static_request(request))) as the_static_error_response {
         let uri = "/gone";
         let request = StaticRequest { kind: StaticAppKind::Status, uri, pregenerate: false, ..Default::default() };
         to preserves_the_client_error_without_caching { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
@@ -538,7 +538,7 @@ lets_expect::lets_expect! {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(StaticRequest { kind: StaticAppKind::Framing, uri: "/framing", ..Default::default() }))) as the_static_file_framing {
+    expect(support::runtime::run(move || static_request(StaticRequest { kind: StaticAppKind::Framing, uri: "/framing", ..Default::default() }))) as the_static_file_framing {
         to preserves_the_application_marker { have(marker) equal(Some("keep-me".to_owned())), have(body) contains_html("Static Framing") }
         to preserves_the_selected_media_type { have(content_type) equal(Some("application/xhtml+xml; charset=utf-8".to_owned())) }
         to uses_the_file_length { have(content_length) not_equal(Some("5".to_owned())) }
@@ -553,7 +553,7 @@ lets_expect::lets_expect! {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_request(request))) as the_static_path_rejection {
+    expect(support::runtime::run(move || static_request(request))) as the_static_path_rejection {
         let uri = "/files/../secret";
         let request = StaticRequest { kind: StaticAppKind::Splat, uri, pregenerate: false, ..Default::default() };
         to rejects_traversal { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
@@ -652,7 +652,7 @@ fn all_regenerated(bodies: &[String]) -> lets_expect::AssertionResult {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(concurrent_regeneration(delete_after_first))) as the_controlled_static_regeneration {
+    expect(support::runtime::run(move || concurrent_regeneration(delete_after_first))) as the_controlled_static_regeneration {
         let delete_after_first = false;
         to serves_both_cold_callers { have(statuses) equal(vec![StatusCode::OK; 2]), have(bodies) all_regenerated }
         to installs_one_listener { have(listeners) equal(1_usize) }
@@ -720,7 +720,7 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
     }
 }
 lets_expect::lets_expect! {
-    expect(run_ntex(repeated_static_hits())) as repeated_static_hits {
+    expect(support::runtime::run(repeated_static_hits)) as repeated_static_hits {
         to replays_the_status_every_time { have(statuses) equal(vec![StatusCode::CREATED; 3]) }
         to replays_the_headers_every_time { have(headers) equal(vec![Some("preserved".to_owned()); 3]) }
         to reuses_the_persisted_representation { have(renders) equal(0_usize) }
@@ -825,10 +825,10 @@ fn terminated_regeneration(panic_on_stop: bool) -> Vec<String> {
     let unwound = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = events.clone();
-    crate::tests::run_ntex_expecting_panics(
-        usize::from(panic_on_stop),
-        terminated_regeneration_inner(panic_on_stop, unwound.clone(), observed),
-    );
+    let unwinding = unwound.clone();
+    crate::tests::support::runtime::run_expecting_panics(usize::from(panic_on_stop), move || {
+        terminated_regeneration_inner(panic_on_stop, unwinding, observed)
+    });
     assert_eq!(
         unwound.load(std::sync::atomic::Ordering::SeqCst),
         panic_on_stop,
@@ -891,7 +891,7 @@ async fn static_method_response(
     .status()
 }
 lets_expect::lets_expect! {
-    expect(run_ntex(static_method_response(configuration, allow_get, method))) as the_static_method_dispatch {
+    expect(support::runtime::run(move || static_method_response(configuration, allow_get, method))) as the_static_method_dispatch {
         let configuration = false;
         let allow_get = false;
         let method = ntex::http::Method::POST;
@@ -1136,7 +1136,7 @@ fn regeneration_scope(startup: bool, end: RegenerationEnd) -> Vec<RegenerationSc
     let keep_sender = std::sync::Arc::new(std::sync::Mutex::new(None));
     let kept = keep_sender.clone();
     let panics = usize::from(end == RegenerationEnd::Panic);
-    crate::tests::run_ntex_expecting_panics(panics, async move {
+    crate::tests::support::runtime::run_expecting_panics(panics, move || async move {
         ntex::time::timeout(
             ntex::time::Millis(2000),
             regeneration_scope_inner(startup, end, panic_witness, observed, kept),
@@ -1224,7 +1224,7 @@ async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNam
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(static_name_request(uri, file))) as the_static_page_name {
+    expect(support::runtime::run(move || static_name_request(uri, file))) as the_static_page_name {
         let uri = "/files/plain";
         let file = "files/plain.html";
         to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
@@ -1321,7 +1321,7 @@ async fn colliding_directory_request(
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(colliding_directory_request(first, second))) as the_colliding_directory_request {
+    expect(support::runtime::run(move || colliding_directory_request(first, second))) as the_colliding_directory_request {
         let first = "/files/guide.html/x";
         let second = "/files/guide";
         to refuses_the_path_below_the_page_and_publishes_the_page {
@@ -1397,7 +1397,7 @@ async fn slug_generation(slug: &'static str, file: &'static str) -> SlugGenerati
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(slug_generation(slug, file))) as the_generated_static_page_name {
+    expect(support::runtime::run(move || slug_generation(slug, file))) as the_generated_static_page_name {
         let slug = "plain";
         let file = "docs/plain.html";
         to publishes_the_page { have(failed) equal(Vec::<String>::new()), have(published) be_true }
@@ -1534,7 +1534,7 @@ async fn alias_request(first: &'static str) -> AliasObservation {
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(alias_request(first))) as the_static_alias_request {
+    expect(support::runtime::run(move || alias_request(first))) as the_static_alias_request {
         let first = "/about";
         to serves_each_page_under_its_own_path {
             equal(AliasObservation {
@@ -1638,7 +1638,7 @@ async fn spelling_request(
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(spelling_request(page, spelling, publication))) as the_static_page_requested_by_a_spelling {
+    expect(support::runtime::run(move || spelling_request(page, spelling, publication))) as the_static_page_requested_by_a_spelling {
         let page = "/about";
         let spelling = "/about";
         let publication = Publication::Absent;
@@ -1881,7 +1881,7 @@ async fn empty_segment_request(
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(empty_segment_request(first, canonical))) as the_static_request_with_empty_segments {
+    expect(support::runtime::run(move || empty_segment_request(first, canonical))) as the_static_request_with_empty_segments {
         let first = "/files/a/x";
         let canonical = "/files/a/x";
         to serves_the_page_of_its_path {
@@ -1993,7 +1993,7 @@ fn show_the_first_value_where_the_names_open_one_file(
 }
 
 lets_expect::lets_expect! {
-    expect(run_ntex(spelling_alias_request(first, second))) as the_static_spelling_alias_request {
+    expect(support::runtime::run(move || spelling_alias_request(first, second))) as the_static_spelling_alias_request {
         let first = ("/files/About", "About");
         let second = ("/files/about", "about");
         to serves_the_page_of_the_first_spelling_where_the_file_system_folds_case {
@@ -2121,7 +2121,7 @@ struct LongRouteRequest {
 /// empty site root, in a child process ([`observed_in_a_child`]).
 fn long_route_request(uri: String) -> Option<String> {
     observed_in_a_child(move || {
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let root = temp_site_root("static_long_route");
             let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let app_fn = {
@@ -2243,7 +2243,7 @@ struct LongRouteGeneration {
 /// `slug`, in a child process ([`observed_in_a_child`]).
 fn long_route_generation(slug: String) -> Option<String> {
     observed_in_a_child(move || {
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let root = temp_site_root("static_long_route_generation");
             let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let slugs = vec!["plain".to_owned(), slug];
@@ -2353,7 +2353,7 @@ struct ParamGeneration {
 /// Runs `try_generate` over [`StaticParamApp`] with `slug`, reads the page
 /// stored as `file`, then requests `uri`.
 fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -> ParamGeneration {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("static_param_generation");
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app_fn = {
@@ -2526,7 +2526,7 @@ struct SlashParentGeneration {
 /// Runs `try_generate` over [`slash_parent_app`], then requests
 /// `/blog/post` and `/blog//post` of its listings.
 fn slash_parent_generation() -> SlashParentGeneration {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("slash_parent_generation");
         let (routes, generator) = crate::generate_route_list_with_ssg(slash_parent_app);
         let options = static_options(&root);
@@ -2651,7 +2651,7 @@ enum RenderStart {
 /// The requests that the renders of [`StaticRequestApp`] observed when
 /// `start` started them on an empty site root.
 fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("static_render_request");
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let app_fn = {
@@ -2798,7 +2798,7 @@ fn startup_app(
 /// The calls that `try_generate` makes into an app with `routes`, in order,
 /// with the generator bound to a policy when `bounded`.
 fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("startup_calls");
         let options = static_options(&root);
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3021,7 +3021,7 @@ struct GeneratorScope {
 fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorScope {
     use futures::channel::{mpsc, oneshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("generator_scope");
         let options = static_options(&root);
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3465,7 +3465,7 @@ struct RegenerationRun {
 /// has passed.
 fn regeneration_run(render: InstallingRender) -> RegenerationRun {
     use futures::channel::{mpsc, oneshot};
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let root = temp_site_root("regeneration_run");
         let options = static_options(&root);
         let scopes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

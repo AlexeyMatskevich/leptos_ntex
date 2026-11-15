@@ -70,10 +70,14 @@ const METADATA_STAGING_NAME_TAKEN: &str = "static generation of /pages/live fail
 /// The line of a resolved path that cannot name the file of a static page.
 const NEVER_ADMITTED: &str = "static generation of /docs/index failed: invalid static route path";
 
-fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
-    crate::tests::run_ntex(async move {
+fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    crate::tests::support::runtime::run(move || async move {
         match futures::future::select(
-            Box::pin(future),
+            Box::pin(make()),
             Box::pin(ntex::time::sleep(std::time::Duration::from_secs(10))),
         )
         .await
@@ -737,7 +741,7 @@ async fn error_render_at_startup(left: Left, look: AtRead) -> Vec<String> {
 }
 
 lets_expect! {
-    expect(run(failed_generation(waiting, failure))) as a_failed_generation {
+    expect(run(move || failed_generation(waiting, failure))) as a_failed_generation {
         let failure = Failure::WriteFails;
 
         when nobody_waits {
@@ -759,11 +763,11 @@ lets_expect! {
         }
     }
 
-    expect(run(error_render_of_a_published_page())) as an_error_render_of_a_page_its_generation_published {
+    expect(run(error_render_of_a_published_page)) as an_error_render_of_a_page_its_generation_published {
         to is_reported_once { equal(vec![KEPT_PUBLISHED.to_owned()]) }
     }
 
-    expect(run(refused_misses(between))) as cache_misses_refused_for_the_render_limit {
+    expect(run(move || refused_misses(between))) as cache_misses_refused_for_the_render_limit {
         let between = Between::Nothing;
         to are_reported_once { equal(vec![RENDERS_EXHAUSTED.to_owned()]) }
 
@@ -773,17 +777,17 @@ lets_expect! {
         }
     }
 
-    expect(run(unreadable_stored_page())) as a_stored_page_that_cannot_be_read {
+    expect(run(unreadable_stored_page)) as a_stored_page_that_cannot_be_read {
         to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
         to is_reported_with_its_page { have(reports) equal(vec![UNSERVED.to_owned()]) }
     }
 
-    expect(run(never_admitted())) as a_path_that_is_never_admitted {
+    expect(run(never_admitted)) as a_path_that_is_never_admitted {
         to fails_as_an_invalid_path { have(failures) equal(vec![("/docs/index".to_owned(), "InvalidPath".to_owned())]) }
         to is_reported_with_its_path { have(reports) equal(vec![NEVER_ADMITTED.to_owned()]) }
     }
 
-    expect(run(error_render_at_startup(left, look))) as an_error_render_of_a_path_of_try_generate {
+    expect(run(move || error_render_at_startup(left, look))) as an_error_render_of_a_path_of_try_generate {
         let look = AtRead::Nothing;
 
         when an_earlier_process_published_the_page {
@@ -808,7 +812,7 @@ lets_expect! {
         }
     }
 
-    expect(run(overlong_path_at_startup(site, bounded, view))) as a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds {
+    expect(run(move || overlong_path_at_startup(site, bounded, view))) as a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds {
         let site = Site::ThePagesDirectory;
         let bounded = false;
         let view = View::WithoutAStatus;
@@ -836,14 +840,14 @@ lets_expect! {
         }
     }
 
-    expect(run(regeneration_without_route_parameters())) as a_route_that_declares_regeneration {
+    expect(run(regeneration_without_route_parameters)) as a_route_that_declares_regeneration {
         when its_parameters_are_unavailable {
             to serves_the_page { have(status) equal(StatusCode::OK) }
             to reports_that_regeneration_is_inactive { have(reports) equal(vec![REGENERATION_UNAVAILABLE.to_owned()]) }
         }
     }
 
-    expect(run(requested(stored, first, reopened))) as a_request_for_a_static_page {
+    expect(run(move || requested(stored, first, reopened))) as a_request_for_a_static_page {
         let stored = false;
         let first = AtRead::Nothing;
         let reopened = AtRead::Nothing;
@@ -887,7 +891,7 @@ lets_expect! {
         }
     }
 
-    expect(run(staging_name_taken(part))) as a_generation_whose_staging_name_another_entry_takes {
+    expect(run(move || staging_name_taken(part))) as a_generation_whose_staging_name_another_entry_takes {
         when it_is_the_name_of_the_page {
             let part = scratch::Part::Html;
             to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }

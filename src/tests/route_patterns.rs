@@ -460,7 +460,7 @@ fn mismatches(forms: Vec<Form>) -> Vec<String> {
         .map(|form| (form, crate::generate_route_list(app(form))))
         .filter(|(_, listings)| refused(listings).is_empty())
         .collect::<Vec<_>>();
-    found.extend(crate::tests::run_ntex(async move {
+    found.extend(crate::tests::support::runtime::run(move || async move {
         let mut found = Vec::new();
         for (form, listings) in registered {
             let leptos = test::init_service(App::new().route(
@@ -527,7 +527,7 @@ fn walked_unlike(cases: Vec<(String, Outcome)>) -> Vec<String> {
             }
         }
     }
-    found.extend(crate::tests::run_ntex(async move {
+    found.extend(crate::tests::support::runtime::run(move || async move {
         let mut found = Vec::new();
         for (text, uri, listings) in served {
             let form = Form::Static(text);
@@ -916,7 +916,7 @@ async fn answer_beside_the_file_fallback(
 }
 
 lets_expect! {
-    expect(crate::tests::run_ntex(post_to_the_prefix_of_the_pair(order))) as a_post_to_the_prefix_of_a_wildcard_that_another_route_names {
+    expect(crate::tests::support::runtime::run(move || post_to_the_prefix_of_the_pair(order))) as a_post_to_the_prefix_of_a_wildcard_that_another_route_names {
         let order = Order::AsListed;
 
         to is_taken_by_no_listing { equal(404) }
@@ -927,7 +927,7 @@ lets_expect! {
         }
     }
 
-    expect(crate::tests::run_ntex(answer_at_the_prefix(own, excluded, method))) as the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application {
+    expect(crate::tests::support::runtime::run(move || answer_at_the_prefix(own, excluded, method))) as the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application {
         let own = Own::Before;
         let excluded: &'static [&'static str] = &[];
         let method = Method::GET;
@@ -964,11 +964,11 @@ lets_expect! {
         }
     }
 
-    expect(crate::tests::run_ntex(answer_after_a_wildcard_before_a_text())) as the_answer_at_a_path_of_the_application_that_a_wildcard_before_a_text_spans {
+    expect(crate::tests::support::runtime::run(answer_after_a_wildcard_before_a_text)) as the_answer_at_a_path_of_the_application_that_a_wildcard_before_a_text_spans {
         to is_the_route_of_the_application { equal(Answer::OwnRoute) }
     }
 
-    expect(crate::tests::run_ntex(answer_beside_the_file_fallback(method, file))) as the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback {
+    expect(crate::tests::support::runtime::run(move || answer_beside_the_file_fallback(method, file))) as the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback {
         let method = Method::GET;
         let file = false;
 

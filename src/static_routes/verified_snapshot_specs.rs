@@ -4,7 +4,7 @@
 //! page, what changed it between two reads and when the second read comes.
 
 use super::*;
-use crate::tests::{run_ntex, temp_site_root};
+use crate::tests::{support, temp_site_root};
 use lets_expect::*;
 
 /// Who wrote the pair that the reads find.
@@ -206,7 +206,7 @@ async fn repeated_validators(writer: Writer, change: Change) -> Result<(u64, u64
     ))
 }
 lets_expect! {
-    expect(run_ntex(repeated_reads(writer, change, second))) as the_repeated_static_read {
+    expect(support::runtime::run(move || repeated_reads(writer, change, second))) as the_repeated_static_read {
         let writer = Writer::ThisProcess;
         let change = Change::None;
         let second = Moment::Written;
@@ -281,7 +281,7 @@ lets_expect! {
     }
 }
 lets_expect! {
-    expect(run_ntex(repeated_validators(writer, change))) as the_validators_of_the_repeated_static_read {
+    expect(support::runtime::run(move || repeated_validators(writer, change))) as the_validators_of_the_repeated_static_read {
         let writer = Writer::ThisProcess;
         let change = Change::None;
         when the_publisher_of_this_process_wrote_the_pair_at_the_read_path {

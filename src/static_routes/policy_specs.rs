@@ -280,7 +280,7 @@ enum Through {
 }
 #[cfg(all(test, unix))]
 fn binding(mode: Binding, through: Through) -> (bool, bool) {
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let root = crate::tests::temp_site_root("static_policy_binding");
         let policy =
             StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
@@ -454,7 +454,7 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
         })),
     );
     let (polled, polling) = std::sync::mpsc::channel();
-    let open = async move {
+    let open = move || async move {
         let _ = polled.send(std::thread::current().id());
         StaticRoutePolicy::open(&path, StaticStorageLimits::new(), StaticWorkLimits::new())
             .await
@@ -469,10 +469,10 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
             )
     };
     let opening = match awaited {
-        Awaited::InsideAnNtexSystem => crate::tests::run_ntex(open),
+        Awaited::InsideAnNtexSystem => crate::tests::support::runtime::run(open),
         Awaited::WhereNoNtexSystemRuns => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                futures::executor::block_on(open)
+                futures::executor::block_on(open())
             }))
             .unwrap_or(Opening::Unwound)
         }
@@ -749,7 +749,7 @@ mod route_list {
         listing: Listing,
         order: Order,
     ) -> Result<(Outcome, Outcome), String> {
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             let root = crate::tests::temp_site_root("route_list_runtime");
             let first = StaticRoutePolicy::open(
                 &*root,
@@ -1703,7 +1703,7 @@ mod start {
     // the row `Missing` it makes the directory before the start, which is
     // the row `Present`; these rows bind after the start only.
     lets_expect! {
-        expect(crate::tests::run_ntex(start(root, starter, binding))) as the_generation_start {
+        expect(crate::tests::support::runtime::run(move || start(root, starter, binding))) as the_generation_start {
             let binding = Binding::AfterTheStart;
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
@@ -1779,7 +1779,7 @@ mod start {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(after_a_refusal(through))) as the_generation_after_another_handle_is_refused {
+        expect(crate::tests::support::runtime::run(move || after_a_refusal(through))) as the_generation_after_another_handle_is_refused {
             let through = Through::Generator;
             to is_governed_by_the_handle_bound_before { equal(governed_after_the_refusal()) }
             when it_is_refused_through_the_listings {
@@ -1790,7 +1790,7 @@ mod start {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(rebinding_after_the_generation(handle, through))) as a_binding_after_the_generation {
+        expect(crate::tests::support::runtime::run(move || rebinding_after_the_generation(handle, through))) as a_binding_after_the_generation {
             let through = Through::Listing;
             when the_handle_that_governs_the_root_is_bound_again {
                 let handle = Rebound::TheSameHandle;
@@ -2504,7 +2504,7 @@ mod installation {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(installation(starter, moment, root))) as policy_installation_and_unbound_generation {
+        expect(crate::tests::support::runtime::run(move || installation(starter, moment, root))) as policy_installation_and_unbound_generation {
             let root = Root::Present;
             when a_cache_miss_starts_the_generation {
                 let starter = Starter::CacheMiss;
@@ -2599,7 +2599,7 @@ mod installation {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(substituted(starter, substitution, place, conflict))) as policy_installation_into_a_site_root_changed_after_its_lease {
+        expect(crate::tests::support::runtime::run(move || substituted(starter, substitution, place, conflict))) as policy_installation_into_a_site_root_changed_after_its_lease {
         let place = Place::TheSiteRoot;
         when a_cache_miss_starts_the_generation {
             let starter = Starter::CacheMiss;
@@ -2680,7 +2680,7 @@ mod installation {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(after_a_panicking_installation(starter))) as an_unbound_generation_after_a_panicking_installation {
+        expect(crate::tests::support::runtime::run(move || after_a_panicking_installation(starter))) as an_unbound_generation_after_a_panicking_installation {
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
                 to publishes_its_page { equal((Err(PANICKED.to_owned()), Ok(1))) }
@@ -2994,7 +2994,7 @@ mod installation {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(repointed_before_its_publication(starter))) as a_generation_whose_unheld_site_root_symlink_is_repointed_before_its_publication {
+        expect(crate::tests::support::runtime::run(move || repointed_before_its_publication(starter))) as a_generation_whose_unheld_site_root_symlink_is_repointed_before_its_publication {
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
                 to publishes_into_the_directory_that_it_started_into_and_keeps_the_open_out {
@@ -3009,7 +3009,7 @@ mod installation {
             }
         }
 
-        expect(crate::tests::run_ntex(two_site_roots(arrival))) as two_cache_misses_on_one_runtime_through_a_held_root_and_the_new_target_of_its_symlink {
+        expect(crate::tests::support::runtime::run(move || two_site_roots(arrival))) as two_cache_misses_on_one_runtime_through_a_held_root_and_the_new_target_of_its_symlink {
             when the_miss_through_the_held_root_comes_first {
                 let arrival = Arrival::TheHeldRootFirst;
                 to each_publish_into_their_own_directory { equal((Ok(1), Ok(1), 2, Holder::Both)) }
@@ -3020,7 +3020,7 @@ mod installation {
             }
         }
 
-        expect(crate::tests::run_ntex(through_a_missing_directory(starter, bound))) as a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent {
+        expect(crate::tests::support::runtime::run(move || through_a_missing_directory(starter, bound))) as a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent {
             let bound = Bound::WithoutAPolicy;
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
@@ -3040,7 +3040,7 @@ mod installation {
             }
         }
 
-        expect(crate::tests::run_ntex(opened_through_a_missing_directory(starter))) as an_open_of_a_policy_through_a_missing_directory_and_its_parent_after_a_generation {
+        expect(crate::tests::support::runtime::run(move || opened_through_a_missing_directory(starter))) as an_open_of_a_policy_through_a_missing_directory_and_its_parent_after_a_generation {
             when try_generate_started_the_generation {
                 let starter = Starter::TryGenerate;
                 to is_refused_without_making_the_missing_directory { equal((Err(STARTED.to_owned()), false)) }
@@ -3051,7 +3051,7 @@ mod installation {
             }
         }
 
-        expect(crate::tests::run_ntex(below_a_managed_directory(starter))) as a_generation_into_a_missing_site_root_below_a_managed_directory {
+        expect(crate::tests::support::runtime::run(move || below_a_managed_directory(starter))) as a_generation_into_a_missing_site_root_below_a_managed_directory {
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
                 to is_refused_before_its_render_without_making_a_directory { equal((Err(UNBOUND.to_owned()), 0, false)) }
@@ -3062,11 +3062,11 @@ mod installation {
             }
         }
 
-        expect(crate::tests::run_ntex(opened_below_a_file())) as an_open_of_a_policy_below_a_regular_file {
+        expect(crate::tests::support::runtime::run(opened_below_a_file)) as an_open_of_a_policy_below_a_regular_file {
             to fails_with_the_error_of_the_path { equal(Err("Not a directory (os error 20)".to_owned())) }
         }
 
-        expect(crate::tests::run_ntex(started_into(before, pages))) as try_generate_into_a_site_root {
+        expect(crate::tests::support::runtime::run(move || started_into(before, pages))) as try_generate_into_a_site_root {
             let before = Before::Missing;
             let pages = Pages::APage;
             to makes_the_site_root_and_keeps_the_open_out { equal((Ok(1), true, false, Err(STARTED.to_owned()))) }

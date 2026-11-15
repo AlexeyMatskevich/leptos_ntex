@@ -257,12 +257,20 @@ fn on_a_thread(job: Job) {
 }
 
 /// Runs `run` on a new System of `runner` on this thread until it returns.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject is the end of a System, not built for testing, on a thread of the fixture"
+)]
 fn on_a_system(runner: impl ntex::rt::Runner, run: Run) {
     crate::tests::support::runtime::system("lazy", std::convert::identity, runner).block_on(run);
 }
 
 /// Runs `start` on a new System of `DefaultRuntime` on this thread, until
 /// `System::stop`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject is the end of a System, not built for testing, on a thread of the fixture"
+)]
 fn until_stopped(start: Run) {
     let started: Box<dyn FnOnce() -> std::io::Result<()>> = Box::new(move || {
         drop(ntex::rt::spawn(start));

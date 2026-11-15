@@ -748,7 +748,7 @@ mod tests {
     }
 
     fn string_body(bytes: &'static [u8]) -> Result<String, BodyError> {
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             let http_req = test::TestRequest::default().to_http_request();
             let chunks = futures::stream::iter([Ok::<_, ntex::http::error::PayloadError>(
                 NBytes::from_static(bytes),
@@ -769,7 +769,7 @@ mod tests {
     // merely happens to end immediately after its error-producing input.
     fn stream_body(second: Result<NBytes, ntex::http::error::PayloadError>) -> StreamObservation {
         use futures::StreamExt;
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             let http_req = test::TestRequest::default()
                 .app_value(crate::LeptosServerFnConfig::new().with_payload_limit(16))
                 .to_http_request();

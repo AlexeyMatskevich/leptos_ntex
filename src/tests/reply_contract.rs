@@ -3743,7 +3743,7 @@ fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize)
         Call::post("/").header("host", "example.test"),
         GivenBody::Within(framing),
     );
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let app = App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()

@@ -1641,7 +1641,7 @@ fn detached_panic(place: Detached) -> (Vec<Boundary>, Option<bool>, Result<u8, S
     let payload = place.payload();
     let panicking = payload.clone();
     let returned = std::panic::catch_unwind(move || {
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let (release, released) = futures::channel::oneshot::channel::<()>();
             let (alive, destroyed) = futures::channel::oneshot::channel::<()>();
             let keeper = match place {
@@ -1753,7 +1753,7 @@ enum InnerPanic {
 fn inner_panic(place: InnerPanic) -> (u16, Vec<Boundary>) {
     let payload = format!("handle_response_inner: {place:?}");
     let (in_context, in_app) = (payload.clone(), payload.clone());
-    let status = run_ntex(async move {
+    let status = support::runtime::run(move || async move {
         let response = crate::handle_response_inner(
             move || {
                 if let InnerPanic::AdditionalContext = place {
@@ -1823,7 +1823,7 @@ fn kept_scope(
 ) -> (u16, TaskRun, Vec<Boundary>) {
     let payload = format!("kept scope: {app:?} {scope:?}");
     let in_app = payload.clone();
-    let (status, run) = super::run_ntex_on(runner, async move {
+    let (status, run) = runner.run(move || async move {
         let request_scope =
             matches!(scope, ScopeOfThePage::ClosesWhileTheTaskWaits).then(crate::RequestScope::new);
         let (finish, finishing) = futures::channel::oneshot::channel::<()>();

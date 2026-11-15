@@ -699,7 +699,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::run_ntex;
+    use crate::tests::support;
     use lets_expect::lets_expect;
     use ntex::http::{Method as HttpMethod, StatusCode};
     use ntex::web::{App, test};
@@ -715,7 +715,7 @@ mod tests {
         configured: Method,
         requested: RequestedMethod,
     ) -> (StatusCode, String) {
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let requested = match requested {
                 RequestedMethod::Matching => ntex_method(configured),
                 RequestedMethod::Head => HttpMethod::HEAD,
@@ -777,7 +777,7 @@ mod tests {
     fn supports_out_of_order(with_header: bool) -> (StatusCode, Option<bool>) {
         use leptos::prelude::*;
         use std::sync::{Arc, Mutex};
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let seen = Arc::new(Mutex::new(None));
             let context = seen.clone();
             let mut request = test::TestRequest::get().uri("/");

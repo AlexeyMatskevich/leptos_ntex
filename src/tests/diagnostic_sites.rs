@@ -2,8 +2,9 @@
 //! their callers get whatever the sink of the diagnostic does.
 //!
 //! With `tracing`, a leaf records the events of a site with a subscriber of
-//! its thread. Without it, each site runs in a child process of this binary
-//! whose stderr the leaf reads, or closes before the child starts.
+//! its thread, which [`run`] makes the default of the thread of the run too.
+//! Without it, each site runs in a child process of this binary whose
+//! stderr the leaf reads, or closes before the child starts.
 
 use crate::diag::{self, Level};
 use leptos::prelude::{Owner, provide_context};
@@ -59,11 +60,11 @@ const SITES: [Site; 9] = [
 fn reach(site: Site) -> String {
     match site {
         Site::UnsupportedSsrModeRoute => {
-            let route = crate::render::unsupported_ssr_mode_route::<(), ()>(
-                leptos_router::Method::Get,
-                &leptos_router::SsrMode::Async,
-            );
-            let status = super::run_ntex(async move {
+            let status = run(|| async {
+                let route = crate::render::unsupported_ssr_mode_route::<(), ()>(
+                    leptos_router::Method::Get,
+                    &leptos_router::SsrMode::Async,
+                );
                 let app = test::init_service(App::new().route("/", route.into_route())).await;
                 test::call_service(&app, test::TestRequest::with_uri("/").to_request())
                     .await
@@ -146,7 +147,7 @@ async fn changed_elsewhere() -> Result<(), leptos::prelude::ServerFnError> {
 fn changed_elsewhere_answer() -> String {
     use server_fn::ServerFn;
     crate::register_explicit::<ChangedElsewhere>();
-    let (status, cache_control, body) = super::run_ntex(async {
+    let (status, cache_control, body) = run(|| async {
         let app = test::init_service(
             App::new().route("/diagnostic_sites/{tail}*", crate::handle_server_fns()),
         )
@@ -268,6 +269,28 @@ fn server_fn_response(change: impl FnOnce(&mut crate::NtexServerResponse)) -> St
     )
 }
 
+/// `support::runtime::run` with the default subscriber of tracing of the
+/// calling thread as the default of the thread of the run.
+fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
+where
+    F: std::future::Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    #[cfg(all(test, feature = "tracing"))]
+    let make = {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        move || {
+            let installed = tracing::dispatcher::set_default(&dispatch);
+            let future = make();
+            async move {
+                let _installed = installed;
+                future.await
+            }
+        }
+    };
+    super::support::runtime::run(make)
+}
+
 /// [`reach`] of `site`, or `panicked` when a panic left it.
 fn outcome_of(site: Site) -> String {
     match catch_unwind(AssertUnwindSafe(|| reach(site))) {
@@ -373,8 +396,8 @@ mod tracing_sink {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    /// The events that `site` emits on this thread under `subscriber`, and
-    /// [`outcome_of`] `site`.
+    /// The events that `site` emits on this thread and in its runs under
+    /// `subscriber`, and [`outcome_of`] `site`.
     ///
     /// The events are read through the shared vector: while another thread
     /// registers a callsite, `tracing_core` briefly holds every registered

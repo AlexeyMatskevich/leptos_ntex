@@ -41,7 +41,7 @@
 //! surface, less those of [`NOT_BUILDERS`].
 
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
-use crate::tests::run_ntex;
+use crate::tests::support;
 use crate::tests::support::surface::{Runs, SURFACE};
 use crate::{LeptosRoutes, NtexRouteListing};
 use leptos::config::LeptosOptions;
@@ -903,7 +903,7 @@ async fn builder_answers(listed: Listed) -> Vec<(String, Statuses)> {
 }
 
 lets_expect! {
-    expect(run_ntex(on_both_registrations(class, own))) as the_route_that_answers_each_method {
+    expect(support::runtime::run(move || on_both_registrations(class, own))) as the_route_that_answers_each_method {
         let own: Own = None;
 
         when the_path_is_a_page_of_get {
@@ -1126,7 +1126,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(resource_answers(routes, unlisted))) as the_answer_of_a_resource_to_each_method {
+    expect(support::runtime::run(move || resource_answers(routes, unlisted))) as the_answer_of_a_resource_to_each_method {
         when a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback {
             let unlisted = Unlisted::ToFallback;
 
@@ -1210,7 +1210,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(body_of_an_unlisted_method(refuser, chunks, upgrade))) as the_body_of_a_request_that_a_resource_does_not_allow {
+    expect(support::runtime::run(move || body_of_an_unlisted_method(refuser, chunks, upgrade))) as the_body_of_a_request_that_a_resource_does_not_allow {
         let refuser = Refuser::AResource;
         let chunks = 2;
         let upgrade = false;
@@ -1249,7 +1249,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(package_answers(path))) as the_answer_to_each_method_by_the_path_under_the_package_scope {
+    expect(support::runtime::run(move || package_answers(path))) as the_answer_to_each_method_by_the_path_under_the_package_scope {
         let path = "/pkg/app.js";
         to is_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise {
             answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
@@ -1292,7 +1292,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(on_one_connection(site_pkg_dir, fallback, path))) as the_answers_on_one_connection_by_the_path_of_the_package_directory {
+    expect(support::runtime::run(move || on_one_connection(site_pkg_dir, fallback, path))) as the_answers_on_one_connection_by_the_path_of_the_package_directory {
         let site_pkg_dir = "pkg";
         let fallback = Fallback::OfItsOwn;
         let path = "/pkg";
@@ -1539,7 +1539,7 @@ lets_expect! {
     // `Resource::route` takes a request inside the resource, and the routes
     // that an application registers with `App::route` rely on them deciding
     // whether the resource takes it.
-    expect(run_ntex(ntex_route_answers(registered_by))) as a_put_to_a_route_of_ntex_for_get {
+    expect(support::runtime::run(move || ntex_route_answers(registered_by))) as a_put_to_a_route_of_ntex_for_get {
         when the_route_is_registered_by_app_route {
             let registered_by = RegisteredBy::App;
             to passes_its_resource_by { equal((200, 418)) }
@@ -1558,7 +1558,7 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(builder_answers(listed))) as the_route_of_each_builder_registered_with_app_route {
+    expect(support::runtime::run(move || builder_answers(listed))) as the_route_of_each_builder_registered_with_app_route {
         let listed = Listed::Get;
         to is_the_route_for_get_and_head_and_the_default_service_otherwise {
             each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])

@@ -12,10 +12,6 @@ enum BuiltBy {
     Run,
     /// `support::runtime::run_with` with ntex's default runtime.
     RunWithTheDefaultRuntime,
-    /// `run_ntex` of the unit tests.
-    RunNtex,
-    /// `run_ntex_on` without a `RequestRuntime`.
-    RunNtexWithoutARequestRuntime,
     /// `support::runtime::system` with a name, run with `block_on` on the
     /// thread that calls it.
     Named,
@@ -24,15 +20,16 @@ enum BuiltBy {
 impl BuiltBy {
     /// Whether the System runs on the thread that calls the builder.
     fn runs_on_the_calling_thread(self) -> bool {
-        matches!(
-            self,
-            Self::RunNtex | Self::RunNtexWithoutARequestRuntime | Self::Named
-        )
+        matches!(self, Self::Named)
     }
 }
 
 /// Runs the future that `make` creates on a new System of `builder`, and
 /// returns its output.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject of `BuiltBy::Named` is a System that runs on the thread that calls its builder"
+)]
 fn on_a_system_of<T, F>(builder: BuiltBy, make: impl FnOnce() -> F + Send + 'static) -> T
 where
     F: Future<Output = T> + 'static,
@@ -42,10 +39,6 @@ where
         BuiltBy::Run => support::runtime::run(make),
         BuiltBy::RunWithTheDefaultRuntime => {
             support::runtime::run_with(ntex::rt::DefaultRuntime, make)
-        }
-        BuiltBy::RunNtex => run_ntex(make()),
-        BuiltBy::RunNtexWithoutARequestRuntime => {
-            run_ntex_on(SystemRuns::WithoutARequestRuntime, make())
         }
         BuiltBy::Named => {
             support::runtime::system("owner", std::convert::identity, ntex::rt::DefaultRuntime)
@@ -300,32 +293,6 @@ lets_expect! {
                 to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
             }
         }
-        when the_system_is_built_by_run_ntex {
-            let builder = BuiltBy::RunNtex;
-            let ending = Ending::Returns;
-            to ends_after_the_system_returned { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            when the_future_of_the_run_unwinds_in_its_first_poll {
-                let ending = Ending::UnwindsInItsFirstPoll;
-                to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            }
-            when the_future_of_the_run_unwinds_after_its_first_poll {
-                let ending = Ending::UnwindsAfterItsFirstPoll;
-                to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            }
-        }
-        when the_system_is_built_by_run_ntex_without_a_request_runtime {
-            let builder = BuiltBy::RunNtexWithoutARequestRuntime;
-            let ending = Ending::Returns;
-            to ends_after_the_system_returned { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            when the_future_of_the_run_unwinds_in_its_first_poll {
-                let ending = Ending::UnwindsInItsFirstPoll;
-                to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            }
-            when the_future_of_the_run_unwinds_after_its_first_poll {
-                let ending = Ending::UnwindsAfterItsFirstPoll;
-                to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
-            }
-        }
         when the_system_is_built_with_a_name {
             let builder = BuiltBy::Named;
             let ending = Ending::Returns;
@@ -359,14 +326,6 @@ lets_expect! {
         }
         when the_arbiter_is_the_one_of_the_thread_of_a_system_built_by_run_with_the_default_runtime {
             let builder = BuiltBy::RunWithTheDefaultRuntime;
-            to is_off { equal(false) }
-        }
-        when the_arbiter_is_the_one_of_the_thread_of_a_system_built_by_run_ntex {
-            let builder = BuiltBy::RunNtex;
-            to is_off { equal(false) }
-        }
-        when the_arbiter_is_the_one_of_the_thread_of_a_system_built_by_run_ntex_without_a_request_runtime {
-            let builder = BuiltBy::RunNtexWithoutARequestRuntime;
             to is_off { equal(false) }
         }
         when the_arbiter_is_the_one_of_the_thread_of_a_system_built_with_a_name {

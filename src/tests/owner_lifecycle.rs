@@ -1,4 +1,4 @@
-use super::{SystemRuns, run_ntex, run_ntex_expecting_panics};
+use super::{SystemRuns, support};
 use crate::{ResponseOptions, handle_response_inner};
 use futures::{FutureExt, Stream};
 use leptos::prelude::*;
@@ -65,7 +65,7 @@ enum EndStage {
 /// a panic left the future of `handle_response_inner`.
 fn cleanup_at(stage: EndStage) -> (usize, bool) {
     let panics = usize::from(matches!(stage, EndStage::AppPanic | EndStage::ContextPanic));
-    run_ntex_expecting_panics(panics, async move {
+    support::runtime::run_expecting_panics(panics, move || async move {
         let cleaned = Arc::new(AtomicUsize::new(0));
         let retained = Arc::new(Mutex::new(None));
         let retain_context = retained.clone();
@@ -241,7 +241,7 @@ fn destructible_builder(
     }
 }
 fn destructor_observation(pending_builder: bool) -> (bool, Option<i32>) {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let seen = Arc::new(Mutex::new(None));
         let seen_context = seen.clone();
         let mut response = handle_response_inner(
@@ -277,7 +277,7 @@ lets_expect! {
 }
 
 fn cache_control_directives() -> Vec<String> {
-    run_ntex(async {
+    support::runtime::run(|| async {
         let response = handle_response_inner(
             || {},
             || {
@@ -346,10 +346,10 @@ async fn caller_scope_probe() -> Result<(), ServerFnError> {
 type ContextObservation = (Option<u8>, Option<u8>, Option<u8>, bool, bool, bool, usize);
 fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> ContextObservation {
     if !matches!(entry, CallerEntry::HandleResponseInner) {
-        return run_ntex(served_caller_context(entry, caller_present));
+        return support::runtime::run(move || served_caller_context(entry, caller_present));
     }
     let panics = usize::from(matches!(end, FirstPoll::AppPanic | FirstPoll::ContextPanic));
-    run_ntex_expecting_panics(panics, async move {
+    support::runtime::run_expecting_panics(panics, move || async move {
         let observe = || {
             let before = use_context::<CallerMarker>().map(|marker| marker.0);
             let cleaned = Arc::new(AtomicUsize::new(0));
@@ -620,7 +620,7 @@ fn body_context_builder(
     })
 }
 fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
-    run_ntex_expecting_panics(1, async move {
+    support::runtime::run_expecting_panics(1, move || async move {
         let armed = Arc::new(AtomicBool::new(false));
         let arm_context = armed.clone();
         let cleaned = Arc::new(AtomicUsize::new(0));
@@ -1091,7 +1091,7 @@ async fn end_request(
 }
 
 fn hook_scope(caller: Caller, stage: Stage) -> HookScope {
-    run_ntex(async move {
+    support::runtime::run(move || async move {
         let probe = HookProbe::default();
         let (restored, kept) = match caller {
             Caller::Marked => {
@@ -1359,7 +1359,7 @@ impl std::task::Wake for Wakes {
 /// `PanicResponse` that answers `418`.
 fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool, Next) {
     use ntex::http::body::MessageBody as _;
-    super::run_ntex_on(runner, async move {
+    runner.run(move || async move {
         let scope = crate::RequestScope::new();
         let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
         let waker = std::task::Waker::from(wakes.clone());
@@ -1466,7 +1466,7 @@ async fn waiting_probe() -> Result<(), ServerFnError> {
 /// future that a System of `runner` polls, while the function waits. The
 /// application registers a `PanicResponse` that answers `418`.
 fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> (u16, bool) {
-    super::run_ntex_on(runner, async move {
+    runner.run(move || async move {
         let scope = crate::RequestScope::new();
         let (waits, dispatch_waits) = futures::channel::oneshot::channel();
         let waits = DispatchWaits(Arc::new(Mutex::new(Some(waits))));
@@ -1532,7 +1532,7 @@ struct Runs(Arc<AtomicUsize>);
 /// whether its body is empty, or `None` while it waits.
 fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, bool)>, usize) {
     use ntex::http::body::{BodySize, MessageBody as _};
-    super::run_ntex_on(runner, async move {
+    runner.run(move || async move {
         let scope = crate::RequestScope::new();
         let answered = Arc::new(Mutex::new(None));
         let runs = Runs::default();
@@ -1635,7 +1635,7 @@ impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
 /// many times the body of the function ran. The application registers a
 /// `PanicResponse` that answers `418`.
 fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16, bool, usize) {
-    super::run_ntex_on(runner, async move {
+    runner.run(move || async move {
         CLOSED_BY_THE_MIDDLEWARE
             .with(|scope| *scope.borrow_mut() = Some(crate::RequestScope::new()));
         let runs = Runs::default();

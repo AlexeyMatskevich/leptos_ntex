@@ -20,10 +20,14 @@ use std::{
     task::{Context, Poll},
 };
 
-fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
-    crate::tests::run_ntex(async move {
+fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    crate::tests::support::runtime::run(move || async move {
         match futures::future::select(
-            Box::pin(future),
+            Box::pin(make()),
             Box::pin(ntex::time::sleep(std::time::Duration::from_secs(10))),
         )
         .await
@@ -558,7 +562,7 @@ async fn hand_composed(bind_generator: bool) -> (Vec<StatusCode>, usize) {
 }
 
 lets_expect! {
-    expect(run(hand_composed(bind_generator))) as hand_composed_managed_listing {
+    expect(run(move || hand_composed(bind_generator))) as hand_composed_managed_listing {
         let bind_generator = true;
         to publishes_under_the_policy_bound_through_the_generator { equal((vec![StatusCode::OK; 2], 1)) }
         when the_policy_is_bound_through_the_listing {
@@ -569,7 +573,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(run(requests(case))) as managed_static_request {
+    expect(run(move || requests(case))) as managed_static_request {
         let case = RequestCase::Admitted;
         to publishes_successive_misses_with_reusable_capacity { equal((vec![StatusCode::OK; 2], 2, true, 0)) }
         when render_capacity_is_zero {
@@ -597,10 +601,10 @@ lets_expect! {
             to reports_the_configuration_fault { equal((vec![StatusCode::INTERNAL_SERVER_ERROR; 2], 2, true, 0)) }
         }
     }
-    expect(run(miss_while_the_slot_is_held())) as a_managed_cache_miss_while_the_render_slot_is_held {
+    expect(run(miss_while_the_slot_is_held)) as a_managed_cache_miss_while_the_render_slot_is_held {
         to is_refused_without_waiting_for_the_slot { equal((false, StatusCode::SERVICE_UNAVAILABLE)) }
     }
-    expect(run(startup(case))) as managed_static_startup {
+    expect(run(move || startup(case))) as managed_static_startup {
         let case = StartupCase::Admitted;
         to reports_completed_paths { equal((3, 0, true)) }
         when a_later_path_exhausts_subscription_capacity {
@@ -922,7 +926,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
 }
 
 lets_expect! {
-    expect(run(cancelled_render(waiter_only))) as canceled_static_caller {
+    expect(run(move || cancelled_render(waiter_only))) as canceled_static_caller {
         let waiter_only = true;
         to returns_its_waiter_capacity { equal((true, true)) }
         when its_abandoned_render_is_cleaned_up {
@@ -930,16 +934,16 @@ lets_expect! {
             to returns_its_render_capacity { equal((true, true)) }
         }
     }
-    expect(run(canceled_publication())) as canceled_static_publication {
+    expect(run(canceled_publication)) as canceled_static_publication {
         to retains_render_capacity_until_the_blocking_writer_finishes { equal((true, true)) }
     }
-    expect(run(subscription_eof())) as completed_static_subscription {
+    expect(run(subscription_eof)) as completed_static_subscription {
         to returns_its_stream_capacity { equal((true, true)) }
     }
-    expect(run(stream_units_while_an_ended_stream_is_dropped())) as an_ended_regeneration_stream {
+    expect(run(stream_units_while_an_ended_stream_is_dropped)) as an_ended_regeneration_stream {
         to is_dropped_before_its_stream_unit_returns { equal(1) }
     }
-    expect(run(pending_regeneration())) as static_refresh_waiting_for_capacity {
+    expect(run(pending_regeneration)) as static_refresh_waiting_for_capacity {
         to refuses_new_waiters_and_resumes_the_retained_refresh { equal((true, 2, true)) }
     }
 }
@@ -988,7 +992,7 @@ async fn default_failed_publication() -> (StatusCode, usize, usize) {
     (status, created, signals.active.load(Ordering::SeqCst))
 }
 lets_expect! {
-    expect(run(default_failed_publication())) as default_static_publication {
+    expect(run(default_failed_publication)) as default_static_publication {
         when initial_disk_write_fails {
             to returns_500_and_retains_regeneration_until_eof { equal((StatusCode::INTERNAL_SERVER_ERROR, 1, 0)) }
         }
@@ -1121,7 +1125,7 @@ async fn publication_fails_first(
 }
 
 lets_expect! {
-    expect(run(first_publication_fails(bounded, stored))) as a_first_publication_that_fails {
+    expect(run(move || first_publication_fails(bounded, stored))) as a_first_publication_that_fails {
         let bounded = false;
 
         when the_page_is_already_published {
@@ -1142,7 +1146,7 @@ lets_expect! {
         }
     }
 
-    expect(run(first_publication_fails_after_a_look(look))) as a_first_publication_under_a_policy_that_fails_over_a_page_already_published {
+    expect(run(move || first_publication_fails_after_a_look(look))) as a_first_publication_under_a_policy_that_fails_over_a_page_already_published {
         let look = AtRead::Nothing;
 
         to keeps_the_regeneration_subscription { have(subscriptions) equal(1) }
@@ -1233,7 +1237,7 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
     )
 }
 lets_expect! {
-    expect(run(rejected_refresh_factory())) as rejected_static_refresh_request {
+    expect(run(rejected_refresh_factory)) as rejected_static_refresh_request {
         when render_capacity_is_exhausted {
             to uses_the_previous_factory_for_the_next_isr_event { equal((true, 2, 0, true)) }
         }
@@ -1295,7 +1299,7 @@ async fn cancelled_miss() -> usize {
     invoked
 }
 lets_expect! {
-    expect(run(cancelled_miss())) as a_cache_miss_cancelled_before_its_render {
+    expect(run(cancelled_miss)) as a_cache_miss_cancelled_before_its_render {
         to leaves_the_subscribed_callbacks_in_place { equal(0) }
     }
 }
@@ -1394,7 +1398,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
 /// process that ran the scenario.
 fn unresolved_root(joiner: RootSpelling) -> (Option<String>, Option<i32>) {
     if std::env::var_os(UNRESOLVED_ROOT_CHILD).is_some() {
-        run(unresolved_root_child(joiner));
+        run(move || unresolved_root_child(joiner));
         // The exit code of the child reports that the scenario ran to its end.
         std::process::exit(0);
     }
@@ -1651,7 +1655,7 @@ async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
 }
 
 lets_expect! {
-    expect(run(forgotten_caller(forgotten))) as a_caller_whose_future_is_never_dropped {
+    expect(run(move || forgotten_caller(forgotten))) as a_caller_whose_future_is_never_dropped {
         let forgotten = Forgotten::TheCreator;
         to returns_its_waiting_capacity_with_the_delivery { equal(2) }
         when it_joined_the_render_of_another_caller {
@@ -1659,7 +1663,7 @@ lets_expect! {
             to returns_its_waiting_capacity_with_the_delivery { equal(2) }
         }
     }
-    expect(run(second_caller(creator, joiner))) as a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit {
+    expect(run(move || second_caller(creator, joiner))) as a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit {
         let joiner = RootSpelling::Bound;
         when the_generation_was_started_under_that_policy {
             let creator = RootSpelling::Bound;
@@ -1914,7 +1918,7 @@ async fn requested_paths(
 }
 
 lets_expect! {
-    expect(run(requested_paths(status, paths, units, before))) as requests_for_pages_of_a_static_route_with_regeneration {
+    expect(run(move || requested_paths(status, paths, units, before))) as requests_for_pages_of_a_static_route_with_regeneration {
         let status = StatusCode::NOT_FOUND;
         let paths = Paths::TwoDistinct;
         let units = None::<u64>;
@@ -2388,7 +2392,7 @@ async fn offered_render(root: OfferingRoot, policy: WorkPolicy, offer: Offer) ->
 }
 
 lets_expect! {
-    expect(run(offered_render(root, policy, offer))) as a_resting_generation_offered_the_render_of_a_caller_of_one_page_file {
+    expect(run(move || offered_render(root, policy, offer))) as a_resting_generation_offered_the_render_of_a_caller_of_one_page_file {
         let policy = WorkPolicy::Bound;
         let offer = Offer::ACacheMissOfTheRemovedPage;
         when the_caller_spells_the_site_root_of_the_generation {

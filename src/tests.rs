@@ -648,14 +648,6 @@ async fn multi_location() -> Result<(), ServerFnError> {
 // Shared helper for the test submodules below.
 // ---------------------------------------------------------------------------
 
-/// Runs each specification subject on the application's native ntex runtime.
-/// Subjects return their observable results after their asynchronous work ends.
-/// No panic may begin on the thread of the run, as `support::panics::under`
-/// counts them.
-pub(crate) fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
-    run_ntex_expecting_panics(0, future)
-}
-
 /// A wait of `duration` that a `Send` future can hold: a task of the current
 /// runtime sleeps, since the timers of ntex are not `Send`, and the receiver
 /// completes once that task ends.
@@ -668,44 +660,32 @@ pub(crate) fn sent_sleep(duration: ntex::time::Millis) -> futures::channel::ones
     wait
 }
 
-/// What runs the ntex System of [`run_ntex_on`].
+/// What runs the ntex System of [`SystemRuns::run`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SystemRuns {
-    /// [`crate::RequestRuntime`] over the default runtime, as [`run_ntex`]
-    /// builds it.
+    /// [`crate::RequestRuntime`] over the default runtime, as
+    /// `support::runtime::run` builds it.
     WithARequestRuntime,
     /// The default runtime of ntex, without a `RequestRuntime`.
     WithoutARequestRuntime,
 }
 
-/// [`run_ntex`] on a System that `runner` says what runs.
-pub(crate) fn run_ntex_on<T: 'static>(
-    runner: SystemRuns,
-    future: impl std::future::Future<Output = T> + 'static,
-) -> T {
-    match runner {
-        SystemRuns::WithARequestRuntime => run_ntex(future),
-        SystemRuns::WithoutARequestRuntime => support::panics::under(0, || {
-            support::runtime::system("ntex", ntex::rt::Builder::testing, ntex::rt::DefaultRuntime)
-                .block_on(future)
-        }),
+impl SystemRuns {
+    /// Runs the future that `make` creates through `support::runtime::run`,
+    /// or through `support::runtime::run_with` with the default runtime of
+    /// ntex, as `self` says, and returns its output.
+    pub(crate) fn run<T, F>(self, make: impl FnOnce() -> F + Send + 'static) -> T
+    where
+        F: std::future::Future<Output = T> + 'static,
+        T: Send + 'static,
+    {
+        match self {
+            Self::WithARequestRuntime => support::runtime::run(make),
+            Self::WithoutARequestRuntime => {
+                support::runtime::run_with(ntex::rt::DefaultRuntime, make)
+            }
+        }
     }
-}
-
-/// [`run_ntex`] for a subject in which `expected` panics begin on the thread
-/// of the run.
-pub(crate) fn run_ntex_expecting_panics<T: 'static>(
-    expected: usize,
-    future: impl std::future::Future<Output = T> + 'static,
-) -> T {
-    support::panics::under(expected, || {
-        support::runtime::system(
-            "ntex",
-            ntex::rt::Builder::testing,
-            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-        .block_on(future)
-    })
 }
 
 /// The step deadline that `support::runtime::limits_from` gives for the

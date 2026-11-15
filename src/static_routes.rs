@@ -2395,7 +2395,7 @@ mod tests {
     }
 
     lets_expect! {
-        expect(crate::tests::run_ntex(cancelled_initial_render(survivor))) as the_pending_static_render {
+        expect(crate::tests::support::runtime::run(move || cancelled_initial_render(survivor))) as the_pending_static_render {
             let survivor = false;
             to releases_the_owner_when_its_last_waiter_leaves { equal((0_usize, 1_usize, true)) }
             when another_waiter_remains {
@@ -2405,7 +2405,7 @@ mod tests {
         }
     }
 
-    use crate::tests::{run_ntex, temp_site_root};
+    use crate::tests::{support, temp_site_root};
 
     type FilenamePublication = Result<(String, Option<StatusCode>, Vec<Vec<u8>>, usize), String>;
 
@@ -2460,7 +2460,7 @@ mod tests {
     }
 
     lets_expect! {
-        expect(run_ntex(publish_fitting_filename(segment))) as static_publication_with_fitting_names {
+        expect(support::runtime::run(move || publish_fitting_filename(segment))) as static_publication_with_fitting_names {
             let segment = "a".repeat(230);
             to publishes_the_complete_representation { be_a_complete_filename_publication }
             when the_html_name_reaches_the_portable_limit {
@@ -2522,7 +2522,7 @@ mod tests {
     }
 
     lets_expect! {
-        expect(run_ntex(published_response(captured))) as the_durable_static_response {
+        expect(support::runtime::run(move || published_response(captured))) as the_durable_static_response {
             let captured = true;
             to keeps_body_and_status_together { have(body) equal("published-body".to_owned()), have(status) equal(Some(StatusCode::CREATED)) }
             to preserves_repeated_cookie_values { have(cookies) equal(vec![b"a=1".to_vec(), b"b=2".to_vec()]) }
@@ -2575,7 +2575,7 @@ mod tests {
             (html, parts.and_then(|parts| parts.status))
         }
         lets_expect! {
-            expect(run_ntex(alias_pair(nested))) as the_physical_artifact_identity {
+            expect(support::runtime::run(move || alias_pair(nested))) as the_physical_artifact_identity {
                 let nested = false;
                 to reads_the_latest_body_and_status_through_a_root_alias { equal(("epoch-two".to_owned(), Some(StatusCode::ACCEPTED))) }
                 when the_roots_are_nested {
@@ -2685,7 +2685,7 @@ mod tests {
         }
     }
     lets_expect! {
-        expect(run_ntex(publication_interleaving(interrupt))) as the_controlled_static_commit {
+        expect(support::runtime::run(move || publication_interleaving(interrupt))) as the_controlled_static_commit {
             let interrupt = false;
             to excludes_a_reader_between_metadata_and_html { have(lock_blocked) be_true }
             to publishes_one_complete_response { have(body) equal("new-body".to_owned()), have(status) equal(Some(StatusCode::ACCEPTED)) }
@@ -2860,7 +2860,7 @@ mod lockless_read_tests {
     }
 
     fn first_writer_result(changed_body: bool) -> Result<Observation, String> {
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             ntex::time::timeout(
                 ntex::time::Millis(10_000),
                 first_writer_during_read(changed_body),
@@ -2907,7 +2907,7 @@ mod lockless_read_tests {
 #[cfg(test)]
 mod digest_specs {
     use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
+    use crate::tests::{support, temp_site_root};
     use lets_expect::*;
     use std::io::Read;
 
@@ -3010,7 +3010,7 @@ mod digest_specs {
     }
 
     lets_expect! {
-        expect(run_ntex(read_during_digest(another_route))) as reader_during_static_digest {
+        expect(support::runtime::run(move || read_during_digest(another_route))) as reader_during_static_digest {
             let another_route = false;
             to reads_the_complete_previous_representation { read_previous_static_representation }
             when another_route_shares_the_lock_bucket {
@@ -3024,7 +3024,7 @@ mod digest_specs {
 #[cfg(test)]
 mod metadata_directory_specs {
     use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
+    use crate::tests::{support, temp_site_root};
     use lets_expect::*;
     use std::io::Read;
 
@@ -3071,7 +3071,7 @@ mod metadata_directory_specs {
         Ok((body, parts.and_then(|p| p.status), metadata_count))
     }
     lets_expect! {
-        expect(run_ntex(publication_identity(alias))) as the_long_artifact_identity {
+        expect(support::runtime::run(move || publication_identity(alias))) as the_long_artifact_identity {
             let alias = Alias::Exact;
             to reads_the_published_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) }
             when the_url_uses_percent_encoding { let alias = Alias::Encoded; to reads_the_same_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) } }
@@ -3083,7 +3083,7 @@ mod metadata_directory_specs {
 #[cfg(all(test, unix))]
 mod publication_namespace_specs {
     use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
+    use crate::tests::{support, temp_site_root};
     use lets_expect::*;
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -3220,7 +3220,7 @@ mod publication_namespace_specs {
         .check()
     }
     lets_expect! {
-        expect(run_ntex(successive_publications(names))) as successive_static_publications {
+        expect(support::runtime::run(move || successive_publications(names))) as successive_static_publications {
             let names = Names::ShortCase;
             to preserves_the_filesystems_name_identity { equal(Ok(())) }
             when the_names_need_bounded_metadata {
@@ -3231,7 +3231,7 @@ mod publication_namespace_specs {
     }
     #[cfg(all(test, target_os = "macos"))]
     lets_expect! {
-        expect(run_ntex(successive_publications(names))) as unicode_static_publications {
+        expect(support::runtime::run(move || successive_publications(names))) as unicode_static_publications {
             let names = Names::Unicode;
             to preserves_the_filesystems_normalization_identity { equal(Ok(())) }
             when the_second_spelling_is_longer {
@@ -3283,7 +3283,7 @@ mod publication_namespace_specs {
         ))
     }
     lets_expect! {
-        expect(run_ntex(replace_symlink(hard_link))) as publishing_over_a_final_symlink {
+        expect(support::runtime::run(move || replace_symlink(hard_link))) as publishing_over_a_final_symlink {
             let hard_link = false;
             to replaces_the_entry_and_preserves_the_target { equal(Ok((true, true, "target-body".into(), ("second-body".into(), Some(StatusCode::ACCEPTED))))) }
             when another_entry_links_the_same_symlink_inode {
@@ -3297,7 +3297,7 @@ mod publication_namespace_specs {
 #[cfg(all(test, unix))]
 mod publication_process_specs {
     use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
+    use crate::tests::{support, temp_site_root};
     use lets_expect::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -3362,7 +3362,7 @@ mod publication_process_specs {
             .site_root(root)
             .build();
         emit("ready");
-        run_ntex(async move {
+        support::runtime::run(move || async move {
             let response = ResponseOptions::default();
             response.set_status(if paused {
                 StatusCode::CREATED
@@ -3480,8 +3480,10 @@ mod publication_process_specs {
                 .site_root(root.to_string_lossy().into_owned())
                 .build();
             let route = format!("/{first}");
-            run_ntex(async move { publish(&options, None, &route, "old-body".into()).await })
-                .map_err(|error| error.to_string())?;
+            support::runtime::run(move || async move {
+                publish(&options, None, &route, "old-body".into()).await
+            })
+            .map_err(|error| error.to_string())?;
         }
         let mut first_worker = Worker::start(&root, &first, true);
         first_worker.event("ready");
@@ -3586,8 +3588,10 @@ mod publication_process_specs {
                 .site_root(root.to_string_lossy().into_owned())
                 .build();
             let route = format!("/{segment}");
-            run_ntex(async move { publish(&options, None, &route, "old-body".into()).await })
-                .map_err(|error| error.to_string())?;
+            support::runtime::run(move || async move {
+                publish(&options, None, &route, "old-body".into()).await
+            })
+            .map_err(|error| error.to_string())?;
         }
         let mut killed = Worker::start(&root, &segment, true);
         killed.event("ready");
@@ -3686,12 +3690,15 @@ mod waiter_registration_contract {
                 // A worker panic must release a parent blocked in a controlled
                 // subscription poll before the parent can join this thread.
                 let _resume = worker_resume;
-                let result = crate::tests::run_ntex_expecting_panics(panics, async move {
-                    match futures::future::select(Box::pin(task()), cancelled).await {
-                        futures::future::Either::Left((result, _)) => result,
-                        futures::future::Either::Right(_) => false,
-                    }
-                });
+                let result = crate::tests::support::runtime::run_expecting_panics(
+                    panics,
+                    move || async move {
+                        match futures::future::select(Box::pin(task()), cancelled).await {
+                            futures::future::Either::Left((result, _)) => result,
+                            futures::future::Either::Right(_) => false,
+                        }
+                    },
+                );
                 let _ = finished_tx.send(result);
             });
             (
@@ -3831,7 +3838,7 @@ mod waiter_registration_contract {
         )
     }
     fn bounded(arrival: Arrival) -> (bool, usize, bool) {
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             ntex::time::timeout(ntex::time::Millis(5000), observe(arrival))
                 .await
                 .expect("registration scenario must progress")
@@ -4077,7 +4084,7 @@ mod waiter_registration_contract {
     }
 
     fn bounded_capture_drop() -> (bool, bool) {
-        crate::tests::run_ntex(async {
+        crate::tests::support::runtime::run(|| async {
             ntex::time::timeout(ntex::time::Millis(5000), cancel_during_capture_drop())
                 .await
                 .expect("capture cancellation scenario must progress")
@@ -4213,7 +4220,7 @@ mod waiter_registration_contract {
     }
 
     fn bounded_abandonment(slots: RenderSlots) -> (Result<&'static str, String>, usize) {
-        crate::tests::run_ntex(async move {
+        crate::tests::support::runtime::run(move || async move {
             ntex::time::timeout(ntex::time::Millis(5000), arrive_during_abandonment(slots))
                 .await
                 .expect("arrival during abandonment must progress")
@@ -4221,7 +4228,7 @@ mod waiter_registration_contract {
     }
 
     fn bounded_eof() -> (bool, usize) {
-        crate::tests::run_ntex(async {
+        crate::tests::support::runtime::run(|| async {
             ntex::time::timeout(ntex::time::Millis(5000), arrive_during_eof())
                 .await
                 .expect("subscription completion must progress")

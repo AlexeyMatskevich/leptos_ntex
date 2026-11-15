@@ -349,6 +349,10 @@ fn start<T>(
 /// built with `testing` and `ping_interval(0)` and with `runner`, in which
 /// `panics` panics begin on this thread, as `super::panics::under` counts
 /// them.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the run of a System that ci/clippy-library-tests/clippy.toml names"
+)]
 fn on_a_system<R, T, F>(panics: usize, runner: R, make: impl FnOnce() -> F) -> T
 where
     R: ntex::rt::Runner,

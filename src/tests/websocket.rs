@@ -149,7 +149,7 @@ async fn selected_protocol(
 }
 
 lets_expect! {
-    expect(run_ntex(exchange(frames, 16))) as complete_message {
+    expect(support::runtime::run(move || exchange(frames, 16))) as complete_message {
         let frames = one(binary("hello"));
         to deliver_binary { echo("hello") }
         when size_equals_limit { let frames = one(binary("aaaaaaaaaaaaa")); to deliver_inclusive_limit { echo("aaaaaaaaaaaaa") } }
@@ -161,7 +161,7 @@ lets_expect! {
             when size_exceeds_limit { let frames = one(ws::Message::Text("X".repeat(64).into())); to close_message_too_big { close_with(1009) } }
         }
     }
-    expect(run_ntex(exchange(frames, 16))) as fragmented_message {
+    expect(support::runtime::run(move || exchange(frames, 16))) as fragmented_message {
         let is_text = false;
         let frames = three(first(encoded("hello")[..3].to_vec(), is_text), middle(encoded("hello")[3..5].to_vec()), last(encoded("hello")[5..].to_vec()));
         to reassemble_binary { echo("hello") }
@@ -210,7 +210,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(exchange(frames, 4))) as assembled_text_validity {
+    expect(support::runtime::run(move || exchange(frames, 4))) as assembled_text_validity {
         let frames = two(first(vec![0, 34], true), last(vec![34]));
         to deliver_valid_text { echo("") }
         when text_is_invalid {
@@ -222,13 +222,13 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(exchange(vec![ws::Message::Ping(ntex::util::Bytes::from_static("ping-data".as_bytes()))], 1024))) as ping_response {
+    expect(support::runtime::run(move || exchange(vec![ws::Message::Ping(ntex::util::Bytes::from_static("ping-data".as_bytes()))], 1024))) as ping_response {
         to preserve_pong_payload { equal(Observation::Pong("ping-data".as_bytes().to_vec())) }
     }
-    expect(run_ntex(exchange(vec![ws::Message::Close(Some(ws::CloseReason { code: ws::CloseCode::Normal, description: Some("bye".into()) }))], 1024))) as client_close {
+    expect(support::runtime::run(move || exchange(vec![ws::Message::Close(Some(ws::CloseReason { code: ws::CloseCode::Normal, description: Some("bye".into()) }))], 1024))) as client_close {
         to echo_code_and_description { equal(Observation::Close(Some((1000,Some("bye".into()))))) }
     }
-    expect(run_ntex(selected_protocol(configured, offers))) as subprotocol_selection {
+    expect(support::runtime::run(move || selected_protocol(configured, offers))) as subprotocol_selection {
         let configured = Some("graphql-ws");
         let offers = vec!["graphql-ws"];
         to select_matching_protocol { equal(Some("graphql-ws".to_owned())) }
@@ -337,7 +337,7 @@ async fn finite_output() -> Vec<Observation> {
     received
 }
 lets_expect! {
-    expect(run_ntex(ordered_delivery(paced))) as ordered_delivery {
+    expect(support::runtime::run(move || ordered_delivery(paced))) as ordered_delivery {
         let paced = false;
         to deliver_entire_burst { equal(expected_sequence(20)) }
         when producer_is_paced {
@@ -345,7 +345,7 @@ lets_expect! {
             to deliver_entire_sequence { equal(expected_sequence(5)) }
         }
     }
-    expect(run_ntex(finite_output())) as output_completion {
+    expect(support::runtime::run(finite_output)) as output_completion {
         to close_after_final_message { equal(vec![Observation::Data(Ok("one".into())),Observation::Data(Ok("two".into())),Observation::Close(None)]) }
     }
 }

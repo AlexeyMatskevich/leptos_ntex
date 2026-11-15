@@ -186,7 +186,7 @@ struct Observation {
 }
 fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
     let routes = listings();
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         ntex::time::timeout(ntex::time::Millis(10_000), async move {
             let root = crate::tests::temp_site_root("pending_static_entry");
             fs::create_dir_all(&*root).unwrap();

@@ -4,7 +4,7 @@
 //! publication overlaps it.
 
 use super::*;
-use crate::tests::{run_ntex, temp_site_root};
+use crate::tests::{support, temp_site_root};
 use lets_expect::*;
 
 async fn legacy_transition() -> (String, Option<StatusCode>) {
@@ -52,7 +52,7 @@ async fn legacy_transition() -> (String, Option<StatusCode>) {
 }
 
 lets_expect! {
-    expect(run_ntex(legacy_transition())) as the_legacy_to_generated_transition {
+    expect(support::runtime::run(legacy_transition)) as the_legacy_to_generated_transition {
         to keeps_the_opened_legacy_generation { equal(("legacy-body".to_owned(), None)) }
     }
 }
@@ -481,7 +481,7 @@ mod outcome {
         "static page read did not complete: its blocking task panicked or its thread pool stopped";
 
     lets_expect! {
-        expect(run_ntex(answer(site, planted, name, method, at_read))) as the_stored_page_outcome {
+        expect(support::runtime::run(move || answer(site, planted, name, method, at_read))) as the_stored_page_outcome {
             let site = Site::Existing;
             let planted = Planted::Nothing;
             let name = Name::Live;

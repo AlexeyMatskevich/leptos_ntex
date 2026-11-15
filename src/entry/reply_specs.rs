@@ -86,7 +86,7 @@ fn preserved(terminated: bool) -> impl Fn(&Observation) -> AssertionResult {
     })
 }
 lets_expect! {
-    expect(crate::tests::run_ntex(scope(version, fails))) as response_error_scope {
+    expect(crate::tests::support::runtime::run(move || scope(version, fails))) as response_error_scope {
         let version = Version::HTTP_11;
         let fails = false;
         to preserve_success { preserved(false) }
@@ -212,7 +212,7 @@ fn unpolled_inside_the_life(
     }
 }
 lets_expect! {
-    expect(crate::tests::run_ntex(head_reply_of_a_life(poll))) as the_head_page_body_of_a_life {
+    expect(crate::tests::support::runtime::run(move || head_reply_of_a_life(poll))) as the_head_page_body_of_a_life {
         let poll = true;
         to skips_producer_poll_and_drops_it_inside_the_life_at_its_end { unpolled_inside_the_life(false) }
         when dropped_without_poll {
@@ -864,7 +864,7 @@ lets_expect! {
         to are_each_of_their_own_kind { equal(Vec::<RefusalKind>::new()) }
     }
 
-    expect(crate::tests::run_ntex(answer_of(kind))) as the_response_of_a_refusal {
+    expect(crate::tests::support::runtime::run(move || answer_of(kind))) as the_response_of_a_refusal {
         when the_options_are_missing {
             let kind = RefusalKind::MissingOptions;
             to is_an_empty_500 { equal(refused(500)) }
@@ -1766,7 +1766,7 @@ fn finished_with_fields(status: u16) -> (u16, Vec<(String, String)>) {
 }
 
 lets_expect! {
-    expect(crate::tests::run_ntex(finished_page(status))) as a_page_of_a_life {
+    expect(crate::tests::support::runtime::run(move || finished_page(status))) as a_page_of_a_life {
         let status = None;
 
         to is_handed_to_ntex_as_its_stream_unpolled_and_alive {
@@ -2149,7 +2149,7 @@ fn framing_handed_to_ntex(
     status: u16,
     chunking: Chunking,
 ) -> HeadFraming {
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let request = ntex::web::test::TestRequest::default()
             .version(version)
             .to_http_request();
@@ -2236,7 +2236,7 @@ fn body_handed_out(
     method: Method,
     body: SizeOfTheBody,
 ) -> (BodySize, String) {
-    crate::tests::run_ntex(async move {
+    crate::tests::support::runtime::run(move || async move {
         let request = ntex::web::test::TestRequest::default()
             .method(method)
             .to_http_request();

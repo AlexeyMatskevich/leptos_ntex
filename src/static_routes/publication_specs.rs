@@ -2,7 +2,7 @@
 //! what the name of the page and its directories hold before.
 
 use super::*;
-use crate::tests::{run_ntex, temp_site_root};
+use crate::tests::{support, temp_site_root};
 use lets_expect::*;
 use std::io::Read;
 
@@ -114,7 +114,7 @@ async fn publication(before: Before) -> Publication {
 }
 
 lets_expect! {
-    expect(run_ntex(publication(before))) as the_publication_of_a_static_page {
+    expect(support::runtime::run(move || publication(before))) as the_publication_of_a_static_page {
         let before = Before::Nothing;
         to stores_the_body_with_its_status { have(published) equal(Ok(())), have(stored) equal(Ok(("new-body".to_owned(), Some(StatusCode::CREATED)))) }
         to leaves_no_staged_file { have(stray_entries) equal(Ok(0_usize)) }
@@ -161,7 +161,7 @@ fn read_of(on_disk: OnDisk) -> Page {
     match on_disk {
         OnDisk::Published => {
             let options = options(&root);
-            run_ntex(async move {
+            support::runtime::run(move || async move {
                 publish(
                     &options,
                     with_status(StatusCode::CREATED),
@@ -372,7 +372,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(publication_into(publisher, since))) as the_publication_root {
+        expect(support::runtime::run(move || publication_into(publisher, since))) as the_publication_root {
             let since = Since::Nothing;
             when the_publisher_has_no_policy {
                 let publisher = Publisher::WithoutAPolicy;
@@ -410,7 +410,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(installation_into(since))) as the_installation_root {
+        expect(support::runtime::run(move || installation_into(since))) as the_installation_root {
             let since = Since::Nothing;
             to installs_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true }) }
             when the_directory_is_replaced {
@@ -581,7 +581,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(publication_through_a_link(publisher, through))) as a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root {
+        expect(support::runtime::run(move || publication_through_a_link(publisher, through))) as a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root {
             let through = Through::Nothing;
             when the_publisher_has_no_policy {
                 let publisher = Publisher::WithoutAPolicy;
@@ -771,7 +771,7 @@ mod unix {
         }
     }
     lets_expect! {
-        expect(run_ntex(placement(publisher, component, below))) as the_directory_of_a_published_page {
+        expect(support::runtime::run(move || placement(publisher, component, below))) as the_directory_of_a_published_page {
             let below = Below::InIt;
             when the_publisher_has_no_policy {
                 let publisher = Publisher::WithoutAPolicy;
@@ -1010,7 +1010,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(admission(managed, reach, below))) as a_page_published_without_a_policy_into_the_directory_d {
+        expect(support::runtime::run(move || admission(managed, reach, below))) as a_page_published_without_a_policy_into_the_directory_d {
             let below = Below::InIt;
             when its_path_names_the_directories_down_to_d {
                 let reach = Reach::Directories;
@@ -1082,7 +1082,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(probes_above_the_root(page))) as a_publication_without_a_policy {
+        expect(support::runtime::run(move || probes_above_the_root(page))) as a_publication_without_a_policy {
             when its_page_is_in_the_site_root {
                 let page = PageDirectory::SiteRoot;
                 to looks_for_the_control_file_above_the_root_once { equal(1) }
@@ -1099,7 +1099,7 @@ mod unix {
     }
 
     lets_expect! {
-        expect(run_ntex(through_an_escaping_symlink())) as a_page_behind_a_symlink_that_leaves_the_root {
+        expect(support::runtime::run(through_an_escaping_symlink)) as a_page_behind_a_symlink_that_leaves_the_root {
             to refuses_the_publication_as_denied { have(published) equal(Err(Some(io::ErrorKind::PermissionDenied))) }
             to creates_no_directory_outside_the_root { have(created_outside) be_false }
             to refuses_the_read_as_denied { have(read_outside) equal(Err(io::ErrorKind::PermissionDenied)) }
@@ -1394,7 +1394,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(interrupted(publisher, step, ends, holds))) as the_interrupted_publication {
+        expect(support::runtime::run(move || interrupted(publisher, step, ends, holds))) as the_interrupted_publication {
             let publisher = Publisher::UnderThePolicy;
             let ends = Ends::WithAnError;
             let holds = Holds::Nothing;
@@ -1876,7 +1876,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(too_long(name, publisher, left))) as a_publication_of_a_name_that_the_file_system_refuses {
+        expect(support::runtime::run(move || too_long(name, publisher, left))) as a_publication_of_a_name_that_the_file_system_refuses {
             let publisher = Publisher::WithoutAPolicy;
             let left = Left::Nothing;
             when it_is_the_name_of_the_page_file {
@@ -1980,7 +1980,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(two_publishers())) as two_publishers_of_one_page {
+        expect(support::runtime::run(two_publishers)) as two_publishers_of_one_page {
             when the_first_fails_after_staging_while_the_second_waits_for_the_scratch_lock {
                 to leave_the_pair_of_the_second_and_no_staged_file {
                     equal(TwoPublishers {
@@ -2179,7 +2179,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(over_a_symlink(publisher, at, link))) as a_name_that_a_publication_looks_at_before_a_rename {
+        expect(support::runtime::run(move || over_a_symlink(publisher, at, link))) as a_name_that_a_publication_looks_at_before_a_rename {
             let publisher = Publisher::UnderThePolicy;
             when it_is_the_name_of_the_page {
                 let at = LinkAt::Page;
@@ -2353,7 +2353,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(cache_after(step, ends, holds))) as cached_storage_inventory {
+        expect(support::runtime::run(move || cache_after(step, ends, holds))) as cached_storage_inventory {
             let step = None;
             let ends = Ends::WithAnError;
             let holds = Holds::Nothing;
@@ -2591,7 +2591,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(cache_over(names))) as cached_storage_inventory_over_the_names_of_a_page {
+        expect(support::runtime::run(move || cache_over(names))) as cached_storage_inventory_over_the_names_of_a_page {
             when two_directories_of_the_page_are_missing { let names = Names::TwoMissingDirectoriesOfThePage; to keeps_the_inventory_with_the_directories_it_made { equal((Outcome::Published, Cache::Kept)) } }
             when the_directories_of_the_page_exist { let names = Names::TwoDirectoriesOfThePage; to keeps_the_inventory_with_the_directories_it_found { equal((Outcome::Published, Cache::Kept)) } }
             when the_pair_of_another_page_is_beside_it { let names = Names::ThePairOfAnotherPage; to keeps_the_inventory_with_the_lock_files_it_found { equal((Outcome::Published, Cache::Kept)) } }
@@ -2703,7 +2703,7 @@ mod steps {
     }
 
     lets_expect! {
-        expect(run_ntex(inventories_over(events.clone()))) as inventories_of_a_publication_under_a_policy {
+        expect(support::runtime::run(move || inventories_over(events.clone()))) as inventories_of_a_publication_under_a_policy {
             when it_follows_the_installation { let events = vec![Event::Published]; to takes_none { equal(vec![(0, 2)]) } }
             when it_follows_a_publication { let events = vec![Event::Published, Event::Published]; to takes_none { equal(vec![(0, 2), (0, 2)]) } }
             when it_follows_a_publication_that_failed_at_a_step_after_its_admission { let events = vec![Event::FailsAtAStepAfterItsAdmission, Event::Published]; to takes_none { equal(vec![(0, 2), (0, 2)]) } }

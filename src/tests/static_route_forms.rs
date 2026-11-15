@@ -263,25 +263,18 @@ async fn disagreement(form: Form, params: Params) -> Option<String> {
 /// The forms of `forms` and the [`Params`] for which [`disagreement`] gives
 /// a text, with that text.
 fn disagreements(forms: Vec<Form>) -> Vec<String> {
-    support::panics::under(0, || {
-        support::runtime::system(
-            "ntex",
-            ntex::rt::Builder::testing,
-            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        )
-        .block_on(async {
-            let mut found = Vec::new();
-            for form in forms {
-                for params in [
-                    Params::Absent,
-                    Params::OneValue,
-                    Params::RepeatedAndRespelled,
-                ] {
-                    found.extend(disagreement(form.clone(), params).await);
-                }
+    support::runtime::run(move || async move {
+        let mut found = Vec::new();
+        for form in forms {
+            for params in [
+                Params::Absent,
+                Params::OneValue,
+                Params::RepeatedAndRespelled,
+            ] {
+                found.extend(disagreement(form.clone(), params).await);
             }
-            found
-        })
+        }
+        found
     })
 }
 
