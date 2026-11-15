@@ -5,5 +5,5 @@ fails = ["expect_a_response_read_from_a_peer::when_a_chunked_response::when_it_h
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "                Some(_) => outside(\"trailer fields\", bytes),\n"
-replace = "                Some(_) => Some((body, rest.len())),\n"
+find = "            Some(_) => outside(\"trailer fields\", bytes),\n"
+replace = "            Some(_) => Some((Chunk::Last, rest.len())),\n"

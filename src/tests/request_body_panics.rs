@@ -390,6 +390,10 @@ fn wait() -> Duration {
 
 /// Sends `call` on a new connection to `address`, and reads its answer
 /// until the server ends the connection or sends no byte for the [`wait`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the answer tells a connection that sends nothing within the wait from one that ends, and a read of support::wire::TcpPeer fails the leaf at its timeout"
+)]
 fn answer(address: SocketAddr, call: &Call) -> Answer {
     let mut socket = TcpStream::connect(address).expect("the server accepts a connection");
     socket

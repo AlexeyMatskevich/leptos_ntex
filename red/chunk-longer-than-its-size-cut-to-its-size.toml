@@ -5,5 +5,5 @@ fails = ["expect_a_response_read_from_a_peer::when_a_chunked_response::when_a_ch
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "        let Some(data) = chunk.strip_suffix(b\"\\r\\n\") else {\n            outside(\"a chunk longer than its size\", bytes)\n        };\n"
-replace = "        let data = &chunk[..chunk.len() - 2];\n"
+find = "    let Some(data) = rest.get(size_length..end)?.strip_suffix(b\"\\r\\n\") else {\n        outside(\"a chunk longer than its size\", bytes)\n    };\n"
+replace = "    let chunk = rest.get(size_length..end)?;\n    let data = &chunk[..chunk.len() - 2];\n"

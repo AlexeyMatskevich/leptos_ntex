@@ -1073,6 +1073,34 @@ fn responses(script: Script, calls: &[Call]) -> Ended<Vec<Seen>> {
     })
 }
 
+/// What a client reads from a peer that plays `Script::Answers(answer)`
+/// after it sent `GET /` and finished writing: the data of the first chunk
+/// of the response, then the connection read to its end.
+fn the_first_chunk_of(answer: &'static [u8]) -> Ended<(String, Carried)> {
+    let (address, _hold) = scripted(Script::Answers(answer));
+    ended(|| {
+        let mut peer = TcpPeer::connect(address);
+        let call = Call::get("/");
+        let sent = peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        peer.finish_writing();
+        let data = String::from_utf8(peer.first_chunk(&call)).unwrap();
+        let ended = peer.read_to_end(sent);
+        (
+            data,
+            Carried {
+                head: ended.head.map(|head| (head.status, lines_of(head.headers))),
+                after_head: String::from_utf8(ended.after_head).unwrap(),
+                status_lines: ended.status_lines,
+                end: ended.end,
+            },
+        )
+    })
+}
+
 /// What the root future of a run does before it sets up its peer.
 #[derive(Clone, Copy, Debug)]
 enum Setup {
@@ -1894,6 +1922,69 @@ lets_expect! {
             let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhel";
             to is_refused_by_the_stand {
                 equal(Ended::Failed("the connection ended before the response was complete: \"HTTP/1.1 200 OK\\r\\ncontent-length: 10\\r\\n\\r\\nhel\"".to_owned()))
+            }
+        }
+    }
+
+    expect(the_first_chunk_of(answer)) as the_first_chunk_read_from_a_peer {
+        let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n";
+        to returns_its_data_and_leaves_the_response_to_the_next_read {
+            equal(Ended::Returned((
+                "hel".to_owned(),
+                Carried {
+                    head: Some((200, vec![("transfer-encoding".to_owned(), "chunked".to_owned())])),
+                    after_head: "3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n".to_owned(),
+                    status_lines: 1,
+                    end: End::Eof,
+                },
+            )))
+        }
+        when the_connection_ends_inside_the_head {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-enc";
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the connection ended before the first chunk of the response was complete: \"HTTP/1.1 200 OK\\r\\ntransfer-enc\"".to_owned()))
+            }
+        }
+        when the_connection_ends_inside_the_size_line_of_the_chunk {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3";
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the connection ended before the first chunk of the response was complete: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\n3\"".to_owned()))
+            }
+        }
+        when the_connection_ends_inside_the_data_of_the_chunk {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nhe";
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the connection ended before the first chunk of the response was complete: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\n3\\r\\nhe\"".to_owned()))
+            }
+        }
+        when the_first_chunk_is_the_last_chunk {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads the first chunk of responses whose body chunked coding delimits; revisit it for a chunked body without a chunk of data: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n\"".to_owned()))
+            }
+        }
+        when a_content_length_delimits_the_body {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads the first chunk of responses whose body chunked coding delimits; revisit it for a body that a content-length delimits: \"HTTP/1.1 200 OK\\r\\ncontent-length: 5\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_status_forbids_a_body {
+            let answer: &'static [u8] = b"HTTP/1.1 204 No Content\r\n\r\n";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads the first chunk of responses whose body chunked coding delimits; revisit it for a response without a body: \"HTTP/1.1 204 No Content\\r\\n\\r\\n\"".to_owned()))
+            }
+        }
+        when the_end_of_the_connection_delimits_the_body {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads the first chunk of responses whose body chunked coding delimits; revisit it for a body delimited by the end of the connection: \"HTTP/1.1 200 OK\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_transfer_coding_is_not_chunked {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\n";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for this combination of content-length and transfer-encoding: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: gzip\\r\\n\\r\\n\"".to_owned()))
             }
         }
     }

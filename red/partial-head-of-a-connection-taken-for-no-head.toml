@@ -5,5 +5,5 @@ fails = ["expect_a_connection_read_to_its_end::when_a_peer_whose_bytes_end_insid
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "            Ok(httparse::Status::Partial) => {\n                outside_of_a_connection(\"bytes that end inside a response head\", bytes)\n            }\n"
-replace = "            Ok(httparse::Status::Partial) => (None, bytes.to_vec()),\n"
+find = "            Ok(None) => outside_of_a_connection(\"bytes that end inside a response head\", bytes),\n"
+replace = "            Ok(None) => (None, bytes.to_vec()),\n"

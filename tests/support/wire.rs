@@ -2,11 +2,12 @@
 //! that read what a server writes back, [`TcpPeer`] over a real socket and
 //! [`MemoryPeer`] over the transport of `ntex::io::testing`.
 //!
-//! A peer reads a response with [`framed`], the one reader of HTTP/1
-//! responses of this module, and the bytes of a whole connection with
-//! [`ended`]. `httparse` reads the response heads and the chunk sizes.
-//! A peer reads a unit, a response or a WebSocket frame, through its
-//! `next`, which takes a reader of a unit at the start of the bytes it has
+//! A peer reads a response with [`framed`], the one reader of whole HTTP/1
+//! responses of this module, the head and the first chunk of a chunked
+//! response with [`TcpPeer::first_chunk`], and the bytes of a whole
+//! connection with [`ended`]. `httparse` reads the response heads and the
+//! chunk sizes. A peer reads a unit, a response or a WebSocket frame, through
+//! its `next`, which takes a reader of a unit at the start of the bytes it has
 //! not handed out: [`framed`] here, and the reader of frames of `super::ws`.
 //!
 //! A stand refuses what it cannot deliver or read: it fails the leaf through
@@ -239,17 +240,7 @@ pub fn delimiter(head: &Head, method: &str) -> Result<Delimiter, &'static str> {
 /// Fails the leaf through `super::runtime::fail` on bytes outside that
 /// area, such as a body delimited by the end of the connection.
 pub fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
-    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
-    let mut response = httparse::Response::new(&mut lines);
-    let head_length = match response.parse(bytes) {
-        Ok(httparse::Status::Complete(length)) => length,
-        Ok(httparse::Status::Partial) => return None,
-        Err(error) => outside(
-            &format!("bytes that are not a response head ({error})"),
-            bytes,
-        ),
-    };
-    let head = head_of(&response);
+    let (head, head_length) = framed_head(bytes)?;
     let rest = &bytes[head_length..];
     let (body, body_length) = match delimiter(&head, call.method) {
         Err(what) => outside(what, bytes),
@@ -293,30 +284,98 @@ pub fn dechunked(rest: &[u8], bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
     let mut body = Vec::new();
     let mut at = 0;
     loop {
-        let (size_length, size) = match httparse::parse_chunk_size(&rest[at..]) {
-            Ok(httparse::Status::Complete(found)) => found,
-            Ok(httparse::Status::Partial) => return None,
-            Err(httparse::InvalidChunkSize) => outside("an invalid chunk size", bytes),
-        };
-        at += size_length;
-        if size == 0 {
-            return match rest.get(at..at + 2) {
-                None => None,
-                Some(b"\r\n") => Some((body, at + 2)),
-                Some(_) => outside("trailer fields", bytes),
-            };
+        match chunk(&rest[at..], bytes)? {
+            (Chunk::Data(data), length) => {
+                body.extend_from_slice(data);
+                at += length;
+            }
+            (Chunk::Last, length) => return Some((body, at + length)),
         }
-        let end = usize::try_from(size)
-            .ok()
-            .and_then(|size| at.checked_add(size)?.checked_add(2))
-            .unwrap_or_else(|| outside("a chunk this large", bytes));
-        let chunk = rest.get(at..end)?;
-        let Some(data) = chunk.strip_suffix(b"\r\n") else {
-            outside("a chunk longer than its size", bytes)
-        };
-        body.extend_from_slice(data);
-        at = end;
     }
+}
+
+/// A chunk of a chunked body, as [`chunk`] reads it.
+enum Chunk<'a> {
+    /// A chunk of data, without its size line and its line end.
+    Data(&'a [u8]),
+    /// The last chunk, of size zero, without trailer fields.
+    Last,
+}
+
+/// The chunk at the start of `rest` and the number of bytes it takes, or
+/// `None` when `rest` ends before it does. `bytes` is the whole response,
+/// for the message of a refusal.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on the chunks that
+/// [`dechunked`] refuses.
+fn chunk<'a>(rest: &'a [u8], bytes: &[u8]) -> Option<(Chunk<'a>, usize)> {
+    let (size_length, size) = match httparse::parse_chunk_size(rest) {
+        Ok(httparse::Status::Complete(found)) => found,
+        Ok(httparse::Status::Partial) => return None,
+        Err(httparse::InvalidChunkSize) => outside("an invalid chunk size", bytes),
+    };
+    if size == 0 {
+        return match rest.get(size_length..size_length + 2) {
+            None => None,
+            Some(b"\r\n") => Some((Chunk::Last, size_length + 2)),
+            Some(_) => outside("trailer fields", bytes),
+        };
+    }
+    let end = usize::try_from(size)
+        .ok()
+        .and_then(|size| size_length.checked_add(size)?.checked_add(2))
+        .unwrap_or_else(|| outside("a chunk this large", bytes));
+    let Some(data) = rest.get(size_length..end)?.strip_suffix(b"\r\n") else {
+        outside("a chunk longer than its size", bytes)
+    };
+    Some((Chunk::Data(data), end))
+}
+
+/// Reads the head of the response to `call` at the start of `bytes` and the
+/// first chunk of its chunked body: `Some` of the data of that chunk, or
+/// `None` when `bytes` ends before that chunk does.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on bytes outside the area of
+/// [`framed`], and on a body that chunked coding does not delimit or whose
+/// first chunk is the last one.
+fn first_chunk(bytes: &[u8], call: &Call) -> Option<Vec<u8>> {
+    let (head, head_length) = framed_head(bytes)?;
+    let what = match delimiter(&head, call.method) {
+        Ok(Delimiter::Chunked) => match chunk(&bytes[head_length..], bytes)? {
+            (Chunk::Data(data), _) => return Some(data.to_vec()),
+            (Chunk::Last, _) => "a chunked body without a chunk of data",
+        },
+        Ok(Delimiter::ForbiddenByTheStatus | Delimiter::ForbiddenByTheMethod) => {
+            "a response without a body"
+        }
+        Ok(Delimiter::Length(_)) => "a body that a content-length delimits",
+        Ok(Delimiter::Close) => "a body delimited by the end of the connection",
+        Err(what) => outside(what, bytes),
+    };
+    fail(format!(
+        "the wire stand reads the first chunk of responses whose body chunked coding delimits; revisit it for {what}: {:?}",
+        String::from_utf8_lossy(bytes)
+    ))
+}
+
+/// The head of the response at the start of `bytes` and the number of bytes
+/// it takes, or `None` when `bytes` ends inside it.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on bytes outside the area of
+/// [`framed`].
+fn framed_head(bytes: &[u8]) -> Option<(Head, usize)> {
+    response_head(bytes).unwrap_or_else(|error| {
+        outside(
+            &format!("bytes that are not a response head ({error})"),
+            bytes,
+        )
+    })
 }
 
 /// Reads `bytes`, all that a connection carried after the responses read
@@ -330,18 +389,12 @@ pub fn dechunked(rest: &[u8], bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
 /// Fails the leaf through `super::runtime::fail` on bytes outside that
 /// area.
 fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
-    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
-    let mut response = httparse::Response::new(&mut lines);
     let (head, after_head) = if bytes.is_empty() {
         (None, Vec::new())
     } else {
-        match response.parse(bytes) {
-            Ok(httparse::Status::Complete(length)) => {
-                (Some(head_of(&response)), bytes[length..].to_vec())
-            }
-            Ok(httparse::Status::Partial) => {
-                outside_of_a_connection("bytes that end inside a response head", bytes)
-            }
+        match response_head(bytes) {
+            Ok(Some((head, length))) => (Some(head), bytes[length..].to_vec()),
+            Ok(None) => outside_of_a_connection("bytes that end inside a response head", bytes),
             Err(error) => outside_of_a_connection(
                 &format!("bytes that do not begin with a response head ({error})"),
                 bytes,
@@ -358,9 +411,17 @@ fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
     }
 }
 
-/// The head that `httparse` read into `response`, with lower-case names.
-fn head_of(response: &httparse::Response<'_, '_>) -> Head {
-    Head {
+/// The head of the response at the start of `bytes` as `httparse` reads it
+/// with at most `HEADER_LINES` header lines, with lower-case names, and the
+/// number of bytes it takes: `Ok(None)` when `bytes` ends inside it, and the
+/// error of `httparse` when they are not a response head.
+fn response_head(bytes: &[u8]) -> Result<Option<(Head, usize)>, httparse::Error> {
+    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
+    let mut response = httparse::Response::new(&mut lines);
+    let httparse::Status::Complete(length) = response.parse(bytes)? else {
+        return Ok(None);
+    };
+    let head = Head {
         status: response.code.expect("a complete head has a status"),
         reason: response
             .reason
@@ -371,7 +432,8 @@ fn head_of(response: &httparse::Response<'_, '_>) -> Head {
             .iter()
             .map(|line| (line.name.to_ascii_lowercase(), line.value.to_vec()))
             .collect(),
-    }
+    };
+    Ok(Some((head, length)))
 }
 
 /// The number of positions in `bytes` at which [`is_status_line`] takes what
@@ -511,6 +573,23 @@ impl TcpPeer {
     /// ends before the response does.
     pub fn response(&mut self, call: &Call) -> Framed {
         self.next("the response", |bytes| framed(bytes, call))
+    }
+
+    /// Reads, as the named step `the first chunk of the response`, until the
+    /// bytes that no unit has taken yet hold the head of the response to
+    /// `call`, which was sent, and the first chunk of its chunked body, and
+    /// returns the data of that chunk. The bytes stay for the next read of
+    /// the peer.
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` when the connection
+    /// ends before that chunk does, and on the bytes that [`first_chunk`]
+    /// refuses.
+    pub fn first_chunk(&mut self, call: &Call) -> Vec<u8> {
+        self.next("the first chunk of the response", |bytes| {
+            first_chunk(bytes, call).map(|data| (data, 0))
+        })
     }
 
     /// Reads from the socket, as the named step `unit_name`, until `unit`

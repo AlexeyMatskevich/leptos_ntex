@@ -5,5 +5,5 @@ fails = ["expect_a_response_read_from_a_peer::when_a_chunked_response::when_a_ch
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "            .unwrap_or_else(|| outside(\"a chunk this large\", bytes));\n"
-replace = "            .unwrap_or(usize::MAX);\n"
+find = "        .unwrap_or_else(|| outside(\"a chunk this large\", bytes));\n"
+replace = "        .unwrap_or(usize::MAX);\n"

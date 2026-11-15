@@ -5,5 +5,5 @@ fails = ["expect_a_response_read_from_a_peer::when_a_chunked_response::when_a_ch
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "            Err(httparse::InvalidChunkSize) => outside(\"an invalid chunk size\", bytes),\n"
-replace = "            Err(httparse::InvalidChunkSize) => return None,\n"
+find = "        Err(httparse::InvalidChunkSize) => outside(\"an invalid chunk size\", bytes),\n"
+replace = "        Err(httparse::InvalidChunkSize) => return None,\n"

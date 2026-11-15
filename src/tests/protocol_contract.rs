@@ -8,16 +8,13 @@ use ntex::{
     ws,
 };
 use server_fn::{ServerFn, error::ServerFnError};
-use std::{
-    io::{Read, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use support::{
     http::{Call, Head},
-    wire::{self, End, Framing, MemoryPeer, TcpPeer, Version},
+    wire::{self, Delimiter, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{Frame, client_frame},
 };
 
@@ -27,82 +24,33 @@ struct HandshakeObservation {
     subprotocol: Option<String>,
 }
 
-fn request_headers(
-    key: &str,
-    upgrade: &str,
-    connection: &str,
-    version: &str,
-    extra: &str,
-) -> String {
-    format!(
-        "GET {} HTTP/1.1\r\nHost: localhost\r\nUpgrade: {upgrade}\r\nConnection: {connection}\r\nSec-WebSocket-Version: {version}\r\nSec-WebSocket-Key: {key}\r\n{extra}\r\n",
-        EchoWebsocket::PATH
-    )
-}
-
 async fn configured_handshake(configured: Option<&'static str>) -> HandshakeObservation {
-    handshake_with_protocol(
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        "websocket",
-        "upgrade",
-        "13",
-        "Sec-WebSocket-Protocol: chat,\r\n",
-        configured,
-    )
-    .await
-}
-
-async fn handshake_with_protocol(
-    key: &str,
-    upgrade: &str,
-    connection: &str,
-    version: &str,
-    extra: &str,
-    configured: Option<&'static str>,
-) -> HandshakeObservation {
-    register_explicit::<EchoWebsocket>();
-    let server = test::server(move |_: &()| async move {
-        App::new()
-            .with_config(
-                ntex::web::WebAppConfig::new().set_value(LeptosServerFnConfig {
-                    ws_subprotocol: configured,
-                    ..Default::default()
-                }),
-            )
-            .route("/api/{tail}*", handle_server_fns())
-    });
-    let address = server.addr();
-    let request = request_headers(key, upgrade, connection, version, extra);
-    let headers = ntex::rt::spawn_blocking(move || {
-        let mut socket = std::net::TcpStream::connect(address).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        socket.write_all(request.as_bytes()).unwrap();
-        let mut response = Vec::new();
-        while !response.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            socket
-                .read_exact(&mut byte)
-                .expect("complete local response headers");
-            response.push(byte[0]);
-            assert!(response.len() < 8192, "bounded fixture response headers");
-        }
-        String::from_utf8(response).unwrap()
+    let server = echo_server(LeptosServerFnConfig {
+        ws_subprotocol: configured,
+        ..Default::default()
     })
-    .await
-    .unwrap();
-    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let header = |name: &str| {
-        headers
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.trim().to_owned())
+    .await;
+    let call =
+        support::ws::handshake(EchoWebsocket::PATH).header("sec-websocket-protocol", "chat,");
+    let mut peer = TcpPeer::connect(server.addr());
+    peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ))
+    .expect("the server takes the handshake");
+    let head = peer.response(&call).head;
+    let subprotocol = match head.values("sec-websocket-protocol").as_slice() {
+        [] => None,
+        [value] => Some(String::from_utf8(value.to_vec()).unwrap()),
+        values => panic!(
+            "the fixture reads at most one sec-websocket-protocol line; revisit it for {}",
+            values.len()
+        ),
     };
     HandshakeObservation {
-        status,
-        subprotocol: header("sec-websocket-protocol"),
+        status: head.status,
+        subprotocol,
     }
 }
 
@@ -1203,74 +1151,39 @@ async fn input_response(path: &'static str, input: &'static str) -> InputRespons
             .route("/api/{tail}*", handle_server_fns())
             .route("/response-contract/{tail}*", handle_server_fns())
     });
-    let address = server.addr();
-    let bytes = ntex::rt::spawn_blocking(move || {
-        let mut socket = std::net::TcpStream::connect(address).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{input}\r\n0\r\n\r\n",
-            input.len()
-        );
-        socket.write_all(request.as_bytes()).unwrap();
-        let mut bytes = Vec::new();
-        // A successful response ends at its HTTP framing boundary. A failed
-        // response must end in EOF or a reset: a timeout is never accepted as
-        // termination.
-        loop {
-            let mut byte = [0];
-            match socket.read(&mut byte) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) if wire::is_reset(&error) => break,
-                Err(error) => panic!("response bytes or peer termination: {error}"),
-            }
-            bytes.push(byte[0]);
-            assert!(bytes.len() < 8192, "bounded fixture response");
-            if framed_response_complete(&bytes) {
-                break;
-            }
-        }
-        String::from_utf8(bytes).unwrap()
-    })
-    .await
-    .unwrap();
-    let (status, body) = if bytes.is_empty() {
-        (None, String::new())
-    } else {
-        let (head, body) = bytes
-            .split_once("\r\n\r\n")
-            .expect("complete response headers");
-        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (Some(status), body.to_owned())
-    };
+    let call = Call::post(path)
+        .header("host", "localhost")
+        .header("content-type", "text/plain")
+        .header("connection", "close")
+        .body([input]);
+    let mut peer = TcpPeer::connect(server.addr());
+    let sent = peer.send(&wire::request(&call, Version::Http11, Framing::Chunked));
+    let ended = peer.read_to_end(sent);
     InputResponseObservation {
-        status_lines: bytes.matches("HTTP/1.1 ").count(),
-        status,
-        body,
-        complete: framed_response_complete(bytes.as_bytes()),
+        status_lines: ended.status_lines,
+        status: ended.head.as_ref().map(|head| head.status),
+        complete: whole(&ended, &call),
+        body: String::from_utf8(ended.after_head).unwrap(),
     }
 }
 
-fn framed_response_complete(bytes: &[u8]) -> bool {
-    let Some(boundary) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
+/// Whether `ended` carried one response to `call` and its whole body, with no
+/// byte after it.
+fn whole(ended: &wire::Ended, call: &Call) -> bool {
+    let Some(head) = &ended.head else {
         return false;
     };
-    let head = std::str::from_utf8(&bytes[..boundary]).unwrap();
-    let body = &bytes[boundary + 4..];
-    for line in head.lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("content-length") {
-            return body.len() == value.trim().parse::<usize>().unwrap();
-        }
-        if name.eq_ignore_ascii_case("transfer-encoding") && value.trim() == "chunked" {
-            return body.ends_with(b"0\r\n\r\n");
-        }
+    match wire::delimiter(head, call.method) {
+        Ok(Delimiter::Length(length)) => ended.after_head.len() == length,
+        Ok(Delimiter::Chunked) => wire::dechunked(&ended.after_head, &ended.after_head)
+            .is_some_and(|(_, taken)| taken == ended.after_head.len()),
+        Ok(other) => panic!(
+            "the fixture reads a response whose body a length or chunked coding delimits; revisit it for {other:?}"
+        ),
+        Err(what) => panic!(
+            "the fixture reads a response whose body a length or chunked coding delimits; revisit it for {what}"
+        ),
     }
-    false
 }
 
 fn terminate_without_replacing_response(actual: &InputResponseObservation) -> AssertionResult {
@@ -1346,40 +1259,36 @@ async fn streamed_response(overflows: bool) -> ResponseObservation {
             )
             .route("/response-contract/{tail}*", handle_server_fns())
     });
-    let address = server.addr();
-    let bytes = ntex::rt::spawn_blocking(move || {
-        let mut socket = std::net::TcpStream::connect(address).unwrap();
-        socket.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-        socket.write_all(b"POST /response-contract/mirror HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nabcd\r\n").unwrap();
-        let mut bytes = Vec::new();
-        while !bytes.ends_with(b"4\r\nabcd\r\n") {
-            let mut byte = [0];
-            socket.read_exact(&mut byte).expect("first response chunk received before releasing remaining input");
-            bytes.push(byte[0]);
-            assert!(bytes.len() < 8192, "bounded first response");
-        }
-        if overflows { socket.write_all(b"4\r\nefgh\r\n0\r\n\r\n").unwrap(); }
-        else { socket.write_all(b"0\r\n\r\n").unwrap(); }
-        if overflows {
-            match socket.read_to_end(&mut bytes) {
-                Ok(_) => {}
-                Err(error) if wire::is_reset(&error) => {}
-                Err(error) => panic!("peer closes failed response: {error}"),
-            }
-        } else {
-            while !bytes.ends_with(b"0\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).expect("successful HTTP terminal chunk");
-                bytes.push(byte[0]);
-            }
-        }
-        String::from_utf8(bytes).unwrap()
-    }).await.unwrap();
+    let headed = Call::post(MirrorResponse::PATH)
+        .header("host", "localhost")
+        .header("content-type", "text/plain")
+        .header("connection", "close");
+    let call = headed.clone().body(if overflows {
+        vec!["abcd", "efgh"]
+    } else {
+        vec!["abcd"]
+    });
+    let request = wire::request(&call, Version::Http11, Framing::Chunked);
+    let first = wire::request(&headed.body(["abcd"]), Version::Http11, Framing::Chunked);
+    let start = &first[..first.len() - b"0\r\n\r\n".len()];
+    assert!(
+        request.starts_with(start),
+        "the request begins with its head and its first chunk"
+    );
+    let mut peer = TcpPeer::connect(server.addr());
+    peer.send(start)
+        .expect("the server takes the head and the first chunk");
+    let first_chunk = peer.first_chunk(&call);
+    let sent = peer.send(&request[start.len()..]);
+    let ended = peer.read_to_end(sent);
     ResponseObservation {
-        status_lines: bytes.matches("HTTP/1.1 ").count(),
-        original_status: bytes.starts_with(&format!("HTTP/1.1 {}", StatusCode::OK.as_str())),
-        first_chunk: bytes.contains("4\r\nabcd\r\n"),
-        successful_end: bytes.ends_with("0\r\n\r\n"),
+        status_lines: ended.status_lines,
+        original_status: ended
+            .head
+            .as_ref()
+            .is_some_and(|head| head.status == StatusCode::OK.as_u16()),
+        first_chunk: first_chunk == b"abcd",
+        successful_end: whole(&ended, &call),
     }
 }
 

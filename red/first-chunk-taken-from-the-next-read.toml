@@ -1,0 +1,9 @@
+about = "the reader of the first chunk of a response takes the bytes it read away from the next read of the peer"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_first_chunk_read_from_a_peer::to_returns_its_data_and_leaves_the_response_to_the_next_read"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "first_chunk(bytes, call).map(|data| (data, 0))"
+replace = "first_chunk(bytes, call).map(|data| (data, bytes.len()))"

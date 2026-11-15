@@ -5,5 +5,5 @@ fails = ["expect_a_connection_read_to_its_end::when_a_head_response_followed_by_
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "(Some(head_of(&response)), bytes[length..].to_vec())"
-replace = "(Some(head_of(&response)), Vec::new())"
+find = "Ok(Some((head, length))) => (Some(head), bytes[length..].to_vec()),"
+replace = "Ok(Some((head, _))) => (Some(head), Vec::new()),"
