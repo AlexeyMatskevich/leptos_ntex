@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "        system(\"ntex\", |builder| builder.testing().ping_interval(0), runner).block_on(make())\n"
-replace = "        let run = make();\n        system(\"ntex\", |builder| builder.testing().ping_interval(0), runner).block_on(async move {\n            std::mem::forget(ntex::rt::System::current());\n            run.await\n        })\n"
+find = "        *system.borrow_mut() = Some(ntex::rt::System::current());\n"
+replace = "        *system.borrow_mut() = Some(ntex::rt::System::current());\n        std::mem::forget(ntex::rt::System::current());\n"

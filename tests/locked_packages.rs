@@ -13,14 +13,14 @@
 //! Cargo reads the manifest and resolves it (`cargo metadata`), `serde_json`
 //! reads its output, and the `toml` crate reads `Cargo.lock`.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use lets_expect::*;
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{collections::BTreeMap, path::Path, process::Command};
+use support::root::TempRoot;
 
 /// The part of the output of `cargo metadata --format-version 1` read here.
 #[derive(Deserialize)]
@@ -219,17 +219,11 @@ fn locking(name: &str, version: &str, source: Option<&str>) -> Lockfile {
 /// the manifest that ends with `tables` and a path dependency on `dep`,
 /// whose feature `with-extra` adds its optional path dependency on `extra`.
 /// `Cargo.lock` is what `cargo generate-lockfile --offline` writes for it.
-struct Fixture(PathBuf);
+struct Fixture(TempRoot);
 
 impl Fixture {
     fn package(tables: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "locked_packages_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
+        let path = TempRoot::new("locked_packages");
         let files = [
             (
                 "Cargo.toml",
@@ -271,12 +265,6 @@ impl Fixture {
             String::from_utf8_lossy(&generated.stderr)
         );
         Self(path)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::temp_site_root;
+use crate::tests::support::root::TempRoot;
 use lets_expect::lets_expect;
 
 /// The staging name of the HTML of `page.html`: the SHA-256 digest of
@@ -12,13 +12,13 @@ const METADATA_STAGING_NAME: &str =
     ".leptos-e6a6c17930d925dad81e0f4ab83a672fee9be1e3421d58c7d0dcfaf54c32ad33.tmp";
 
 fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
-    let root = temp_site_root("occupied_temp_contract");
+    let root = TempRoot::new("occupied_temp_contract");
     let outside = root.join("outside.txt");
     fs::write(&outside, "UNRELATED").unwrap();
     let name = PathBuf::from(PAGE_STAGING_NAME);
     std::os::unix::fs::symlink(&outside, root.join(&name)).unwrap();
     let dir =
-        cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
+        cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
     let ledger = storage::Ledger::new();
     let lock = ScratchLock::acquire(dir, Path::new("page.html"), &ledger).unwrap();
     let result = lock
@@ -66,7 +66,7 @@ struct StagingOverOccupant {
     left: Option<Kind>,
 }
 fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
-    let root = temp_site_root("staging_over_occupant");
+    let root = TempRoot::new("staging_over_occupant");
     let staging_name = match part {
         Part::Html => PAGE_STAGING_NAME,
         Part::Metadata => METADATA_STAGING_NAME,
@@ -95,7 +95,7 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
         ),
     }
     let dir =
-        cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
+        cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
     let ledger = storage::Ledger::new();
     let lock = ScratchLock::acquire(dir, Path::new("page.html"), &ledger).unwrap();
     let staged = lock
@@ -211,7 +211,7 @@ fn after_a_killed_publisher(
     beside: Beside,
     limits: StaticStorageLimits,
 ) -> PublicationAfterAKilledPublisher {
-    let root = temp_site_root("staging_after_a_killed_publisher");
+    let root = TempRoot::new("staging_after_a_killed_publisher");
     if !matches!(left, Left::Nothing) {
         fs::write(root.join(lock_name(Path::new("page.html"))), b"").unwrap();
         fs::write(root.join(PAGE_STAGING_NAME), [0; 17]).unwrap();
@@ -360,7 +360,7 @@ struct PublicationIntoAManagedDirectory {
 /// `sub` is the root of a storage policy. A publisher that no policy binds
 /// publishes the page with the parent of `sub` as its site root.
 fn unbound_into_a_managed_directory() -> PublicationIntoAManagedDirectory {
-    let root = temp_site_root("staging_into_a_managed_directory");
+    let root = TempRoot::new("staging_into_a_managed_directory");
     let sub = root.join("sub");
     fs::create_dir(&sub).unwrap();
     fs::write(sub.join(lock_name(Path::new("page.html"))), b"").unwrap();
@@ -436,7 +436,7 @@ fn over_a_remnant_that_cannot_be_removed(
     limits: Option<StaticStorageLimits>,
 ) -> PublicationsOverAFixedRemnant {
     use std::os::unix::fs::PermissionsExt;
-    let root = temp_site_root("staging_over_a_fixed_remnant");
+    let root = TempRoot::new("staging_over_a_fixed_remnant");
     let pages = root.join("pages");
     fs::create_dir(&pages).unwrap();
     fs::write(pages.join(lock_name(Path::new("page.html"))), b"").unwrap();

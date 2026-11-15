@@ -473,7 +473,7 @@ fn answers(
     read: fn(&[u8]) -> Option<String>,
 ) -> Vec<(String, Seen)> {
     runtime::run(move || async move {
-        let root = temp_site_root("page_paths");
+        let root = crate::tests::support::root::TempRoot::new("page_paths");
         let site = root.to_string_lossy().into_owned();
         let service = test::init_service(application!(routes(), site.clone())).await;
         let mut all = Vec::new();

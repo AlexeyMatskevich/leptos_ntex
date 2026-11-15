@@ -214,7 +214,7 @@ fn files_of_listed_paths(root: &Path, listings: &[crate::NtexRouteListing]) -> H
 /// path of [`upstream_paths`], each in the file of a path that a listing
 /// takes.
 async fn disagreement(form: Form, params: Params) -> Option<String> {
-    let root = temp_site_root("static_route_forms");
+    let root = crate::tests::support::root::TempRoot::new("static_route_forms");
     let calls = Arc::new(AtomicUsize::new(0));
     let app = {
         let form = form.clone();

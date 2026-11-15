@@ -12,30 +12,17 @@ use ntex::{
     http::{Method as HttpMethod, StatusCode, header},
     web::{App, test},
 };
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
-struct SiteRoot(PathBuf);
+use support::root::TempRoot;
+
+struct SiteRoot(TempRoot);
 impl SiteRoot {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "leptos_static_metadata_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create metadata fixture: {error}"),
-            }
-        }
+        Self(TempRoot::new("static_metadata"))
     }
     /// A read-only deployment: files lose write permission and directories,
     /// including the metadata directory, stay traversable but immutable.
@@ -68,7 +55,6 @@ impl Drop for SiteRoot {
                 std::fs::Permissions::from_mode(0o755),
             );
         }
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

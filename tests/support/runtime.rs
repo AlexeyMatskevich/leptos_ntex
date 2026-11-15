@@ -23,16 +23,19 @@
 //! with [`run_expecting_panics`].
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::OsStr,
     future::{Future, poll_fn},
     panic::{self, AssertUnwindSafe},
     pin::pin,
+    rc::Rc,
     sync::mpsc::{self, RecvTimeoutError},
     task::Poll,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+use super::root::TempRoot;
 
 use futures::{
     channel::oneshot,
@@ -351,7 +354,7 @@ fn start<T>(
 /// them.
 #[allow(
     clippy::disallowed_methods,
-    reason = "the run of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
+    reason = "the builder of the System of a run, which the clippy.toml of ci/clippy-library-tests disallows elsewhere"
 )]
 fn on_a_system<R, T, F>(panics: usize, runner: R, make: impl FnOnce() -> F) -> T
 where
@@ -360,8 +363,78 @@ where
     T: 'static,
 {
     super::panics::under(panics, || {
-        system("ntex", |builder| builder.testing().ping_interval(0), runner).block_on(make())
+        block_on(
+            system("ntex", |builder| builder.testing().ping_interval(0), runner),
+            make,
+        )
     })
+}
+
+thread_local! {
+    /// The roots made on this thread during a call of [`block_on`]; `None`
+    /// outside one.
+    static ROOTS: RefCell<Option<Vec<TempRoot>>> = const { RefCell::new(None) };
+}
+
+/// Keeps a clone of `root` until the call of [`block_on`] on this thread
+/// returns, when there is one.
+pub(super) fn keep(root: &TempRoot) {
+    ROOTS.with_borrow_mut(|roots| {
+        if let Some(roots) = roots {
+            roots.push(root.clone());
+        }
+    });
+}
+
+/// Runs the future that `make` creates on the System of `runner` and returns
+/// its output, as `SystemRunner::block_on` does.
+///
+/// Before it returns or resumes a panic of the future, it waits until the
+/// metrics of the blocking pool of that System show no running and no
+/// queued task, or until the step deadline has passed, and then drops its
+/// clones of the roots of `super::root` made on this thread during the call.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the run of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
+)]
+pub fn block_on<T, F>(runner: ntex::rt::SystemRunner, make: impl FnOnce() -> F) -> T
+where
+    F: Future<Output = T> + 'static,
+    T: 'static,
+{
+    let system = Rc::new(RefCell::new(None));
+    let _settled = Settled {
+        system: system.clone(),
+        outer: ROOTS.replace(Some(Vec::new())),
+    };
+    let future = make();
+    runner.block_on(async move {
+        *system.borrow_mut() = Some(ntex::rt::System::current());
+        future.await
+    })
+}
+
+/// The end of a call of [`block_on`]: the System it ran, once its future was
+/// polled, and the roots of an enclosing call.
+struct Settled {
+    system: Rc<RefCell<Option<ntex::rt::System>>>,
+    outer: Option<Vec<TempRoot>>,
+}
+
+impl Drop for Settled {
+    fn drop(&mut self) {
+        if let Some(system) = self.system.borrow_mut().take() {
+            let deadline = Instant::now() + step_deadline();
+            while Instant::now() < deadline {
+                let metrics = system.pool_metrics();
+                if metrics.active_tasks == 0 && metrics.queue_depth == 0 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        drop(ROOTS.replace(self.outer.take()));
+    }
 }
 
 /// Builds a System named `name` with `runner` and the options that

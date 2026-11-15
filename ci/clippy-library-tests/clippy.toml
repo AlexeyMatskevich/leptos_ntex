@@ -7,6 +7,7 @@ disallowed-methods = [
     { path = "ntex::rt::SystemRunner::run", reason = "the library tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs, which bound the wait of the leaf" },
     { path = "ntex::rt::SystemRunner::run_until_stop", reason = "the library tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs, which bound the wait of the leaf" },
     { path = "ntex::web::test::TestRequest::state", reason = "the library tests give a request an application value with TestRequest::app_value" },
+    { path = "std::env::temp_dir", reason = "a test takes a temporary directory from support::root::TempRoot in tests/support/root.rs" },
 ]
 disallowed-macros = [
     { path = "ntex::main", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },

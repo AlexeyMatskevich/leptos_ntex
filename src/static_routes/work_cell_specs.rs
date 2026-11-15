@@ -370,7 +370,7 @@ struct Seen {
 
 /// One work driven by hand, with what its callers and its task hold.
 struct Bench {
-    root: crate::tests::TempSiteRoot,
+    root: crate::tests::support::root::TempRoot,
     runtime: Arc<StaticRuntime>,
     policy: StaticRoutePolicy,
     log: Arc<Mutex<Destroyed>>,
@@ -401,7 +401,7 @@ struct Bench {
 
 impl Bench {
     fn new(pool: Pool) -> Self {
-        let root = crate::tests::temp_site_root("work_cell");
+        let root = crate::tests::support::root::TempRoot::new("work_cell");
         let renders = match pool {
             Pool::Free | Pool::HeldByAnotherWork => 1,
             Pool::WithoutSlots => 0,
@@ -1251,6 +1251,8 @@ fn task_destroyed_while_unwinding() -> Option<i32> {
             let _task = task;
             std::panic::resume_unwind(Box::new("the thread unwinds"));
         }));
+        // `exit` runs no destructor, so the bench and its root go first.
+        drop(bench);
         std::process::exit(0);
     }
     let leaf = std::thread::current().name().unwrap().to_owned();
@@ -1369,7 +1371,7 @@ fn refusal_report(refused: Refused) -> Option<String> {
         Refused::NoScope => NotAdmitted::NoScope(RequestAccessError::MissingScope),
         Refused::Capacity { opens_episode } => {
             let policy = futures::executor::block_on(StaticRoutePolicy::open(
-                &*crate::tests::temp_site_root("work_cell_refusal"),
+                &*crate::tests::support::root::TempRoot::new("work_cell_refusal"),
                 StaticStorageLimits::new(),
                 StaticWorkLimits::new().with_waiters(0),
             ))

@@ -221,10 +221,10 @@ fn serve(page: Page, hook: Hook) -> u16 {
     let panics =
         usize::from(matches!(page, Page::Panics)) + usize::from(matches!(hook, Hook::Panics));
     support::runtime::run_expecting_panics(panics, move || async move {
-        let root = std::env::temp_dir().join(format!(
-            "leptos_ntex_owner_cleanup_unwind_{}",
-            std::process::id()
-        ));
+        // The site root names no directory; its parent holds whatever the
+        // adapter could create there.
+        let parent = support::root::TempRoot::new("owner_cleanup_unwind");
+        let root = parent.join("site");
         let options = LeptosOptions::builder()
             .output_name("unwind")
             .site_root(root.to_string_lossy().into_owned())

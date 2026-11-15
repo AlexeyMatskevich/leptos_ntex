@@ -1,0 +1,12 @@
+about = "a run keeps no clone of the roots made in its future, so a root is removed with that future and blocking work that writes below it afterwards leaves it on disk"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_root_made_by_the_future_of_a_run::to_is_removed_after_the_blocking_work_that_writes_below_it",
+    "expect_a_root_made_by_the_future_of_a_run::when_the_future_panics::to_is_removed_after_the_blocking_work_that_writes_below_it",
+]
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "        super::runtime::keep(&root);\n"
+replace = ""

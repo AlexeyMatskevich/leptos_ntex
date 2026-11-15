@@ -138,7 +138,7 @@ enum RequestCase {
     Unbound,
 }
 async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
-    let root = crate::tests::temp_site_root("static_policy_requests");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_requests");
     let renders = Arc::new(AtomicUsize::new(0));
     let signals = Arc::new(Signals::default());
     let _close = CloseSubscriptions(signals.clone());
@@ -220,7 +220,7 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
 /// the miss waited for a render slot before the miss was answered, and the
 /// status of the answer once the slot returns.
 async fn miss_while_the_slot_is_held() -> (bool, StatusCode) {
-    let root = crate::tests::temp_site_root("static_policy_held_slot");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_held_slot");
     let renders = Arc::new(AtomicUsize::new(0));
     let signals = Arc::new(Signals::default());
     let policy = StaticRoutePolicy::open(
@@ -287,7 +287,7 @@ enum StartupCase {
     Nonstatic,
 }
 async fn startup(case: StartupCase) -> (usize, usize, bool) {
-    let root = crate::tests::temp_site_root("static_policy_startup");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_startup");
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
     let policy = StaticRoutePolicy::open(
@@ -437,7 +437,7 @@ enum Refresh {
 /// `try_generate` returns, so that the refresh renders when `/two` wants its
 /// first render slot.
 async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
-    let root = crate::tests::temp_site_root("static_policy_startup_refresh");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_startup_refresh");
     let signals = Arc::new(Signals::default());
     let hold = Arc::new(RefreshHold::default());
     let policy = StaticRoutePolicy::open(
@@ -517,7 +517,7 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
 /// A listing composed by hand and a generator built separately share the
 /// process runtime, so binding the policy on either side governs both.
 async fn hand_composed(bind_generator: bool) -> (Vec<StatusCode>, usize) {
-    let root = crate::tests::temp_site_root("static_policy_hand_composed");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_hand_composed");
     let renders = Arc::new(AtomicUsize::new(0));
     let signals = Arc::new(Signals::default());
     let _close = CloseSubscriptions(signals.clone());
@@ -644,7 +644,7 @@ lets_expect! {
 
 async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
     crate::entry::process();
-    let root = crate::tests::temp_site_root("static_policy_cancellation");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_cancellation");
     let policy = StaticRoutePolicy::open(
         &*root,
         StaticStorageLimits::new(),
@@ -720,7 +720,7 @@ impl Drop for ResumeOnDrop {
     }
 }
 async fn canceled_publication() -> (bool, bool) {
-    let root = crate::tests::temp_site_root("static_policy_blocking");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_blocking");
     let options = options(&root);
     let path = root.join("page.html");
     let policy = StaticRoutePolicy::open(
@@ -787,7 +787,7 @@ async fn canceled_publication() -> (bool, bool) {
 }
 
 struct Live {
-    root: crate::tests::TempSiteRoot,
+    root: crate::tests::support::root::TempRoot,
     policy: StaticRoutePolicy,
     runtime: Arc<StaticRuntime>,
     signals: Arc<Signals>,
@@ -795,7 +795,7 @@ struct Live {
     _close: CloseSubscriptions,
 }
 async fn live() -> Live {
-    let root = crate::tests::temp_site_root("static_policy_live");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_live");
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
     let renders = Arc::new(AtomicUsize::new(0));
@@ -949,7 +949,7 @@ lets_expect! {
 }
 
 async fn default_failed_publication() -> (StatusCode, usize, usize) {
-    let root = crate::tests::temp_site_root("default_static_io_failure");
+    let root = crate::tests::support::root::TempRoot::new("default_static_io_failure");
     let signals = Arc::new(Signals::default());
     let _close = CloseSubscriptions(signals.clone());
     let renders = Arc::new(AtomicUsize::new(0));
@@ -1053,7 +1053,7 @@ async fn publication_fails_first(
     stored: bool,
     look: AtRead,
 ) -> (RegenerationKept, Vec<String>) {
-    let root = crate::tests::temp_site_root("static_first_publication_fails");
+    let root = crate::tests::support::root::TempRoot::new("static_first_publication_fails");
     let file = root.join("live.html");
     if stored {
         publish(&options(&root), None, "/live", "stored".to_owned())
@@ -1437,7 +1437,7 @@ lets_expect! {
 /// A page whose render waits until it is released, under a policy that
 /// allows `waiters` waiting callers.
 struct GatedPage {
-    _directory: crate::tests::TempSiteRoot,
+    _directory: crate::tests::support::root::TempRoot,
     root: PathBuf,
     policy: StaticRoutePolicy,
     runtime: Arc<StaticRuntime>,
@@ -1450,7 +1450,7 @@ async fn gated_page(waiters: u64) -> GatedPage {
     crate::entry::process();
     // The directory above the root holds only the root, so a generation
     // under that directory publishes inside the fixture.
-    let directory = crate::tests::temp_site_root("static_policy_waiting_units");
+    let directory = crate::tests::support::root::TempRoot::new("static_policy_waiting_units");
     let root = directory.join("site");
     let policy = StaticRoutePolicy::open(
         &root,
@@ -1814,7 +1814,7 @@ async fn requested_paths(
     units: Option<u64>,
     before: Before,
 ) -> RequestedPaths {
-    let root = crate::tests::temp_site_root("static_requested_paths");
+    let root = crate::tests::support::root::TempRoot::new("static_requested_paths");
     let options = options(&root);
     let page_file = |path| static_path(&options, path).unwrap();
     let renders = Arc::new(AtomicUsize::new(0));
@@ -2277,7 +2277,7 @@ fn page_files(root: &Path) -> Vec<String> {
 /// as `offer` says, on the same runtime; then the regeneration stream
 /// yields an event.
 async fn offered_render(root: OfferingRoot, policy: WorkPolicy, offer: Offer) -> Offered {
-    let outermost = crate::tests::temp_site_root("static_offered_render");
+    let outermost = crate::tests::support::root::TempRoot::new("static_offered_render");
     let (up, site) = (outermost.join("up"), outermost.join("up").join("site"));
     fs::create_dir_all(&site).unwrap();
     let _held = crate::fs_boundary::SiteRoot::existing(&site).unwrap();

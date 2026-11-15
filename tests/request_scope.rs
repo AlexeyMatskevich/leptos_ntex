@@ -622,41 +622,18 @@ lets_expect! {
     }
 }
 
-struct StaticSite(std::path::PathBuf);
-impl StaticSite {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "leptos_request_scope_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create static scope fixture: {error}"),
-            }
-        }
-    }
-}
-impl Drop for StaticSite {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 fn static_generation(caller_present: bool) -> ResultState {
     support::runtime::run(move || async move {
         use leptos_ntex_unofficial::{LeptosRoutes, NtexRouteListing, ResponseOptions};
         use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
         use ntex::http::header::{HeaderName, HeaderValue};
         let caller = caller_scope(caller_present);
-        let site = StaticSite::new();
+        let site = support::root::TempRoot::new("request_scope");
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
         let options = LeptosOptions::builder()
             .output_name("static_scope")
-            .site_root(site.0.to_string_lossy().into_owned())
+            .site_root(site.to_string_lossy().into_owned())
             .build();
         let routes = vec![NtexRouteListing::new(
             "/scope-static".into(),
@@ -738,7 +715,7 @@ fn pending_static_parameters(caller_present: bool) -> ResultState {
             static_routes::{StaticParamsMap, StaticRoute},
         };
         let caller = caller_scope(caller_present);
-        let site = StaticSite::new();
+        let site = support::root::TempRoot::new("request_scope");
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
         let route = StaticRoute::new().prerender_params(|| {
@@ -770,7 +747,7 @@ fn pending_static_parameters(caller_present: bool) -> ResultState {
         );
         let options = LeptosOptions::builder()
             .output_name("pending_static_parameters")
-            .site_root(site.0.to_string_lossy().into_owned())
+            .site_root(site.to_string_lossy().into_owned())
             .build();
         let mut future = Box::pin(generator.try_generate(&options));
         assert!(futures::poll!(future.as_mut()).is_pending());

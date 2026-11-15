@@ -1533,7 +1533,7 @@ async fn a_generation_ending(generation: Generation, value: Creating, cue: &mut 
         }
         _ => crate::StaticRouteGenerator::new(&leptos_router::RouteList::new(), || (), context),
     };
-    let root = crate::tests::temp_site_root("route_walks_generation");
+    let root = crate::tests::support::root::TempRoot::new("route_walks_generation");
     let options = generation_options(&root);
     let mut generating = Box::pin(generator.try_generate(&options));
     cue.destroy().await;
@@ -1628,7 +1628,7 @@ async fn the_panic_of_a_generation_whose_app_panics() -> Option<String> {
         || (),
         || std::panic::resume_unwind(Box::new(APP_PANIC)),
     );
-    let root = crate::tests::temp_site_root("route_walks_generation_panic");
+    let root = crate::tests::support::root::TempRoot::new("route_walks_generation_panic");
     let options = generation_options(&root);
     futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
         generator.try_generate(&options),

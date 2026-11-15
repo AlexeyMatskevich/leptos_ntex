@@ -4,7 +4,7 @@
 //! same time of modification.
 
 use super::*;
-use crate::tests::temp_site_root;
+use crate::tests::support::root::TempRoot;
 use lets_expect::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +41,7 @@ fn write(path: &Path) {
 /// whether it has a device and inode, equal to those of the stamp of the
 /// written file.
 fn stamp_through(name: Name) -> (u64, Option<SystemTime>, bool, bool) {
-    let temp = temp_site_root("stamp");
+    let temp = TempRoot::new("stamp");
     let written = temp.join("page.html");
     write(&written);
     let path = match name {

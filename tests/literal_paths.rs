@@ -40,11 +40,9 @@ enum Answer {
 
 /// The output of `scenario`, run on an ntex System on this thread, or the
 /// message of the panic of the build of the application in it, which
-/// `build` makes. No panic of this thread prints.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the panic of the build begins on the thread of the System and is caught in its future, which a run of support::runtime would count"
-)]
+/// `build` makes. No panic of this thread prints. The panic of the build
+/// begins on the thread of the System and is caught in its future, which a
+/// run of support::runtime would count.
 fn built<A, B, S, T>(build: B, scenario: impl FnOnce(A) -> S + 'static) -> Result<T, String>
 where
     A: 'static,
@@ -53,21 +51,23 @@ where
     T: 'static,
 {
     support::panics::quiet(|| {
-        support::runtime::system(
-            "literal-paths",
-            ntex::rt::Builder::testing,
-            adapter::RequestRuntime::new(ntex::rt::DefaultRuntime),
+        support::runtime::block_on(
+            support::runtime::system(
+                "literal-paths",
+                ntex::rt::Builder::testing,
+                adapter::RequestRuntime::new(ntex::rt::DefaultRuntime),
+            ),
+            || async move {
+                match AssertUnwindSafe(build).catch_unwind().await {
+                    Ok(app) => Ok(scenario(app).await),
+                    Err(payload) => Err(payload
+                        .downcast_ref::<&str>()
+                        .map(|message| (*message).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_default()),
+                }
+            },
         )
-        .block_on(async move {
-            match AssertUnwindSafe(build).catch_unwind().await {
-                Ok(app) => Ok(scenario(app).await),
-                Err(payload) => Err(payload
-                    .downcast_ref::<&str>()
-                    .map(|message| (*message).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_default()),
-            }
-        })
     })
 }
 

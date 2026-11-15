@@ -37,12 +37,12 @@ struct Observation {
 }
 
 struct Site {
-    _root: crate::tests::TempSiteRoot,
+    _root: crate::tests::support::root::TempRoot,
     dir: PathBuf,
 }
 
 fn site(seeded: bool) -> Site {
-    let root = crate::tests::temp_site_root("static_work_key");
+    let root = crate::tests::support::root::TempRoot::new("static_work_key");
     let dir = root.join("site");
     fs::create_dir(&dir).unwrap();
     if seeded {

@@ -58,24 +58,6 @@ fn shell(source: &'static str, signals: Arc<Signals>) -> impl IntoView {
             view=move || format!("marker:{:?};method:{:?};source:{source};path:{}", use_context::<Marker>().map(|m| m.0), use_context::<leptos_router::Method>(), expect_context::<Request>().with(|request| request.path().to_owned()).unwrap())/>
     </Routes></Router> }
 }
-struct Root(std::path::PathBuf);
-impl Root {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "static_template_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 #[derive(Debug)]
 struct Observation {
     requested: String,
@@ -83,10 +65,10 @@ struct Observation {
     subscriptions: usize,
 }
 async fn observe(startup: bool) -> Observation {
-    let root = Root::new();
+    let root = support::root::TempRoot::new("static_template");
     let options = LeptosOptions::builder()
         .output_name("template")
-        .site_root(root.0.to_string_lossy().into_owned())
+        .site_root(root.to_string_lossy().into_owned())
         .build();
     let signals = Arc::new(Signals::default());
     let initial = {
@@ -119,7 +101,7 @@ async fn observe(startup: bool) -> Observation {
         assert_eq!(response.status(), StatusCode::OK, "initial render");
         let _ = test::read_body(response).await;
     }
-    std::fs::remove_file(root.0.join("template.html")).unwrap();
+    std::fs::remove_file(root.join("template.html")).unwrap();
     let updated = {
         let signals = signals.clone();
         move || shell("updated", signals.clone())
@@ -142,7 +124,7 @@ async fn observe(startup: bool) -> Observation {
     settled
         .await
         .expect("subscription polls again after publishing its trigger");
-    let regenerated = std::fs::read_to_string(root.0.join("template.html")).unwrap();
+    let regenerated = std::fs::read_to_string(root.join("template.html")).unwrap();
     Observation {
         requested,
         regenerated,

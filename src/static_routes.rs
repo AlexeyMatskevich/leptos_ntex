@@ -2285,11 +2285,11 @@ mod tests {
     use lets_expect::lets_expect;
 
     async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
-        use crate::tests::temp_site_root;
+        use crate::tests::support::root::TempRoot;
         use leptos::prelude::{Suspend, on_cleanup};
         use std::sync::atomic::AtomicUsize;
         crate::entry::process();
-        let root = temp_site_root("static_cancellation");
+        let root = TempRoot::new("static_cancellation");
         let options = LeptosOptions::builder()
             .output_name("static_cancellation")
             .site_root(root.to_string_lossy().into_owned())
@@ -2405,13 +2405,13 @@ mod tests {
         }
     }
 
-    use crate::tests::{support, temp_site_root};
+    use crate::tests::support::{self, root::TempRoot};
 
     type FilenamePublication = Result<(String, Option<StatusCode>, Vec<Vec<u8>>, usize), String>;
 
     async fn publish_fitting_filename(segment: String) -> FilenamePublication {
         use std::io::Read;
-        let root = temp_site_root("fitting_static_filename");
+        let root = TempRoot::new("fitting_static_filename");
         let options = LeptosOptions::builder()
             .output_name("fitting_static_filename")
             .site_root(root.to_string_lossy().into_owned())
@@ -2484,7 +2484,7 @@ mod tests {
 
     async fn published_response(captured: bool) -> PublicationObservation {
         use std::io::Read;
-        let root = temp_site_root("durable_publication");
+        let root = TempRoot::new("durable_publication");
         let options = LeptosOptions::builder()
             .output_name("durable_publication")
             .site_root(root.to_string_lossy().into_owned())
@@ -2540,7 +2540,7 @@ mod tests {
         use std::io::Read;
 
         async fn alias_pair(nested: bool) -> (String, Option<StatusCode>) {
-            let parent = temp_site_root("paired_alias_contract");
+            let parent = TempRoot::new("paired_alias_contract");
             let root = parent.join("site");
             fs::create_dir(&root).unwrap();
             let alias = parent.join("alias");
@@ -2594,7 +2594,7 @@ mod tests {
     }
     async fn publication_interleaving(interrupt: bool) -> CommitObservation {
         use std::io::Read;
-        let root = temp_site_root("controlled_publication");
+        let root = TempRoot::new("controlled_publication");
         let options = LeptosOptions::builder()
             .output_name("controlled_publication")
             .site_root(root.to_string_lossy().into_owned())
@@ -2721,7 +2721,7 @@ mod lockless_read_tests {
         } else {
             "same-body"
         };
-        let root = crate::tests::temp_site_root("static_first_writer");
+        let root = crate::tests::support::root::TempRoot::new("static_first_writer");
         let segment = "page";
         let filename = format!("{segment}.html");
         let route = format!("/{segment}");
@@ -2907,14 +2907,14 @@ mod lockless_read_tests {
 #[cfg(test)]
 mod digest_specs {
     use super::*;
-    use crate::tests::{support, temp_site_root};
+    use crate::tests::support::{self, root::TempRoot};
     use lets_expect::*;
     use std::io::Read;
 
     type Snapshot = (String, Option<StatusCode>, Option<String>);
 
     async fn read_during_digest(another_route: bool) -> Option<Snapshot> {
-        let root = temp_site_root("static_digest_reader");
+        let root = TempRoot::new("static_digest_reader");
         let options = LeptosOptions::builder()
             .output_name("static_digest_reader")
             .site_root(root.to_string_lossy().into_owned())
@@ -3024,7 +3024,7 @@ mod digest_specs {
 #[cfg(test)]
 mod metadata_directory_specs {
     use super::*;
-    use crate::tests::{support, temp_site_root};
+    use crate::tests::support::{self, root::TempRoot};
     use lets_expect::*;
     use std::io::Read;
 
@@ -3037,7 +3037,7 @@ mod metadata_directory_specs {
     async fn publication_identity(
         alias: Alias,
     ) -> Result<(String, Option<StatusCode>, usize), String> {
-        let root = temp_site_root("long_artifact_identity");
+        let root = TempRoot::new("long_artifact_identity");
         let options = LeptosOptions::builder()
             .output_name("long_identity")
             .site_root(root.to_string_lossy().into_owned())
@@ -3083,7 +3083,7 @@ mod metadata_directory_specs {
 #[cfg(all(test, unix))]
 mod publication_namespace_specs {
     use super::*;
-    use crate::tests::{support, temp_site_root};
+    use crate::tests::support::{self, root::TempRoot};
     use lets_expect::*;
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -3199,7 +3199,7 @@ mod publication_namespace_specs {
         }
     }
     async fn successive_publications(names: Names) -> Result<(), String> {
-        let root = temp_site_root("publication_namespace");
+        let root = TempRoot::new("publication_namespace");
         let (first, second) = names.pair();
         let identity = same_entry(&root, &first, &second).map_err(|error| error.to_string())?;
         let options = LeptosOptions::builder()
@@ -3248,7 +3248,7 @@ mod publication_namespace_specs {
     async fn replace_symlink(
         hard_link: bool,
     ) -> Result<(bool, bool, String, (String, Option<StatusCode>)), String> {
-        let root = temp_site_root("static_symlink_replacement");
+        let root = TempRoot::new("static_symlink_replacement");
         let segment = format!("P{}", "a".repeat(249));
         let selected = root.join(format!("{segment}.html"));
         let target = root.join("target.html");
@@ -3297,7 +3297,7 @@ mod publication_namespace_specs {
 #[cfg(all(test, unix))]
 mod publication_process_specs {
     use super::*;
-    use crate::tests::{support, temp_site_root};
+    use crate::tests::support::{self, root::TempRoot};
     use lets_expect::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -3456,7 +3456,7 @@ mod publication_process_specs {
             child(root).map_err(|error| error.to_string())?;
             return Ok((true, true, true));
         }
-        let root = temp_site_root("publication_process");
+        let root = TempRoot::new("publication_process");
         let (first, second) = if long {
             (
                 format!("P{}", "a".repeat(249)),
@@ -3576,7 +3576,7 @@ mod publication_process_specs {
             // A worker reports through its events; it has no listing to check.
             std::process::exit(0);
         }
-        let root = temp_site_root("publication_killed");
+        let root = TempRoot::new("publication_killed");
         let segment = if long {
             format!("P{}", "a".repeat(249))
         } else {
@@ -3737,7 +3737,7 @@ mod waiter_registration_contract {
 
     async fn observe(arrival: Arrival) -> (bool, usize, bool) {
         crate::entry::process();
-        let root = crate::tests::temp_site_root("waiter_registration");
+        let root = crate::tests::support::root::TempRoot::new("waiter_registration");
         let options = LeptosOptions::builder()
             .output_name("waiter_registration")
             .site_root(root.to_string_lossy().into_owned())
@@ -3871,7 +3871,7 @@ mod waiter_registration_contract {
             path,
             static_routes::StaticRoute,
         };
-        let root = crate::tests::temp_site_root("subscription_completion");
+        let root = crate::tests::support::root::TempRoot::new("subscription_completion");
         let options = LeptosOptions::builder()
             .output_name("subscription_completion")
             .site_root(root.to_string_lossy().into_owned())
@@ -3976,7 +3976,7 @@ mod waiter_registration_contract {
     async fn cancel_during_capture_drop() -> (bool, bool) {
         use futures::FutureExt;
         crate::entry::process();
-        let root = crate::tests::temp_site_root("unused_static_template");
+        let root = crate::tests::support::root::TempRoot::new("unused_static_template");
         let options = LeptosOptions::builder()
             .output_name("unused_static_template")
             .site_root(root.to_string_lossy().into_owned())
@@ -4106,7 +4106,7 @@ mod waiter_registration_contract {
         slots: RenderSlots,
     ) -> (Result<&'static str, String>, usize) {
         crate::entry::process();
-        let root = crate::tests::temp_site_root("abandoned_render_arrival");
+        let root = crate::tests::support::root::TempRoot::new("abandoned_render_arrival");
         let options = LeptosOptions::builder()
             .output_name("abandoned_render_arrival")
             .site_root(root.to_string_lossy().into_owned())

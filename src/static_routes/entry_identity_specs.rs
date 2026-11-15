@@ -188,7 +188,7 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
     let routes = listings();
     crate::tests::support::runtime::run(move || async move {
         ntex::time::timeout(ntex::time::Millis(10_000), async move {
-            let root = crate::tests::temp_site_root("pending_static_entry");
+            let root = crate::tests::support::root::TempRoot::new("pending_static_entry");
             fs::create_dir_all(&*root).unwrap();
             fs::write(root.join("seed.html"), "seed-original").unwrap();
             fs::create_dir(root.join(METADATA_DIRECTORY)).unwrap();

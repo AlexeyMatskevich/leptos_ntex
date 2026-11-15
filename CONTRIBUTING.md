@@ -109,9 +109,10 @@ Build unit and request/API specifications from observable behavior:
    `cfg(not(feature = …))` is outside what an entry records.
 
 A synchronous `lets_expect` subject can run an ntex runtime fixture; do not
-switch the application runtime to satisfy a test macro. Keep temporary
-directories and other required cleanup under RAII, because `after` does not
-execute after a panic.
+switch the application runtime to satisfy a test macro. A test takes a
+directory in the system temporary directory from `support::root::TempRoot` in
+`tests/support/root.rs`. Keep other required cleanup under RAII, because
+`after` does not execute after a panic.
 
 Keep investigation notes and command logs outside product documentation. In
 PRs, report the exact test commands and results, including filters that select

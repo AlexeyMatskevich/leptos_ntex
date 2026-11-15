@@ -249,7 +249,7 @@ enum Failure {
 /// One generation of the page that fails as `failure` says while `waiting`
 /// callers wait for it; the lines of the static runtime afterwards.
 async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
-    let root = crate::tests::temp_site_root("static_reports_failed");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_failed");
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
@@ -314,7 +314,7 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
 /// with the status `404`, and the next event publishes it again. The lines
 /// of the static runtime afterwards.
 async fn error_render_of_a_published_page() -> Vec<String> {
-    let root = crate::tests::temp_site_root("static_reports_kept");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_kept");
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
@@ -342,7 +342,7 @@ enum Between {
 /// Three cache misses of the page under a render limit of 1 while the
 /// fixture holds the slot; the lines of the static runtime afterwards.
 async fn refused_misses(between: Between) -> Vec<String> {
-    let root = crate::tests::temp_site_root("static_reports_refused");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_refused");
     let page = Page::default();
     let limits = StaticWorkLimits::new().with_renders(1).with_waiters(4);
     let (runtime, policy, app) = site(&page, &root, Some(limits)).await;
@@ -371,7 +371,7 @@ struct Served {
 /// A page stored before this process started, without metadata, whose
 /// reading fails once.
 async fn unreadable_stored_page() -> Served {
-    let root = crate::tests::temp_site_root("static_reports_unreadable");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_unreadable");
     fs::create_dir(root.join("pages")).unwrap();
     let file = root.join("pages/live.html");
     fs::write(&file, "stored").unwrap();
@@ -454,7 +454,7 @@ impl AtRead {
 /// `first`; when it renders the page, its read of the page that the
 /// generation published meets `reopened`.
 async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
-    let root = crate::tests::temp_site_root("static_reports_read");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_read");
     let file = root.join("pages/live.html");
     if stored {
         fs::create_dir(root.join("pages")).unwrap();
@@ -473,7 +473,7 @@ async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
 /// A cache miss of [`PAGE`] while a directory is under the staging name of
 /// `part` of its page file.
 async fn staging_name_taken(part: scratch::Part) -> Served {
-    let root = crate::tests::temp_site_root("static_reports_staging");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_staging");
     let name = match part {
         scratch::Part::Html => PAGE_STAGING_NAME,
         scratch::Part::Metadata => METADATA_STAGING_NAME,
@@ -514,7 +514,7 @@ struct NeverAdmitted {
 /// `try_generate` over [`docs`], whose path `/docs/index` cannot name the
 /// file of a static page.
 async fn never_admitted() -> NeverAdmitted {
-    let root = crate::tests::temp_site_root("static_reports_never_admitted");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_never_admitted");
     let (routes, generator) = crate::generate_route_list_with_ssg(docs);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
@@ -540,7 +540,7 @@ async fn never_admitted() -> NeverAdmitted {
 /// without a `Router`, so that its render provides no route parameters, from
 /// a listing that declares the regeneration of [`Page`].
 async fn regeneration_without_route_parameters() -> Served {
-    let root = crate::tests::temp_site_root("static_reports_unavailable");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_unavailable");
     let page = Page::default();
     let routes = crate::generate_route_list(move || page.view());
     let runtime = routes[0].runtime.clone();
@@ -643,7 +643,7 @@ struct Generated {
 /// `try_generate` over [`overlong_page`] with `view` in `site`, under a
 /// policy opened for the site root when `bounded` holds.
 async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Generated {
-    let temp = crate::tests::temp_site_root("static_reports_overlong");
+    let temp = crate::tests::support::root::TempRoot::new("static_reports_overlong");
     let root = match site {
         Site::NoRoot => temp.join("site"),
         _ => temp.to_path_buf(),
@@ -722,7 +722,7 @@ enum Left {
 /// `left`. The look of the generation for the stored page meets `look`. The
 /// lines of the static runtime afterwards.
 async fn error_render_at_startup(left: Left, look: AtRead) -> Vec<String> {
-    let root = crate::tests::temp_site_root("static_reports_startup_error");
+    let root = crate::tests::support::root::TempRoot::new("static_reports_startup_error");
     match left {
         Left::Nothing => {}
         Left::ThePage => publish(&options(&root), None, PAGE, "stored".to_owned())

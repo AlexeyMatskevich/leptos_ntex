@@ -163,7 +163,7 @@ impl Drop for Readable {
 /// The name that `stored_entry_name` gives the entry that `entries` looks
 /// up in a directory of them.
 fn listed_name(entries: Entries, change: Change, fold: Fold, holder: Holder) -> Option<OsString> {
-    let root = crate::tests::temp_site_root("listed_name");
+    let root = crate::tests::support::root::TempRoot::new("listed_name");
     let path = root.join("dir");
     fs::create_dir(&path).unwrap();
     let requested = entries.make(&path);

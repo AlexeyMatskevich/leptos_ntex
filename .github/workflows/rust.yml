@@ -60,7 +60,11 @@ jobs:
             features="${features:+$features,}$RUNTIME_FEATURE"
           fi
           echo "FEATURES=$features" >> "$GITHUB_ENV"
+          TMPDIR="$(mktemp -d)"
+          export TMPDIR
           cargo test --locked --no-default-features --features "$features"
+          # No test leaves an entry in the temporary directory.
+          if [ -n "$(ls -A "$TMPDIR")" ]; then ls -A "$TMPDIR"; exit 1; fi
       - name: Check that Cargo.lock records the packages of each feature set with and without ${{ matrix.runtime }}
         if: matrix.runtime != '' && matrix.features == ''
         env:

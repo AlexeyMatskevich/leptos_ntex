@@ -18,7 +18,7 @@ enum Change {
 /// the status of the response, or the refusal.
 fn ranged_after(change: Change, range: &'static str) -> Result<u16, FileRefusal> {
     use std::io::Write as _;
-    let root = crate::tests::temp_site_root("ranged_after");
+    let root = crate::tests::support::root::TempRoot::new("ranged_after");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
     let representation = Representation::of_file(

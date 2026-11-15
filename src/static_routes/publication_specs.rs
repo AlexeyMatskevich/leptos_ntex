@@ -2,7 +2,7 @@
 //! what the name of the page and its directories hold before.
 
 use super::*;
-use crate::tests::{support, temp_site_root};
+use crate::tests::support::{self, root::TempRoot};
 use lets_expect::*;
 use std::io::Read;
 
@@ -73,7 +73,7 @@ struct Publication {
 }
 
 async fn publication(before: Before) -> Publication {
-    let root = temp_site_root("static_publication");
+    let root = TempRoot::new("static_publication");
     let options = options(&root);
     let page = match before {
         Before::MissingDirectories => "/nested/new/page",
@@ -152,7 +152,7 @@ enum OnDisk {
 }
 
 fn read_of(on_disk: OnDisk) -> Page {
-    let parent = temp_site_root("static_read");
+    let parent = TempRoot::new("static_read");
     let root = parent.join("site");
     let file = root.join("page.html");
     if !matches!(on_disk, OnDisk::NoSiteRoot) {
@@ -212,7 +212,7 @@ mod unix {
     /// `/escape/secret`, where `escape` in the site root is a symlink to a
     /// directory outside it that holds `secret.html`.
     async fn through_an_escaping_symlink() -> Escape {
-        let parent = temp_site_root("static_publication_escape");
+        let parent = TempRoot::new("static_publication_escape");
         let root = parent.join("site");
         let outside = parent.join("outside");
         fs::create_dir(&root).expect("the site root of the fixture");
@@ -320,7 +320,7 @@ mod unix {
     }
 
     async fn publication_into(publisher: Publisher, since: Since) -> Landing {
-        let parent = temp_site_root("static_publication_root");
+        let parent = TempRoot::new("static_publication_root");
         let (site, first) = site_root(&parent, since);
         let held = crate::fs_boundary::SiteRoot::existing(&site).expect("the site root resolves");
         let policy = match publisher {
@@ -354,7 +354,7 @@ mod unix {
     /// `since` says, and where its control file is.
     async fn installation_into(since: Since) -> Landing {
         const CONTROL: &str = ".leptos-static-policy.lock";
-        let parent = temp_site_root("static_installation_root");
+        let parent = TempRoot::new("static_installation_root");
         let (site, first) = site_root(&parent, since);
         let held = crate::fs_boundary::SiteRoot::existing(&site).expect("the site root resolves");
         let first = change(&parent, &site, first, since);
@@ -496,7 +496,7 @@ mod unix {
     /// whose `alias` is a symlink to the absolute path of `a` under the path
     /// of the root, after the path became what `through` says.
     async fn publication_through_a_link(publisher: Publisher, through: Through) -> Written {
-        let parent = temp_site_root("static_publication_link");
+        let parent = TempRoot::new("static_publication_link");
         let outside = parent.join("outside");
         fs::create_dir(&outside).expect("the directory beside the site root");
         let since = match through {
@@ -666,7 +666,7 @@ mod unix {
     }
 
     async fn placement(publisher: Publisher, component: Component, below: Below) -> Placement {
-        let parent = temp_site_root("static_publication_component");
+        let parent = TempRoot::new("static_publication_component");
         let site = parent.join("site");
         let outside = parent.join("outside");
         fs::create_dir_all(site.join("folder")).expect("the site root");
@@ -924,7 +924,7 @@ mod unix {
     }
 
     async fn admission(managed: Managed, reach: Reach, below: Below) -> Admission {
-        let site = temp_site_root("static_publication_managed_ancestry");
+        let site = TempRoot::new("static_publication_managed_ancestry");
         let d = site.join("a/x/d");
         fs::create_dir_all(&d).expect("the directory of the page");
         fs::create_dir_all(site.join("a/b")).expect("the directory of the link");
@@ -1057,7 +1057,7 @@ mod unix {
     /// `page` names looks for the control file in the directory above the
     /// site root by its path.
     async fn probes_above_the_root(page: PageDirectory) -> u64 {
-        let parent = temp_site_root("static_publication_ancestor");
+        let parent = TempRoot::new("static_publication_ancestor");
         let site = parent.join("site");
         fs::create_dir(&site).expect("the site root");
         let route = match page {
@@ -1238,7 +1238,7 @@ mod steps {
         ends: Ends,
         holds: Holds,
     ) -> Interrupted {
-        let root = temp_site_root("static_publication_steps");
+        let root = TempRoot::new("static_publication_steps");
         let options = options(&root);
         let policy = match publisher {
             Publisher::WithoutAPolicy => None,
@@ -1804,7 +1804,7 @@ mod steps {
     /// after a publisher of the page left what `left` says, the publication
     /// by `publisher` of the page whose name `name` says is 256 bytes long.
     async fn too_long(name: TooLong, publisher: Publisher, left: Left) -> Refused {
-        let root = temp_site_root("static_publication_names");
+        let root = TempRoot::new("static_publication_names");
         let options = options(&root);
         let policy = match publisher {
             Publisher::WithoutAPolicy => None,
@@ -1924,7 +1924,7 @@ mod steps {
     /// `203`, found the scratch lock of the page held, or once the step
     /// deadline passed without it.
     async fn two_publishers() -> TwoPublishers {
-        let root = temp_site_root("static_publication_two");
+        let root = TempRoot::new("static_publication_two");
         let options = options(&root);
         let file = static_path(&options, "/page").expect("the fixture names a page");
         publish(
@@ -2069,7 +2069,7 @@ mod steps {
     /// names, after a symlink to what `link` says was made at the name
     /// that `at` says.
     async fn over_a_symlink(publisher: Publisher, at: LinkAt, link: Link) -> OverASymlink {
-        let parent = temp_site_root("static_publication_over_a_symlink");
+        let parent = TempRoot::new("static_publication_over_a_symlink");
         let root = parent.join("site");
         let outside = parent.join("outside");
         fs::create_dir_all(root.join("kept/directory")).expect("the site root");
@@ -2303,7 +2303,7 @@ mod steps {
     /// `holds` and after the other entries, the publication of `/page` as
     /// `new-body` with `201`, whose `step`, if any, ends as `ends` says.
     async fn cache_after(step: Option<Step>, ends: Ends, holds: Holds) -> Cache {
-        let root = temp_site_root("static_publication_cache");
+        let root = TempRoot::new("static_publication_cache");
         let options = options(&root);
         if let Holds::AStagedFile = holds {
             fs::write(
@@ -2528,7 +2528,7 @@ mod steps {
     /// of `names` and after the other entries, the publication of the page
     /// as `new-body` with `201`.
     async fn cache_over(names: Names) -> (Outcome, Cache) {
-        let root = temp_site_root("static_publication_cache_names");
+        let root = TempRoot::new("static_publication_cache_names");
         let options = options(&root);
         fs::write(root.join("kept"), "KEPT").expect("the file of the fixture");
         fs::create_dir(root.join("records")).expect("the directory of the fixture");
@@ -2631,7 +2631,7 @@ mod steps {
     /// inventories of the site root that it took and how far it moved the
     /// publication generation of the control record.
     async fn inventories_over(events: Vec<Event>) -> Vec<(u64, u64)> {
-        let root = temp_site_root("static_publication_inventories");
+        let root = TempRoot::new("static_publication_inventories");
         let options = options(&root);
         if events.contains(&Event::FailsAtAnOperationAfterItsAdmission) {
             let record = root.join(metadata_name(Path::new("broken.html")));

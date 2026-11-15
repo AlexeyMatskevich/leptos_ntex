@@ -19,9 +19,8 @@ use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
 };
-use support::ntex_family::in_family;
+use support::{ntex_family::in_family, root::TempRoot};
 
 /// The part of the output of `cargo metadata --format-version 1` read here.
 #[derive(Deserialize)]
@@ -246,17 +245,11 @@ fn unbounded_integration_utils_in(root: &Path) -> Vec<String> {
 /// `fixture` that ends with `tables`, a library source and `LOCK` as
 /// `Cargo.lock`, then the `extra` files, which replace any of these with the
 /// same path.
-struct Fixture(PathBuf);
+struct Fixture(TempRoot);
 
 impl Fixture {
     fn package(tables: &str, extra: &[(&str, &str)]) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "dependency_requirements_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
+        let path = TempRoot::new("dependency_requirements");
         let manifest = format!("[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n\n{tables}");
         let files = [
             ("Cargo.toml", manifest.as_str()),
@@ -270,12 +263,6 @@ impl Fixture {
             std::fs::write(file, contents).expect("write the fixture file");
         }
         Self(path)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

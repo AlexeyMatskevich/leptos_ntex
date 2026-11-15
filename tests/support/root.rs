@@ -3,7 +3,9 @@
 use std::{path::Path, sync::Arc};
 
 /// A [`tempfile::TempDir`] that [`tempfile::Builder::tempdir`] creates,
-/// shared by the clones of this handle.
+/// shared by the clones of this handle. A root made on a thread during a
+/// call of `super::runtime::block_on`, as in the future of each run of that
+/// module, is removed no earlier than the end of that call.
 #[derive(Clone, Debug)]
 pub struct TempRoot(Arc<tempfile::TempDir>);
 
@@ -12,12 +14,14 @@ impl TempRoot {
     /// `leptos_ntex_<name>_`.
     pub fn new(name: &str) -> Self {
         let prefix = format!("leptos_ntex_{name}_");
-        match tempfile::Builder::new().prefix(&prefix).tempdir() {
+        let root = match tempfile::Builder::new().prefix(&prefix).tempdir() {
             Ok(directory) => Self(Arc::new(directory)),
             Err(error) => {
                 panic!("cannot create a temporary directory with the prefix {prefix}: {error}")
             }
-        }
+        };
+        super::runtime::keep(&root);
+        root
     }
 
     /// The path of the directory.

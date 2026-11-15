@@ -1,7 +1,7 @@
 //! The case rule of a directory, read from one entry of it.
 
 use super::*;
-use crate::tests::temp_site_root;
+use crate::tests::support::root::TempRoot;
 use lets_expect::*;
 
 /// The staging name that a publication of `page.html` stages under.
@@ -23,7 +23,7 @@ enum Through {
 /// What [`observe_case_rule`] reads, as `through` says, from a directory
 /// whose only entry is an empty file named `name`.
 fn observed_with_only(name: &str, through: Through) -> CaseRule {
-    let root = temp_site_root("case_rule_observation");
+    let root = TempRoot::new("case_rule_observation");
     fs::write(root.join(name), "").unwrap();
     match through {
         Through::TheCapability => {

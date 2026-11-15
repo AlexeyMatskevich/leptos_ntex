@@ -698,7 +698,7 @@ struct Fields {
 /// The representation of the six bytes `abcdef` of `page.txt`, last
 /// modified at [`MODIFIED`] and chosen as `coding` says.
 fn page(coding: Coding) -> Representation {
-    let root = crate::tests::temp_site_root("response_fields");
+    let root = crate::tests::support::root::TempRoot::new("response_fields");
     let path = root.join("page.txt");
     std::fs::write(&path, "abcdef").unwrap();
     std::fs::File::open(&path)
@@ -989,7 +989,7 @@ lets_expect! {
 /// The media type of [`Representation::of_file`] a file opened for the
 /// path `name`, or the kind of its error.
 fn media_type_of(name: &Path) -> Result<String, std::io::ErrorKind> {
-    let root = crate::tests::temp_site_root("media_type_of");
+    let root = crate::tests::support::root::TempRoot::new("media_type_of");
     let path = root.join("page.txt");
     std::fs::write(&path, "abcdef").unwrap();
     Representation::of_file(
@@ -1135,7 +1135,7 @@ lets_expect! {
 /// 3.2.0 writes, with its own validators, for that file to a GET without
 /// header fields.
 fn tags_of_one_file() -> (Option<String>, Option<String>) {
-    let root = crate::tests::temp_site_root("tags_of_one_file");
+    let root = crate::tests::support::root::TempRoot::new("tags_of_one_file");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
     let ours = Validators::of(&std::fs::metadata(&path).unwrap())
@@ -1212,7 +1212,7 @@ lets_expect! {
 /// `Range: range` for a file of the six bytes `abcdef`, with its own
 /// validators: the status and the `Content-Range`.
 fn named_file_answer(range: &'static str) -> (u16, Option<String>) {
-    let root = crate::tests::temp_site_root("named_file_answer");
+    let root = crate::tests::support::root::TempRoot::new("named_file_answer");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
     let request = ntex::web::test::TestRequest::default()
@@ -1258,7 +1258,7 @@ lets_expect! {
 /// modified ten seconds before the Unix epoch: its status.
 #[cfg(all(test, unix))]
 fn named_file_before_the_epoch() -> u16 {
-    let root = crate::tests::temp_site_root("named_file_before_the_epoch");
+    let root = crate::tests::support::root::TempRoot::new("named_file_before_the_epoch");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
     std::fs::File::options()

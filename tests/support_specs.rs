@@ -27,11 +27,12 @@ use std::{
     panic::AssertUnwindSafe,
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use support::{
     gate::gate,
     http::{self, Call, Head, Snapshot},
+    root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
         run_with, run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
@@ -500,6 +501,87 @@ fn finished_after_settle(spawned: Spawned) -> bool {
     })
 }
 
+/// How the future of a run ends.
+#[derive(Clone, Copy, Debug)]
+enum FutureEnd {
+    Returning,
+    Panicking,
+}
+
+/// What detached blocking work of the future of a run does once that
+/// future has let go of the root it made.
+#[derive(Clone, Copy, Debug)]
+enum LateWork {
+    /// Creates a directory below the root as soon as the root is gone from
+    /// disk, or once a quarter of the step deadline has passed.
+    WritesBelowTheRoot,
+    /// Waits until the run has returned, past the step deadline of the run,
+    /// and writes nothing.
+    OutlastsTheStepDeadline,
+}
+
+/// The step deadline of the runs of [`after_late_work`], in milliseconds.
+const LATE_STEP_MS: u64 = 200;
+
+/// How a run ended, and whether the root that its future made was on disk
+/// once the run had returned and the blocking work had ended.
+#[derive(Debug, PartialEq)]
+struct AfterTheRun {
+    run: Ended<u8>,
+    root_on_disk: bool,
+}
+
+/// A run with a step deadline of [`LATE_STEP_MS`] whose future makes a
+/// root, starts blocking work that does `work` and detaches it, and ends as
+/// `end` says.
+fn after_late_work(end: FutureEnd, work: LateWork) -> AfterTheRun {
+    let (path, made) = mpsc::channel();
+    let (go, gone) = mpsc::channel::<()>();
+    let (work_alive, work_ended) = mpsc::channel::<()>();
+    let (held_by_the_leaf, held_by_the_future) = match work {
+        LateWork::WritesBelowTheRoot => (None, Some(go)),
+        LateWork::OutlastsTheStepDeadline => (Some(go), None),
+    };
+    let run = ended(move || {
+        run_with_deadline_ms(LATE_STEP_MS, move || async move {
+            // Declared before the root, so it drops after the root.
+            let _go_once_the_root_is_dropped = held_by_the_future;
+            let root = TempRoot::new("late_work");
+            path.send(root.to_path_buf()).unwrap();
+            let on_disk = root.to_path_buf();
+            let below = root.join("late");
+            let (started, has_started) = oneshot::channel();
+            ntex::rt::spawn_blocking(move || {
+                let _alive = work_alive;
+                let _ = started.send(());
+                let _ = gone.recv();
+                if matches!(work, LateWork::WritesBelowTheRoot) {
+                    let until = Instant::now() + Duration::from_millis(LATE_STEP_MS / 4);
+                    while on_disk.exists() && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::fs::create_dir_all(below).unwrap();
+                }
+            })
+            .detach();
+            within("the blocking work starts", has_started)
+                .await
+                .unwrap();
+            match end {
+                FutureEnd::Returning => 7,
+                FutureEnd::Panicking => std::panic::resume_unwind(Box::new("the subject fails")),
+            }
+        })
+    });
+    drop(held_by_the_leaf);
+    let _ = work_ended.recv();
+    let path = made.recv().expect("the future sends the path of its root");
+    let root_on_disk = path.exists();
+    // What a failing leaf left behind.
+    let _ = std::fs::remove_dir_all(&path);
+    AfterTheRun { run, root_on_disk }
+}
+
 lets_expect! {
     expect(a_run_of(subject)) as a_run {
         let subject = Subject::ReturningAValue;
@@ -783,6 +865,38 @@ lets_expect! {
         when it_yields_forever {
             let spawned = Spawned::YieldingForever;
             to has_not_finished_when_settle_returns { equal(false) }
+        }
+    }
+
+    expect(after_late_work(end, work)) as a_root_made_by_the_future_of_a_run {
+        let work = LateWork::WritesBelowTheRoot;
+        let end = FutureEnd::Returning;
+        to is_removed_after_the_blocking_work_that_writes_below_it {
+            equal(AfterTheRun { run: Ended::Returned(7), root_on_disk: false })
+        }
+        when the_future_panics {
+            let end = FutureEnd::Panicking;
+            to is_removed_after_the_blocking_work_that_writes_below_it {
+                equal(AfterTheRun {
+                    run: Ended::Failed("the subject fails".to_owned()),
+                    root_on_disk: false,
+                })
+            }
+        }
+        when its_blocking_work_outlasts_the_step_deadline {
+            let work = LateWork::OutlastsTheStepDeadline;
+            to is_removed_once_the_step_deadline_has_passed {
+                equal(AfterTheRun { run: Ended::Returned(7), root_on_disk: false })
+            }
+            when the_future_panics {
+                let end = FutureEnd::Panicking;
+                to is_removed_once_the_step_deadline_has_passed {
+                    equal(AfterTheRun {
+                        run: Ended::Failed("the subject fails".to_owned()),
+                        root_on_disk: false,
+                    })
+                }
+            }
         }
     }
 }

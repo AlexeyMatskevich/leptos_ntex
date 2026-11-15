@@ -24,16 +24,16 @@
 //! link; a line named in words; and the text of a `doc` attribute whose value
 //! is not a string literal.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use lets_expect::*;
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use semver::{Op, Version, VersionReq};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{collections::BTreeSet, path::Path, process::Command};
+use support::root::TempRoot;
 use yaml_rust2::{Yaml, YamlLoader};
 
 const PACKAGE: &str = env!("CARGO_PKG_NAME");
@@ -1040,9 +1040,9 @@ fn shell_hook_problems(root: &Path) -> Vec<String> {
                 .to_string(),
         ];
     };
-    let scratch = Scratch::new();
-    let tree = scratch.0.join("tree");
-    let home = scratch.0.join("home");
+    let scratch = TempRoot::new("source_claims");
+    let tree = scratch.join("tree");
+    let home = scratch.join("home");
     std::fs::create_dir_all(&tree).expect("create the working directory of the hook");
     std::fs::create_dir_all(&home).expect("create the home of the hook");
     let tree = std::fs::canonicalize(&tree).expect("canonicalize the working directory");
@@ -1270,44 +1270,20 @@ fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
 }
 
-/// A directory under the system temporary directory, removed when dropped.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    /// An empty directory that no other `Scratch` of this process names.
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let scratch = Scratch(std::env::temp_dir().join(format!(
-            "source_claims_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        )));
-        let _ = std::fs::remove_dir_all(&scratch.0);
-        std::fs::create_dir_all(&scratch.0).expect("create the scratch directory");
-        scratch
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A git repository with the files `tracked` in its index and the files
 /// `untracked` only on disk.
-fn repository_with(tracked: &[(&str, &str)], untracked: &[(&str, &str)]) -> Scratch {
-    let scratch = Scratch::new();
+fn repository_with(tracked: &[(&str, &str)], untracked: &[(&str, &str)]) -> TempRoot {
+    let scratch = TempRoot::new("source_claims");
     for (name, contents) in tracked.iter().chain(untracked) {
-        let file = scratch.0.join(name);
+        let file = scratch.join(name);
         std::fs::create_dir_all(file.parent().expect("a file in a directory"))
             .expect("create the fixture directory");
         std::fs::write(file, contents).expect("write the fixture file");
     }
-    run_git(&scratch.0, &["init", "--quiet"]);
+    run_git(&scratch, &["init", "--quiet"]);
     let mut add = vec!["add", "--"];
     add.extend(tracked.iter().map(|(name, _)| *name));
-    run_git(&scratch.0, &add);
+    run_git(&scratch, &add);
     scratch
 }
 
@@ -1362,11 +1338,11 @@ fn flake_with_hooks(hooks: &[&str]) -> String {
 /// The lines of [`shell_hook_problems`] for a directory whose `flake.nix`
 /// is `flake`, or that has none.
 fn shell_hook_problems_of(flake: Option<&str>) -> Vec<String> {
-    let directory = Scratch::new();
+    let directory = TempRoot::new("source_claims");
     if let Some(flake) = flake {
-        std::fs::write(directory.0.join("flake.nix"), flake).expect("write the flake");
+        std::fs::write(directory.join("flake.nix"), flake).expect("write the flake");
     }
-    shell_hook_problems(&directory.0)
+    shell_hook_problems(&directory)
 }
 
 /// Makes `link` a symbolic link to a path that does not exist.
@@ -1401,7 +1377,7 @@ fn walk_after(after: AfterStaging) -> Result<Vec<(String, String)>, String> {
         &[("README.md", "the readme\n"), ("src/lib.rs", "staged\n")],
         &[],
     );
-    let file = repository.0.join("src/lib.rs");
+    let file = repository.join("src/lib.rs");
     match after {
         AfterStaging::Kept => {}
         AfterStaging::Rewritten => std::fs::write(&file, "rewritten\n").expect("rewrite the file"),
@@ -1418,7 +1394,7 @@ fn walk_after(after: AfterStaging) -> Result<Vec<(String, String)>, String> {
             std::fs::write(&file, [0xff, 0xfe]).expect("rewrite the file")
         }
     }
-    outcome(|| tracked_files(&repository.0))
+    outcome(|| tracked_files(&repository))
 }
 
 const CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n- see src/new.rs\n\n## [0.8.0] - 2026-09-13\n\n- see src/old.rs\n";
@@ -1875,7 +1851,7 @@ lets_expect! {
         }
     }
 
-    expect(untracked_paths(&repository.0)) as a_repository_whose_readme_links {
+    expect(untracked_paths(&repository)) as a_repository_whose_readme_links {
         let repository = repository_with(&[("README.md", "[notes](NOTES.md)\n"), ("src/lib.rs", "")], untracked);
         let untracked: &[(&str, &str)] = &[];
 
@@ -1926,7 +1902,7 @@ lets_expect! {
         }
     }
 
-    expect(numbered_positions(&repository.0)) as a_repository_whose_text_names {
+    expect(numbered_positions(&repository)) as a_repository_whose_text_names {
         let repository = repository_with(&[("README.md", text), (file, "")], &[]);
         let file = "src/lib.rs";
         let text = "see setup.sh:3";

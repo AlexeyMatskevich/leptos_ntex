@@ -12,32 +12,23 @@ use ntex::{
     http::{StatusCode, header},
     web::{App, test},
 };
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use support::root::TempRoot;
 
-struct Root(PathBuf);
+struct Root(TempRoot);
 impl Root {
     fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "static_artifacts_{}_{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(TempRoot::new("static_artifacts"))
     }
 }
 impl Drop for Root {
+    // A leaf sets the root to 0o555; the root is removed with the last
+    // clone of the field, which drops after this body has given the mode back.
     fn drop(&mut self) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         }
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 #[derive(Debug)]

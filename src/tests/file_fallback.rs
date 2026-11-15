@@ -52,7 +52,7 @@ impl Default for FileRequest {
 }
 
 async fn file_request(request: FileRequest) -> FileObservation {
-    let parent = temp_site_root("file_contract");
+    let parent = crate::tests::support::root::TempRoot::new("file_contract");
     let root = parent.join("public");
     std::fs::create_dir_all(root.join("assets/css")).unwrap();
     std::fs::create_dir_all(root.join(".well-known/acme-challenge")).unwrap();
@@ -896,7 +896,7 @@ mod conditional_fields {
     use crate::file_and_error_handler;
     use lets_expect::lets_expect;
     async fn response(kind: u8) -> (StatusCode, String, bool) {
-        let root = crate::tests::temp_site_root("http_extra");
+        let root = crate::tests::support::root::TempRoot::new("http_extra");
         std::fs::create_dir_all(&*root).unwrap();
         std::fs::write(root.join("plain.txt"), "world!").unwrap();
         let opts = LeptosOptions::builder()
@@ -949,7 +949,7 @@ mod conditional_fields {
 }
 
 async fn boundary_file_response(pre_epoch: bool) -> (StatusCode, String, bool, bool, bool) {
-    let root = temp_site_root("file_boundary");
+    let root = crate::tests::support::root::TempRoot::new("file_boundary");
     std::fs::create_dir_all(&*root).unwrap();
     let path = root.join("boundary.txt");
     std::fs::write(&path, "world!").unwrap();
@@ -1003,7 +1003,7 @@ mod date_ranges {
     use super::*;
 
     async fn dated_range(condition: &'static str) -> (StatusCode, String, Option<String>) {
-        let root = temp_site_root("dated_range");
+        let root = crate::tests::support::root::TempRoot::new("dated_range");
         std::fs::create_dir_all(&*root).unwrap();
         let path = root.join("dated.txt");
         std::fs::write(&path, "world!").unwrap();
@@ -1086,7 +1086,7 @@ async fn found_file_with_context_fields(
     vary: &'static str,
     headers: Vec<(&'static str, &'static str)>,
 ) -> (StatusCode, Option<String>, Vec<String>) {
-    let root = temp_site_root("found_file_with_context_fields");
+    let root = crate::tests::support::root::TempRoot::new("found_file_with_context_fields");
     let path = root.join("dated.txt");
     std::fs::write(&path, "world!").unwrap();
     let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
@@ -1210,7 +1210,7 @@ struct NamedFileResponse {
 /// rule for path components accepts or refuses: the file fallback serves the
 /// site root, and the package service serves its `assets` directory.
 async fn named_file_response(uri: &'static str) -> NamedFileResponse {
-    let root = temp_site_root("named_file");
+    let root = crate::tests::support::root::TempRoot::new("named_file");
     for (name, content) in [
         ("plain.txt", "FILE plain"),
         (".well-known/x", "FILE well-known at the root"),
@@ -1677,7 +1677,7 @@ mod methods {
         target: Target,
         requests: &[(&'static str, RequestBody)],
     ) -> Vec<(String, Answer)> {
-        let parent = temp_site_root("fallback_methods");
+        let parent = crate::tests::support::root::TempRoot::new("fallback_methods");
         std::fs::create_dir_all(parent.join("user")).unwrap();
         std::fs::create_dir_all(parent.join("docs")).unwrap();
         std::fs::create_dir_all(parent.join("shop")).unwrap();
@@ -2211,7 +2211,7 @@ mod methods {
     fn two_posts_on_one_connection(target: Target) -> Result<Vec<u16>, String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::tests::support::runtime::run(move || async move {
-                let parent = temp_site_root("fallback_methods_wire");
+                let parent = crate::tests::support::root::TempRoot::new("fallback_methods_wire");
                 std::fs::write(parent.join("hello.txt"), "world!").unwrap();
                 std::fs::create_dir(parent.join("pkg")).unwrap();
                 std::fs::write(parent.join("pkg/app.js"), "console.log(1);").unwrap();
@@ -2373,7 +2373,7 @@ struct MountAnswers {
 /// `site_pkg_dir_service` for that directory where `mount` says. The
 /// directory holds the files of [`PACKAGE_FILES`].
 async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers {
-    let root = temp_site_root("package_mount");
+    let root = crate::tests::support::root::TempRoot::new("package_mount");
     for file in PACKAGE_FILES {
         let path = root.join("pkg").join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2831,7 +2831,7 @@ mod lookup {
     /// The answer of `route`, whose application registers `page`, to a
     /// request of `method` for what `storage` says.
     async fn answer(route: Route, page: Page, storage: Storage, method: &'static str) -> Answer {
-        let parent = temp_site_root("asset_lookup");
+        let parent = crate::tests::support::root::TempRoot::new("asset_lookup");
         let site = parent.join("site");
         let served = match route {
             Route::Fallback => site.clone(),

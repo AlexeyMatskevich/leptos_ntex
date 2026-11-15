@@ -880,7 +880,7 @@ async fn answer_beside_the_file_fallback(
     method: Method,
     file: bool,
 ) -> (u16, Option<String>, Answer) {
-    let root = crate::tests::temp_site_root("route_patterns");
+    let root = crate::tests::support::root::TempRoot::new("route_patterns");
     if file {
         std::fs::write(root.join("files"), "FILE-OF-THE-SITE").unwrap();
     }

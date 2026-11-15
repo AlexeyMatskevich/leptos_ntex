@@ -318,10 +318,14 @@ fn register(registration: Registration, options: &LeptosOptions, cfg: &mut Servi
 fn journal_of<F: std::future::Future + 'static>(future: F) -> Vec<String> {
     install();
     JOURNAL.with(|journal| journal.borrow_mut().clear());
-    ntex::rt::System::build()
-        .testing()
-        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(future);
+    support::runtime::block_on(
+        ntex::rt::System::build()
+            .testing()
+            .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime)),
+        || async move {
+            future.await;
+        },
+    );
     JOURNAL.with(|journal| std::mem::take(&mut *journal.borrow_mut()))
 }
 

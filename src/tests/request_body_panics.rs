@@ -459,7 +459,7 @@ fn answered(entry: Entry, length: Length, panic: Panic) -> Answered {
     crate::register_explicit::<ReadsItsBody>();
     crate::register_explicit::<TakesNoBody>();
     support::runtime::run(move || async move {
-        let root = temp_site_root("request_body_panics");
+        let root = crate::tests::support::root::TempRoot::new("request_body_panics");
         std::fs::write(root.join("hello.txt"), "world").expect("the site takes a file");
         std::fs::create_dir(root.join("pkg")).expect("the site takes a package directory");
         std::fs::write(root.join("pkg/app.js"), "console.log(1);").expect("the site takes a file");

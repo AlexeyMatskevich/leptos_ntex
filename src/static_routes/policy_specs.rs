@@ -281,7 +281,7 @@ enum Through {
 #[cfg(all(test, unix))]
 fn binding(mode: Binding, through: Through) -> (bool, bool) {
     crate::tests::support::runtime::run(move || async move {
-        let root = crate::tests::temp_site_root("static_policy_binding");
+        let root = crate::tests::support::root::TempRoot::new("static_policy_binding");
         let policy =
             StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
                 .await
@@ -297,7 +297,8 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
         };
         if matches!(mode, Binding::OtherRoot) {
             // The same runtime already serves a different managed root.
-            let elsewhere = crate::tests::temp_site_root("static_policy_binding_other");
+            let elsewhere =
+                crate::tests::support::root::TempRoot::new("static_policy_binding_other");
             let foreign = StaticRoutePolicy::open(
                 &*elsewhere,
                 StaticStorageLimits::new(),
@@ -429,7 +430,7 @@ enum Ran {
 /// on which the open of the storage meets what `installation` says.
 #[cfg(all(test, unix))]
 fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
-    let root = crate::tests::temp_site_root("static_policy_opening");
+    let root = crate::tests::support::root::TempRoot::new("static_policy_opening");
     let path = root.to_path_buf();
     if let Installation::FindsAnotherPolicy = installation {
         installed(
@@ -750,7 +751,7 @@ mod route_list {
         order: Order,
     ) -> Result<(Outcome, Outcome), String> {
         crate::tests::support::runtime::run(move || async move {
-            let root = crate::tests::temp_site_root("route_list_runtime");
+            let root = crate::tests::support::root::TempRoot::new("route_list_runtime");
             let first = StaticRoutePolicy::open(
                 &*root,
                 StaticStorageLimits::new(),
@@ -1344,12 +1345,12 @@ mod site_root {
         repointed_to: Option<PathBuf>,
         _held: Option<Arc<crate::fs_boundary::SiteRoot>>,
         _searchable: Option<Searchable>,
-        _parent: crate::tests::TempSiteRoot,
+        _parent: crate::tests::support::root::TempRoot,
     }
 
     impl Layout {
         pub(super) fn new(root: Root, name: &str) -> Self {
-            let parent = crate::tests::temp_site_root(name);
+            let parent = crate::tests::support::root::TempRoot::new(name);
             let (mut kept, mut repointed_to, mut held, mut searchable) = (None, None, None, None);
             let (configured, policy_root) = match root {
                 Root::Present => {
@@ -1562,7 +1563,7 @@ mod start {
     /// route list call, then refuses another handle, which allows renders,
     /// through `through`, and generates with the generator of the call.
     async fn after_a_refusal(through: Through) -> Start {
-        let root = crate::tests::temp_site_root("static_generation_after_a_refusal");
+        let root = crate::tests::support::root::TempRoot::new("static_generation_after_a_refusal");
         let first = StaticRoutePolicy::open(
             &*root,
             StaticStorageLimits::new(),
@@ -1607,7 +1608,7 @@ mod start {
     /// route list call, generates with the generator of the call, then binds
     /// the handle that `handle` names through `through`.
     async fn rebinding_after_the_generation(handle: Rebound, through: Through) -> Start {
-        let root = crate::tests::temp_site_root("static_generation_rebinding");
+        let root = crate::tests::support::root::TempRoot::new("static_generation_rebinding");
         let first =
             StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
                 .await
@@ -2227,12 +2228,12 @@ mod installation {
         /// The directory at `site` before the change.
         origin: std::path::PathBuf,
         held: Arc<std::sync::Mutex<Option<Arc<crate::fs_boundary::SiteRoot>>>>,
-        _parent: crate::tests::TempSiteRoot,
+        _parent: crate::tests::support::root::TempRoot,
     }
 
     impl Swap {
         fn new(substitution: Substitution, place: Place) -> Self {
-            let parent = crate::tests::temp_site_root("static_policy_substitution");
+            let parent = crate::tests::support::root::TempRoot::new("static_policy_substitution");
             let (first, second) = (parent.join("first"), parent.join("second"));
             std::fs::create_dir(&first).unwrap();
             std::fs::create_dir(&second).unwrap();
@@ -2430,7 +2431,7 @@ mod installation {
     async fn after_a_panicking_installation(
         starter: Starter,
     ) -> (Result<(), String>, Result<usize, String>) {
-        let parent = crate::tests::temp_site_root("static_policy_installation_panic");
+        let parent = crate::tests::support::root::TempRoot::new("static_policy_installation_panic");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
         let _armed = arm_blocking(
@@ -2730,7 +2731,7 @@ mod installation {
         Result<(), String>,
         Result<usize, String>,
     ) {
-        let parent = crate::tests::temp_site_root("static_site_root_repointed");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_repointed");
         let (first, second, site) = (
             parent.join("first"),
             parent.join("second"),
@@ -2781,7 +2782,7 @@ mod installation {
     async fn two_site_roots(
         arrival: Arrival,
     ) -> (Result<usize, String>, Result<usize, String>, usize, Holder) {
-        let parent = crate::tests::temp_site_root("static_site_root_two_listings");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_two_listings");
         let (first, second, site) = (
             parent.join("first"),
             parent.join("second"),
@@ -2852,7 +2853,7 @@ mod installation {
         starter: Starter,
         bound: Bound,
     ) -> (Result<usize, String>, bool, bool) {
-        let parent = crate::tests::temp_site_root("static_site_root_parent_dir");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_parent_dir");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
         let mut unbound = Unbound::new(starter, Arc::default());
@@ -2884,7 +2885,7 @@ mod installation {
     /// `site`, then an open of a policy at `site/missing/..`: the outcome of
     /// the open and whether `site/missing` exists.
     async fn opened_through_a_missing_directory(starter: Starter) -> (Result<(), String>, bool) {
-        let parent = crate::tests::temp_site_root("static_site_root_parent_dir_open");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_parent_dir_open");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
         let mut unbound = Unbound::new(starter, Arc::default());
@@ -2898,7 +2899,7 @@ mod installation {
     /// in `parent`: the outcome of the generation, the renders of its page,
     /// and whether `parent/new` exists.
     async fn below_a_managed_directory(starter: Starter) -> (Result<usize, String>, usize, bool) {
-        let parent = crate::tests::temp_site_root("static_site_root_managed_above");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_managed_above");
         let _policy = open(&parent).await.unwrap();
         let renders = Arc::new(AtomicUsize::new(0));
         let mut unbound = Unbound::new(starter, renders.clone());
@@ -2914,7 +2915,7 @@ mod installation {
 
     /// An open of a policy at a path below a regular file: its outcome.
     async fn opened_below_a_file() -> Result<(), String> {
-        let parent = crate::tests::temp_site_root("static_site_root_below_a_file");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_below_a_file");
         std::fs::write(parent.join("file"), "").unwrap();
         open(&parent.join("file").join("site")).await.map(drop)
     }
@@ -2975,7 +2976,7 @@ mod installation {
         before: Before,
         pages: Pages,
     ) -> (Result<usize, String>, bool, bool, Result<(), String>) {
-        let parent = crate::tests::temp_site_root("static_site_root_start");
+        let parent = crate::tests::support::root::TempRoot::new("static_site_root_start");
         let site = parent.join("site");
         if let Before::Present = before {
             std::fs::create_dir(&site).unwrap();

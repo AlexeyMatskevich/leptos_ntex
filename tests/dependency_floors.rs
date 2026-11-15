@@ -10,15 +10,15 @@
 //! `serde_json` reads its output, and the `semver` crate reads versions and
 //! requirements.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use lets_expect::*;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;
-use std::{
-    cmp::Ordering,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
-};
+use std::{cmp::Ordering, path::Path, process::Command};
+use support::root::TempRoot;
 
 /// The part of the output of `cargo metadata --format-version 1` read here.
 #[derive(Deserialize)]
@@ -185,7 +185,7 @@ fn each_dependency_resolves_to_its_lower_bound() {
 /// source, and for each `(directory, version)` of `members` a library
 /// package named `dep` at that version in that directory. `Cargo.lock` is
 /// what `cargo generate-lockfile --offline` writes for it.
-struct Fixture(PathBuf);
+struct Fixture(TempRoot);
 
 impl Fixture {
     /// A fixture whose manifest is the one of the package `fixture`, ending
@@ -200,13 +200,7 @@ impl Fixture {
     }
 
     fn new(manifest: &str, members: &[(&str, &str)]) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "dependency_floors_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, AtomicOrdering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
+        let path = TempRoot::new("dependency_floors");
         let write = |name: &str, contents: &str| {
             let file = path.join(name);
             std::fs::create_dir_all(file.parent().expect("a file in a directory"))
@@ -235,12 +229,6 @@ impl Fixture {
             String::from_utf8_lossy(&generated.stderr)
         );
         Self(path)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -27,7 +27,6 @@ use leptos_router::{
 use lets_expect::*;
 use ntex::web::{App, test};
 use std::{
-    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -146,24 +145,6 @@ fn shell(events: Arc<Events>, outcome: FactoryOutcome, ending: StreamEnding) -> 
         </ParentRoute>
     </Routes></Router> }
 }
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "static_factory_scope_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 /// What the render that installed the regeneration ended with for the
 /// caller that waited for it.
 #[derive(Debug, PartialEq)]
@@ -215,7 +196,7 @@ fn observe(
 /// closes while the streams wait, and reads them right after that drop,
 /// while the runtime still runs.
 fn run(startup: bool, outcome: FactoryOutcome, ending: StreamEnding) -> Result<Observed, String> {
-    let root = Root::new();
+    let root = support::root::TempRoot::new("static_factory_scope");
     let events = Arc::new(Events::default());
     let observed = events.clone();
     let (done, complete) = oneshot::channel();
@@ -229,7 +210,7 @@ fn run(startup: bool, outcome: FactoryOutcome, ending: StreamEnding) -> Result<O
     };
     let options = LeptosOptions::builder()
         .output_name("factory_lifetime")
-        .site_root(root.0.to_string_lossy().into_owned())
+        .site_root(root.to_string_lossy().into_owned())
         .build();
     let make = move || async move {
         let scope = (ending == StreamEnding::Waits).then(RequestScope::new);

@@ -29,7 +29,6 @@ use ntex::http::{
 use ntex::web::{App as NtexApp, test};
 use server_fn::ServerFn;
 use server_fn::codec::Cbor;
-use std::path::{Path, PathBuf};
 
 #[component]
 fn App() -> impl IntoView {
@@ -105,38 +104,6 @@ pub async fn sum_cbor(a: i32, b: i32) -> Result<i32, ServerFnError> {
     Ok(a + b)
 }
 
-#[derive(Debug)]
-struct SiteRoot(PathBuf);
-
-impl SiteRoot {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "leptos_ntex_wire_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create test root: {error}"),
-            }
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for SiteRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Registration {
     Config,
@@ -149,12 +116,12 @@ enum Registration {
 struct WireServer {
     // Drop the server before removing its files, including on assertion panic.
     server: test::TestServer,
-    _root: SiteRoot,
+    _root: support::root::TempRoot,
 }
 
 impl WireServer {
     async fn new(registration: Registration) -> Self {
-        let root = SiteRoot::new();
+        let root = support::root::TempRoot::new("wire");
         std::fs::write(root.path().join("robots.txt"), "User-agent: *\n").unwrap();
         let pkg = root.path().join("pkg");
         std::fs::create_dir_all(pkg.join("snippets/crate")).unwrap();

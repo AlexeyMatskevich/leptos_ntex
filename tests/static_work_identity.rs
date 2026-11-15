@@ -30,31 +30,38 @@ use std::{
     },
     task::{Context, Poll},
 };
+use support::root::TempRoot;
 
-struct Root(PathBuf);
+/// A site root and, for an absolute root, the directory that holds it.
+struct Root(PathBuf, Option<TempRoot>);
 impl Root {
     fn new(relative: bool, existing: bool) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "static_work_identity_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = if relative {
-            PathBuf::from(name)
+        let (path, parent) = if relative {
+            // A relative site root is an input of the adapter, so it lives in
+            // the current directory rather than in a `TempRoot`.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = PathBuf::from(format!(
+                "static_work_identity_{}_{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            assert!(!path.exists(), "fixture root must be unique");
+            (path, None)
         } else {
-            std::env::temp_dir().join(name)
+            let parent = TempRoot::new("static_work_identity");
+            (parent.join("site"), Some(parent))
         };
-        assert!(!path.exists(), "fixture root must be unique");
         if existing {
             std::fs::create_dir(&path).unwrap();
         }
-        Self(path)
+        Self(path, parent)
     }
 }
 impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if self.1.is_none() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 

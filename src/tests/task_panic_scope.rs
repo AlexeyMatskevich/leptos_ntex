@@ -441,7 +441,7 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
     let panicking = payload.clone();
     let ended = ran(move || async move {
         let armed_payload = panicking.clone();
-        let root = temp_site_root("task_panic_scope");
+        let root = crate::tests::support::root::TempRoot::new("task_panic_scope");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())
@@ -1137,7 +1137,7 @@ fn regenerated_after(
     let payload = format!("task panic scope: {spawner:?} {moment:?} {origin:?} {installer:?}");
     let panicking = payload.clone();
     let observed = ran(move || async move {
-        let root = temp_site_root("task_panic_scope_regeneration");
+        let root = crate::tests::support::root::TempRoot::new("task_panic_scope_regeneration");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())
@@ -1653,7 +1653,7 @@ fn after_a_nested_panic(
         format!("task panic scope: nested {depth:?} {last:?} {first_scope:?} {first_task:?}");
     let panicking = payload.clone();
     let observed = ran(move || async move {
-        let root = temp_site_root("task_panic_scope_nested");
+        let root = crate::tests::support::root::TempRoot::new("task_panic_scope_nested");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())
@@ -1943,7 +1943,7 @@ fn kept_by(keeper: Keeper, trigger: Trigger) -> Kept {
     let finished = Arc::new(AtomicBool::new(false));
     let (observed_polled, observed_finished) = (polled.clone(), finished.clone());
     let ended = ran(move || async move {
-        let root = temp_site_root("task_panic_scope_kept");
+        let root = crate::tests::support::root::TempRoot::new("task_panic_scope_kept");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())
@@ -2121,7 +2121,7 @@ const GENERATION_TASK_PANIC: &str = "task panic scope: the generation task of a 
 /// render returned, and the boundaries that reported that panic.
 fn generation_task_panic() -> Outcome {
     let ended = ran(|| async {
-        let root = temp_site_root("task_panic_scope_generation_task");
+        let root = crate::tests::support::root::TempRoot::new("task_panic_scope_generation_task");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())

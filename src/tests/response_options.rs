@@ -565,7 +565,7 @@ fn committed_by(entry: Entry) -> Seen {
         if let Entry::SuspendedPage = entry {
             return suspended(kept).await;
         }
-        let site = temp_site_root("response_options_commit");
+        let site = crate::tests::support::root::TempRoot::new("response_options_commit");
         std::fs::write(site.join("hello.txt"), "world!").unwrap();
         let options = LeptosOptions::builder()
             .output_name("response_options_commit")
@@ -762,7 +762,7 @@ async fn generated(entry: Entry, kept: Kept) -> Vec<(bool, bool)> {
         path,
         static_routes::StaticRoute,
     };
-    let site = temp_site_root("response_options_commit_static");
+    let site = crate::tests::support::root::TempRoot::new("response_options_commit_static");
     let not_found = matches!(entry, Entry::InlineStatic);
     let app = {
         let kept = kept.clone();

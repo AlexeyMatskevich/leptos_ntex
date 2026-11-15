@@ -232,13 +232,13 @@ async fn waits_without_body_input() -> Result<(), ServerFnError> {
 /// The site of a row: a root with `hello.txt` and `pkg/app.js`, and the
 /// static routes of [`WaitingStatic`], generated for [`Waiting::StaticHit`].
 struct Site {
-    root: TempSiteRoot,
+    root: crate::tests::support::root::TempRoot,
     options: LeptosOptions,
     pages: Vec<crate::NtexRouteListing>,
 }
 
 async fn site(entry: Waiting) -> Site {
-    let root = temp_site_root("waiting_work");
+    let root = crate::tests::support::root::TempRoot::new("waiting_work");
     std::fs::write(root.join("hello.txt"), "world!").expect("the site takes a file");
     std::fs::create_dir(root.join("pkg")).expect("the site takes a package directory");
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").expect("the site takes a file");

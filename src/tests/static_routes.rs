@@ -120,7 +120,7 @@ struct GenerationObservation {
 }
 
 async fn generation_observation(kind: StaticAppKind) -> GenerationObservation {
-    let root = temp_site_root("static_generation_contract");
+    let root = crate::tests::support::root::TempRoot::new("static_generation_contract");
     let app_fn = move || static_view(kind);
     let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);
     generator
@@ -194,7 +194,7 @@ struct StaticObservation {
 }
 
 async fn static_request(request: StaticRequest) -> StaticObservation {
-    let root = temp_site_root("static_http_contract");
+    let root = crate::tests::support::root::TempRoot::new("static_http_contract");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app_fn = {
         let count = count.clone();
@@ -404,7 +404,7 @@ fn StaticStatusCodeApp() -> impl IntoView {
 /// pass of [`StaticStatusCodeApp`] left without a file `status/<code>.html` in
 /// the site root.
 async fn statuses_kept_out_of_the_site_root() -> Vec<u16> {
-    let root = temp_site_root("static_status_codes");
+    let root = crate::tests::support::root::TempRoot::new("static_status_codes");
     let (_routes, generator) = crate::generate_route_list_with_ssg(StaticStatusCodeApp);
     generator
         .try_generate(&static_options(&root))
@@ -576,7 +576,7 @@ async fn concurrent_regeneration(delete_after_first: bool) -> RegenerationObserv
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let root = temp_site_root("controlled_regeneration");
+    let root = crate::tests::support::root::TempRoot::new("controlled_regeneration");
     let listeners = Arc::new(AtomicUsize::new(0));
     let app_fn = {
         let listeners = listeners.clone();
@@ -675,7 +675,7 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let root = temp_site_root("repeated_static_hits");
+    let root = crate::tests::support::root::TempRoot::new("repeated_static_hits");
     let count = Arc::new(AtomicUsize::new(0));
     let app_fn = {
         let count = count.clone();
@@ -775,7 +775,7 @@ async fn terminated_regeneration_inner(
     events: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) -> Vec<String> {
     use std::sync::{Arc, Mutex};
-    let root = temp_site_root("regeneration_eof");
+    let root = crate::tests::support::root::TempRoot::new("regeneration_eof");
     let (stop, receiver) = futures::channel::oneshot::channel();
     let receiver = Arc::new(Mutex::new(Some(receiver)));
     let app_fn = {
@@ -852,7 +852,7 @@ async fn static_method_response(
     method: ntex::http::Method,
 ) -> StatusCode {
     use crate::{LeptosRoutes, NtexRouteListing};
-    let root = temp_site_root("static_method_contract");
+    let root = crate::tests::support::root::TempRoot::new("static_method_contract");
     std::fs::create_dir_all(&*root).unwrap();
     std::fs::write(root.join("method.html"), "legacy-method").unwrap();
     let mut methods = vec![leptos_router::Method::Post];
@@ -1045,7 +1045,7 @@ async fn regeneration_scope_inner(
     use futures::SinkExt;
     use std::sync::{Arc, Mutex};
     let body = async move {
-        let root = temp_site_root("regeneration_scope");
+        let root = crate::tests::support::root::TempRoot::new("regeneration_scope");
         let options = static_options(&root);
         let (mut commands, receiver) = futures::channel::mpsc::channel(1);
         *keep_sender.lock().unwrap() = Some(commands.clone());
@@ -1198,7 +1198,7 @@ struct StaticNameObservation {
 /// Requests `uri` from the wildcard static route of [`StaticSplatApp`] and
 /// reports whether the page was published as `file` under the site root.
 async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNameObservation {
-    let root = temp_site_root("static_name");
+    let root = crate::tests::support::root::TempRoot::new("static_name");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app_fn = {
         let count = count.clone();
@@ -1300,7 +1300,7 @@ async fn colliding_directory_request(
     first: &'static str,
     second: &'static str,
 ) -> CollidingDirectoryObservation {
-    let root = temp_site_root("static_colliding_directory");
+    let root = crate::tests::support::root::TempRoot::new("static_colliding_directory");
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticSplatApp);
     let app = test::init_service(
         NtexApp::new()
@@ -1379,7 +1379,7 @@ struct SlugGeneration {
 /// paths it returned as failed and whether the page was published as `file`
 /// under the site root.
 async fn slug_generation(slug: &'static str, file: &'static str) -> SlugGeneration {
-    let root = temp_site_root("static_slug_generation");
+    let root = crate::tests::support::root::TempRoot::new("static_slug_generation");
     let (_routes, generator) =
         crate::generate_route_list_with_ssg(move || view! { <StaticSlugApp slug /> });
     let failed = match generator.try_generate(&static_options(&root)).await {
@@ -1510,7 +1510,7 @@ struct AliasObservation {
 /// Requests `first` from [`StaticAliasApp`] on an empty site root, then
 /// `/about` and `/`.
 async fn alias_request(first: &'static str) -> AliasObservation {
-    let root = temp_site_root("static_alias");
+    let root = crate::tests::support::root::TempRoot::new("static_alias");
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticAliasApp);
     let app = test::init_service(
         NtexApp::new()
@@ -1598,7 +1598,7 @@ async fn spelling_request(
     spelling: &'static str,
     publication: Publication,
 ) -> SpellingObservation {
-    let root = temp_site_root("static_spelling");
+    let root = crate::tests::support::root::TempRoot::new("static_spelling");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app_fn = {
         let count = count.clone();
@@ -1847,7 +1847,7 @@ async fn empty_segment_request(
     first: &'static str,
     canonical: &'static str,
 ) -> EmptySegmentObservation {
-    let root = temp_site_root("static_empty_segment");
+    let root = crate::tests::support::root::TempRoot::new("static_empty_segment");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app_fn = {
         let count = count.clone();
@@ -1941,7 +1941,7 @@ async fn spelling_alias_request(
     first: RestRequest,
     second: RestRequest,
 ) -> SpellingAliasObservation {
-    let root = temp_site_root("static_spelling_alias");
+    let root = crate::tests::support::root::TempRoot::new("static_spelling_alias");
     let probe = root.join("probe");
     std::fs::create_dir(&probe).unwrap();
     std::fs::write(probe.join(first.1), "").unwrap();
@@ -2122,7 +2122,7 @@ struct LongRouteRequest {
 fn long_route_request(uri: String) -> Option<String> {
     observed_in_a_child(move || {
         support::runtime::run(move || async move {
-            let root = temp_site_root("static_long_route");
+            let root = crate::tests::support::root::TempRoot::new("static_long_route");
             let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let app_fn = {
                 let count = count.clone();
@@ -2244,7 +2244,7 @@ struct LongRouteGeneration {
 fn long_route_generation(slug: String) -> Option<String> {
     observed_in_a_child(move || {
         support::runtime::run(move || async move {
-            let root = temp_site_root("static_long_route_generation");
+            let root = crate::tests::support::root::TempRoot::new("static_long_route_generation");
             let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let slugs = vec!["plain".to_owned(), slug];
             let app_fn = {
@@ -2354,7 +2354,7 @@ struct ParamGeneration {
 /// stored as `file`, then requests `uri`.
 fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -> ParamGeneration {
     support::runtime::run(move || async move {
-        let root = temp_site_root("static_param_generation");
+        let root = crate::tests::support::root::TempRoot::new("static_param_generation");
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app_fn = {
             let count = count.clone();
@@ -2527,7 +2527,7 @@ struct SlashParentGeneration {
 /// `/blog/post` and `/blog//post` of its listings.
 fn slash_parent_generation() -> SlashParentGeneration {
     support::runtime::run(move || async move {
-        let root = temp_site_root("slash_parent_generation");
+        let root = crate::tests::support::root::TempRoot::new("slash_parent_generation");
         let (routes, generator) = crate::generate_route_list_with_ssg(slash_parent_app);
         let options = static_options(&root);
         let generated = match generator.try_generate(&options).await {
@@ -2652,7 +2652,7 @@ enum RenderStart {
 /// `start` started them on an empty site root.
 fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
     support::runtime::run(move || async move {
-        let root = temp_site_root("static_render_request");
+        let root = crate::tests::support::root::TempRoot::new("static_render_request");
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let app_fn = {
             let seen = seen.clone();
@@ -2799,7 +2799,7 @@ fn startup_app(
 /// with the generator bound to a policy when `bounded`.
 fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
     support::runtime::run(move || async move {
-        let root = temp_site_root("startup_calls");
+        let root = crate::tests::support::root::TempRoot::new("startup_calls");
         let options = static_options(&root);
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let app_fn = {
@@ -3022,7 +3022,7 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
     use futures::channel::{mpsc, oneshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
     support::runtime::run(move || async move {
-        let root = temp_site_root("generator_scope");
+        let root = crate::tests::support::root::TempRoot::new("generator_scope");
         let options = static_options(&root);
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let phase = std::sync::Arc::new(AtomicUsize::new(0));
@@ -3466,7 +3466,7 @@ struct RegenerationRun {
 fn regeneration_run(render: InstallingRender) -> RegenerationRun {
     use futures::channel::{mpsc, oneshot};
     support::runtime::run(move || async move {
-        let root = temp_site_root("regeneration_run");
+        let root = crate::tests::support::root::TempRoot::new("regeneration_run");
         let options = static_options(&root);
         let scopes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (hook_events, mut hooks) = mpsc::unbounded();

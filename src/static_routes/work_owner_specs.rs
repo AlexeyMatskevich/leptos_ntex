@@ -344,7 +344,7 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
 /// one route listing, under a policy with one render slot.
 #[derive(Clone)]
 struct Site {
-    root: crate::tests::TempSiteRoot,
+    root: crate::tests::support::root::TempRoot,
     gate: Arc<Gate>,
     policy: StaticRoutePolicy,
     /// Holds the static runtime of the page; `None` once released.
@@ -395,7 +395,7 @@ impl crate::request::ScopeBound for ScopeWitness {
 
 impl Site {
     fn new(gate: Arc<Gate>) -> Self {
-        let root = crate::tests::temp_site_root("static_work_owner");
+        let root = crate::tests::support::root::TempRoot::new("static_work_owner");
         let policy = futures::executor::block_on(StaticRoutePolicy::open(
             &*root,
             StaticStorageLimits::new(),
@@ -959,12 +959,14 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
         let (observed, observed_rx) = oneshot::channel();
         let site = site.clone();
         let thread = std::thread::spawn(move || {
-            system(
+            let runner = system(
                 "joiner",
                 identity,
                 crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
-            )
-            .block_on(joiner(site, go_rx, admitted, observed_rx))
+            );
+            crate::tests::support::runtime::block_on(runner, || {
+                joiner(site, go_rx, admitted, observed_rx)
+            })
         });
         (thread, observed, (go, admitted_rx))
     });
@@ -980,14 +982,9 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
         std::thread::spawn(move || {
             let observed = caught(
                 || {
-                    worker_system(fate).block_on(owner(
-                        site.clone(),
-                        fate,
-                        standing,
-                        holders,
-                        gate,
-                        channels,
-                    ))
+                    crate::tests::support::runtime::block_on(worker_system(fate), || {
+                        owner(site.clone(), fate, standing, holders, gate, channels)
+                    })
                 },
                 fate.panic(),
             );
@@ -1008,12 +1005,12 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
     if standing != Standing::RenderingForACaller && holders == Holders::Kept {
         let visitor = site.clone();
         aftermath.next_request = joined(std::thread::spawn(move || {
-            system(
+            let runner = system(
                 "visitor",
                 identity,
                 crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
-            )
-            .block_on(async move {
+            );
+            crate::tests::support::runtime::block_on(runner, || async move {
                 let app = app(visitor).await;
                 within_deadline(miss(&app)).await.map(Result::unwrap)
             })
@@ -1215,81 +1212,84 @@ struct RenderRequest {
 fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
     crate::entry::process();
     let gate = Arc::new(Gate::default());
-    let site = Site::new(gate.clone());
-    let routes = site.routes();
-    let runtime = routes[0].runtime.clone();
-    let regenerate = routes[0].regenerate.clone();
-    system("owner", identity, ntex::rt::DefaultRuntime).block_on(async move {
-        let owner = crate::RequestScope::new();
-        let miss = || {
-            let runtime = runtime.clone();
-            let site = site.clone();
-            let regenerate = regenerate.clone();
-            ntex::rt::spawn(async move {
-                let app_fn = site.app_fn.clone();
-                runtime
-                    .render(
-                        Demand::Request,
-                        leptos_router::Method::Get,
-                        options(&site),
-                        ArtifactPath::from(PAGE),
-                        move || app_fn(),
-                        crate::environment::AppContext::new(|| {}),
-                        regenerate,
-                    )
-                    .await
-                    .map(drop)
-            })
-        };
-        if render == Render::ARegeneration {
-            let first = within_deadline(miss()).await.map(Result::unwrap);
-            assert!(matches!(first, Some(Ok(()))), "the page is published");
-        }
-        let mut nested = (scopes != Scopes::OnlyItsOwner).then(crate::RequestScope::new);
-        let (started, release, gone) = {
-            let (started, started_rx) = oneshot::channel();
-            let (release, release_rx) = oneshot::channel::<()>();
-            let (gone, gone_rx) = oneshot::channel();
-            *gate.started.lock().unwrap() = Some(started);
-            *gate.release.lock().unwrap() = Some(release_rx);
-            *gate.gone.lock().unwrap() = Some(gone);
-            (started_rx, release, gone_rx)
-        };
-        let held = match render {
-            Render::TheFirst => Some(miss()),
-            Render::ARegeneration => {
-                site.streams.fire();
-                None
+    let runner = system("owner", identity, ntex::rt::DefaultRuntime);
+    crate::tests::support::runtime::block_on(runner, move || {
+        let site = Site::new(gate.clone());
+        let routes = site.routes();
+        let runtime = routes[0].runtime.clone();
+        let regenerate = routes[0].regenerate.clone();
+        async move {
+            let owner = crate::RequestScope::new();
+            let miss = || {
+                let runtime = runtime.clone();
+                let site = site.clone();
+                let regenerate = regenerate.clone();
+                ntex::rt::spawn(async move {
+                    let app_fn = site.app_fn.clone();
+                    runtime
+                        .render(
+                            Demand::Request,
+                            leptos_router::Method::Get,
+                            options(&site),
+                            ArtifactPath::from(PAGE),
+                            move || app_fn(),
+                            crate::environment::AppContext::new(|| {}),
+                            regenerate,
+                        )
+                        .await
+                        .map(drop)
+                })
+            };
+            if render == Render::ARegeneration {
+                let first = within_deadline(miss()).await.map(Result::unwrap);
+                assert!(matches!(first, Some(Ok(()))), "the page is published");
             }
-        };
-        let _ = within_deadline(started).await;
-        let nested_id = nested.as_ref().map(crate::RequestScope::id);
-        if scopes == Scopes::ANestedScopeThatClosesDuringTheRender {
-            drop(nested.take());
-        }
-        let _ = release.send(());
-        let _ = within_deadline(async {
-            let _ = gone.await;
-            if let Some(held) = held {
-                let _ = held.await;
-            }
-        })
-        .await;
-        let read = gate.read.lock().unwrap().take();
-        drop(nested);
-        let owner_id = owner.id();
-        drop(owner);
-        RenderRequest {
-            scope: read.as_ref().map(|read| {
-                if read.scope == owner_id {
-                    Scope::TheOneThatOwnsTheGeneration
-                } else if Some(read.scope) == nested_id {
-                    Scope::TheNestedOne
-                } else {
-                    Scope::Another
+            let mut nested = (scopes != Scopes::OnlyItsOwner).then(crate::RequestScope::new);
+            let (started, release, gone) = {
+                let (started, started_rx) = oneshot::channel();
+                let (release, release_rx) = oneshot::channel::<()>();
+                let (gone, gone_rx) = oneshot::channel();
+                *gate.started.lock().unwrap() = Some(started);
+                *gate.release.lock().unwrap() = Some(release_rx);
+                *gate.gone.lock().unwrap() = Some(gone);
+                (started_rx, release, gone_rx)
+            };
+            let held = match render {
+                Render::TheFirst => Some(miss()),
+                Render::ARegeneration => {
+                    site.streams.fire();
+                    None
                 }
-            }),
-            path: read.map(|read| read.path),
+            };
+            let _ = within_deadline(started).await;
+            let nested_id = nested.as_ref().map(crate::RequestScope::id);
+            if scopes == Scopes::ANestedScopeThatClosesDuringTheRender {
+                drop(nested.take());
+            }
+            let _ = release.send(());
+            let _ = within_deadline(async {
+                let _ = gone.await;
+                if let Some(held) = held {
+                    let _ = held.await;
+                }
+            })
+            .await;
+            let read = gate.read.lock().unwrap().take();
+            drop(nested);
+            let owner_id = owner.id();
+            drop(owner);
+            RenderRequest {
+                scope: read.as_ref().map(|read| {
+                    if read.scope == owner_id {
+                        Scope::TheOneThatOwnsTheGeneration
+                    } else if Some(read.scope) == nested_id {
+                        Scope::TheNestedOne
+                    } else {
+                        Scope::Another
+                    }
+                }),
+                path: read.map(|read| read.path),
+            }
         }
     })
 }

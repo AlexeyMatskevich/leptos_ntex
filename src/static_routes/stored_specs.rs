@@ -4,12 +4,12 @@
 //! publication overlaps it.
 
 use super::*;
-use crate::tests::{support, temp_site_root};
+use crate::tests::support::{self, root::TempRoot};
 use lets_expect::*;
 
 async fn legacy_transition() -> (String, Option<StatusCode>) {
     use std::io::Read;
-    let root = temp_site_root("legacy_transition");
+    let root = TempRoot::new("legacy_transition");
     let options = LeptosOptions::builder()
         .output_name("legacy_transition")
         .site_root(root.to_string_lossy().into_owned())
@@ -278,7 +278,7 @@ mod outcome {
         method: Method,
         at_read: AtRead,
     ) -> Answer {
-        let temp = temp_site_root("stored_page_outcome");
+        let temp = TempRoot::new("stored_page_outcome");
         let mut permitted = Permitted(Vec::new());
         let root = match site {
             Site::Existing => {

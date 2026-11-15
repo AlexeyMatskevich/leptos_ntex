@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::LeptosRoutes;
-use crate::tests::{support, temp_site_root};
+use crate::tests::support::{self, root::TempRoot};
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_router::{
     SsrMode,
@@ -137,7 +137,7 @@ fn found(content: &str) -> Result<String, Fault> {
 /// its read, or the class of the fault of the locate.
 fn located(entry: Entry) -> Result<String, Fault> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let parent = temp_site_root("located_entry");
+    let parent = TempRoot::new("located_entry");
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).unwrap();
     fs::create_dir(parent.join("outside")).unwrap();
@@ -286,7 +286,7 @@ enum Since {
 /// says what becomes of after [`Directory::locate`] found it: `Ok` when
 /// it opens a file, or the class of its fault.
 fn opened(since: Since) -> Result<(), Fault> {
-    let site = temp_site_root("opened_entry");
+    let site = TempRoot::new("opened_entry");
     fs::write(site.join("file"), "INSIDE").unwrap();
     let root = SiteRoot::existing(&site).unwrap();
     let file = crate::path::AssetPath::parse("file", 0).expect("an accepted path");
@@ -469,7 +469,7 @@ fn plant_link(
 /// the read.
 fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<String, Fault> {
     use std::{io::Read, os::unix::fs::symlink};
-    let parent = temp_site_root("link_below_the_site_root");
+    let parent = TempRoot::new("link_below_the_site_root");
     let site = parent.join("site");
     fs::create_dir(parent.join("outside")).expect("the directory beside the site root");
     fs::write(parent.join("outside/file"), "OUTSIDE").expect("a file beside the site root");
@@ -712,7 +712,7 @@ fn through_a_target(lookup: Lookup, form: Form) -> Writings {
 /// reads, or the class of the fault of the lookup or of the read.
 fn through_a_written_target(lookup: Lookup, form: Form, writing: Writing) -> Result<String, Fault> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let parent = temp_site_root("target_through_a_name");
+    let parent = TempRoot::new("target_through_a_name");
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).expect("the directory of the site");
     fs::write(site.join("file"), "FILE").expect("a file of the site");
@@ -919,7 +919,7 @@ fn through_a_symlink_to(
     through: Through,
 ) -> Result<PathBuf, Fault> {
     use std::os::unix::fs::symlink;
-    let parent = temp_site_root("not_a_file");
+    let parent = TempRoot::new("not_a_file");
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).expect("the directory of the site");
     fs::write(site.join("x"), "X").expect("a file of the site");
@@ -1005,8 +1005,8 @@ fn both(outcome: Result<&str, Fault>) -> BothWritings {
 /// A directory that holds the site root `site`, removed when it is
 /// dropped, and `site`, which holds the directory `folder` with the regular
 /// files `folder/file` ("FOLDER") and `folder/file.br` ("FOLDER-BR").
-fn site_with_folder(name: &str) -> (crate::tests::TempSiteRoot, PathBuf) {
-    let parent = temp_site_root(name);
+fn site_with_folder(name: &str) -> (crate::tests::support::root::TempRoot, PathBuf) {
+    let parent = TempRoot::new(name);
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).expect("the directory of the site");
     fs::write(site.join("folder/file"), "FOLDER").expect("a file of the site");
@@ -1185,7 +1185,7 @@ enum Spelled {
 /// [`Located::open`] opens, or the class of the fault.
 fn spelled_link(configured: Configured, spelled: Spelled) -> Result<String, Fault> {
     use std::{io::Read, os::unix::fs::symlink};
-    let parent = temp_site_root("spelled_site_root");
+    let parent = TempRoot::new("spelled_site_root");
     let site = parent.join("site");
     fs::create_dir_all(site.join("a")).expect("the directory of the site");
     fs::write(site.join("a/file"), "A").expect("a file of the site");
@@ -1248,7 +1248,7 @@ enum Second {
 /// Whether the second call of [`SiteRoot::existing`], given the path that
 /// `second` says, returns the root of the first call, which lives.
 fn resolved_again(second: Second) -> bool {
-    let parent = temp_site_root("resolved_site_root");
+    let parent = TempRoot::new("resolved_site_root");
     let site = parent.join("site");
     fs::create_dir(&site).unwrap();
     fs::create_dir(parent.join("other")).unwrap();
@@ -1300,7 +1300,7 @@ enum BeforeTheOpen {
 fn resolved_concurrently(before_the_open: BeforeTheOpen) -> Result<bool, io::ErrorKind> {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     use std::os::unix::fs::symlink;
-    let parent = temp_site_root("concurrent_site_root");
+    let parent = TempRoot::new("concurrent_site_root");
     let site = parent.join("site");
     fs::create_dir(parent.join("first")).unwrap();
     fs::create_dir(parent.join("second")).unwrap();
@@ -1593,7 +1593,7 @@ fn Pages() -> impl IntoView {
 /// The status and the body of the answer of `second`, when the path of the
 /// site root becomes what `between` says after `first` holds the site root.
 async fn second_answer(first: First, second: Reader, between: Between) -> (u16, Body) {
-    let parent = temp_site_root("site_root_representative");
+    let parent = TempRoot::new("site_root_representative");
     let site = parent.join("site");
     let before = match between {
         Between::Replaced(Holds::TheNew) => None,
@@ -1692,7 +1692,7 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (u16, 
 /// `/pkg/app.js`, when `pkg` in the site root is a symlink to a directory
 /// outside it that holds `app.js`.
 async fn package_through_a_link() -> (u16, Body) {
-    let parent = temp_site_root("site_root_package_link");
+    let parent = TempRoot::new("site_root_package_link");
     let site = parent.join("site");
     let outside = parent.join("outside");
     fs::create_dir_all(&site).expect("the site root");
@@ -1725,7 +1725,7 @@ async fn package_through_a_link() -> (u16, Body) {
 /// its owner cannot search.
 async fn fallback_below_an_unsearchable_directory() -> u16 {
     use std::os::unix::fs::PermissionsExt;
-    let parent = temp_site_root("site_root_unsearchable");
+    let parent = TempRoot::new("site_root_unsearchable");
     let locked = parent.join("locked");
     fs::create_dir_all(locked.join("site")).expect("the site root");
     fs::write(locked.join("site/hello.txt"), "BEFORE").expect("a file of the site");
@@ -1755,7 +1755,7 @@ async fn fallback_below_an_unsearchable_directory() -> u16 {
 /// `site/hello.txt` holds "BEFORE" and `site/missing` does not exist; and
 /// whether `site/missing` exists after the answer.
 async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
-    let parent = temp_site_root("site_root_parent_dir");
+    let parent = TempRoot::new("site_root_parent_dir");
     let site = parent.join("site");
     fs::create_dir_all(&site).expect("the site root");
     fs::write(site.join("hello.txt"), "BEFORE").expect("a file of the site");
@@ -1796,7 +1796,7 @@ async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
 /// site root followed by `/file.txt/../x.txt`, and `relative.txt` a
 /// symlink to `file.txt/../x.txt`.
 async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
-    let parent = temp_site_root("site_root_link_up_from_a_file");
+    let parent = TempRoot::new("site_root_link_up_from_a_file");
     let site = parent.join("site");
     fs::create_dir_all(&site).expect("the site root");
     fs::write(site.join("file.txt"), "FILE").expect("a file of the site");
@@ -2759,7 +2759,7 @@ fn lock_entry_outcome(
     create: bool,
 ) -> Result<String, String> {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
-    let site = temp_site_root("lock_entry");
+    let site = TempRoot::new("lock_entry");
     let name = Path::new(".probe.lock");
     let path = site.join(name);
     match planted {
@@ -2978,7 +2978,7 @@ enum After {
 /// says after the open: the text that the accepted file reads, or the
 /// error as [`lock_entry_fault`] spells it.
 fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
-    let site = temp_site_root("accepted_lock_entry");
+    let site = TempRoot::new("accepted_lock_entry");
     let name = Path::new(".probe.lock");
     let path = site.join(name);
     fs::write(&path, "ENTRY").unwrap();
@@ -3195,7 +3195,7 @@ enum Locking {
 /// description that `reach` opens, gives on a thread that holds `held`.
 fn locking(held: Held, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
     use std::sync::mpsc::channel;
-    let dir = temp_site_root("file_lock");
+    let dir = TempRoot::new("file_lock");
     fs::write(dir.join("lock"), "").unwrap();
     fs::write(dir.join("other"), "").unwrap();
     fs::hard_link(dir.join("lock"), dir.join("alias")).unwrap();

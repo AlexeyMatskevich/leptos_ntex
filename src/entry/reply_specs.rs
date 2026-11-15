@@ -235,7 +235,7 @@ struct AfterTruncation {
     next_body: wire::Body,
 }
 async fn head_of_a_truncated_file() -> AfterTruncation {
-    let directory = crate::tests::temp_site_root("head_file_truncation");
+    let directory = crate::tests::support::root::TempRoot::new("head_file_truncation");
     let path = directory.join("file.txt");
     std::fs::write(&path, "body").unwrap();
     let options = LeptosOptions::builder()
@@ -558,7 +558,7 @@ fn language_of_a_page_file(
     range: Option<&'static str>,
     if_range: IfRange,
 ) -> (u16, Option<String>) {
-    let root = crate::tests::temp_site_root("language_of_a_page_file");
+    let root = crate::tests::support::root::TempRoot::new("language_of_a_page_file");
     let path = root.join("page.html");
     std::fs::write(&path, "abcdef").unwrap();
     let named =
@@ -1698,7 +1698,7 @@ fn finished_file(
     coding: Coding,
     if_none_match: Option<&'static str>,
 ) -> (u16, Handed) {
-    let root = crate::tests::temp_site_root("finished_file");
+    let root = crate::tests::support::root::TempRoot::new("finished_file");
     let path = root.join("page.html");
     std::fs::write(&path, "abcdef").unwrap();
     let file = crate::representation::Representation::of_file(

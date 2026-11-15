@@ -283,7 +283,7 @@ mod page {
     /// answered, served by a static route without a policy whose render sets
     /// `status` and `pad`.
     async fn answer(status: Status, pad: Pad) -> Answer {
-        let root = crate::tests::temp_site_root("metadata_record_limit_request");
+        let root = crate::tests::support::root::TempRoot::new("metadata_record_limit_request");
         let renders = Arc::new(AtomicUsize::new(0));
         let app_fn = {
             let renders = renders.clone();
@@ -348,7 +348,7 @@ mod page {
     /// `try_generate` without a policy over the route whose render sets
     /// `pad`.
     async fn generated(pad: Pad) -> Generated {
-        let root = crate::tests::temp_site_root("metadata_record_limit_startup");
+        let root = crate::tests::support::root::TempRoot::new("metadata_record_limit_startup");
         let renders = Arc::new(AtomicUsize::new(0));
         let app_fn = move || view(renders.clone(), Status::Unset, pad);
         let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);

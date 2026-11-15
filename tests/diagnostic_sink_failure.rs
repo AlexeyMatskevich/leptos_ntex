@@ -12,6 +12,10 @@
 //! once the start has returned and prints its outcome on stdout, and the
 //! parent reads the child's stderr.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_ntex_unofficial::generate_route_list;
@@ -27,6 +31,7 @@ use std::{
     io::{BufRead, Read, Write},
     process::{Command, Stdio},
 };
+use support::root::TempRoot;
 
 const CHILD_START: &str = "LEPTOS_NTEX_DIAG_START";
 const CHILD_SINK: &str = "LEPTOS_NTEX_DIAG_SINK";
@@ -281,10 +286,8 @@ fn child() -> ! {
     std::process::exit(0)
 }
 
-fn site_root(name: &str) -> String {
-    let root = std::env::temp_dir().join(format!("leptos_ntex_diag_{name}_{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    root.to_string_lossy().into_owned()
+fn site_root(name: &str) -> TempRoot {
+    TempRoot::new(&format!("diag_{name}"))
 }
 
 fn no_stream(
@@ -329,16 +332,14 @@ fn static_generator() -> String {
         let root = site_root("static");
         let options = LeptosOptions::builder()
             .output_name("diag")
-            .site_root(root.clone())
+            .site_root(root.to_string_lossy().into_owned())
             .build();
         let (_routes, generator) =
             leptos_ntex_unofficial::generate_route_list_with_ssg(two_static_paths);
-        let outcome = match generator.try_generate(&options).await {
+        match generator.try_generate(&options).await {
             Ok(_) => "generated".to_owned(),
             Err(error) => format!("{} paths failed", error.failures().len()),
-        };
-        let _ = std::fs::remove_dir_all(root);
-        outcome
+        }
     })
 }
 
@@ -371,15 +372,15 @@ fn route_listing_after_foreign_executor() -> String {
 fn static_generation_after_foreign_executor() -> String {
     any_spawner::Executor::init_custom_executor(OnNtexRuntime)
         .expect("the first executor installs");
-    ntex::rt::System::new(
+    let runner = ntex::rt::System::new(
         "scoped",
         leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(async {
+    );
+    support::runtime::block_on(runner, || async {
         let root = site_root("foreign_executor");
         let options = LeptosOptions::builder()
             .output_name("diag")
-            .site_root(root.clone())
+            .site_root(root.to_string_lossy().into_owned())
             .build();
         let mut generated = 0;
         for _ in 0..2 {
@@ -392,7 +393,6 @@ fn static_generation_after_foreign_executor() -> String {
                 generated += 1;
             }
         }
-        let _ = std::fs::remove_dir_all(root);
         format!("{generated} generations finished")
     })
 }
@@ -432,23 +432,21 @@ fn docs() -> impl IntoView {
     reason = "the child observes its stderr and the panics of its tracing subscriber, which a run of support::runtime would count"
 )]
 fn static_path_never_admitted() -> String {
-    ntex::rt::System::new(
+    let runner = ntex::rt::System::new(
         "scoped",
         leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(async {
+    );
+    support::runtime::block_on(runner, || async {
         let root = site_root("never_admitted");
         let options = LeptosOptions::builder()
             .output_name("diag")
-            .site_root(root.clone())
+            .site_root(root.to_string_lossy().into_owned())
             .build();
         let (_routes, generator) = leptos_ntex_unofficial::generate_route_list_with_ssg(docs);
-        let outcome = match generator.try_generate(&options).await {
+        match generator.try_generate(&options).await {
             Ok(_) => "generated".to_owned(),
             Err(error) => format!("{} paths failed", error.failures().len()),
-        };
-        let _ = std::fs::remove_dir_all(root);
-        outcome
+        }
     })
 }
 

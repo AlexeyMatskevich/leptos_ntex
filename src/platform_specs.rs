@@ -1,5 +1,5 @@
 use super::*;
-use crate::{fs_boundary::SiteRoot, tests::temp_site_root};
+use crate::{fs_boundary::SiteRoot, tests::support::root::TempRoot};
 use cap_std::ambient_authority;
 use lets_expect::lets_expect;
 
@@ -24,7 +24,7 @@ fn page(path: &str) -> crate::path::Relative {
 
 // A new entry precedes the sync, which `sync_dir` is there to record.
 fn synced_directory(opened: Opened) -> Result<(), String> {
-    let site = temp_site_root("sync_dir");
+    let site = TempRoot::new("sync_dir");
     let dir = match opened {
         Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
         Opened::AsTheSiteRootBeneathItself => {

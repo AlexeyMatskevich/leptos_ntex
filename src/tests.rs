@@ -724,47 +724,6 @@ pub(crate) fn returned_in_time<T: Send + 'static>(
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct TempSiteRoot(std::sync::Arc<TempSiteRootInner>);
-struct TempSiteRootInner(std::path::PathBuf);
-
-impl std::ops::Deref for TempSiteRoot {
-    type Target = std::path::PathBuf;
-    fn deref(&self) -> &Self::Target {
-        &self.0.0
-    }
-}
-
-impl AsRef<std::path::Path> for TempSiteRoot {
-    fn as_ref(&self) -> &std::path::Path {
-        self.0.0.as_path()
-    }
-}
-
-impl Drop for TempSiteRootInner {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A uniquely created directory, removed even when a specification panics.
-pub(crate) fn temp_site_root(name: &str) -> TempSiteRoot {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static UNIQUE: AtomicU64 = AtomicU64::new(0);
-    loop {
-        let path = std::env::temp_dir().join(format!(
-            "leptos_ntex_{name}_{}_{}",
-            std::process::id(),
-            UNIQUE.fetch_add(1, Ordering::Relaxed),
-        ));
-        match std::fs::create_dir(&path) {
-            Ok(()) => return TempSiteRoot(std::sync::Arc::new(TempSiteRootInner(path))),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("cannot create test site root {}: {error}", path.display()),
-        }
-    }
-}
-
 mod answer_destruction;
 mod connection_lifetime;
 mod diagnostic_sites;

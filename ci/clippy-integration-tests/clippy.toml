@@ -6,6 +6,7 @@ disallowed-methods = [
     { path = "ntex::rt::SystemRunner::run", reason = "the integration tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs, which bound the wait of the leaf; a run that is itself the subject of its leaf allows the call and names what the leaf observes in it" },
     { path = "ntex::rt::SystemRunner::run_until_stop", reason = "the integration tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs, which bound the wait of the leaf; a run that is itself the subject of its leaf allows the call and names what the leaf observes in it" },
     { path = "ntex::rt::SystemRunner::run_local", reason = "the integration tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs, which bound the wait of the leaf; a run that is itself the subject of its leaf allows the call and names what the leaf observes in it" },
+    { path = "std::env::temp_dir", reason = "a test takes a temporary directory from support::root::TempRoot in tests/support/root.rs" },
 ]
 disallowed-macros = [
     { path = "ntex::main", reason = "the integration tests run a future on a System with run, run_with or run_expecting_panics of support::runtime in tests/support/runtime.rs; a run that is itself the subject of its leaf allows the macro and names what the leaf observes in it" },

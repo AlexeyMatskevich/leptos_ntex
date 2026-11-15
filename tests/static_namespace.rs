@@ -20,31 +20,10 @@ use std::{
     },
 };
 
+use support::root::TempRoot;
+
 const METADATA_DIRECTORY: &str = ".leptos-static-metadata";
 
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "static_namespace_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create fixture: {error}"),
-            }
-        }
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 #[derive(Clone, Copy)]
 enum Obstruction {
     RegularParent,
@@ -65,7 +44,7 @@ struct Observation {
 }
 fn run(existing: bool, obstruction: Obstruction) -> Observation {
     support::runtime::run(move || async move {
-        let root = Root::new();
+        let root = TempRoot::new("static_namespace");
         let calls = Arc::new(AtomicUsize::new(0));
         let render_calls = calls.clone();
         let segment = "page";
@@ -78,7 +57,7 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
         )];
         let options = LeptosOptions::builder()
             .output_name("static_namespace")
-            .site_root(root.0.to_string_lossy().into_owned())
+            .site_root(root.to_string_lossy().into_owned())
             .build();
         let app = test::init_service(
             App::new()
@@ -97,7 +76,7 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
                 }),
         )
         .await;
-        let metadata_directory = root.0.join(METADATA_DIRECTORY);
+        let metadata_directory = root.join(METADATA_DIRECTORY);
         let saved_body = if existing {
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
@@ -134,7 +113,7 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
             .get("x-saved-representation")
             .map(|value| value.to_str().unwrap().to_owned());
         let body = test::read_body(response).await.to_vec();
-        let html = match std::fs::read(root.0.join(format!("{segment}.html"))) {
+        let html = match std::fs::read(root.join(format!("{segment}.html"))) {
             Ok(contents) => Some(contents),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => panic!("read published HTML: {error}"),
@@ -143,7 +122,7 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
         let primary_is_regular =
             std::fs::symlink_metadata(metadata_directory.join(format!("{segment}.html")))
                 .is_ok_and(|metadata| metadata.is_file());
-        let temporary_count = std::fs::read_dir(&root.0)
+        let temporary_count = std::fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .filter(|name| {
@@ -255,11 +234,11 @@ mod metadata_namespace {
         ReadOnly,
     }
 
-    struct FixtureRoot(Root);
+    struct FixtureRoot(TempRoot);
     impl Drop for FixtureRoot {
         fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0.0, fs::Permissions::from_mode(0o755));
-            let metadata = self.0.0.join(METADATA_DIRECTORY);
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            let metadata = self.0.join(METADATA_DIRECTORY);
             if metadata.is_dir() {
                 let _ = fs::set_permissions(metadata, fs::Permissions::from_mode(0o755));
             }
@@ -322,8 +301,8 @@ mod metadata_namespace {
     fn observe(namespace: Namespace, environment: RecoveryEnvironment) -> ResponseObservation {
         let read_only = matches!(environment, RecoveryEnvironment::ReadOnly);
         crate::support::runtime::run(move || async move {
-            let root = FixtureRoot(Root::new());
-            let path = &root.0.0;
+            let root = FixtureRoot(TempRoot::new("static_namespace"));
+            let path = root.0.path();
             let segment = "page";
             let uri = format!("/{segment}");
             let filename = format!("{segment}.html");

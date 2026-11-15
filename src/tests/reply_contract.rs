@@ -635,13 +635,13 @@ fn page() -> impl IntoView {
 /// The site of an entry: a root with `hello.txt` and `pkg/app.js`, and the
 /// static routes of [`StaticPages`] for the static entries.
 struct Site {
-    root: TempSiteRoot,
+    root: crate::tests::support::root::TempRoot,
     options: LeptosOptions,
     pages: Vec<crate::NtexRouteListing>,
 }
 
 async fn site(entry: Entry) -> Site {
-    let root = temp_site_root("reply_contract");
+    let root = crate::tests::support::root::TempRoot::new("reply_contract");
     std::fs::write(root.join("hello.txt"), "world!").expect("the site takes a file");
     std::fs::create_dir(root.join("pkg")).expect("the site takes a package directory");
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").expect("the site takes a file");

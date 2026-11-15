@@ -4,7 +4,7 @@
 //! page, what changed it between two reads and when the second read comes.
 
 use super::*;
-use crate::tests::{support, temp_site_root};
+use crate::tests::support::{self, root::TempRoot};
 use lets_expect::*;
 
 /// Who wrote the pair that the reads find.
@@ -94,7 +94,7 @@ fn moment_of(path: &Path, moment: Moment) -> std::time::SystemTime {
 /// the second at `second`; the error of the first publication when it
 /// failed.
 async fn read_twice(writer: Writer, change: Change, second: Moment) -> Result<Reads, String> {
-    let temp = temp_site_root("verified_snapshot");
+    let temp = TempRoot::new("verified_snapshot");
     let root = temp.join("site");
     let policy = match writer {
         Writer::ThisProcessUnderPolicy => Some(

@@ -499,7 +499,7 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bo
 /// `pkg`, whose site holds `pkg/app.js`, and after it a route of every
 /// method at `/{tail}*` that answers [`OWN`].
 async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<String>)> {
-    let root = crate::tests::temp_site_root("method_ownership_package");
+    let root = crate::tests::support::root::TempRoot::new("method_ownership_package");
     std::fs::create_dir(root.join("pkg")).unwrap();
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
     let app = test::init_service(
@@ -600,7 +600,7 @@ async fn on_one_connection(
         http::Call,
         wire::{self, Framing, MemoryPeer, Version},
     };
-    let root = crate::tests::temp_site_root("method_ownership_one_connection");
+    let root = crate::tests::support::root::TempRoot::new("method_ownership_one_connection");
     let directory = root.join(site_pkg_dir.trim_matches('/'));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("app.js"), "console.log(1);").unwrap();

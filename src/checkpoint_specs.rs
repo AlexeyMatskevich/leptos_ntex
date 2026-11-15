@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::support::gate::gate;
-use crate::tests::{TempSiteRoot, step_deadline, temp_site_root};
+use crate::tests::{step_deadline, support::root::TempRoot};
 use futures::FutureExt;
 use lets_expect::*;
 use std::sync::mpsc;
@@ -10,8 +10,8 @@ const ASYNC: AsyncStep = AsyncStep::CacheMissed;
 const OBSERVED: Observed = Observed::Reported;
 
 /// A key that no other leaf uses, and the root that makes it unique.
-fn unique_key() -> (TempSiteRoot, Key) {
-    let root = temp_site_root("checkpoint");
+fn unique_key() -> (TempRoot, Key) {
+    let root = TempRoot::new("checkpoint");
     let key = Key::path(&root);
     (root, key)
 }

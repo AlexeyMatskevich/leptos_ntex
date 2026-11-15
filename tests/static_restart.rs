@@ -1,5 +1,9 @@
 //! Process boundary contract for live ISR startup and read-only SSG deployment.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use futures::{StreamExt, channel::mpsc};
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, provide_meta_context};
@@ -21,7 +25,6 @@ use ntex::{
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -29,6 +32,7 @@ use std::{
     },
     time::Duration,
 };
+use support::root::TempRoot;
 
 const EVENT_PREFIX: &str = "ISR_EVENT ";
 const CHILD_ROLE: &str = "LEPTOS_NTEX_ISR_CHILD";
@@ -184,22 +188,10 @@ async fn child_worker(role: String, root: String) {
     }
 }
 
-struct SiteRoot(PathBuf);
+struct SiteRoot(TempRoot);
 impl SiteRoot {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "leptos_isr_restart_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create isolated site root: {error}"),
-            }
-        }
+        Self(TempRoot::new("isr_restart"))
     }
     /// Every regular file below the root with its relative path, so that the
     /// metadata directory's entries take part in the comparison.
@@ -261,7 +253,6 @@ impl Drop for SiteRoot {
                 std::fs::Permissions::from_mode(0o755),
             );
         }
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -281,7 +272,7 @@ impl Worker {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD_ROLE, role)
-            .env(CHILD_ROOT, &root.0)
+            .env(CHILD_ROOT, root.0.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
