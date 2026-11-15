@@ -1,8 +1,8 @@
-about = "a status that the application set through ResponseOptions is sent even when it is informational (1xx), with the body of the response and its fields as for its own content"
+about = "an informational status that the application set is handed to ntex in place of the 500 of the adapter, so the 500 of ntex comes without cache-control: no-store and a 101 switches protocols"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [
-    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_an_informational_status::to_are_answered_with_an_empty_500",
+    "tests::reply_contract::expect_the_answer_of_the_middleware_of_a_function_by_its_status_and_its_body::when_its_status_is_informational::to_is_refused_with_the_empty_500_of_the_adapter_before_the_next_response",
 ]
 
 [[edit]]

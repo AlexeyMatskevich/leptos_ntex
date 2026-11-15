@@ -350,20 +350,29 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// The handler that runs the service decides the status with which it
 /// returns a response of the service, after the service returns it. A
 /// response with the status `204`, `205` or `304` has no content (RFC 9110,
-/// sections 6.4.1, 15.3.6 and 15.4.5). Before a handler returns, with the
-/// status `204` or `304`, a response of the service, it is to put
-/// `ResponseBody::Other(Body::None)` in place of the body of that response
-/// with `Response::map_body`. Before a handler returns, with the status
-/// `205`, a response of the service, it is to put
-/// `ResponseBody::Other(Body::Empty)` in place of the body of that response
-/// with `Response::map_body`. The function `without_content` of the example
-/// below does both. A handler returns the answer to a panic, which
+/// sections 6.4.1, 15.3.6 and 15.4.5). The HTTP/1 service of ntex 4.8 sends
+/// neither the body nor a `Content-Length` or `Transfer-Encoding` line of a
+/// response with the status `204` or `304`, and gives the status `205` no
+/// such treatment. Before a handler returns, with the status `205`, a
+/// response of the service, it is to put `ResponseBody::Other(Body::Empty)`
+/// in place of the body of that response with `Response::map_body`, as the
+/// function `reset` of the example below does; ntex 4.8 sends that body with
+/// `Content-Length: 0`. A handler returns the answer to a panic, which
 /// [`PanicResponse::is_answer`](crate::PanicResponse::is_answer) tells
 /// apart, with the status that the documentation of `PanicResponse` gives
-/// it, and so with `without_content` when that status is `204`, `205` or
-/// `304`, as the function `no_content` of the example below does. A handler
-/// is not to return a response of the service with an informational status,
-/// which is not the status of a final response (RFC 9110, section 15.2).
+/// it, and so with `reset` when that status is `205`, as the function
+/// `reset_content` of the example below does. Under the `Compress`
+/// middleware of ntex 4.8, a `304` whose body is streamed or has a known
+/// length of at least 1 KiB can get a `Content-Encoding`; a handler puts
+/// `ResponseBody::Other(Body::None)` in place of such a body to send the
+/// `304` without one.
+///
+/// A handler is not to return a response of the service with an
+/// informational status, which is not the status of a final response (RFC
+/// 9110, section 15.2). The HTTP/1 service of ntex 4.8 answers `500` with an
+/// empty body in place of such a response other than `101`, and sends a
+/// `101` without `Content-Length` and `Transfer-Encoding` lines and serves no
+/// next request on its connection.
 ///
 /// `Response::set_body` of ntex 3.12.3 puts the body that it is given in
 /// `ResponseBody::Body`. When the `Compress` middleware of ntex 3.12.3 has
@@ -376,50 +385,6 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// body in place of the body that the handler returns; what it hands to ntex
 /// is up to that middleware.
 ///
-/// In the following, a response of the service has a body of known length
-/// when the handler set its status on a response of the function whose
-/// body has a known length, or when the middleware of the function or the
-/// `PanicResponse` of the answer to a panic gave it its status and a body of
-/// known length. Over HTTP/1.1, the HTTP/1 service of ntex 3.12.3 sends a
-/// response of the service that a handler of the application, with no
-/// middleware of the application around it, returns with its body as follows:
-///
-/// - With the status `204` and a body of known length, the head carries
-///   neither `Content-Length` nor `Transfer-Encoding`, and the bytes of the
-///   body follow the head. A client that sent its next request on the same
-///   connection reads those bytes where the status line of the response to
-///   that request is to begin.
-/// - With the status `304` and a body of known length, the head carries a
-///   `Content-Length` of the length of the body, and the bytes of the body
-///   follow the head. A client that sent its next request on the same
-///   connection reads those bytes where the status line of the response to
-///   that request is to begin, since a `304` has no body whatever its
-///   `Content-Length` (RFC 9112, section 6.3).
-/// - With the status `205` and a body of known length, the head carries a
-///   `Content-Length` of the length of the body, and a client that sent its
-///   next request on the same connection reads the bytes of the body that
-///   follow the head as the content of the `205`.
-/// - With the status `101` or `103` that the handler set on the streamed
-///   body of the function, or the status `103` that the middleware of the
-///   function gave its streamed body without turning chunked coding off, the
-///   head carries `Transfer-Encoding: chunked`, which a server must not send
-///   in a response with an informational status (RFC 9112, section 6.1), and
-///   the chunks of the body follow the head up to the last chunk.
-///
-/// Over HTTP/1.1, when a handler of the application, with no middleware of
-/// the application around it, sets the status `204` or `304` on the response
-/// of the function and puts `ResponseBody::Other(Body::None)` in place of its
-/// body of known length with `Response::map_body`, the HTTP/1 service of
-/// ntex 3.12.3 sends a head that carries neither `Content-Length` nor
-/// `Transfer-Encoding`, and the response to the next request on the
-/// connection follows that head at once. Over HTTP/1.1, when a handler of the
-/// application, with no middleware of the application around it, sets the
-/// status `205` on the response of the function and puts
-/// `ResponseBody::Other(Body::Empty)` in place of its body of known length
-/// with `Response::map_body`, the HTTP/1 service of ntex 3.12.3 sends a head
-/// that carries `Content-Length: 0`, and the response to the next request on
-/// the connection follows that head at once.
-///
 /// ```
 /// use leptos_ntex_unofficial::{NtexRequest, PanicResponse, get_server_fn_service};
 /// use ntex::http::{
@@ -428,7 +393,7 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// };
 /// use ntex::web::{HttpRequest, HttpResponse, types::Payload};
 ///
-/// async fn no_content(req: HttpRequest, payload: Payload) -> HttpResponse {
+/// async fn reset_content(req: HttpRequest, payload: Payload) -> HttpResponse {
 ///     let Some(mut service) = get_server_fn_service(req.path(), req.method()) else {
 ///         return HttpResponse::NotFound().build();
 ///     };
@@ -436,38 +401,21 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 ///         .run(NtexRequest::from((req, payload.into_inner())))
 ///         .await
 ///         .take();
-///     if PanicResponse::is_answer(&response) {
-///         let status = response.status();
-///         return match status.as_u16() {
-///             204 | 205 | 304 => without_content(response, status),
-///             _ => response,
-///         };
+///     if PanicResponse::is_answer(&response) && response.status() != StatusCode::RESET_CONTENT {
+///         return response;
 ///     }
-///     without_content(response, StatusCode::NO_CONTENT)
+///     reset(response)
 /// }
 ///
-/// /// `response` with `status`, which is `204`, `205` or `304`, and
-/// /// without its body.
-/// fn without_content(mut response: HttpResponse, status: StatusCode) -> HttpResponse {
-///     *response.status_mut() = status;
-///     let body = if status == StatusCode::RESET_CONTENT {
-///         Body::Empty
-///     } else {
-///         Body::None
-///     };
-///     response.map_body(|_, _| ResponseBody::Other(body))
+/// /// `response` with the status `205` and without its body.
+/// fn reset(mut response: HttpResponse) -> HttpResponse {
+///     *response.status_mut() = StatusCode::RESET_CONTENT;
+///     response.map_body(|_, _| ResponseBody::Other(Body::Empty))
 /// }
-/// # for (status, empty) in [(204, false), (205, true), (304, false)] {
-/// #     let status = StatusCode::from_u16(status).unwrap();
-/// #     let response = without_content(HttpResponse::Ok().body("content"), status);
-/// #     assert_eq!(response.status(), status);
-/// #     match response.body() {
-/// #         ResponseBody::Other(Body::Empty) => assert!(empty),
-/// #         ResponseBody::Other(Body::None) => assert!(!empty),
-/// #         _ => panic!("the body of {status} is not ResponseBody::Other"),
-/// #     }
-/// # }
-/// # let _ = no_content;
+/// # let response = reset(HttpResponse::Ok().body("content"));
+/// # assert_eq!(response.status(), StatusCode::RESET_CONTENT);
+/// # assert!(matches!(response.body(), ResponseBody::Other(Body::Empty)));
+/// # let _ = reset_content;
 /// ```
 ///
 /// # Form redirect

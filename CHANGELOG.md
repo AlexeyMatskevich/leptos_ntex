@@ -965,6 +965,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `get_server_fn_service` gives the rule. 0.8.0
   returned that response with the head that the function or its middleware
   gave it.
+- Over HTTP/1, send a response of the service of `get_server_fn_service`
+  with the status `204` or `304` without its body and `Content-Length`,
+  answer `500` in place of one with an informational status other than
+  `101`, and send a `101` without `Transfer-Encoding`, as ntex 4.8 does. With 0.8.0, a body
+  of known length followed the head of a `204` or `304`, where the client
+  read the status line of its next response, and a streamed `103` or `101`
+  went in chunks. The rustdoc of `get_server_fn_service` gives the rule for
+  `205`.
 - Turn chunked coding on for a streamed body to an HTTP/1.1 request when
   the head of its response turned it off (`no_chunking`), as a
   server-function middleware can do, and the status of that response is

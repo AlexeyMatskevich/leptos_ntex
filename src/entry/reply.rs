@@ -463,11 +463,13 @@ fn sent(
 ///
 /// A response with an informational status, or with a status for which
 /// [`forbids_content`] holds, has no content whose end chunks would mark
-/// (RFC 9110, sections 15.2, 6.4.1, 15.3.6 and 15.4.5). For `101` with
-/// chunked coding on, the HTTP/1 encoder of ntex 3.12.3 writes the line
-/// `Transfer-Encoding: chunked`, which a server must not send in a
-/// response with an informational status (RFC 9112, section 6.1), and
-/// writes the bytes that follow the switch of protocols in chunks.
+/// (RFC 9110, sections 15.2, 6.4.1, 15.3.6 and 15.4.5). Whatever the chunked
+/// coding of the head, the HTTP/1 encoder of ntex 4.8 writes no framing line
+/// for `101`, `204` and `304` and no byte of a body for `204` and `304`, and
+/// its HTTP/1 dispatcher answers `500` in place of another informational
+/// status. Of these statuses, the chunked coding of the head reaches the wire
+/// only for a `205` with a streamed body, which only [`Exit::Service`] hands
+/// out.
 fn frame(head: &mut ResponseHead, size: BodySize) {
     head.headers.remove(header::TRANSFER_ENCODING);
     head.headers.remove(header::CONTENT_LENGTH);
@@ -492,13 +494,19 @@ pub(crate) fn forbids_content(status: StatusCode) -> bool {
 /// The body without content of a response whose status is `status` and
 /// whose body has `size` (RFC 9110, sections 6.4.1, 8.6 and 15.3.6):
 ///
-/// - `Body::Empty`, which ntex 3.12.3 sends with `Content-Length: 0`, for
-///   `205`;
-/// - `Body::None`, which ntex 3.12.3 sends without `Content-Length`, for
-///   the other statuses for which [`forbids_content`] holds, `204` and
-///   `304`;
+/// - `Body::Empty` for `205`, whose body the HTTP/1 encoder of ntex 4.8
+///   writes as it writes the body of a status with content; it sends
+///   `Body::Empty` with `Content-Length: 0`;
+/// - `Body::None` for the other statuses for which [`forbids_content`]
+///   holds, `204` and `304`. That encoder writes neither a framing line nor
+///   a body for them; the body is replaced so that it is dropped without a
+///   poll and so that the `Compress` middleware of ntex 4.8 sets no
+///   `Content-Encoding` on a `304`, which it can set for a streamed body or
+///   one of at least 1 KiB;
 /// - for another status, `Body::None` for the size `None` and `Body::Empty`
-///   for the size `Empty`, and `None` for a size `Sized` or `Stream`.
+///   for the size `Empty`, which that encoder sends with `Content-Length: 0`
+///   except `Body::None` in a response to HEAD, and `None` for a size `Sized`
+///   or `Stream`.
 ///
 /// The `Compress` middleware of ntex 3.12.3 hands `ResponseBody::Other`
 /// of these two bodies on without an encoder.
@@ -535,7 +543,9 @@ enum Exit {
         request: RequestBody,
     },
     /// [`terminating`], the exit of the service that `get_server_fn_service`
-    /// returns, which holds no body of a request.
+    /// returns, which holds no body of a request. Its body is not replaced
+    /// by [`without_content`]: the handler that runs the service decides the
+    /// status of the response after the service returns it.
     Service,
 }
 
