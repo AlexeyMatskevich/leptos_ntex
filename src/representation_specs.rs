@@ -145,8 +145,8 @@ lets_expect! {
             when the_request_has_a_range {
                 let headers = vec![("range", b"bytes=1-2".as_slice())];
                 to is_the_status_without_content { head_and_get_agree(Decision::Bare) }
-                when it_is_not_text {
-                    let headers = vec![("range", b"bytes=\xc3\xa9".as_slice())];
+                when it_has_a_character_outside_ascii {
+                    let headers = vec![("range", b"bytes=1-2\xc2\xa0".as_slice())];
                     to is_the_status_without_content { head_and_get_agree(Decision::Bare) }
                 }
                 when its_unit_is_another {
@@ -443,8 +443,8 @@ lets_expect! {
                 let headers = vec![("range", b"0-1".as_slice())];
                 to is_not_satisfiable { head_and_get_agree(Decision::Unsatisfiable) }
             }
-            when it_is_not_text {
-                let headers = vec![("range", b"bytes=\xc3\xa9".as_slice())];
+            when it_has_a_character_outside_ascii {
+                let headers = vec![("range", b"bytes=1-2\xc2\xa0".as_slice())];
                 to is_not_satisfiable { head_and_get_agree(Decision::Unsatisfiable) }
             }
             when the_request_has_if_range {
@@ -455,8 +455,8 @@ lets_expect! {
                         let validated = false;
                         to is_the_representation { head_and_get_agree(Decision::Full) }
                     }
-                    when the_range_is_not_text {
-                        let headers = vec![("range", b"bytes=\xc3\xa9".as_slice()), ("if-range", b"\"e\"".as_slice())];
+                    when the_range_has_a_character_outside_ascii {
+                        let headers = vec![("range", b"bytes=1-2\xc2\xa0".as_slice()), ("if-range", b"\"e\"".as_slice())];
                         to is_not_satisfiable { head_and_get_agree(Decision::Unsatisfiable) }
                     }
                 }
@@ -467,8 +467,8 @@ lets_expect! {
                         let headers = vec![("range", b"bytes=99-".as_slice()), ("if-range", b"\"x\"".as_slice())];
                         to is_the_representation { head_and_get_agree(Decision::Full) }
                     }
-                    when the_range_is_not_text {
-                        let headers = vec![("range", b"bytes=\xc3\xa9".as_slice()), ("if-range", b"\"x\"".as_slice())];
+                    when the_range_has_a_character_outside_ascii {
+                        let headers = vec![("range", b"bytes=1-2\xc2\xa0".as_slice()), ("if-range", b"\"x\"".as_slice())];
                         to is_the_representation { head_and_get_agree(Decision::Full) }
                     }
                 }
@@ -628,8 +628,16 @@ lets_expect! {
             let value = b"pages=1-2".as_slice();
             to are_of_another_unit { equal(Ranges::OtherUnit) }
         }
-        when it_is_not_text {
-            let value = b"bytes=\xc3\xa9".as_slice();
+        when it_has_a_character_outside_ascii {
+            let value = b"bytes=1-2\xc2\xa0".as_slice();
+            to are_malformed { equal(Ranges::Malformed) }
+            when it_is_in_its_unit {
+                let value = b"\xc3\xa9=1-2".as_slice();
+                to are_malformed { equal(Ranges::Malformed) }
+            }
+        }
+        when it_is_not_utf_8 {
+            let value = b"bytes=1-2\xff".as_slice();
             to are_malformed { equal(Ranges::Malformed) }
         }
         when it_has_no_unit {
@@ -675,6 +683,35 @@ lets_expect! {
         when its_range_has_a_second_dash {
             let value = b"bytes=1-2-3".as_slice();
             to are_malformed { equal(Ranges::Malformed) }
+        }
+    }
+}
+
+/// The [`if_range`] of the line `value` of `If-Range`.
+fn if_range_of(value: &'static [u8]) -> IfRange {
+    if_range(&HeaderValue::from_bytes(value).unwrap())
+}
+
+lets_expect! {
+    expect(if_range_of(value)) as the_value_of_an_if_range_line {
+        let value = b"\"e\"".as_slice();
+
+        to is_its_tag { equal(IfRange::Tag(strong("e"))) }
+        when it_is_a_date {
+            let value = MODIFIED.as_bytes();
+            to is_its_date { equal(IfRange::Date(MODIFIED.parse().unwrap())) }
+        }
+        when it_is_neither_a_tag_nor_a_date {
+            let value = b"e".as_slice();
+            to is_malformed { equal(IfRange::Malformed) }
+        }
+        when its_tag_has_a_character_outside_ascii {
+            let value = b"\"\xc3\xa9\"".as_slice();
+            to is_malformed { equal(IfRange::Malformed) }
+        }
+        when it_is_not_utf_8 {
+            let value = b"\"\xff\"".as_slice();
+            to is_malformed { equal(IfRange::Malformed) }
         }
     }
 }

@@ -1,0 +1,11 @@
+about = "the reading of Accept-Encoding reads a line that is UTF-8 with a character outside ASCII"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_its_accept_encoding_has_a_character_outside_ascii::to_serves_identity",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        let Some(value) = crate::field::text(value) else {\n            continue;\n"
+replace = "        let Ok(value) = value.to_str() else {\n            continue;\n"

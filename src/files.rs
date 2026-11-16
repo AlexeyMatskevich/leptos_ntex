@@ -43,10 +43,11 @@ use crate::routes::NtexPattern;
 /// ```
 ///
 /// For a `GET` or `HEAD` request, the adapter looks for a `.br` or `.gz`
-/// sibling of a file only when `Accept-Encoding` allows the coding of that
-/// sibling, and it passes over a sibling whose coding has a smaller weight in
-/// that field than `identity`, when the field lists `identity`. `ntex-files`
-/// gives the media type of a file by its extension, and
+/// sibling of a file only when the lines of `Accept-Encoding` whose bytes
+/// are all ASCII allow the coding of that sibling, and it passes over a
+/// sibling whose coding has a smaller weight in those lines than `identity`,
+/// when they list `identity`. `ntex-files` gives the media type of a file by
+/// its extension, and
 /// [`ntex_files::NamedFile`] streams its bytes; the adapter evaluates the
 /// conditional and range header fields of the request against the `ETag`,
 /// the `Last-Modified` and the length that it reads from the file, in one
@@ -69,8 +70,8 @@ use crate::routes::NtexPattern;
 /// that accepts neither the file nor a sibling, names `Accept-Encoding`, in
 /// any case, or `*`: the adapter names `Accept-Encoding` after the members
 /// of `Vary` that the context of `file_and_error_handler_with_context` sets
-/// for the response, unless one of those members is `Accept-Encoding`, in
-/// any case, or `*`.
+/// for the response, unless a line of that `Vary` whose bytes are all ASCII
+/// has the member `Accept-Encoding`, in any case, or `*`.
 ///
 /// # Methods other than `GET` and `HEAD`
 ///
@@ -323,7 +324,7 @@ fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
     let mut identity_q = None;
 
     for value in req.headers().get_all(header::ACCEPT_ENCODING) {
-        let Ok(value) = value.to_str() else {
+        let Some(value) = crate::field::text(value) else {
             continue;
         };
         for item in value.split(',') {
@@ -697,8 +698,8 @@ pub(crate) fn file_response(
 /// refusal of that evaluation. The evaluation starts from
 ///
 /// - for `Some(parts)`: the status of `parts`, and else `200`, and the last
-///   `Content-Type` of `parts`, when that is a valid media type, and else
-///   the media type of `representation`;
+///   `Content-Type` of `parts`, when each byte of it is ASCII and it is a
+///   valid media type, and else the media type of `representation`;
 /// - for `None`: the status `200` and the media type of `representation`.
 pub(crate) fn serve(
     mut representation: Representation,
@@ -711,7 +712,7 @@ pub(crate) fn serve(
                 .headers
                 .get_all(header::CONTENT_TYPE)
                 .last()
-                .and_then(|value| value.to_str().ok())
+                .and_then(crate::field::text)
                 .and_then(|value| value.parse().ok());
             if let Some(media_type) = media_type {
                 representation = representation.with_media_type(media_type);
@@ -1078,11 +1079,10 @@ mod tests {
         }
     }
 
-    // A header line whose bytes fail `HeaderValue::to_str` (not valid
-    // visible ASCII) must be SKIPPED — not treated as a reason to abandon
-    // parsing the other, well-formed header lines. Constructed directly via
-    // `HeaderValue::from_bytes`, since a `&str` literal can never carry
-    // invalid bytes.
+    // A line of `Accept-Encoding` with a byte outside ASCII, which
+    // `field::text` does not read, is skipped, and the other lines are still
+    // read. The lines are built as `HeaderValue`s, so that a line can carry
+    // bytes that are not UTF-8.
     fn preference_with_raw_headers(values: &[HeaderValue]) -> Vec<&'static str> {
         let mut req = ntex::web::test::TestRequest::default();
         for value in values {
@@ -1101,9 +1101,6 @@ mod tests {
             to accepts_the_one_well_formed_line { equal(vec!["br"]) }
 
             when a_non_utf8_line_precedes_a_well_formed_one {
-                // `to_str()` rejects any non-visible-ASCII byte (see
-                // `HeaderValue::to_str`), so `0xFF` alone is enough to make
-                // this line fail to parse as a string.
                 let values: Vec<HeaderValue> = vec![
                     HeaderValue::from_bytes(&[0xFF]).unwrap(),
                     HeaderValue::from_static("br"),
@@ -1119,6 +1116,23 @@ mod tests {
                     HeaderValue::from_bytes(&[0xFF]).unwrap(),
                 ];
                 to still_accepts_the_earlier_valid_line { equal(vec!["gzip"]) }
+            }
+
+            when a_line_has_a_character_outside_ascii {
+                let values: Vec<HeaderValue> = vec![HeaderValue::from_str("br, \u{e9}").unwrap()];
+                to accepts_no_encoding { equal(Vec::<&str>::new()) }
+                when a_well_formed_line_follows_it {
+                    let values: Vec<HeaderValue> = vec![
+                        HeaderValue::from_str("br, \u{e9}").unwrap(),
+                        HeaderValue::from_static("gzip"),
+                    ];
+                    to accepts_only_the_encoding_of_the_well_formed_line { equal(vec!["gzip"]) }
+                }
+            }
+
+            when a_token_ends_with_a_space_outside_ascii {
+                let values: Vec<HeaderValue> = vec![HeaderValue::from_str("br\u{a0}").unwrap()];
+                to accepts_no_encoding { equal(Vec::<&str>::new()) }
             }
         }
     }

@@ -5,8 +5,10 @@ fails = ["tests::unit_specs::expect_the_preflight::when_the_number_carries_a_plu
 
 [[edit]]
 file = "src/config.rs"
-find = "        .and_then(|text| text.parse::<u64>().ok())\n"
+find = "    match crate::field::text(value).and_then(|text| text.parse::<u64>().ok()) {\n"
 replace = """
+    match crate::field::text(value)
         .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|text| text.parse::<u64>().ok())
+    {
 """

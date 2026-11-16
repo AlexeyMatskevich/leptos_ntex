@@ -9,8 +9,8 @@ fails = [
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::to_is_not_sent_with_a_416",
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_gzip_is_selected::to_is_not_sent_with_the_416_of_gzip",
-    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::to_is_not_sent_with_a_416",
-    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_has_a_character_outside_ascii::to_is_not_sent_with_a_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_has_a_character_outside_ascii::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
 ]
 
 [[edit]]

@@ -1,0 +1,12 @@
+about = "has_token reads a line of Upgrade or Connection that is UTF-8 with a character outside ASCII"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_first_requirement_that_a_handshake_misses_by_its_upgrade_and_connection::when_its_connection_has_a_character_outside_ascii::to_is_the_connection_upgrade",
+    "server_fn::websocket::specs::expect_the_first_requirement_that_a_handshake_misses_by_its_upgrade_and_connection::when_its_upgrade_has_a_character_outside_ascii::to_is_the_upgrade_to_websocket",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        crate::field::text(value).is_some_and(|value| {\n"
+replace = "        value.to_str().is_ok_and(|value| {\n"

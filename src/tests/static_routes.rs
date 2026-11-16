@@ -493,7 +493,7 @@ lets_expect::lets_expect! {
             let constraint = Constraint::Range("bytes=9000-9999");
             to ignores_range_for_a_non_200_representation { have(status) equal(StatusCode::CREATED), have(body) contains_html("Static Headers"), have(content_range) be_none }
         }
-        when the_range_is_non_text {
+        when the_range_is_not_utf_8 {
             let constraint = Constraint::MalformedRange;
             to ignores_range_for_a_non_200_representation { have(status) equal(StatusCode::CREATED), have(body) contains_html("Static Headers"), have(content_range) be_none }
         }

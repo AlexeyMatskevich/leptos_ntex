@@ -1,0 +1,12 @@
+about = "vary reads a line of Vary that is UTF-8 with a character outside ASCII"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_a_line_has_a_character_outside_ascii::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_a_line_has_a_character_outside_ascii::when_the_line_is_a_wildcard::to_still_appends_accept_encoding",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        .filter_map(crate::field::text)\n"
+replace = "        .filter_map(|value| value.to_str().ok())\n"

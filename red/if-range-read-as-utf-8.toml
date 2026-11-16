@@ -1,0 +1,11 @@
+about = "if_range reads an If-Range that is UTF-8 with a character outside ASCII"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_value_of_an_if_range_line::when_its_tag_has_a_character_outside_ascii::to_is_malformed",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let Some(text) = crate::field::text(value) else {\n        return IfRange::Malformed;\n"
+replace = "    let Ok(text) = value.to_str() else {\n        return IfRange::Malformed;\n"

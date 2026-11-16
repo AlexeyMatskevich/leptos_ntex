@@ -1,0 +1,14 @@
+about = "field::text gives the text of a header field value that is UTF-8 with a character outside ASCII"
+spec = "src/field_specs.rs"
+target = "lib"
+fails = [
+    "field::specs::expect_the_text_of_a_field_value::when_it_has_a_character_of_four_bytes_outside_ascii::to_is_none",
+    "field::specs::expect_the_text_of_a_field_value::when_it_has_a_character_of_three_bytes_outside_ascii::to_is_none",
+    "field::specs::expect_the_text_of_a_field_value::when_it_has_a_character_of_two_bytes_outside_ascii::to_is_none",
+    "field::specs::expect_the_text_of_a_field_value::when_it_has_a_space_outside_ascii::to_is_none",
+]
+
+[[edit]]
+file = "src/field.rs"
+find = "    std::str::from_utf8(value.as_bytes())\n        .ok()\n        .filter(|text| text.is_ascii())\n"
+replace = "    value.to_str().ok()\n"

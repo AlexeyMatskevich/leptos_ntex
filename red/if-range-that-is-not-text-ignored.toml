@@ -1,4 +1,4 @@
-about = "Conditions takes an If-Range that is not visible ASCII text for no If-Range"
+about = "Conditions takes an If-Range with a byte outside ASCII for no If-Range"
 spec = "src/representation_specs.rs"
 target = "lib"
 fails = [
@@ -8,4 +8,4 @@ fails = [
 [[edit]]
 file = "src/representation.rs"
 find = "            if_range: headers.get(header::IF_RANGE).map(if_range),\n"
-replace = "            if_range: headers.get(header::IF_RANGE).filter(|value| value.to_str().is_ok()).map(if_range),\n"
+replace = "            if_range: headers.get(header::IF_RANGE).filter(|value| crate::field::text(value).is_some()).map(if_range),\n"

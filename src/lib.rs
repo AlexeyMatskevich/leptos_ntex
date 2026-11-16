@@ -7,6 +7,7 @@ mod diag;
 mod entry;
 mod environment;
 pub mod extract;
+mod field;
 pub mod files;
 mod fs_boundary;
 pub mod leptos_routes;

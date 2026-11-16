@@ -344,8 +344,8 @@ impl Conditions {
 
 /// The ranges of `value`, a line of `Range`:
 ///
-/// - [`Ranges::Malformed`] when [`HeaderValue::to_str`] refuses `value`, or
-///   its text has no `=`;
+/// - [`Ranges::Malformed`] when [`field::text`](crate::field::text) gives no
+///   text of `value`, or its text has no `=`;
 /// - [`Ranges::OtherUnit`] when the text before its first `=` is not `bytes`
 ///   in any case;
 /// - [`Ranges::Bytes`] with its ranges, in their order, when the text after
@@ -357,7 +357,7 @@ impl Conditions {
 ///   [`u64::MAX`];
 /// - otherwise [`Ranges::Malformed`].
 fn ranges(value: &HeaderValue) -> Ranges {
-    let Some((unit, set)) = value.to_str().ok().and_then(|text| text.split_once('=')) else {
+    let Some((unit, set)) = crate::field::text(value).and_then(|text| text.split_once('=')) else {
         return Ranges::Malformed;
     };
     if !unit.eq_ignore_ascii_case("bytes") {
@@ -407,11 +407,12 @@ fn ranges(value: &HeaderValue) -> Ranges {
     }
 }
 
-/// The value of `value`, a line of `If-Range`: an entity-tag when ntex-files
-/// 3.2.0 reads one from it, else an HTTP-date when it reads one, else
-/// [`IfRange::Malformed`].
+/// The value of `value`, a line of `If-Range`: [`IfRange::Malformed`] when
+/// [`field::text`](crate::field::text) gives no text of `value`; else an
+/// entity-tag when ntex-files 3.2.0 reads one from that text, else an
+/// HTTP-date when it reads one, else [`IfRange::Malformed`].
 fn if_range(value: &HeaderValue) -> IfRange {
-    let Ok(text) = value.to_str() else {
+    let Some(text) = crate::field::text(value) else {
         return IfRange::Malformed;
     };
     if let Ok(tag) = EntityTag::from_str(text) {

@@ -283,11 +283,12 @@ fn selected_by(content: &Content) -> &'static [Selector] {
 }
 
 /// Names `selector` in the `Vary` of `headers`, unless a line of `Vary`
-/// there already names it, in any case, or is `*`.
+/// there that [`field::text`](crate::field::text) reads already names it,
+/// in any case, or is `*`.
 pub(crate) fn vary(headers: &mut HeaderMap, selector: Selector) {
     let named = headers
         .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
+        .filter_map(crate::field::text)
         .flat_map(|value| value.split(','))
         .any(|value| {
             let value = value.trim();

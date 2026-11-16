@@ -69,9 +69,9 @@ table! {
         /// `file_and_error_handler` for a file and a range of the request
         /// that the file cannot satisfy.
         FallbackUnsatisfiableRange,
-        /// `file_and_error_handler` for a file and a `Range` that is not
-        /// text.
-        FallbackNonTextRange,
+        /// `file_and_error_handler` for a file and a `Range` with a
+        /// character outside ASCII.
+        FallbackRangeOutsideAscii,
         /// `site_pkg_dir_service` for a file of the package directory.
         PackageAsset,
         /// `site_pkg_dir_service` for a path without a file.
@@ -88,8 +88,8 @@ table! {
         StaticFailedPrecondition,
         /// That route, for a range that its page cannot satisfy.
         StaticUnsatisfiableRange,
-        /// That route, for a `Range` that is not text.
-        StaticNonTextRange,
+        /// That route, for a `Range` with a character outside ASCII.
+        StaticRangeOutsideAscii,
         /// A static route whose page is not published yet.
         StaticMiss,
         /// A static route whose render sets an error status.
@@ -187,9 +187,9 @@ fn method(entry: Entry) -> Methods {
         | Entry::ReadTooLarge => Methods::Only("POST"),
         Entry::RefusedHandshake
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange => Methods::Only("GET"),
+        | Entry::StaticRangeOutsideAscii => Methods::Only("GET"),
         Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::NotTakenByAFunction,
         Entry::PackageUnlistedMethod => Methods::NotTakenByTheResource,
     }
@@ -218,7 +218,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -226,7 +226,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -277,8 +277,8 @@ fn request(entry: Entry) -> (Call, Framing) {
             Call::get("/hello.txt").header("range", "bytes=99-100"),
             Framing::ContentLength,
         ),
-        Entry::FallbackNonTextRange => (
-            Call::get("/hello.txt").header("range", NOT_TEXT_RANGE),
+        Entry::FallbackRangeOutsideAscii => (
+            Call::get("/hello.txt").header("range", RANGE_OUTSIDE_ASCII),
             Framing::ContentLength,
         ),
         Entry::PackageAsset => (Call::get("/pkg/app.js"), Framing::ContentLength),
@@ -296,8 +296,8 @@ fn request(entry: Entry) -> (Call, Framing) {
             Call::get("/fields").header("range", "bytes=99999-"),
             Framing::ContentLength,
         ),
-        Entry::StaticNonTextRange => (
-            Call::get("/fields").header("range", NOT_TEXT_RANGE),
+        Entry::StaticRangeOutsideAscii => (
+            Call::get("/fields").header("range", RANGE_OUTSIDE_ASCII),
             Framing::ContentLength,
         ),
         Entry::StaticSpelling => (Call::get("/%61bout"), Framing::ContentLength),
@@ -337,8 +337,9 @@ fn request(entry: Entry) -> (Call, Framing) {
     }
 }
 
-/// A `Range` whose value is not text: `bytes=` and an `é` in UTF-8.
-const NOT_TEXT_RANGE: &[u8] = b"bytes=\xc3\xa9";
+/// A `Range` with a character outside ASCII: `bytes=1-2` and a no-break
+/// space in UTF-8.
+const RANGE_OUTSIDE_ASCII: &[u8] = b"bytes=1-2\xc2\xa0";
 
 /// The status with which the handler of `entry` answers its request.
 fn answer(entry: Entry) -> u16 {
@@ -365,9 +366,9 @@ fn answer(entry: Entry) -> u16 {
         Entry::StaticError => 410,
         Entry::FallbackFailedPrecondition | Entry::StaticFailedPrecondition => 412,
         Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange => 416,
+        | Entry::StaticRangeOutsideAscii => 416,
         Entry::DeclaredTooLarge | Entry::ReadTooLarge => 413,
         Entry::UnsupportedMode | Entry::FunctionError => 500,
     }
@@ -730,7 +731,7 @@ async fn site(entry: Entry) -> Site {
             | Entry::StaticHitWithFields
             | Entry::StaticFailedPrecondition
             | Entry::StaticUnsatisfiableRange
-            | Entry::StaticNonTextRange
+            | Entry::StaticRangeOutsideAscii
             | Entry::StaticWithoutContent
     );
     let pages = if generated
@@ -805,7 +806,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig) {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange => {
+        | Entry::FallbackRangeOutsideAscii => {
             cfg.route(
                 "/{tail}*",
                 crate::file_and_error_handler_with_context(context, |_: LeptosOptions| {
@@ -820,7 +821,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig) {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -1050,7 +1051,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionError
@@ -1071,7 +1072,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -1091,7 +1092,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange => true,
+        | Entry::StaticRangeOutsideAscii => true,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1102,7 +1103,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -1163,10 +1164,10 @@ fn author(entry: Entry) -> Author {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
         | Entry::StaticSpelling
@@ -1201,9 +1202,9 @@ fn lines(head: &Head, name: &str) -> Vec<String> {
 fn refuses_a_range(entry: Entry) -> bool {
     match entry {
         Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange => true,
+        | Entry::StaticRangeOutsideAscii => true,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1248,7 +1249,7 @@ const NAMED_REFUSALS: [Entry; 6] = [
     Entry::FallbackRefusedCoding,
     Entry::FallbackFailedPrecondition,
     Entry::FallbackUnsatisfiableRange,
-    Entry::FallbackNonTextRange,
+    Entry::FallbackRangeOutsideAscii,
     Entry::ReadTooLarge,
     Entry::RefusedHandshake,
 ];
@@ -1486,12 +1487,12 @@ fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticSpelling
@@ -1925,7 +1926,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -1933,7 +1934,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticError
         | Entry::StaticWithoutContent
         | Entry::StaticSpelling
@@ -2530,7 +2531,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackNonTextRange
+        | Entry::FallbackRangeOutsideAscii
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -2538,7 +2539,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticNonTextRange
+        | Entry::StaticRangeOutsideAscii
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -3715,7 +3716,7 @@ fn asked(body: GivenBody) -> Vec<(Entry, AskedBy)> {
                 | Entry::FallbackRefusedCoding
                 | Entry::FallbackFailedPrecondition
                 | Entry::FallbackUnsatisfiableRange
-                | Entry::FallbackNonTextRange
+                | Entry::FallbackRangeOutsideAscii
         ) {
             asked.push((entry, AskedBy::Put));
         }
@@ -4083,12 +4084,12 @@ lets_expect! {
                     Entry::FallbackRefusedCoding,
                     Entry::FallbackFailedPrecondition,
                     Entry::FallbackUnsatisfiableRange,
-                    Entry::FallbackNonTextRange,
+                    Entry::FallbackRangeOutsideAscii,
                     Entry::PackageMiss,
                     Entry::PackageUnlistedMethod,
                     Entry::StaticFailedPrecondition,
                     Entry::StaticUnsatisfiableRange,
-                    Entry::StaticNonTextRange,
+                    Entry::StaticRangeOutsideAscii,
                     Entry::StaticSpelling,
                     Entry::FunctionMiddleware,
                     Entry::RefusedHandshake,

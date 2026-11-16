@@ -128,6 +128,51 @@ fn violating(requirement: Requirement) -> TestRequest {
     }
 }
 
+/// The first requirement that a handshake of version 13 with the line
+/// `upgrade` of `Upgrade` and the line `connection` of `Connection` misses.
+/// The test request builder attaches no connection, so a handshake whose
+/// lines name both tokens misses `ConnectionHandedOver`.
+fn first_unmet_with(upgrade: &'static [u8], connection: &'static [u8]) -> Option<Requirement> {
+    let request = TestRequest::default()
+        .header(
+            header::UPGRADE,
+            header::HeaderValue::from_bytes(upgrade).unwrap(),
+        )
+        .header(
+            header::CONNECTION,
+            header::HeaderValue::from_bytes(connection).unwrap(),
+        )
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+        .to_http_request();
+    Requirement::first_unmet(&request)
+}
+
+lets_expect! {
+    expect(first_unmet_with(upgrade, connection)) as the_first_requirement_that_a_handshake_misses_by_its_upgrade_and_connection {
+        let upgrade = b"websocket".as_slice();
+        let connection = b"upgrade".as_slice();
+
+        to is_the_connection_that_the_builder_does_not_attach { equal(Some(Requirement::ConnectionHandedOver)) }
+        when its_upgrade_has_a_character_outside_ascii {
+            let upgrade = b"websocket\xc2\xa0".as_slice();
+            to is_the_upgrade_to_websocket { equal(Some(Requirement::UpgradeWebsocket)) }
+        }
+        when its_upgrade_is_not_utf_8 {
+            let upgrade = b"websocket\xff".as_slice();
+            to is_the_upgrade_to_websocket { equal(Some(Requirement::UpgradeWebsocket)) }
+        }
+        when its_connection_has_a_character_outside_ascii {
+            let connection = b"upgrade\xc2\xa0".as_slice();
+            to is_the_connection_upgrade { equal(Some(Requirement::ConnectionUpgrade)) }
+        }
+        when its_connection_is_not_utf_8 {
+            let connection = b"upgrade\xff".as_slice();
+            to is_the_connection_upgrade { equal(Some(Requirement::ConnectionUpgrade)) }
+        }
+    }
+}
+
 /// What `try_into_websocket` of `violating(requirement)`, with
 /// `ServerFnError` as the error types, leaves: the requirement in the
 /// extensions of the request and the error it returns.

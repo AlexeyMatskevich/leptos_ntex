@@ -125,9 +125,11 @@ pub(crate) enum Requirement {
     Get,
     /// The request is HTTP/1.1.
     Http11,
-    /// An `Upgrade` field lists the token `websocket`, in any case.
+    /// An `Upgrade` line whose bytes are all ASCII lists the token
+    /// `websocket`, in any case.
     UpgradeWebsocket,
-    /// A `Connection` field lists the token `upgrade`, in any case.
+    /// A `Connection` line whose bytes are all ASCII lists the token
+    /// `upgrade`, in any case.
     ConnectionUpgrade,
     /// The request has a `Sec-WebSocket-Version` field.
     VersionPresent,
@@ -257,7 +259,7 @@ fn take_connection(request: &HttpRequest) -> Option<(IoBoxed, http::h1::Codec)> 
 
 fn has_token(req: &HttpRequest, name: header::HeaderName, token: &str) -> bool {
     req.headers().get_all(name).any(|value| {
-        value.to_str().is_ok_and(|value| {
+        crate::field::text(value).is_some_and(|value| {
             value
                 .split(',')
                 .any(|part| part.trim().eq_ignore_ascii_case(token))
@@ -283,7 +285,7 @@ fn offered_subprotocols(req: &HttpRequest) -> Option<HashSet<&str>> {
     let has_protocols = fields.peek().is_some();
     let mut protocols = HashSet::new();
     for value in fields {
-        let value = value.to_str().ok()?;
+        let value = crate::field::text(value)?;
         for protocol in value.split(',') {
             let protocol = protocol.trim_matches([' ', '\t']);
             // RFC 9110 §5.6.1.2: empty list elements do not count as offers.

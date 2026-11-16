@@ -1,0 +1,11 @@
+about = "field::text gives no text for a header field value with a tab or a space"
+spec = "src/field_specs.rs"
+target = "lib"
+fails = [
+    "field::specs::expect_the_text_of_a_value_with_one_byte_between_two_letters::to_is_the_value_for_a_tab_or_visible_ascii_and_none_for_a_byte_outside_ascii",
+]
+
+[[edit]]
+file = "src/field.rs"
+find = "        .filter(|text| text.is_ascii())\n"
+replace = "        .filter(|text| text.bytes().all(|byte| byte.is_ascii_graphic()))\n"

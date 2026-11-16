@@ -321,7 +321,7 @@ impl Origin {
 /// that a value names; an absolute URI names none without an `origin`, and its
 /// path and query are those that [`Uri`] reads.
 fn same_origin_location(origin: Option<&Origin>, value: &HeaderValue) -> Option<HeaderValue> {
-    let value = value.to_str().ok()?;
+    let value = crate::field::text(value)?;
     if value.starts_with('/') {
         return origin_relative(value);
     }
@@ -665,12 +665,21 @@ mod tests {
                 let value = "javascript:alert(1)";
                 to is_rejected { equal(None) }
             }
+
+            when the_value_is_a_path_with_a_character_outside_ascii {
+                let value = "/caf\u{e9}";
+                to is_rejected { equal(None) }
+            }
+
+            when the_value_is_a_same_origin_absolute_uri_with_a_character_outside_ascii {
+                let value = "http://example.test:8080/caf\u{e9}";
+                to is_rejected { equal(None) }
+            }
         }
     }
 
-    // A bare (non-UTF-8) `HeaderValue` cannot be built from a `&str`, so the
-    // invalid-UTF-8 leaf below constructs the fixture directly rather than
-    // reusing the `same_origin(value: &str)` helper.
+    // A `HeaderValue` that is not UTF-8 cannot be built from a `&str`, so the
+    // leaf below builds it from bytes.
     fn same_origin_from_header(value: HeaderValue) -> Option<String> {
         same_origin_location(Some(&example_origin()), &value)
             .and_then(|v| v.to_str().ok().map(str::to_owned))
@@ -678,7 +687,7 @@ mod tests {
 
     lets_expect! {
         expect(same_origin_from_header(value.clone())) as the_same_origin_location_header_decode {
-            // 0xFA is a legal header byte that is not visible ASCII, so `to_str()` fails.
+            // 0xFA is a byte that a header value allows and that is not ASCII.
             let value = HeaderValue::from_bytes(b"hello\xfa").unwrap();
 
             to is_rejected_as_unparseable { equal(None) }

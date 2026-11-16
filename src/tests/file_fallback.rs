@@ -416,6 +416,10 @@ lets_expect! {
             let encodings = "identity;q=1,br;q=0.1,gzip;q=0.2";
             to prefers_identity { have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
         }
+        when its_accept_encoding_has_a_character_outside_ascii {
+            let encodings = "br, \u{e9}";
+            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+        }
     }
 }
 
@@ -492,8 +496,8 @@ lets_expect! {
                 to is_not_sent_with_the_416_of_gzip { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
             }
         }
-        when the_range_is_not_text {
-            let condition = Some(("range", "bytes=\u{e9}"));
+        when the_range_has_a_character_outside_ascii {
+            let condition = Some(("range", "bytes=1-2\u{a0}"));
             to is_not_sent_with_a_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
             when the_service_is_the_package_scope {
                 let package = true;
@@ -588,6 +592,10 @@ lets_expect! {
             let values: &'static [&'static [u8]] = &[b"not a media type"];
             to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
         }
+        when it_has_a_character_outside_ascii {
+            let values: &'static [&'static [u8]] = &[b"text/x-app; a=\"\xc3\xa9\""];
+            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+        }
         when it_is_not_utf8 {
             let values: &'static [&'static [u8]] = &[b"\xff"];
             to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
@@ -668,8 +676,8 @@ lets_expect! {
             let condition = Some(("range", "bytes=1-2"));
             to is_served_whole_without_a_part { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
         }
-        when the_range_is_not_text {
-            let condition = Some(("range", "bytes=\u{e9}"));
+        when the_range_has_a_character_outside_ascii {
+            let condition = Some(("range", "bytes=1-2\u{a0}"));
             to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
         }
         when the_copy_of_the_client_is_current {
@@ -806,8 +814,8 @@ lets_expect! {
             let condition = Some(("range", "bytes=999-"));
             to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
         }
-        when the_range_is_not_text {
-            let condition = Some(("range", "bytes=\u{e9}"));
+        when the_range_has_a_character_outside_ascii {
+            let condition = Some(("range", "bytes=1-2\u{a0}"));
             to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
             when the_service_is_the_package_scope {
                 let package = true;
@@ -869,8 +877,8 @@ lets_expect! {
             let headers = vec![("range", "bytes=-5")];
             to serves_the_empty_representation { have(status) equal(StatusCode::OK), have(body) equal(String::new()), have(content_range) be_none }
         }
-        when a_range_that_is_not_text {
-            let headers = vec![("range", "bytes=\u{e9}")];
+        when a_range_with_a_character_outside_ascii {
+            let headers = vec![("range", "bytes=1-2\u{a0}")];
             to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(content_range) equal(Some("bytes */6".to_owned())) }
         }
         when the_copy_of_the_client_is_current {

@@ -327,21 +327,17 @@ enum DeclaredLength {
 }
 
 /// The [`DeclaredLength`] of `req`: `Absent` when `req` has no
-/// `Content-Length` field; `Number` when [`HeaderValue::to_str`] of the value
-/// that [`HeaderMap::get`] returns for it gives text that `u64::from_str`
-/// reads; `Unreadable` otherwise.
+/// `Content-Length` field; `Number` when [`field::text`] of the value that
+/// [`HeaderMap::get`] returns for it gives text that `u64::from_str` reads;
+/// `Unreadable` otherwise.
 ///
 /// [`HeaderMap::get`]: ntex::http::HeaderMap::get
-/// [`HeaderValue::to_str`]: ntex::http::header::HeaderValue::to_str
+/// [`field::text`]: crate::field::text
 fn declared_length(req: &HttpRequest) -> DeclaredLength {
     let Some(value) = req.headers().get(header::CONTENT_LENGTH) else {
         return DeclaredLength::Absent;
     };
-    match value
-        .to_str()
-        .ok()
-        .and_then(|text| text.parse::<u64>().ok())
-    {
+    match crate::field::text(value).and_then(|text| text.parse::<u64>().ok()) {
         Some(length) => DeclaredLength::Number(length),
         None => DeclaredLength::Unreadable,
     }

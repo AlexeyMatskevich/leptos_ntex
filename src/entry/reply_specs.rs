@@ -1391,38 +1391,43 @@ lets_expect! {
 /// tell the check for a member already named from an append, so the
 /// contexts that are not the default carry lines. The leaves compare the
 /// members in any order: what they check is how many times each member
-/// occurs.
-fn vary_after_naming_accept_encoding(existing: &'static [&'static str]) -> Vec<String> {
+/// occurs. A member is trimmed of spaces and tabs, and a byte of it that
+/// is not UTF-8 reads as U+FFFD.
+fn vary_after_naming_accept_encoding(existing: &'static [&'static [u8]]) -> Vec<String> {
     let mut headers = HeaderMap::new();
     for line in existing {
-        headers.append(header::VARY, HeaderValue::from_static(line));
+        headers.append(header::VARY, HeaderValue::from_bytes(line).unwrap());
     }
     vary(&mut headers, super::Selector::AcceptEncoding);
     headers
         .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|value| value.trim().to_owned())
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .flat_map(|value| {
+            value
+                .split(',')
+                .map(|member| member.trim_matches([' ', '\t']).to_owned())
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 
 lets_expect! {
     expect(vary_after_naming_accept_encoding(existing)) as the_vary_of_a_reply_selected_by_accept_encoding {
-        let existing: &'static [&'static str] = &[];
+        let existing: &'static [&'static [u8]] = &[];
 
         to appends_accept_encoding_once {
             contain_exactly(&["Accept-Encoding"])
         }
 
         when accept_encoding_is_already_advertised {
-            let existing: &'static [&'static str] = &["Accept-Encoding"];
+            let existing: &'static [&'static [u8]] = &[b"Accept-Encoding"];
             to is_not_duplicated {
                 contain_exactly(&["Accept-Encoding"])
             }
         }
 
         when a_wildcard_vary_is_present {
-            let existing: &'static [&'static str] = &["*"];
+            let existing: &'static [&'static [u8]] = &[b"*"];
             to leaves_the_wildcard_untouched {
                 contain_exactly(&["*"])
             }
@@ -1432,14 +1437,14 @@ lets_expect! {
         // token, so neither a lowercase value nor `Accept-Encoding` buried
         // in a list gets a duplicate appended.
         when accept_encoding_is_already_advertised_in_lowercase {
-            let existing: &'static [&'static str] = &["accept-encoding"];
+            let existing: &'static [&'static [u8]] = &[b"accept-encoding"];
             to is_not_duplicated_case_insensitively {
                 contain_exactly(&["accept-encoding"])
             }
         }
 
         when accept_encoding_is_one_token_in_a_comma_list {
-            let existing: &'static [&'static str] = &["Origin, Accept-Encoding"];
+            let existing: &'static [&'static [u8]] = &[b"Origin, Accept-Encoding"];
             to is_not_duplicated_within_the_list {
                 contain_exactly(&["Origin", "Accept-Encoding"])
             }
@@ -1452,14 +1457,14 @@ lets_expect! {
         // result (not just "contains Accept-Encoding"), pinning that the
         // empty split token is preserved rather than silently dropped.
         when the_existing_vary_value_is_empty {
-            let existing: &'static [&'static str] = &[""];
+            let existing: &'static [&'static [u8]] = &[b""];
             to still_appends_accept_encoding {
                 contain_exactly(&["", "Accept-Encoding"])
             }
         }
 
         when the_existing_vary_value_is_whitespace_only {
-            let existing: &'static [&'static str] = &["   "];
+            let existing: &'static [&'static [u8]] = &[b"   "];
             to still_appends_accept_encoding {
                 contain_exactly(&["", "Accept-Encoding"])
             }
@@ -1471,9 +1476,29 @@ lets_expect! {
         // distinct header instances rather than just `split(',')`
         // within a single line.
         when accept_encoding_is_already_advertised_on_a_separate_vary_line {
-            let existing: &'static [&'static str] = &["Origin", "Accept-Encoding"];
+            let existing: &'static [&'static [u8]] = &[b"Origin", b"Accept-Encoding"];
             to is_not_duplicated_across_lines {
                 contain_exactly(&["Origin", "Accept-Encoding"])
+            }
+        }
+
+        when a_line_has_a_character_outside_ascii {
+            let existing: &'static [&'static [u8]] = &[b"accept-encoding\xc2\xa0"];
+            to still_appends_accept_encoding {
+                contain_exactly(&["accept-encoding\u{a0}", "Accept-Encoding"])
+            }
+            when the_line_is_a_wildcard {
+                let existing: &'static [&'static [u8]] = &[b"*\xc2\xa0"];
+                to still_appends_accept_encoding {
+                    contain_exactly(&["*\u{a0}", "Accept-Encoding"])
+                }
+            }
+        }
+
+        when a_line_is_not_utf_8 {
+            let existing: &'static [&'static [u8]] = &[b"*\xff"];
+            to still_appends_accept_encoding {
+                contain_exactly(&["*\u{fffd}", "Accept-Encoding"])
             }
         }
     }

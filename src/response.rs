@@ -153,17 +153,17 @@ impl ResponseParts {
 /// `Content-Language` from a `304` and from a `206` to a request with
 /// `If-Range`. When a static route serves the file of its page that has its
 /// metadata, the last `Content-Type` set for the page when it rendered
-/// selects the media type of that file if that value is a valid media type,
-/// and else the static route gives that file the media type
-/// `text/html; charset=utf-8`. A static route gives the file of its page
-/// that has no metadata the media type of its name. When the context of
-/// `file_and_error_handler_with_context` set no status, or a status of
-/// success (`2xx`) or of redirection (`3xx`), for the file that it finds,
-/// the last `Content-Type` set in that context selects the media type of
-/// that file if that value is a valid media type, and else that file has
-/// the media type of its name. The section "Status" gives the responses
-/// that the adapter builds in place of the response of a stored file. The
-/// response of a render of a static
+/// selects the media type of that file if each byte of that value is ASCII
+/// and it is a valid media type, and else the static route gives that file
+/// the media type `text/html; charset=utf-8`. A static route gives the file
+/// of its page that has no metadata the media type of its name. When the
+/// context of `file_and_error_handler_with_context` set no status, or a
+/// status of success (`2xx`) or of redirection (`3xx`), for the file that it
+/// finds, the last `Content-Type` set in that context selects the media type
+/// of that file if each byte of that value is ASCII and it is a valid media
+/// type, and else that file has the media type of its name. The section
+/// "Status" gives the responses that the adapter builds in place of the
+/// response of a stored file. The response of a render of a static
 /// route that set an error status, `4xx` or `5xx`, has
 /// `Content-Type: text/html; charset=utf-8` before the fields set here join
 /// it. The `413`

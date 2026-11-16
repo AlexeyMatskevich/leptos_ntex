@@ -212,6 +212,11 @@ lets_expect! {
             to rejects_the_malformed_declaration { be_true }
         }
 
+        when the_content_length_is_a_digit_outside_ascii {
+            let fields: &[&[u8]] = &["\u{ff15}".as_bytes()];
+            to rejects_the_malformed_declaration { be_true }
+        }
+
         when two_content_length_fields_are_declared {
             when the_first_is_within_the_limit_and_the_second_beyond_it {
                 let fields: &[&[u8]] = &[b"1023", b"2048"];

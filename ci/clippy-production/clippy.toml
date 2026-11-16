@@ -83,6 +83,7 @@ disallowed-methods = [
     { path = "tracing::Instrument::in_current_span", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
     { path = "tracing::instrument::WithSubscriber::with_subscriber", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
     { path = "tracing::instrument::WithSubscriber::with_current_subscriber", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
+    { path = "ntex_http::header::HeaderValue::to_str", reason = "the library reads the text of a header field value with field::text in src/field.rs" },
 ]
 disallowed-macros = [
     { path = "std::eprintln", reason = "the library writes a diagnostic with diag::report or diag::ReportOnce in src/diag.rs" },
