@@ -12,13 +12,13 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n"
-replace = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {\n    closing(body, io, period, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        closes,\n"
+find = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n"
+replace = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> {\n    closing(body, io, false)\n}\n\nfn closing(body: ResponseBody<Body>, io: Option<IoRef>, closes: bool) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        closes,\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    io: Option<IoRef>,\n    probe: Probe,\n}\n"
-replace = "    io: Option<IoRef>,\n    closes: bool,\n    probe: Probe,\n}\n"
+find = "    io: Option<IoRef>,\n}\n\nimpl MessageBody for Contained {\n"
+replace = "    io: Option<IoRef>,\n    closes: bool,\n}\n\nimpl MessageBody for Contained {\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
@@ -27,5 +27,5 @@ replace = "            self.body = None;\n        }\n        if self.closes\n   
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            None => contained(body, io, period),\n"
-replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, period, closes)\n            }\n"
+find = "            None => contained(body, io),\n"
+replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, closes)\n            }\n"

@@ -2692,6 +2692,82 @@ fn carried_in_memory(rest: &'static [u8], server: ServerHalf) -> Ended<Carried> 
     })
 }
 
+/// What a peer in memory does after it handed its bytes to the server.
+#[derive(Clone, Copy, Debug)]
+enum Leaving {
+    /// Nothing more.
+    Stays,
+    /// It ends its stream with `MemoryPeer::finish_writing`.
+    FinishesWriting,
+    /// It fails the next read of the server with `MemoryPeer::reset`.
+    Resets,
+}
+
+/// What the server half of a transport in memory reads after the bytes of
+/// the peer.
+#[derive(Debug, PartialEq)]
+enum AfterTheBytes {
+    /// The read waits.
+    Waits,
+    /// The read returns the end of the stream.
+    EndOfStream,
+    /// The read fails with an error of this kind.
+    Fails(ErrorKind),
+}
+
+/// What [`left_in_memory`] observes.
+#[derive(Debug, PartialEq)]
+struct Left {
+    /// The bytes that the server half reads before [`Left::then`].
+    taken: String,
+    then: AfterTheBytes,
+    /// The status of the response that the peer reads after the server half
+    /// wrote [`FIRST`].
+    read_after: u16,
+}
+
+/// What the server half of a transport in memory reads after its peer sent
+/// `GET` and then did what `leaving` says, and what the peer reads after the
+/// server half wrote [`FIRST`], in a run with a step deadline of
+/// [`RUN_STEP_MS`], with a step deadline of 25 ms for the read of the peer.
+fn left_in_memory(leaving: Leaving) -> Ended<Left> {
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            let (client, half) = IoTest::create();
+            let mut peer = MemoryPeer::over(client);
+            peer.send(b"GET");
+            match leaving {
+                Leaving::Stays => {}
+                Leaving::FinishesWriting => peer.finish_writing().await,
+                Leaving::Resets => peer.reset(),
+            }
+            let mut taken = BytesMut::with_capacity(1024);
+            let then = loop {
+                let read = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(half.poll_read_buf(cx, &mut taken))
+                })
+                .await;
+                match read {
+                    std::task::Poll::Ready(Ok(0)) => break AfterTheBytes::EndOfStream,
+                    std::task::Poll::Ready(Ok(_)) => {}
+                    std::task::Poll::Ready(Err(error)) => break AfterTheBytes::Fails(error.kind()),
+                    std::task::Poll::Pending => break AfterTheBytes::Waits,
+                }
+            };
+            half.write(FIRST);
+            let read_after = with_step_deadline_ms(25, peer.response(&Call::get("/")))
+                .await
+                .head
+                .status;
+            Left {
+                taken: String::from_utf8(taken.to_vec()).unwrap(),
+                then,
+                read_after,
+            }
+        })
+    })
+}
+
 fn frame(fin: bool, opcode: OpCode, payload: &[u8]) -> Frame {
     Frame {
         fin,
@@ -2887,6 +2963,29 @@ lets_expect! {
             let server = ServerHalf::Kept;
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the end of the connection: no progress within 25ms".to_owned()))
+            }
+        }
+    }
+
+    expect(left_in_memory(leaving)) as what_the_server_reads_from_a_peer_in_memory_that_left {
+        let leaving = Leaving::Stays;
+        to takes_the_bytes_and_waits {
+            equal(Ended::Returned(Left { taken: "GET".to_owned(), then: AfterTheBytes::Waits, read_after: 200 }))
+        }
+        when the_peer_finishes_writing {
+            let leaving = Leaving::FinishesWriting;
+            to takes_the_bytes_and_then_the_end_of_the_stream_while_the_peer_reads {
+                equal(Ended::Returned(Left { taken: "GET".to_owned(), then: AfterTheBytes::EndOfStream, read_after: 200 }))
+            }
+        }
+        when the_peer_resets_the_connection {
+            let leaving = Leaving::Resets;
+            to takes_the_bytes_and_then_fails_with_a_reset {
+                equal(Ended::Returned(Left {
+                    taken: "GET".to_owned(),
+                    then: AfterTheBytes::Fails(ErrorKind::ConnectionReset),
+                    read_after: 200,
+                }))
             }
         }
     }

@@ -1,9 +1,0 @@
-about = "the probe of a waiting body wakes its task at each poll, so a body that waits is polled without pause"
-spec = "src/entry/reply_specs.rs"
-target = "lib"
-fails = ["entry::reply::specs::expect_the_polls_of_a_waiting_body_over_five_periods_of_its_probe::to_are_several_and_at_most_two_for_each_period"]
-
-[[edit]]
-file = "src/entry/reply.rs"
-find = "        let period = self.period;\n        let timer"
-replace = "        cx.waker().wake_by_ref();\n        let period = self.period;\n        let timer"

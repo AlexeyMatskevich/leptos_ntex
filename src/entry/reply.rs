@@ -366,12 +366,6 @@ impl Reply {
     /// For a [`Reply::detached`], it is a response with status `200`, no header
     /// fields and an empty body, and the life of the reply is dropped.
     pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
-        self.finish_with(req, PROBE_PERIOD)
-    }
-
-    /// [`Reply::finish`], with `period` as the period of the [`Probe`] of
-    /// the body that [`sent`] gives.
-    fn finish_with(self, req: &HttpRequest, period: Millis) -> HttpResponse {
         let Self {
             content,
             parts,
@@ -416,20 +410,14 @@ impl Reply {
                 .unwrap_or_else(|cause| super::Refusal::stopped(cause).response(req)),
             None => response,
         };
-        sent(req, response, period)
+        sent(req, response)
     }
 }
 
 /// `response` as ntex sends it for `req`, through [`contain`] at
-/// [`Exit::Reply`], whose [`Probe`] has `period`.
-fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpResponse {
-    contain(
-        req.version(),
-        req.io().cloned(),
-        response,
-        Exit::Reply,
-        period,
-    )
+/// [`Exit::Reply`].
+fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
+    contain(req.version(), req.io().cloned(), response, Exit::Reply)
 }
 
 /// Leaves the framing of a response whose body, as [`contain`] hands it out,
@@ -512,13 +500,7 @@ fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
 /// returns hands it out, through [`contain`] at [`Exit::Service`]: its body
 /// inside [`Contained`], and its head framed by [`frame`].
 pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
-    contain(
-        req.version(),
-        req.io().cloned(),
-        response,
-        Exit::Service,
-        PROBE_PERIOD,
-    )
+    contain(req.version(), req.io().cloned(), response, Exit::Service)
 }
 
 /// The exit through which [`contain`] hands out a response.
@@ -536,8 +518,7 @@ enum Exit {
 /// `exit` hands it out: at [`Exit::Reply`], with the body of
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one; otherwise with its body inside
-/// [`Contained`], given `io` as [`held`] gives it and `period` for its
-/// [`Probe`].
+/// [`Contained`], given `io` as [`held`] gives it.
 /// At each exit its head is framed by [`frame`] for the size of the body
 /// that this function hands out.
 fn contain(
@@ -545,7 +526,6 @@ fn contain(
     io: Option<IoRef>,
     response: HttpResponse,
     exit: Exit,
-    period: Millis,
 ) -> HttpResponse {
     let io = held(version, io);
     response.map_body(|head, body| {
@@ -555,7 +535,7 @@ fn contain(
         };
         let body = match bodiless {
             Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, period),
+            None => contained(body, io),
         };
         frame(head, body.size());
         body
@@ -572,21 +552,12 @@ fn held(version: Version, io: Option<IoRef>) -> Option<IoRef> {
     }
 }
 
-/// The period of the [`Probe`] of the body of a response that a handler of
-/// the adapter sends: the `period` that [`Reply::finish`] gives [`sent`] and
-/// [`terminating`] gives [`contain`].
-const PROBE_PERIOD: Millis = Millis(1_000);
-
-/// `body` inside [`Contained`], whose [`Probe`] has `period`.
-fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {
+/// `body` inside [`Contained`].
+fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> {
     ResponseBody::Body(Body::from_message(Contained {
         size: body.size(),
         body: Some(body),
         io,
-        probe: Probe {
-            period,
-            timer: None,
-        },
     }))
 }
 
@@ -608,47 +579,30 @@ fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> Res
 ///
 /// When that body ends, it drops that body and ends.
 ///
-/// When that body answers a poll with `Pending` and `io` is present, the
-/// waker of that poll is registered on the timer of `probe` by
-/// [`Probe::arm`], so the task that polls the body is woken when that timer
-/// elapses while the body waits. The HTTP/1 dispatcher of ntex 3.12.3
-/// checks whether the connection is closed each time it is woken to send a
-/// body, before it polls the body (`poll_send_payload`), and drops the body
-/// when it is. The close of the connection does not wake it when the
-/// handler returned the response at its first poll, when the response
-/// written before the wait exceeds the high watermark of the write buffer
-/// of the connection, or when `IoRef::notify_timeout` was called on the
-/// connection before the close.
+/// When that body answers a poll with `Pending`, this body answers `Pending`
+/// and registers no waker of its own. While a body that it sends waits, the
+/// HTTP/1 dispatcher of ntex 4.8 registers its task on the connection
+/// (`poll_send_payload`), and it drops the body, and with it the reactive
+/// `Owner` that the body holds, at the wake at which it finds either of:
+///
+/// - the connection no longer active, as after a read of it failed;
+/// - the end of the stream of the client read, no byte of the connection
+///   left undecoded, and the service not set to keep half-closed connections
+///   (`HttpServiceConfig::set_half_close`, off by default).
+///
+/// Limitation: once the end of the stream of the client is read while a byte
+/// of the connection is undecoded, such as a request that the client sent
+/// after this one, or while the service keeps half-closed connections, that
+/// dispatcher does not drop the body for it. While undecoded bytes hold the
+/// read backpressure of the connection (`IoConfig::read_backpressure`),
+/// ntex-io does not read the connection, neither the end of the stream of the
+/// client nor an error such as a reset.
 struct Contained {
     /// The body of the response, until it ends.
     body: Option<ResponseBody<Body>>,
     /// The size of the body of the response.
     size: BodySize,
     io: Option<IoRef>,
-    probe: Probe,
-}
-
-/// The timer on which [`Contained`] registers the waker of a poll that its
-/// body answers with `Pending`.
-struct Probe {
-    period: Millis,
-    /// The timer, from the first [`Probe::arm`] on.
-    timer: Option<Sleep>,
-}
-
-impl Probe {
-    /// Registers the waker of `cx` on the timer of this probe: on the timer
-    /// as it is when it has not elapsed, and else on the timer set again to
-    /// elapse `period` from now. The first call creates the timer, set to
-    /// elapse `period` from then.
-    fn arm(&mut self, cx: &mut Context<'_>) {
-        let period = self.period;
-        let timer = self.timer.get_or_insert_with(|| Sleep::new(period));
-        if timer.poll_elapsed(cx).is_ready() {
-            timer.reset(period);
-            let _ = timer.poll_elapsed(cx);
-        }
-    }
 }
 
 impl MessageBody for Contained {
@@ -669,12 +623,7 @@ impl MessageBody for Contained {
                     }
                     return Poll::Ready(Some(Err(error)));
                 }
-                Poll::Pending => {
-                    if self.io.is_some() {
-                        self.probe.arm(cx);
-                    }
-                    return Poll::Pending;
-                }
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(chunk))) => return Poll::Ready(Some(Ok(chunk))),
             }
             self.body = None;

@@ -794,6 +794,21 @@ impl MemoryPeer {
         self.client.write(bytes);
     }
 
+    /// Ends the stream of the client: once the server took the bytes handed
+    /// to it, its next read of the transport returns the end of the stream.
+    /// The peer still reads what the server writes. It awaits
+    /// `IoTest::close`, which also sleeps 35 ms on the runtime.
+    pub async fn finish_writing(&self) {
+        self.client.close().await;
+    }
+
+    /// Fails the read of the transport by the server that follows the bytes
+    /// handed to it with `ConnectionReset`.
+    pub fn reset(&self) {
+        self.client
+            .read_error(std::io::Error::from(ErrorKind::ConnectionReset));
+    }
+
     /// The number of bytes handed to the server that the server has not
     /// taken from the transport yet.
     pub fn untaken(&self) -> usize {

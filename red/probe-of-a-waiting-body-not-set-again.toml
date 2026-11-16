@@ -1,9 +1,0 @@
-about = "the timer of the probe of a waiting body is not set again once it has elapsed, so the body wakes ntex once and then no more"
-spec = "src/entry/reply_specs.rs"
-target = "lib"
-fails = ["entry::reply::specs::expect_the_polls_of_a_waiting_body_over_five_periods_of_its_probe::to_are_several_and_at_most_two_for_each_period"]
-
-[[edit]]
-file = "src/entry/reply.rs"
-find = "            timer.reset(period);\n"
-replace = ""

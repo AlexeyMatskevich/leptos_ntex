@@ -8,7 +8,7 @@ use crate::tests::support::{
     http::Call,
     wire::{self, Framing, MemoryPeer},
 };
-use futures::{FutureExt, StreamExt, channel::oneshot, future::poll_fn};
+use futures::{StreamExt, channel::oneshot, future::poll_fn};
 use leptos::prelude::*;
 use lets_expect::*;
 use ntex::{
@@ -55,13 +55,7 @@ async fn scope(version: Version, fails: bool) -> Observation {
         Ok(Bytes::from_static(b"body"))
     };
     let response = HttpResponse::Ok().body(Body::from_message(OneBody(Some(item))));
-    let mut response = contain(
-        version,
-        Some(io.get_ref().clone()),
-        response,
-        Exit::Service,
-        PROBE_PERIOD,
-    );
+    let mut response = contain(version, Some(io.get_ref().clone()), response, Exit::Service);
     let mut body = response.take_body();
     let original_size = body.size() == BodySize::Stream;
     let result = poll_fn(|cx| body.poll_next_chunk(cx)).await;
@@ -2106,7 +2100,7 @@ async fn handed_out(
     response: HttpResponse,
 ) -> HttpResponse {
     match producer {
-        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD),
+        HandedOutBy::Handler => sent(&request, response),
         HandedOutBy::Service => {
             PREPARED.with(|prepared| *prepared.borrow_mut() = Some(response));
             let mut service = crate::get_server_fn_service(
@@ -2603,16 +2597,8 @@ lets_expect! {
     }
 }
 
-/// The period of the probe of the bodies of [`after_a_disconnect`].
-const PERIOD: Millis = Millis(100);
-
-/// The length of a first chunk of a body of [`after_a_disconnect`] above
-/// the high watermark of the write buffer of a connection of ntex-io
-/// 3.13.1, `16 * 1024 - 24` bytes.
-const ABOVE_THE_WATERMARK: usize = 16_395;
-
-/// The length of a first chunk of a body of [`after_a_disconnect`] below
-/// that high watermark.
+/// The length of a first chunk of a body of [`after_the_client_left`] below
+/// the write backpressure threshold of its connection.
 const SMALL: usize = 6;
 
 /// The state of the connection, of the handler and of the response written
@@ -2625,17 +2611,63 @@ enum Wait {
     AwaitingHandler,
     /// The handler returned its response at its first poll.
     ImmediateHandler,
-    /// The first chunk is [`ABOVE_THE_WATERMARK`] long.
+    /// The first chunk is as long as the write backpressure threshold of the
+    /// connection.
     LargeFirstChunk,
-    /// `IoRef::notify_timeout`, which the timer of the connections of
-    /// ntex-io 3.13.1 calls, was called while the body waits.
+    /// `IoRef::notify_timeout`, which the timer of the connections of ntex-io
+    /// calls, was called while the body waits.
     FiredTimer,
 }
 
-/// What happened, in the order in which [`after_a_disconnect`] saw it.
+/// How the client leaves the connection while the body waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    /// The peer is dropped.
+    Closes,
+    /// The peer ends its stream with `MemoryPeer::finish_writing` and stays.
+    ClosesItsWritingSide,
+    /// The peer fails the next read of the server with `MemoryPeer::reset`
+    /// and stays.
+    Resets,
+}
+
+/// What the client sent after the request whose body waits, which the
+/// server has not decoded when the client leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unread {
+    Nothing,
+    /// The byte `G`.
+    AByte,
+    /// The same request once more.
+    ALaterRequest,
+    /// Bytes `G`, as many as the read backpressure threshold of the
+    /// connection, sent once the body waits.
+    HoldingTheReadBackpressure,
+}
+
+/// Whether the HTTP/1 service keeps half-closed connections
+/// (`HttpServiceConfig::set_half_close`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HalfClose {
+    Off,
+    On,
+}
+
+/// The circumstances of [`after_the_client_left`].
+#[derive(Clone, Copy, Debug)]
+struct Scene {
+    wait: Wait,
+    earlier: usize,
+    version: wire::Version,
+    leaving: Leaving,
+    unread: Unread,
+    half_close: HalfClose,
+}
+
+/// What happened, in the order in which [`after_the_client_left`] saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
-    /// The client closed the connection.
+    /// The client left the connection, as the [`Leaving`] of the scene says.
     Closed,
     /// The Owner of the response was cleaned up.
     Cleaned,
@@ -2643,7 +2675,7 @@ enum Event {
     Released,
 }
 
-/// The ends of one response of [`after_a_disconnect`] that the handler
+/// The ends of one response of [`after_the_client_left`] that the handler
 /// takes.
 struct Gate {
     /// Lets out the second chunk of the body.
@@ -2652,46 +2684,39 @@ struct Gate {
     waits: oneshot::Sender<()>,
     /// Told when the Owner of the response is cleaned up.
     cleaned: oneshot::Sender<()>,
-    /// The polls of the body while it waits for its second chunk.
-    polls: Rc<Cell<usize>>,
 }
 
-/// The ends of one response of [`after_a_disconnect`] that the client
+/// The ends of one response of [`after_the_client_left`] that the client
 /// keeps.
 struct Ends {
     release: oneshot::Sender<()>,
     waits: oneshot::Receiver<()>,
     cleaned: oneshot::Receiver<()>,
-    polls: Rc<Cell<usize>>,
 }
 
 fn gate() -> (Gate, Ends) {
     let (release, released) = oneshot::channel();
     let (waits, waiting) = oneshot::channel();
     let (cleaned, cleanup) = oneshot::channel();
-    let polls = Rc::new(Cell::new(0));
     (
         Gate {
             release: released,
             waits,
             cleaned,
-            polls: polls.clone(),
         },
         Ends {
             release,
             waits: waiting,
             cleaned: cleanup,
-            polls,
         },
     )
 }
 
-/// The handler of [`after_a_disconnect`]: it takes the next gate of
+/// The handler of [`after_the_client_left`]: it takes the next gate of
 /// `gates`, and answers with the reply of a page, owned by a life whose
-/// Owner tells the gate when it is cleaned up, which [`Reply::finish_with`]
-/// finishes with a probe of [`PERIOD`]. The page yields its first chunk at
-/// once and its second when the gate lets it out, and counts its polls in
-/// between.
+/// Owner tells the gate when it is cleaned up, which [`Reply::finish`]
+/// finishes. The page yields its first chunk at once and its second when
+/// the gate lets it out.
 async fn waiting_body(
     req: HttpRequest,
     wait: Wait,
@@ -2699,10 +2724,9 @@ async fn waiting_body(
     connection: Rc<RefCell<Option<IoRef>>>,
 ) -> HttpResponse {
     let Gate {
-        mut release,
+        release,
         waits,
         cleaned,
-        polls,
     } = gates
         .borrow_mut()
         .pop_front()
@@ -2723,17 +2747,17 @@ async fn waiting_body(
     })
     .expect("the life runs");
     let first = match wait {
-        Wait::LargeFirstChunk => ABOVE_THE_WATERMARK,
+        Wait::LargeFirstChunk => req
+            .io()
+            .expect("the connection of an HTTP/1 request")
+            .cfg()
+            .write_backpressure(),
         _ => SMALL,
     };
     let body = futures::stream::once(async move { Ok(Bytes::from(vec![b'x'; first])) }).chain(
         futures::stream::once(async move {
             let _ = waits.send(());
-            let _ = poll_fn(|cx| {
-                polls.set(polls.get() + 1);
-                release.poll_unpin(cx)
-            })
-            .await;
+            let _ = release.await;
             Ok::<_, std::io::Error>(Bytes::from_static(b"second"))
         }),
     );
@@ -2742,25 +2766,47 @@ async fn waiting_body(
         ResponseParts::default(),
     )
     .owned_by(life)
-    .finish_with(&req, PERIOD)
+    .finish(&req)
 }
 
 /// Serves `earlier` responses whose bodies wait once and then end, and one
-/// more whose body waits after `wait`, to requests of `version` on one
-/// connection over a [`MemoryPeer`]; then closes the connection, waits for
-/// the cleanup of the Owner of the last response for three periods of its
-/// probe, lets the next chunk of its body out, and waits for that cleanup.
-async fn after_a_disconnect(wait: Wait, earlier: usize, version: wire::Version) -> Vec<Event> {
+/// more whose body waits after the `wait` of `scene`, to requests of its
+/// `version` on one connection over a [`MemoryPeer`], with half-closed
+/// connections kept as its `half_close` says, and sends what its `unread`
+/// says right after the last request, or, for
+/// [`Unread::HoldingTheReadBackpressure`], once the last body waits. It
+/// asserts that the read backpressure of the connection is on only for that
+/// `unread`; then the client leaves as the `leaving` of `scene` says and the
+/// runtime settles; then the next chunk of the body is let out and the
+/// cleanup of the Owner of the last response is awaited, unless it came
+/// before.
+async fn after_the_client_left(scene: Scene) -> Vec<Event> {
+    let Scene {
+        wait,
+        earlier,
+        version,
+        leaving,
+        unread,
+        half_close,
+    } = scene;
     let gates = Rc::new(RefCell::new(VecDeque::new()));
     let connection = Rc::new(RefCell::new(None));
     let (served_gates, served_connection) = (gates.clone(), connection.clone());
-    let mut peer = MemoryPeer::serve(ntex::web::App::new().route(
-        "/waits",
-        ntex::web::get().to(move |req: HttpRequest| {
-            waiting_body(req, wait, served_gates.clone(), served_connection.clone())
-        }),
-    ))
-    .await;
+    let shared = match half_close {
+        HalfClose::Off => ntex::SharedCfg::default(),
+        HalfClose::On => {
+            ntex::SharedCfg::from(ntex::http::HttpServiceConfig::new().set_half_close(true))
+        }
+    };
+    let mut peer = MemoryPeer::connector(
+        shared,
+        ntex::web::App::new().route(
+            "/waits",
+            ntex::web::get().to(move |req: HttpRequest| {
+                waiting_body(req, wait, served_gates.clone(), served_connection.clone())
+            }),
+        ),
+    )();
     let call = Call::get("/waits").header("host", "example.test");
     let request = wire::request(&call, version, Framing::ContentLength);
     for _ in 0..earlier {
@@ -2774,13 +2820,37 @@ async fn after_a_disconnect(wait: Wait, earlier: usize, version: wire::Version) 
         let _ = ends.release.send(());
         peer.response(&call).await;
     }
-    let (gate, mut ends) = gate();
-    gates.borrow_mut().push_back(gate);
+    let (last, mut ends) = gate();
+    gates.borrow_mut().push_back(last);
     peer.send(&request);
+    let _later = match unread {
+        Unread::Nothing => None,
+        Unread::AByte => {
+            peer.send(b"G");
+            None
+        }
+        Unread::ALaterRequest => {
+            let (spare, ends) = gate();
+            gates.borrow_mut().push_back(spare);
+            peer.send(&request);
+            Some(ends)
+        }
+        Unread::HoldingTheReadBackpressure => None,
+    };
     peer.written_while_settling().await;
     support::runtime::within("the wait of the body", ends.waits)
         .await
         .expect("the body waits");
+    if unread == Unread::HoldingTheReadBackpressure {
+        let threshold = connection
+            .borrow()
+            .as_ref()
+            .expect("the connection of an HTTP/1 request")
+            .cfg()
+            .read_backpressure();
+        peer.send(&vec![b'G'; threshold]);
+        peer.written_while_settling().await;
+    }
     if wait == Wait::FiredTimer {
         connection
             .borrow()
@@ -2789,21 +2859,57 @@ async fn after_a_disconnect(wait: Wait, earlier: usize, version: wire::Version) 
             .notify_timeout();
         support::runtime::settle().await;
     }
+    assert_eq!(
+        connection
+            .borrow()
+            .as_ref()
+            .expect("the connection of an HTTP/1 request")
+            .is_rd_backpressure(),
+        unread == Unread::HoldingTheReadBackpressure,
+        "the read backpressure of the connection before the client leaves, with {unread:?} undecoded"
+    );
     let mut events = vec![Event::Closed];
-    drop(peer);
-    let window = ntex::time::sleep(Millis(PERIOD.0 * 3));
-    if let futures::future::Either::Left(_) =
-        futures::future::select(&mut ends.cleaned, std::pin::pin!(window)).await
-    {
+    let _peer = match leaving {
+        Leaving::Closes => {
+            drop(peer);
+            None
+        }
+        Leaving::ClosesItsWritingSide => {
+            peer.finish_writing().await;
+            Some(peer)
+        }
+        Leaving::Resets => {
+            peer.reset();
+            Some(peer)
+        }
+    };
+    support::runtime::settle().await;
+    if matches!(ends.cleaned.try_recv(), Ok(Some(()))) {
         events.push(Event::Cleaned);
     }
     events.push(Event::Released);
     let _ = ends.release.send(());
     if !events.contains(&Event::Cleaned) {
-        let _ = support::runtime::within("the cleanup after the release", ends.cleaned).await;
+        support::runtime::within("the cleanup after the release", ends.cleaned)
+            .await
+            .expect("the Owner is cleaned up");
         events.push(Event::Cleaned);
     }
     events
+}
+
+/// [`after_the_client_left`] when the client closes the connection with
+/// nothing unread and the service keeps no half-closed connection.
+async fn after_a_disconnect(wait: Wait, earlier: usize, version: wire::Version) -> Vec<Event> {
+    after_the_client_left(Scene {
+        wait,
+        earlier,
+        version,
+        leaving: Leaving::Closes,
+        unread: Unread::Nothing,
+        half_close: HalfClose::Off,
+    })
+    .await
 }
 
 lets_expect! {
@@ -2851,49 +2957,155 @@ lets_expect! {
     }
 }
 
-/// The polls of the body of a response of [`waiting_body`] while it waits
-/// for its second chunk for five periods of its probe, from its first poll
-/// in that wait on, on a connection that stays open.
-async fn polls_while_the_connection_stays_open() -> usize {
-    let gates = Rc::new(RefCell::new(VecDeque::new()));
-    let connection = Rc::new(RefCell::new(None));
-    let served_gates = gates.clone();
-    let mut peer = MemoryPeer::serve(ntex::web::App::new().route(
-        "/waits",
-        ntex::web::get().to(move |req: HttpRequest| {
-            waiting_body(
-                req,
-                Wait::AwaitingHandler,
-                served_gates.clone(),
-                connection.clone(),
-            )
-        }),
-    ))
-    .await;
-    let call = Call::get("/waits").header("host", "example.test");
-    let (gate, ends) = gate();
-    gates.borrow_mut().push_back(gate);
-    peer.send(&wire::request(
-        &call,
-        wire::Version::Http11,
-        Framing::ContentLength,
-    ));
-    peer.written_while_settling().await;
-    support::runtime::within("the wait of the body", ends.waits)
-        .await
-        .expect("the body waits");
-    let first = ends.polls.get();
-    ntex::time::sleep(Millis(PERIOD.0 * 5)).await;
-    let polls = ends.polls.get() - first;
-    drop(peer);
-    polls
+/// The versions of the requests of [`every_body`].
+const VERSIONS: [wire::Version; 2] = [wire::Version::Http10, wire::Version::Http11];
+
+/// What precedes the wait of a body of [`every_body`].
+const BEFORE: [Wait; 3] = [
+    Wait::AwaitingHandler,
+    Wait::ImmediateHandler,
+    Wait::LargeFirstChunk,
+];
+
+/// Each version of [`VERSIONS`] with each wait of [`BEFORE`].
+fn every_body() -> Vec<(wire::Version, Wait)> {
+    VERSIONS
+        .into_iter()
+        .flat_map(|version| BEFORE.map(|wait| (version, wait)))
+        .collect()
+}
+
+/// The pairs of [`every_body`] whose body [`after_the_client_left`], with
+/// no earlier response and with `leaving`, `unread` and `half_close`, sees
+/// kept until its next chunk: cleaned up after that chunk is let out. For
+/// every other pair, the cleanup must come before.
+async fn kept_until_the_next_chunk(
+    leaving: Leaving,
+    unread: Unread,
+    half_close: HalfClose,
+) -> Vec<(wire::Version, Wait)> {
+    let mut kept = Vec::new();
+    for (version, wait) in every_body() {
+        let events = after_the_client_left(Scene {
+            wait,
+            earlier: 0,
+            version,
+            leaving,
+            unread,
+            half_close,
+        })
+        .await;
+        if events == [Event::Closed, Event::Released, Event::Cleaned] {
+            kept.push((version, wait));
+        } else {
+            assert_eq!(
+                events,
+                [Event::Closed, Event::Cleaned, Event::Released],
+                "the events of {version:?} after {wait:?}"
+            );
+        }
+    }
+    kept
 }
 
 lets_expect! {
-    expect(support::runtime::run(polls_while_the_connection_stays_open)) as the_polls_of_a_waiting_body_over_five_periods_of_its_probe {
-        to are_several_and_at_most_two_for_each_period {
-            be_greater_than(1),
-            be_less_or_equal_to(10)
+    expect(support::runtime::run(move || kept_until_the_next_chunk(leaving, unread, half_close))) as the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left {
+        let leaving = Leaving::Closes;
+        let unread = Unread::Nothing;
+        let half_close = HalfClose::Off;
+
+        to are_none { equal(Vec::new()) }
+        when a_byte_of_the_connection_is_undecoded {
+            let unread = Unread::AByte;
+            to are_all { equal(every_body()) }
+        }
+        when a_later_request_is_undecoded {
+            let unread = Unread::ALaterRequest;
+            to are_all { equal(every_body()) }
+        }
+        when the_undecoded_bytes_hold_the_read_backpressure {
+            let unread = Unread::HoldingTheReadBackpressure;
+            to are_all { equal(every_body()) }
+        }
+        when the_service_keeps_half_closed_connections {
+            let half_close = HalfClose::On;
+            to are_all { equal(every_body()) }
+            when a_byte_of_the_connection_is_undecoded {
+                let unread = Unread::AByte;
+                to are_all { equal(every_body()) }
+            }
+            when a_later_request_is_undecoded {
+                let unread = Unread::ALaterRequest;
+                to are_all { equal(every_body()) }
+            }
+            when the_undecoded_bytes_hold_the_read_backpressure {
+                let unread = Unread::HoldingTheReadBackpressure;
+                to are_all { equal(every_body()) }
+            }
+        }
+        when the_client_closes_its_writing_side_only {
+            let leaving = Leaving::ClosesItsWritingSide;
+            to are_none { equal(Vec::new()) }
+            when a_byte_of_the_connection_is_undecoded {
+                let unread = Unread::AByte;
+                to are_all { equal(every_body()) }
+            }
+            when a_later_request_is_undecoded {
+                let unread = Unread::ALaterRequest;
+                to are_all { equal(every_body()) }
+            }
+            when the_undecoded_bytes_hold_the_read_backpressure {
+                let unread = Unread::HoldingTheReadBackpressure;
+                to are_all { equal(every_body()) }
+            }
+            when the_service_keeps_half_closed_connections {
+                let half_close = HalfClose::On;
+                to are_all { equal(every_body()) }
+                when a_byte_of_the_connection_is_undecoded {
+                    let unread = Unread::AByte;
+                    to are_all { equal(every_body()) }
+                }
+                when a_later_request_is_undecoded {
+                    let unread = Unread::ALaterRequest;
+                    to are_all { equal(every_body()) }
+                }
+                when the_undecoded_bytes_hold_the_read_backpressure {
+                    let unread = Unread::HoldingTheReadBackpressure;
+                    to are_all { equal(every_body()) }
+                }
+            }
+        }
+        when the_next_read_of_the_connection_fails_with_a_reset {
+            let leaving = Leaving::Resets;
+            to are_none { equal(Vec::new()) }
+            when a_byte_of_the_connection_is_undecoded {
+                let unread = Unread::AByte;
+                to are_none { equal(Vec::new()) }
+            }
+            when a_later_request_is_undecoded {
+                let unread = Unread::ALaterRequest;
+                to are_none { equal(Vec::new()) }
+            }
+            when the_undecoded_bytes_hold_the_read_backpressure {
+                let unread = Unread::HoldingTheReadBackpressure;
+                to are_all { equal(every_body()) }
+            }
+            when the_service_keeps_half_closed_connections {
+                let half_close = HalfClose::On;
+                to are_none { equal(Vec::new()) }
+                when a_byte_of_the_connection_is_undecoded {
+                    let unread = Unread::AByte;
+                    to are_none { equal(Vec::new()) }
+                }
+                when a_later_request_is_undecoded {
+                    let unread = Unread::ALaterRequest;
+                    to are_none { equal(Vec::new()) }
+                }
+                when the_undecoded_bytes_hold_the_read_backpressure {
+                    let unread = Unread::HoldingTheReadBackpressure;
+                    to are_all { equal(every_body()) }
+                }
+            }
         }
     }
 }

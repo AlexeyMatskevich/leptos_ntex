@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply,\n        period,\n    )\n"
-replace = "    let _ = (req, period);\n    response\n"
+find = "    contain(req.version(), req.io().cloned(), response, Exit::Reply)\n"
+replace = "    let _ = req;\n    response\n"

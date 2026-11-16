@@ -984,9 +984,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives the rule for its service. 0.8.0 sent such a body without chunks and
   with the `Content-Length` line of the head, when the head had one.
 - Release the body of a response of a handler of the adapter, and the reactive
-  `Owner` that the body holds, when the client closes an HTTP/1 connection while
-  that body waits for its next chunk. While the body waits, it wakes ntex once a
-  second, and a wake after the close lets ntex drop the body. In 0.8.0 the close
+  `Owner` that the body holds, while that body waits for its next chunk on an
+  HTTP/1 connection, once ntex finds that connection no longer active, as
+  after a read of it failed, or once ntex has read the end of the stream of
+  the client, holds no undecoded byte of the connection and does not keep
+  half-closed connections (`HttpServiceConfig::set_half_close`). The HTTP/1
+  dispatcher of ntex 4.8 watches the connection while a body waits; the
+  adapter sets no timer for it. Known limitation: while ntex holds an
+  undecoded byte of the connection, such as a later request, the end of the
+  stream of the client does not release a waiting body; while such bytes hold
+  the read backpressure (`IoConfig::set_read_backpressure`), ntex reads
+  neither that end nor an error such as a reset. In 0.8.0 the close
   of the connection did not always wake ntex while a body waited, for example
   after a streamed server function without arguments returned its stream without
   an `.await` before it, and the body and the `Owner` were kept until the next

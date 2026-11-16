@@ -1,0 +1,20 @@
+about = "Contained ends a waiting body once the end of the stream of the client is read, so a body whose client sent more bytes, or whose service keeps half-closed connections, is cut before its next chunk"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_a_byte_of_the_connection_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_a_later_request_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_client_closes_its_writing_side_only::when_a_byte_of_the_connection_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_client_closes_its_writing_side_only::when_a_later_request_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_client_closes_its_writing_side_only::when_the_service_keeps_half_closed_connections::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_client_closes_its_writing_side_only::when_the_service_keeps_half_closed_connections::when_a_byte_of_the_connection_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_client_closes_its_writing_side_only::when_the_service_keeps_half_closed_connections::when_a_later_request_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_service_keeps_half_closed_connections::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_service_keeps_half_closed_connections::when_a_byte_of_the_connection_is_undecoded::to_are_all",
+    "entry::reply::specs::expect_the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left::when_the_service_keeps_half_closed_connections::when_a_later_request_is_undecoded::to_are_all",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "                Poll::Pending => return Poll::Pending,\n"
+replace = "                Poll::Pending if self.io.as_ref().is_some_and(IoRef::is_read_eof) => {\n                    return Poll::Ready(None);\n                }\n                Poll::Pending => return Poll::Pending,\n"
