@@ -1,9 +1,12 @@
-about = "the adapter opens a second request scope on a worker after its first closed under the same System, in an on_stop callback that runs after the one that closed it"
+about = "the adapter opens a second request scope on a thread after its first closed there under the same System, in an on_stop callback that runs after the one that closed it"
 spec = "src/request/scope_specs.rs"
 target = "lib"
-fails = ["request::scope_specs::expect_the_scope_the_adapter_opens_on_a_worker_after_it_closed::to_opens_no_second_scope_and_is_told_once"]
+fails = [
+    "request::scope_specs::expect_the_scope_the_adapter_opens_after_it_closed::to_opens_no_second_scope_and_is_told_once",
+    "request::scope_specs::expect_the_scope_the_adapter_opens_after_it_closed::when_it_is_on_a_worker::to_opens_no_second_scope_and_is_told_once",
+]
 
 [[edit]]
 file = "src/request.rs"
-find = "        if lazy.closed_in.get() == Some(system.id()) {\n"
-replace = "        if lazy.closed_in.get() == Some(system.id()) && false {\n"
+find = "        if lazy.closed_in.get() == Some(system) {\n"
+replace = "        if lazy.closed_in.get() == Some(system) && false {\n"

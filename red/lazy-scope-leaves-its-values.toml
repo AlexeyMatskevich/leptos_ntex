@@ -1,0 +1,14 @@
+about = "the request scope that the adapter opens leaves its native requests and the tasks of its static generations undestroyed when the arbiter of its thread stops"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread::to_is_closed_once_as_its_runner_ended_and_destroys_its_values",
+    "request::scope_specs::expect_the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread::when_it_is_on_a_worker::to_is_closed_once_as_its_runner_ended_and_destroys_its_values",
+    "request::scope_specs::expect_a_native_request_that_panics_as_the_scope_the_adapter_opens_destroys_it::to_is_destroyed_with_the_others_and_its_panic_reported_in_the_close",
+    "request::scope_specs::expect_a_native_request_that_panics_as_the_scope_the_adapter_opens_destroys_it::when_it_is_on_a_worker::to_is_destroyed_with_the_others_and_its_panic_reported_in_the_close",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    crate::owner::contained(close(&lazy.registry, end, Teardown::Destroy));\n}\n"
+replace = "    crate::owner::contained(close(&lazy.registry, end, Teardown::Forget));\n}\n"

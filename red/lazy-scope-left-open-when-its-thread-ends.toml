@@ -2,8 +2,8 @@ about = "a request scope that the adapter opened and that is still open when its
 spec = "src/request/scope_specs.rs"
 target = "lib"
 fails = [
-    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_the_runner_of_the_worker_panics::to_is_told_its_thread_unwound_and_its_values_left",
-    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_root_future_panics_and_the_thread_ends::to_is_told_its_thread_unwound_and_its_values_left",
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_after_the_system_of_its_thread_unwound::to_is_told_its_thread_unwound_and_its_values_left",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_after_the_system_of_its_thread_unwound::to_is_left_with_the_native_requests",
 ]
 
 [[edit]]

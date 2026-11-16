@@ -45,6 +45,20 @@ fn counting() {
     });
 }
 
+/// The panics that began on this thread since the hook of this module was
+/// installed, which this call installs when it is not.
+pub fn begun() -> usize {
+    counting();
+    PANICS.get()
+}
+
+/// Has the hook of this module print nothing for a panic that begins on this
+/// thread from now until the thread ends; such a panic is still counted.
+pub fn quiet_until_the_thread_ends() {
+    counting();
+    QUIET.set(true);
+}
+
 /// Runs `run` on this thread and returns its output, with the hook of this
 /// module installed and printing nothing for a panic that begins on this
 /// thread while `run` runs; such a panic is still counted. A leaf that

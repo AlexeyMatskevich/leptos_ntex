@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "    let Some(system) = ntex::rt::System::try_current() else {\n        return false;\n    };\n"
-replace = "    let Some(system) = None::<ntex::rt::System> else {\n        return false;\n    };\n"
+find = "    let Some(system) = current_system() else {\n        return false;\n    };\n"
+replace = "    let Some(system) = None::<ntex::rt::Id> else {\n        return false;\n    };\n"

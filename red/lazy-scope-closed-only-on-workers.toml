@@ -1,0 +1,13 @@
+about = "the request scope that the adapter opens on the thread of a System is not closed when the arbiter of that thread stops"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread::to_is_closed_once_as_its_runner_ended_and_destroys_its_values",
+    "request::scope_specs::expect_a_native_request_that_panics_as_the_scope_the_adapter_opens_destroys_it::to_is_destroyed_with_the_others_and_its_panic_reported_in_the_close",
+    "request::scope_specs::expect_the_scope_the_adapter_opens_after_it_closed::to_opens_no_second_scope_and_is_told_once",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let _ = arbiter.on_stop(arbiter_stopped);\n"
+replace = "        if arbiter != ntex::rt::System::current().arbiter() {\n            let _ = arbiter.on_stop(arbiter_stopped);\n        }\n"

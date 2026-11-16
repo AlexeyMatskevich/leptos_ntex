@@ -1506,9 +1506,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ran them while callers waited: <n>`. A panic closes the scope when the scope
   closes while its thread unwinds, after the runner of `RequestRuntime`
   returned the panic of its thread, or, for a scope that the adapter opens,
-  when the runner of its worker returned a panic or its thread ended with the
-  scope still open. A scope that no panic closes reports nothing
-  when no caller waited for any of them as it ended. The count includes the
+  when the runner of its thread returned a panic or unwound, or its thread
+  ended or started a later System with the scope still open. A scope that
+  no panic closes reports nothing when no caller waited for any of them as it
+  ended. The count includes the
   generations whose task the runtime destroyed before the scope closed. A static
   generation whose task panics while it is polled, or takes a step out of turn,
   reports `static generation of <path> ended before it completed`, whether or
@@ -1720,7 +1721,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered the requests that they register in a request scope with `500`,
   and static generation published nothing. The rustdoc of `RequestScope`
   says when the adapter opens and closes such a scope, and what it leaves
-  undestroyed on the thread of the System; `RequestRuntime` stays optional,
+  undestroyed when its thread ends with it open; `RequestRuntime` stays optional,
   as its rustdoc says.
 - Make the attempt to install the executor of the adapter on `any_spawner`
   when `render_app_async`, `render_app_async_with_context`,

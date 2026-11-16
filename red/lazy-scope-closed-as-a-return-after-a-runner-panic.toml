@@ -1,0 +1,12 @@
+about = "the request scope that the adapter opens is told that its thread returned when the runner of its thread returned a panic or unwound"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread::to_is_closed_once_as_its_runner_ended_and_destroys_its_values",
+    "request::scope_specs::expect_the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread::when_it_is_on_a_worker::to_is_closed_once_as_its_runner_ended_and_destroys_its_values",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let end = if ntex::rt::get_item::<RunnerPending>().is_some() {\n"
+replace = "    let end = if ntex::rt::get_item::<RunnerPending>().is_some() && false {\n"

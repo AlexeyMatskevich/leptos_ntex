@@ -83,6 +83,9 @@ disallowed-methods = [
     { path = "tracing::Instrument::in_current_span", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
     { path = "tracing::instrument::WithSubscriber::with_subscriber", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
     { path = "tracing::instrument::WithSubscriber::with_current_subscriber", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
+    { path = "ntex_rt::System::try_current", reason = "the library reads the System and the arbiter of a thread with request::current_system and request::current_arbiter in src/request.rs, which catch the panic of these reads" },
+    { path = "ntex_rt::System::current", reason = "the library reads the System and the arbiter of a thread with request::current_system and request::current_arbiter in src/request.rs, which catch the panic of these reads" },
+    { path = "ntex_rt::Arbiter::current", reason = "the library reads the System and the arbiter of a thread with request::current_system and request::current_arbiter in src/request.rs, which catch the panic of these reads" },
     { path = "ntex_http::header::HeaderValue::to_str", reason = "the library reads the text of a header field value with field::text in src/field.rs" },
 ]
 disallowed-macros = [

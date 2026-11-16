@@ -141,37 +141,104 @@ enum Closing {
     Dropped,
     /// A scope opened by hand is dropped while its thread unwinds.
     DroppedWhileUnwinding,
-    /// The scope of `RequestRuntime`, whose System returns.
-    RuntimeReturns,
-    /// The scope of `RequestRuntime`, whose System's root future panics.
-    RuntimePanics,
     /// A scope opened by hand on the thread of a System without
     /// `RequestRuntime`, dropped while the System runs.
     DroppedOnASystem,
-    /// The scope that the adapter opens on the thread of a System without
-    /// `RequestRuntime`, whose `block_on` returns.
-    SystemReturns,
-    /// That scope, on the thread of a System whose `run` returns after
-    /// `System::stop`.
-    SystemRunStopped,
-    /// That scope, on the thread of a System whose root future panics; the
-    /// thread then ends.
-    SystemPanicsAndItsThreadEnds,
-    /// That scope, on the thread of a System whose root future panics; the
-    /// thread then starts another System.
-    SystemPanicsAndItsThreadStartsAnother,
-    /// The scope that the adapter opens on a worker, an arbiter of a System
-    /// without `RequestRuntime`, which the System stops through
+    /// The scope that the [`Opener`] opens on a thread of a System that ends
+    /// as the [`ThreadEnd`] says.
+    OfAThreadOfASystem(Opener, ThreadEnd),
+    /// The scope that the adapter opens on the thread of a System after the
+    /// `block_on` of that System unwound; the thread then ends.
+    OpenedAfterItsSystemUnwound,
+    /// That scope, on a thread where a later System then starts and returns
+    /// at once.
+    LeftForALaterSystem,
+    /// [`Closing::OfAThreadOfASystem`] on a thread that holds the scope of
+    /// [`Closing::OpenedAfterItsSystemUnwound`] with nothing in it.
+    OfAThreadOfALaterSystem(Opener, ThreadEnd),
+}
+
+/// What opens the scope of a thread of a System.
+#[derive(Clone, Copy, Debug)]
+enum Opener {
+    /// The adapter, on a System without `RequestRuntime`.
+    TheAdapter,
+    /// `RequestRuntime`, around the Runner of the System.
+    RequestRuntime,
+}
+
+/// A kind of thread of a System.
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    /// The thread that runs `block_on` or `run` of the System.
+    TheSystem,
+    /// A worker, an arbiter that the System starts.
+    AWorker,
+}
+
+/// How a thread of a System ends.
+#[derive(Clone, Copy, Debug)]
+enum ThreadEnd {
+    OfTheSystem(SystemEnd),
+    OfAWorker(WorkerEnd),
+}
+
+/// How the thread of a System ends.
+#[derive(Clone, Copy, Debug)]
+enum SystemEnd {
+    /// Its `block_on` returns.
+    BlockOnReturns,
+    /// Its `run` returns after `System::stop`.
+    RunStopped,
+    /// Its root future panics.
+    RootFuturePanics,
+    /// Its `block_on` returns, and its runner then ends as the
+    /// [`RunnerEnd`] says.
+    Runner(RunnerEnd),
+}
+
+/// How a worker of a System ends.
+#[derive(Clone, Copy, Debug)]
+enum WorkerEnd {
+    /// The System stops it through `Arbiter::stop`.
+    Stopped,
+    /// `System::stop` stops its System.
+    SystemStopped,
+    /// A task of it panics; the System then stops it through
     /// `Arbiter::stop`.
-    WorkerStopped,
-    /// That scope, on a worker of a System that `System::stop` stops.
-    WorkerOfAStoppedSystem,
-    /// That scope, on a worker on which a task panics; the System then
-    /// stops the worker through `Arbiter::stop`.
-    WorkerWhoseTaskPanics,
-    /// That scope, on a worker whose runner panics after its runtime
-    /// returned.
-    WorkerWhoseRunnerPanics,
+    TaskPanics,
+    /// The System stops it through `Arbiter::stop`, and its runner then
+    /// ends as the [`RunnerEnd`] says.
+    Runner(RunnerEnd),
+}
+
+/// How a Runner ends once its runtime returned.
+#[derive(Clone, Copy, Debug)]
+enum RunnerEnd {
+    ReturnsAPanic,
+    Unwinds,
+}
+
+/// The ends of a thread of `side`.
+fn ends_on(side: Side) -> [ThreadEnd; 5] {
+    match side {
+        Side::TheSystem => [
+            SystemEnd::BlockOnReturns,
+            SystemEnd::RunStopped,
+            SystemEnd::RootFuturePanics,
+            SystemEnd::Runner(RunnerEnd::ReturnsAPanic),
+            SystemEnd::Runner(RunnerEnd::Unwinds),
+        ]
+        .map(ThreadEnd::OfTheSystem),
+        Side::AWorker => [
+            WorkerEnd::Stopped,
+            WorkerEnd::SystemStopped,
+            WorkerEnd::TaskPanics,
+            WorkerEnd::Runner(RunnerEnd::ReturnsAPanic),
+            WorkerEnd::Runner(RunnerEnd::Unwinds),
+        ]
+        .map(ThreadEnd::OfAWorker),
+    }
 }
 
 /// Unwinds without the panic hook, so that the output of a run shows only
@@ -202,20 +269,30 @@ fn backend() -> Backend {
     }
 }
 
-/// A Runner that runs `DefaultRuntime` and, on a thread whose name ends
-/// with `:worker`, unwinds once it returned.
-struct UnwindsOnWorkers;
+/// A Runner that runs `DefaultRuntime` and, on the threads of `on`, ends
+/// as `end` says once that returned; a worker is a thread whose name ends
+/// with `:worker`.
+#[derive(Clone, Copy)]
+struct Ends {
+    on: Side,
+    end: Option<RunnerEnd>,
+}
 
-impl ntex::rt::Runner for UnwindsOnWorkers {
+impl ntex::rt::Runner for Ends {
     fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
         let outcome = ntex::rt::DefaultRuntime.block_on(future);
-        if std::thread::current()
+        let on_a_worker = std::thread::current()
             .name()
-            .is_some_and(|name| name.ends_with(":worker"))
-        {
-            unwinds();
+            .is_some_and(|name| name.ends_with(":worker"));
+        let here = match self.on {
+            Side::TheSystem => !on_a_worker,
+            Side::AWorker => on_a_worker,
+        };
+        match self.end.filter(|_| here) {
+            None => outcome,
+            Some(RunnerEnd::ReturnsAPanic) => Err(Box::new("the runner returns a panic")),
+            Some(RunnerEnd::Unwinds) => unwinds(),
         }
-        outcome
     }
 }
 
@@ -265,23 +342,19 @@ fn on_a_system(runner: impl ntex::rt::Runner, run: Run) {
     crate::tests::support::runtime::system("lazy", std::convert::identity, runner).block_on(run);
 }
 
-/// Runs `start` on a new System of `DefaultRuntime` on this thread, until
+/// Runs `start` on a new System of `runner` on this thread, until
 /// `System::stop`.
 #[allow(
     clippy::disallowed_methods,
     reason = "the subject is the end of a System, not built for testing, on a thread of the fixture"
 )]
-fn until_stopped(start: Run) {
+fn until_stopped(runner: impl ntex::rt::Runner, start: Run) {
     let started: Box<dyn FnOnce() -> std::io::Result<()>> = Box::new(move || {
         drop(ntex::rt::spawn(start));
         Ok(())
     });
-    let _ = crate::tests::support::runtime::system(
-        "lazy",
-        std::convert::identity,
-        ntex::rt::DefaultRuntime,
-    )
-    .run(started);
+    let _ =
+        crate::tests::support::runtime::system("lazy", std::convert::identity, runner).run(started);
 }
 
 /// Starts a worker of the current System, runs `job` on it, and returns the
@@ -356,20 +429,6 @@ fn closes(closing: Closing, bind: Bind) {
                 unwinds();
             }));
         }
-        Closing::RuntimeReturns | Closing::RuntimePanics => {
-            let panics = matches!(closing, Closing::RuntimePanics);
-            on_a_thread(Box::new(move || {
-                on_a_system(
-                    RequestRuntime::new(DefaultRuntime),
-                    Box::pin(async move {
-                        bind().await;
-                        if panics {
-                            unwinds();
-                        }
-                    }),
-                );
-            }));
-        }
         Closing::DroppedOnASystem => on_a_thread(Box::new(move || {
             on_a_system(
                 DefaultRuntime,
@@ -380,69 +439,128 @@ fn closes(closing: Closing, bind: Bind) {
                 }),
             );
         })),
-        Closing::SystemReturns => on_a_thread(Box::new(move || {
-            on_a_system(DefaultRuntime, Box::pin(async move { bind().await }));
-        })),
-        Closing::SystemRunStopped => on_a_thread(Box::new(move || {
-            until_stopped(Box::pin(async move {
-                bind().await;
-                ntex::rt::System::current().stop();
-            }));
-        })),
-        Closing::SystemPanicsAndItsThreadEnds | Closing::SystemPanicsAndItsThreadStartsAnother => {
-            let another = matches!(closing, Closing::SystemPanicsAndItsThreadStartsAnother);
-            on_a_thread(Box::new(move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    on_a_system(
-                        DefaultRuntime,
-                        Box::pin(async move {
-                            bind().await;
-                            unwinds();
-                        }),
-                    );
-                }));
-                if another {
-                    on_a_system(DefaultRuntime, Box::pin(async {}));
+        Closing::OfAThreadOfASystem(opener, end)
+        | Closing::OfAThreadOfALaterSystem(opener, end) => {
+            let left = match closing {
+                Closing::OfAThreadOfALaterSystem(..) => Left::AScopeOfAnEarlierSystem,
+                _ => Left::Nothing,
+            };
+            let runner = match end {
+                ThreadEnd::OfTheSystem(SystemEnd::Runner(end)) => Ends {
+                    on: Side::TheSystem,
+                    end: Some(end),
+                },
+                ThreadEnd::OfAWorker(WorkerEnd::Runner(end)) => Ends {
+                    on: Side::AWorker,
+                    end: Some(end),
+                },
+                ThreadEnd::OfTheSystem(_) | ThreadEnd::OfAWorker(_) => Ends {
+                    on: Side::TheSystem,
+                    end: None,
+                },
+            };
+            match opener {
+                Opener::TheAdapter => on_its_thread(runner, end, left, bind),
+                Opener::RequestRuntime => {
+                    on_its_thread(RequestRuntime::new(runner), end, left, bind);
                 }
+            }
+        }
+        Closing::OpenedAfterItsSystemUnwound => {
+            on_a_thread(Box::new(move || after_a_system_unwound(bind)));
+        }
+        Closing::LeftForALaterSystem => on_a_thread(Box::new(move || {
+            after_a_system_unwound(bind);
+            on_a_system(DefaultRuntime, ready());
+        })),
+    }
+}
+
+/// Runs on this thread a System whose root future unwinds, then calls `bind`
+/// and awaits the future that it returns, where it must be ready at once.
+fn after_a_system_unwound(bind: Bind) {
+    let _ = std::panic::catch_unwind(|| {
+        on_a_system(ntex::rt::DefaultRuntime, Box::pin(async { unwinds() }));
+    });
+    settled(bind());
+}
+
+/// What the thread of a System holds when the System starts.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    /// No scope.
+    Nothing,
+    /// The scope that the adapter opens there with nothing in it after the
+    /// `block_on` of an earlier System on the thread unwound.
+    AScopeOfAnEarlierSystem,
+}
+
+/// Calls `bind` on the thread that `end` names, of a new System of `runner`
+/// on a new thread whose thread holds what `left` says, awaits the future
+/// that it returns, and then ends that thread as `end` says; returns once
+/// the thread of the System ended.
+fn on_its_thread(runner: impl ntex::rt::Runner, end: ThreadEnd, left: Left, bind: Bind) {
+    on_a_thread(Box::new(move || {
+        if let Left::AScopeOfAnEarlierSystem = left {
+            after_a_system_unwound(Box::new(|| {
+                ensure_scope();
+                ready()
             }));
         }
-        Closing::WorkerStopped => on_a_thread(Box::new(move || {
-            on_a_system(
-                DefaultRuntime,
-                Box::pin(async move { stopped(worker_that_ran(bind).await) }),
-            );
-        })),
-        Closing::WorkerOfAStoppedSystem => on_a_thread(Box::new(move || {
-            until_stopped(Box::pin(async move {
+        ending(runner, end, bind);
+    }));
+}
+
+/// Calls `bind` on the thread that `end` names, of a new System of `runner`
+/// on this thread, awaits the future that it returns, and then ends that
+/// thread as `end` says.
+fn ending(runner: impl ntex::rt::Runner, end: ThreadEnd, bind: Bind) {
+    match end {
+        ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns | SystemEnd::Runner(_)) => {
+            on_a_system(runner, Box::pin(async move { bind().await }));
+        }
+        ThreadEnd::OfTheSystem(SystemEnd::RunStopped) => until_stopped(
+            runner,
+            Box::pin(async move {
+                bind().await;
+                ntex::rt::System::current().stop();
+            }),
+        ),
+        ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics) => on_a_system(
+            runner,
+            Box::pin(async move {
+                bind().await;
+                unwinds();
+            }),
+        ),
+        ThreadEnd::OfAWorker(WorkerEnd::Stopped | WorkerEnd::Runner(_)) => on_a_system(
+            runner,
+            Box::pin(async move { stopped(worker_that_ran(bind).await) }),
+        ),
+        ThreadEnd::OfAWorker(WorkerEnd::SystemStopped) => until_stopped(
+            runner,
+            Box::pin(async move {
                 drop(worker_that_ran(bind).await);
                 ntex::rt::System::current().stop();
-            }));
-        })),
-        Closing::WorkerWhoseTaskPanics => on_a_thread(Box::new(move || {
-            on_a_system(
-                DefaultRuntime,
-                Box::pin(async move {
-                    let worker = worker_that_ran(Box::new(move || {
-                        let bound = bind();
-                        Box::pin(async move {
-                            bound.await;
-                            let panics: Run = Box::pin(async {
-                                unwinds();
-                            });
-                            drop(ntex::rt::spawn(panics));
-                        }) as Run
-                    }))
-                    .await;
-                    stopped(worker);
-                }),
-            );
-        })),
-        Closing::WorkerWhoseRunnerPanics => on_a_thread(Box::new(move || {
-            on_a_system(
-                UnwindsOnWorkers,
-                Box::pin(async move { stopped(worker_that_ran(bind).await) }),
-            );
-        })),
+            }),
+        ),
+        ThreadEnd::OfAWorker(WorkerEnd::TaskPanics) => on_a_system(
+            runner,
+            Box::pin(async move {
+                let worker = worker_that_ran(Box::new(move || {
+                    let bound = bind();
+                    Box::pin(async move {
+                        bound.await;
+                        let panics: Run = Box::pin(async {
+                            unwinds();
+                        });
+                        drop(ntex::rt::spawn(panics));
+                    }) as Run
+                }))
+                .await;
+                stopped(worker);
+            }),
+        ),
     }
 }
 
@@ -473,6 +591,9 @@ enum Event {
     Told(ScopeEnd, Teardown),
     /// The native request of a life was destroyed.
     NativeDestroyed,
+    /// An `on_stop` callback that the thread of the scope registered after
+    /// the scope opened ran.
+    ArbiterStopped,
 }
 
 /// A bound value that sends what it is told.
@@ -508,9 +629,8 @@ enum Holder {
     AHandleNeverDropped,
     /// A task that `Server::spawn` of `NtexServerFnBackend` started in the
     /// life on the ntex runtime of the thread, which was polled once and
-    /// waits for ever. The hook gives no task: on the tokio backend, when
-    /// the runtime of the thread returns before the scope closes, the
-    /// runtime destroys the task as it returns, and the hook runs then.
+    /// waits for ever. The hook gives no task; it runs when the life ends,
+    /// whether the runtime destroys the task or the close ends the life.
     ATaskOfServerSpawnThatWaits,
     /// A handle of the life that a value bound to the scope, before the
     /// value that sends [`Event::Told`], keeps. When that value is told that
@@ -521,6 +641,13 @@ enum Holder {
     /// life sends only [`Event::HookEnded`].
     HandleDroppedAsTheScopeCloses,
 }
+
+/// Each [`Holder`].
+const HOLDERS: [Holder; 3] = [
+    Holder::AHandleNeverDropped,
+    Holder::ATaskOfServerSpawnThatWaits,
+    Holder::HandleDroppedAsTheScopeCloses,
+];
 
 /// Sends [`Event::HookEnded`] for the life that it numbers when it drops.
 struct AnnouncesTheEndOfItsHook {
@@ -727,33 +854,25 @@ fn over(events: &[Event], lives: u8) -> bool {
 }
 
 /// Whether `ensure_scope` opens a scope in an `on_stop` callback of a
-/// worker that runs after the one that closed the scope of the adapter on
-/// it, and how often a value bound to that scope was told it closed. A task
-/// of the worker panics, and the System then stops it.
-fn reopened_after_the_close_on_a_worker() -> (bool, usize) {
+/// thread of `side` that runs after the one that closed the scope of the
+/// adapter on it, and how often a value bound to that scope was told it
+/// closed. The runner of the thread returns a panic, so its System is still
+/// current then.
+fn reopened_after_the_close(side: Side) -> (bool, usize) {
     let (sent, received) = std::sync::mpsc::channel();
     let (reopened, reopened_rx) = std::sync::mpsc::channel();
-    on_a_thread(Box::new(move || {
-        on_a_system(
-            ntex::rt::DefaultRuntime,
-            Box::pin(async move {
-                let worker = worker_that_ran(Box::new(move || {
-                    bind_sending(sent);
-                    let _ = ntex::rt::Arbiter::current().on_stop(move || {
-                        let _ = reopened.send(ensure_scope());
-                    });
-                    Box::pin(async {
-                        let panics: Run = Box::pin(async {
-                            unwinds();
-                        });
-                        drop(ntex::rt::spawn(panics));
-                    }) as Run
-                }))
-                .await;
-                stopped(worker);
-            }),
-        );
-    }));
+    let bind: Bind = Box::new(move || {
+        bind_sending(sent);
+        let _ = ntex::rt::Arbiter::current().on_stop(move || {
+            let _ = reopened.send(ensure_scope());
+        });
+        ready()
+    });
+    let end = match side {
+        Side::TheSystem => ThreadEnd::OfTheSystem(SystemEnd::Runner(RunnerEnd::ReturnsAPanic)),
+        Side::AWorker => ThreadEnd::OfAWorker(WorkerEnd::Runner(RunnerEnd::ReturnsAPanic)),
+    };
+    closes(Closing::OfAThreadOfASystem(Opener::TheAdapter, end), bind);
     let opened = reopened_rx.recv_timeout(DEADLINE).unwrap();
     (opened, received.try_iter().count())
 }
@@ -839,50 +958,398 @@ fn entries_after_a_drop_elsewhere(next: Next) -> usize {
     left_rx.recv_timeout(DEADLINE).unwrap()
 }
 
-/// Sends on its channel when it is destroyed.
-struct SendsOnDrop(std::sync::mpsc::Sender<()>);
-
-impl Drop for SendsOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
-/// The thread of a scope that the adapter opens.
+/// The scope open on a thread under a later System when static work starts
+/// there.
 #[derive(Clone, Copy, Debug)]
-enum Opened {
-    /// The thread of a System whose `block_on` returns.
-    OnTheThreadOfTheSystem,
-    /// A worker of a System, which the System stops.
-    OnAWorker,
+enum Above {
+    /// None.
+    Nothing,
+    /// The scope of the `RequestRuntime` of that System.
+    TheScopeOfRequestRuntime,
+    /// A scope opened by hand in the root future of that System.
+    AScopeOpenedByHand,
 }
 
-/// Whether the native request of a request registered in the scope that the
-/// adapter opens on the thread that `opened` names, whose handle outlives
-/// the scope, is destroyed when that scope closes.
-fn native_destroyed_when_the_scope_closes(opened: Opened) -> bool {
-    let (gone, gone_rx) = std::sync::mpsc::channel();
-    let register: Bind = Box::new(move || {
-        let native = ntex::web::test::TestRequest::get().to_http_request();
-        native.extensions_mut().insert(SendsOnDrop(gone));
-        executor_scope().unwrap();
-        // The handle outlives the scope, so that only the scope holds the
-        // native request when it closes.
-        std::mem::forget(Request::try_new(&native).unwrap());
-        ready()
-    });
+/// Whether the static work started under a later System on a thread, with
+/// the scope that `above` names open, belongs to the scope that the adapter
+/// opened there after the `block_on` of an earlier System on the thread
+/// unwound.
+fn static_work_owned_by_an_earlier_system(above: Above) -> bool {
+    use ntex::rt::DefaultRuntime;
+    let (seen, seen_rx) = std::sync::mpsc::channel();
     on_a_thread(Box::new(move || {
+        let (earlier, earlier_rx) = std::sync::mpsc::channel();
+        after_a_system_unwound(Box::new(move || {
+            let _ = earlier.send(executor_scope().unwrap());
+            ready()
+        }));
+        let earlier = earlier_rx.recv().unwrap();
+        let probe: Run = Box::pin(async move {
+            let _scope = matches!(above, Above::AScopeOpenedByHand).then(RequestScope::new);
+            let _ = seen.send(executor_scope().ok() == Some(earlier));
+        });
+        match above {
+            Above::Nothing | Above::AScopeOpenedByHand => on_a_system(DefaultRuntime, probe),
+            Above::TheScopeOfRequestRuntime => {
+                on_a_system(RequestRuntime::new(DefaultRuntime), probe);
+            }
+        }
+    }));
+    seen_rx.recv_timeout(DEADLINE).unwrap()
+}
+
+/// What `Request::try_new` gives under a later System on a thread where the
+/// adapter opened a scope after the `block_on` of an earlier System
+/// unwound, before the adapter opens or finds a scope under that System.
+fn request_created_under_a_later_system() -> Result<(), RequestAccessError> {
+    let (created, created_rx) = std::sync::mpsc::channel();
+    on_a_thread(Box::new(move || {
+        after_a_system_unwound(Box::new(|| {
+            ensure_scope();
+            ready()
+        }));
         on_a_system(
             ntex::rt::DefaultRuntime,
             Box::pin(async move {
-                match opened {
-                    Opened::OnTheThreadOfTheSystem => register().await,
-                    Opened::OnAWorker => stopped(worker_that_ran(register).await),
-                }
+                let native = ntex::web::test::TestRequest::get().to_http_request();
+                let _ = created.send(Request::try_new(&native).map(drop));
             }),
         );
     }));
-    gone_rx.try_recv().is_ok()
+    created_rx.recv_timeout(DEADLINE).unwrap()
+}
+
+/// How code of the application reaches the scope of its thread.
+#[derive(Clone, Copy, Debug)]
+enum Reach {
+    /// It registers a value in the current scope, as `Request::try_new` does.
+    TheCurrentScope,
+    /// It creates a value of the adapter, which opens a scope when none is.
+    AValueOfTheAdapter,
+    /// It starts static work.
+    StaticWork,
+}
+
+/// What a thread did with ntex before it ended.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    /// It ran no System.
+    NoSystem,
+    /// The adapter opened its scope after the `block_on` of a System unwound.
+    AScopeOpenedAfterItsSystemUnwound,
+    /// It read the ntex storage before it ran a System, then as the variant
+    /// above, so it destroys the arbiter of ntex before that storage.
+    TheStorageReadThenAScopeOpenedAfterItsSystemUnwound,
+}
+
+/// What the adapter answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Registered,
+    Refused(RequestAccessError),
+    Panicked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WhileDestroyed {
+    /// Whether the thread-local values of ntex were gone then.
+    ntex_gone: bool,
+    answer: Answer,
+    /// The panics that began after the job of the thread returned, before
+    /// the reach.
+    panics_before_the_reach: usize,
+    /// The panics that began as it reached the scope.
+    panics_in_the_reach: usize,
+}
+
+/// Reaches the scope of its thread as `reach` says while it is destroyed,
+/// and sends what it saw; the panics of its thread after its job returned
+/// print nothing.
+struct ReachesAsItDrops {
+    reach: Reach,
+    /// The panics begun when the job of its thread returned.
+    prepared: usize,
+    sent: std::sync::mpsc::Sender<WhileDestroyed>,
+}
+
+impl Drop for ReachesAsItDrops {
+    fn drop(&mut self) {
+        use crate::tests::support::panics;
+        let panics_before_the_reach = panics::begun() - self.prepared;
+        let reach = self.reach;
+        let (answer, panics_in_the_reach) = panics::quiet(|| {
+            let begun = panics::begun();
+            let answer = match std::panic::catch_unwind(move || match reach {
+                Reach::TheCurrentScope => Affine::try_new_in(None, 0u8).map(drop),
+                Reach::AValueOfTheAdapter => Affine::try_new(0u8).map(drop),
+                Reach::StaticWork => executor_scope().map(drop),
+            }) {
+                Ok(Ok(())) => Answer::Registered,
+                Ok(Err(error)) => Answer::Refused(error),
+                Err(_) => Answer::Panicked,
+            };
+            (answer, panics::begun() - begun)
+        });
+        let ntex_gone =
+            panics::quiet(|| std::panic::catch_unwind(ntex::rt::System::try_current).is_err());
+        let _ = self.sent.send(WhileDestroyed {
+            ntex_gone,
+            answer,
+            panics_before_the_reach,
+            panics_in_the_reach,
+        });
+    }
+}
+
+thread_local! {
+    static REACHES: RefCell<Option<ReachesAsItDrops>> = const { RefCell::new(None) };
+}
+
+/// What [`ReachesAsItDrops`] sends on a new thread that did what `before`
+/// says, from a thread-local value destroyed after those of ntex and before
+/// those of the adapter.
+fn reached_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
+    use crate::tests::support::panics;
+    let (sent, received) = std::sync::mpsc::channel();
+    on_a_thread(Box::new(move || {
+        let _ = panics::begun();
+        // Touches the thread-local values of the adapter, and not those of
+        // ntex, so that the adapter's are destroyed last.
+        let _ = Affine::try_new_in(None, 0u8).map(drop);
+        LAZY.with(|_| ());
+        REACHES.with(|reaches| {
+            *reaches.borrow_mut() = Some(ReachesAsItDrops {
+                reach,
+                prepared: 0,
+                sent,
+            });
+        });
+        let opened_after_its_system_unwound = || {
+            after_a_system_unwound(Box::new(|| {
+                ensure_scope();
+                ready()
+            }));
+        };
+        match before {
+            Before::NoSystem => drop(ntex::rt::System::try_current()),
+            Before::AScopeOpenedAfterItsSystemUnwound => opened_after_its_system_unwound(),
+            Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound => {
+                let _ = ntex::rt::get_item::<u8>();
+                opened_after_its_system_unwound();
+            }
+        }
+        panics::quiet_until_the_thread_ends();
+        let prepared = panics::begun();
+        REACHES.with(|reaches| {
+            if let Some(reaches) = reaches.borrow_mut().as_mut() {
+                reaches.prepared = prepared;
+            }
+        });
+    }));
+    received.recv_timeout(DEADLINE).unwrap()
+}
+
+/// What [`reached_while_destroyed`] sends after `before` for `reach`: the
+/// scope that the adapter opened is still open, and without a System there
+/// is none. A panic begins only where the adapter has no scope and reads
+/// the destroyed System to open one, which `System::try_current` of ntex-rt
+/// 4.9 answers with a panic that the adapter catches.
+fn due_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
+    let refused = |panics_in_the_reach| WhileDestroyed {
+        ntex_gone: true,
+        answer: Answer::Refused(RequestAccessError::MissingScope),
+        panics_before_the_reach: 0,
+        panics_in_the_reach,
+    };
+    match (before, reach) {
+        (Before::NoSystem, Reach::TheCurrentScope) => refused(0),
+        (Before::NoSystem, Reach::AValueOfTheAdapter | Reach::StaticWork) => refused(1),
+        (
+            Before::AScopeOpenedAfterItsSystemUnwound
+            | Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound,
+            Reach::TheCurrentScope | Reach::AValueOfTheAdapter | Reach::StaticWork,
+        ) => WhileDestroyed {
+            ntex_gone: true,
+            answer: Answer::Registered,
+            panics_before_the_reach: 0,
+            panics_in_the_reach: 0,
+        },
+    }
+}
+
+/// The first [`Before`] and [`Reach`] at which [`reached_while_destroyed`]
+/// departs from [`due_while_destroyed`], with both; `None` when none
+/// departs.
+fn departure_while_destroyed() -> Option<String> {
+    for before in [
+        Before::AScopeOpenedAfterItsSystemUnwound,
+        Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound,
+        Before::NoSystem,
+    ] {
+        for reach in [
+            Reach::TheCurrentScope,
+            Reach::AValueOfTheAdapter,
+            Reach::StaticWork,
+        ] {
+            let seen = reached_while_destroyed(before, reach);
+            let due = due_while_destroyed(before, reach);
+            if seen != due {
+                return Some(format!("{before:?}, {reach:?}: {seen:?}, not {due:?}"));
+            }
+        }
+    }
+    None
+}
+
+/// The events of [`lives_when`] for a scope of a thread of a System that
+/// ends as `end` says and whose life is held as `holder` says: the scope
+/// closes once, as [`ScopeEnd::Unwound`] when the runner of the thread
+/// returned a panic or unwound and as [`ScopeEnd::Returned`] otherwise,
+/// with [`Teardown::Destroy`].
+fn close_of(end: ThreadEnd, holder: Holder) -> Vec<Event> {
+    let how = match end {
+        ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns | SystemEnd::RunStopped)
+        | ThreadEnd::OfAWorker(WorkerEnd::Stopped | WorkerEnd::SystemStopped) => ScopeEnd::Returned,
+        ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics | SystemEnd::Runner(_))
+        | ThreadEnd::OfAWorker(WorkerEnd::Runner(_)) => ScopeEnd::Unwound,
+        ThreadEnd::OfAWorker(WorkerEnd::TaskPanics) => match backend() {
+            // A panic of a task leaves the neon runtime, whose runner
+            // returns it.
+            Backend::Neon => ScopeEnd::Unwound,
+            // Tokio keeps the panic of a task in the task; the worker runs
+            // until it is stopped.
+            Backend::Tokio => ScopeEnd::Returned,
+        },
+    };
+    let told = Event::Told(how, Teardown::Destroy);
+    match holder {
+        Holder::AHandleNeverDropped => vec![
+            Event::Hook {
+                life: 1,
+                request_readable: true,
+                spawn_refused: Some(true),
+            },
+            told,
+            Event::NativeDestroyed,
+        ],
+        Holder::ATaskOfServerSpawnThatWaits => vec![
+            Event::Hook {
+                life: 1,
+                request_readable: true,
+                spawn_refused: None,
+            },
+            told,
+            Event::NativeDestroyed,
+        ],
+        Holder::HandleDroppedAsTheScopeCloses => vec![
+            Event::HookEnded { life: 1 },
+            Event::HolderTold,
+            Event::HandleDropped,
+            told,
+            Event::NativeDestroyed,
+        ],
+    }
+}
+
+/// The first end of a thread of `side` and [`Holder`] at which the events
+/// of [`lives_when`] for the scope that `opener` opens there, on a thread of
+/// that System that holds what `left` says when it starts, depart from
+/// [`close_of`], with both lists; `None` when none departs.
+fn departure_from_close_of(opener: Opener, side: Side, left: Left) -> Option<String> {
+    for end in ends_on(side) {
+        let closing = match left {
+            Left::Nothing => Closing::OfAThreadOfASystem(opener, end),
+            Left::AScopeOfAnEarlierSystem => Closing::OfAThreadOfALaterSystem(opener, end),
+        };
+        for holder in HOLDERS {
+            let events = lives_when(closing, holder);
+            let due = close_of(end, holder);
+            if events != due {
+                return Some(format!("{end:?}, {holder:?}: {events:?}, not {due:?}"));
+            }
+        }
+    }
+    None
+}
+
+/// Sends [`Event::NativeDestroyed`] when it is destroyed, then unwinds with
+/// its text as the payload, without the panic hook.
+struct PanicsAsItDrops {
+    sent: std::sync::mpsc::Sender<Event>,
+    text: String,
+}
+
+impl Drop for PanicsAsItDrops {
+    fn drop(&mut self) {
+        let _ = self.sent.send(Event::NativeDestroyed);
+        std::panic::resume_unwind(Box::new(std::mem::take(&mut self.text)));
+    }
+}
+
+/// Registers in the scope of `executor_scope` on this thread two requests
+/// whose native requests each hold a [`PanicsAsItDrops`] with `text` and
+/// whose handles are never dropped, binds to that scope a value that sends
+/// [`Event::Told`], and registers on the arbiter of the thread an `on_stop`
+/// callback that sends [`Event::ArbiterStopped`].
+fn panics_as_they_drop(sent: std::sync::mpsc::Sender<Event>, text: String) -> Run {
+    let scope = executor_scope().unwrap();
+    for _ in 0..2 {
+        let native = ntex::web::test::TestRequest::get().to_http_request();
+        native.extensions_mut().insert(PanicsAsItDrops {
+            sent: sent.clone(),
+            text: text.clone(),
+        });
+        let (request, _) = Request::try_new_in(Some(scope), &native).unwrap();
+        std::mem::forget(request);
+    }
+    let tells = Arc::new(Tells(Mutex::new(sent.clone())));
+    bind_to_scope(scope, Arc::downgrade(&tells) as SyncWeak<dyn ScopeBound>).unwrap();
+    std::mem::forget(tells);
+    let _ = ntex::rt::Arbiter::current().on_stop(move || {
+        let _ = sent.send(Event::ArbiterStopped);
+    });
+    ready()
+}
+
+/// What a close of a scope does that [`panics_as_they_drop`] set up: how
+/// often the bound value was told, how many native requests were destroyed
+/// by the run of the `on_stop` callback, and the reports of their panics.
+type PanicsSeen = (usize, usize, Vec<crate::owner::Boundary>);
+
+/// The first end of a thread of `side` at which the close of the scope that
+/// the adapter opens there, set up by [`panics_as_they_drop`], departs from
+/// one told value, two destroyed native requests and two reports at
+/// [`crate::owner::Boundary::Destructor`], with what it did; `None` when
+/// none departs. A panic that leaves an `on_stop` callback after the runner
+/// returned a panic aborts the process.
+fn departure_of_panicking_destructors(side: Side) -> Option<String> {
+    for end in ends_on(side) {
+        let text = format!("a native request panics as the scope destroys it: {end:?}");
+        let (sent, received) = std::sync::mpsc::channel();
+        let given = text.clone();
+        closes(
+            Closing::OfAThreadOfASystem(Opener::TheAdapter, end),
+            Box::new(move || panics_as_they_drop(sent, given)),
+        );
+        let mut events = Vec::new();
+        while !events.contains(&Event::ArbiterStopped) {
+            match received.recv_timeout(DEADLINE) {
+                Ok(event) => events.push(event),
+                Err(_) => break,
+            }
+        }
+        let count = |of: fn(&Event) -> bool| events.iter().filter(|event| of(event)).count();
+        let seen: PanicsSeen = (
+            count(|event| matches!(event, Event::Told(..))),
+            count(|event| *event == Event::NativeDestroyed),
+            crate::owner::journal::reports_of(&text),
+        );
+        let due: PanicsSeen = (1, 2, vec![crate::owner::Boundary::Destructor; 2]);
+        if seen != due {
+            return Some(format!("{end:?}: {seen:?}, not {due:?}"));
+        }
+    }
+    None
 }
 
 /// Returns `Pending` once, waking its task first.
@@ -1434,59 +1901,16 @@ lets_expect! {
             let closing = Closing::DroppedWhileUnwinding;
             to is_told_its_thread_unwound_and_its_values_destroyed { equal(vec![(ScopeEnd::Unwound, Teardown::Destroy)]) }
         }
-        when it_is_the_scope_of_a_request_runtime_whose_system_returns {
-            let closing = Closing::RuntimeReturns;
-            to is_told_its_thread_returned_and_its_values_destroyed { equal(vec![(ScopeEnd::Returned, Teardown::Destroy)]) }
-        }
-        when it_is_the_scope_of_a_request_runtime_whose_root_future_panics {
-            let closing = Closing::RuntimePanics;
-            to is_told_its_thread_unwound_and_its_values_destroyed { equal(vec![(ScopeEnd::Unwound, Teardown::Destroy)]) }
-        }
         when it_is_a_scope_opened_by_hand_on_a_system_without_request_runtime {
             let closing = Closing::DroppedOnASystem;
             to is_told_once_by_that_scope { equal(vec![(ScopeEnd::Returned, Teardown::Destroy)]) }
         }
-
-        when it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system {
-            let closing = Closing::SystemReturns;
-            to is_told_its_thread_returned_and_its_values_left { equal(vec![(ScopeEnd::Returned, Teardown::Forget)]) }
-            when the_system_runs_until_it_is_stopped {
-                let closing = Closing::SystemRunStopped;
-                to is_told_its_thread_returned_and_its_values_left { equal(vec![(ScopeEnd::Returned, Teardown::Forget)]) }
-            }
-            when the_root_future_panics_and_the_thread_ends {
-                let closing = Closing::SystemPanicsAndItsThreadEnds;
-                to is_told_its_thread_unwound_and_its_values_left { equal(vec![(ScopeEnd::Unwound, Teardown::Forget)]) }
-            }
-            when the_root_future_panics_and_the_thread_starts_another_system {
-                let closing = Closing::SystemPanicsAndItsThreadStartsAnother;
-                to is_told_its_thread_returned_and_its_values_left { equal(vec![(ScopeEnd::Returned, Teardown::Forget)]) }
-            }
-        }
-
-        when it_is_the_scope_the_adapter_opens_on_a_worker {
-            let closing = Closing::WorkerStopped;
-            to is_told_its_thread_returned_and_its_values_destroyed { equal(vec![(ScopeEnd::Returned, Teardown::Destroy)]) }
-            when the_system_of_the_worker_is_stopped {
-                let closing = Closing::WorkerOfAStoppedSystem;
-                to is_told_its_thread_returned_and_its_values_destroyed { equal(vec![(ScopeEnd::Returned, Teardown::Destroy)]) }
-            }
-            when a_task_of_the_worker_panics {
-                let closing = Closing::WorkerWhoseTaskPanics;
-                to is_told_as_the_runtime_backend_ends_the_worker {
-                    equal(vec![match backend() {
-                        // A panic of a task leaves the neon runtime, whose
-                        // runner returns it.
-                        Backend::Neon => (ScopeEnd::Unwound, Teardown::Destroy),
-                        // Tokio keeps the panic of a task in the task; the
-                        // worker runs until it is stopped.
-                        Backend::Tokio => (ScopeEnd::Returned, Teardown::Destroy),
-                    }])
-                }
-            }
-            when the_runner_of_the_worker_panics {
-                let closing = Closing::WorkerWhoseRunnerPanics;
-                to is_told_its_thread_unwound_and_its_values_left { equal(vec![(ScopeEnd::Unwound, Teardown::Forget)]) }
+        when it_is_the_scope_the_adapter_opens_after_the_system_of_its_thread_unwound {
+            let closing = Closing::OpenedAfterItsSystemUnwound;
+            to is_told_its_thread_unwound_and_its_values_left { equal(vec![(ScopeEnd::Unwound, Teardown::Forget)]) }
+            when a_later_system_starts_on_that_thread {
+                let closing = Closing::LeftForALaterSystem;
+                to is_told_its_thread_unwound_and_its_values_destroyed { equal(vec![(ScopeEnd::Unwound, Teardown::Destroy)]) }
             }
         }
     }
@@ -1503,22 +1927,6 @@ lets_expect! {
             let closing = Closing::DroppedWhileUnwinding;
             to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Unwound, Teardown::Destroy), Event::NativeDestroyed]) }
         }
-        when it_is_the_scope_of_a_request_runtime_whose_system_returns {
-            let closing = Closing::RuntimeReturns;
-            to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
-            when it_is_held_by_a_task_of_server_spawn_that_waits {
-                let holder = Holder::ATaskOfServerSpawnThatWaits;
-                to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
-            }
-        }
-        when it_is_the_scope_of_a_request_runtime_whose_root_future_panics {
-            let closing = Closing::RuntimePanics;
-            to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Unwound, Teardown::Destroy), Event::NativeDestroyed]) }
-            when it_is_held_by_a_task_of_server_spawn_that_waits {
-                let holder = Holder::ATaskOfServerSpawnThatWaits;
-                to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Unwound, Teardown::Destroy), Event::NativeDestroyed]) }
-            }
-        }
         when it_is_a_scope_opened_by_hand_on_a_system_without_request_runtime {
             let closing = Closing::DroppedOnASystem;
             to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
@@ -1527,95 +1935,88 @@ lets_expect! {
                 to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
             }
         }
-
-        when it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system {
-            let closing = Closing::SystemReturns;
-            to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
+        // A task of `Server::spawn` needs the runtime that the thread no
+        // longer runs when the adapter opens this scope.
+        when it_is_the_scope_the_adapter_opens_after_the_system_of_its_thread_unwound {
+            let closing = Closing::OpenedAfterItsSystemUnwound;
+            to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
             when it_is_held_by_a_handle_dropped_as_the_scope_closes {
                 let holder = Holder::HandleDroppedAsTheScopeCloses;
-                to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
+                to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
             }
-            when the_system_runs_until_it_is_stopped {
-                let closing = Closing::SystemRunStopped;
-                to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
+            when a_later_system_starts_on_that_thread {
+                let closing = Closing::LeftForALaterSystem;
+                to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Unwound, Teardown::Destroy), Event::NativeDestroyed]) }
                 when it_is_held_by_a_handle_dropped_as_the_scope_closes {
                     let holder = Holder::HandleDroppedAsTheScopeCloses;
-                    to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
-                }
-            }
-            when the_root_future_panics_and_the_thread_ends {
-                let closing = Closing::SystemPanicsAndItsThreadEnds;
-                to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
-                when it_is_held_by_a_handle_dropped_as_the_scope_closes {
-                    let holder = Holder::HandleDroppedAsTheScopeCloses;
-                    to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
-                }
-            }
-            when the_root_future_panics_and_the_thread_starts_another_system {
-                let closing = Closing::SystemPanicsAndItsThreadStartsAnother;
-                to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
-                when it_is_held_by_a_handle_dropped_as_the_scope_closes {
-                    let holder = Holder::HandleDroppedAsTheScopeCloses;
-                    to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Returned, Teardown::Forget)]) }
+                    to is_ended_once_before_the_holder_of_that_handle_is_told_of_the_close { equal(vec![Event::HookEnded { life: 1 }, Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Unwound, Teardown::Destroy), Event::NativeDestroyed]) }
                 }
             }
         }
+    }
 
-        when it_is_the_scope_the_adapter_opens_on_a_worker {
-            let closing = Closing::WorkerStopped;
-            to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
-            when it_is_held_by_a_task_of_server_spawn_that_waits {
-                let holder = Holder::ATaskOfServerSpawnThatWaits;
-                to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
+    // Each leaf walks the five ends of its kind of thread and the three
+    // holders of a life, and names the first cell that departs from
+    // `close_of`, so that a scope that never closes waits once.
+    // A worker is a thread of its own System, on which no scope of an
+    // earlier System is left.
+    expect(departure_from_close_of(opener, side, left)) as the_scope_of_a_thread_of_a_system_at_each_end_of_its_thread {
+        let opener = Opener::TheAdapter;
+        let side = Side::TheSystem;
+        let left = Left::Nothing;
+        to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
+        when it_is_on_a_worker {
+            let side = Side::AWorker;
+            to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
+        }
+        when the_thread_holds_a_scope_that_the_adapter_opened_under_an_earlier_system {
+            let left = Left::AScopeOfAnEarlierSystem;
+            to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
+        }
+        when it_is_the_scope_of_request_runtime {
+            let opener = Opener::RequestRuntime;
+            to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
+            when it_is_on_a_worker {
+                let side = Side::AWorker;
+                to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
             }
-            when the_system_of_the_worker_is_stopped {
-                let closing = Closing::WorkerOfAStoppedSystem;
-                to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
-                when it_is_held_by_a_task_of_server_spawn_that_waits {
-                    let holder = Holder::ATaskOfServerSpawnThatWaits;
-                    to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
-                }
+            when the_thread_holds_a_scope_that_the_adapter_opened_under_an_earlier_system {
+                let left = Left::AScopeOfAnEarlierSystem;
+                to is_closed_once_as_its_runner_ended_and_destroys_its_values { equal(None) }
             }
-            when a_task_of_the_worker_panics {
-                let closing = Closing::WorkerWhoseTaskPanics;
-                to is_ended_first_with_its_request_readable_and_tasks_refused {
-                    equal(vec![
-                        Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) },
-                        Event::Told(
-                            match backend() {
-                                Backend::Neon => ScopeEnd::Unwound,
-                                Backend::Tokio => ScopeEnd::Returned,
-                            },
-                            Teardown::Destroy,
-                        ),
-                        Event::NativeDestroyed,
-                    ])
-                }
-                when it_is_held_by_a_task_of_server_spawn_that_waits {
-                    let holder = Holder::ATaskOfServerSpawnThatWaits;
-                    to is_ended_first_with_its_request_readable {
-                        equal(vec![
-                            Event::Hook { life: 1, request_readable: true, spawn_refused: None },
-                            Event::Told(
-                                match backend() {
-                                    Backend::Neon => ScopeEnd::Unwound,
-                                    Backend::Tokio => ScopeEnd::Returned,
-                                },
-                                Teardown::Destroy,
-                            ),
-                            Event::NativeDestroyed,
-                        ])
-                    }
-                }
-            }
-            when the_runner_of_the_worker_panics {
-                let closing = Closing::WorkerWhoseRunnerPanics;
-                to is_left_with_the_native_requests { equal(vec![Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
-                when it_is_held_by_a_handle_dropped_as_the_scope_closes {
-                    let holder = Holder::HandleDroppedAsTheScopeCloses;
-                    to is_left_also_when_that_handle_drops { equal(vec![Event::HolderTold, Event::HandleDropped, Event::Told(ScopeEnd::Unwound, Teardown::Forget)]) }
-                }
-            }
+        }
+    }
+
+    expect(static_work_owned_by_an_earlier_system(above)) as static_work_started_under_a_later_system_on_a_thread_with_a_scope_of_an_earlier_one {
+        let above = Above::Nothing;
+        to is_not_owned_by_that_scope { equal(false) }
+        when the_scope_of_a_request_runtime_is_open {
+            let above = Above::TheScopeOfRequestRuntime;
+            to is_not_owned_by_that_scope { equal(false) }
+        }
+        when a_scope_opened_by_hand_is_open {
+            let above = Above::AScopeOpenedByHand;
+            to is_not_owned_by_that_scope { equal(false) }
+        }
+    }
+
+    expect(request_created_under_a_later_system()) as a_request_created_by_hand_under_a_later_system_on_a_thread_with_a_scope_of_an_earlier_one {
+        to is_refused_as_no_scope_is_open_under_that_system { equal(Err(RequestAccessError::MissingScope)) }
+    }
+
+    // On Linux, the platform of CI, a thread destroys its thread-local values
+    // in the reverse order of their first access; each cell checks that those
+    // of ntex are gone.
+    expect(departure_while_destroyed()) as the_scope_of_a_thread_looked_for_while_the_thread_destroys_its_thread_local_values {
+        to answers_as_its_scope_says_and_begins_a_panic_only_where_it_must_read_the_system { equal(None) }
+    }
+
+    expect(departure_of_panicking_destructors(side)) as a_native_request_that_panics_as_the_scope_the_adapter_opens_destroys_it {
+        let side = Side::TheSystem;
+        to is_destroyed_with_the_others_and_its_panic_reported_in_the_close { equal(None) }
+        when it_is_on_a_worker {
+            let side = Side::AWorker;
+            to is_destroyed_with_the_others_and_its_panic_reported_in_the_close { equal(None) }
         }
     }
 
@@ -1631,8 +2032,13 @@ lets_expect! {
         }
     }
 
-    expect(reopened_after_the_close_on_a_worker()) as the_scope_the_adapter_opens_on_a_worker_after_it_closed {
+    expect(reopened_after_the_close(side)) as the_scope_the_adapter_opens_after_it_closed {
+        let side = Side::TheSystem;
         to opens_no_second_scope_and_is_told_once { equal((false, 1)) }
+        when it_is_on_a_worker {
+            let side = Side::AWorker;
+            to opens_no_second_scope_and_is_told_once { equal((false, 1)) }
+        }
     }
 
     expect(ensured_on(thread)) as the_scope_that_ensure_scope_finds {
@@ -1649,15 +2055,6 @@ lets_expect! {
         when a_scope_is_opened_by_hand_on_the_thread_of_the_system {
             let thread = Thread::OfASystemWithAScopeOpenedByHand;
             to is_the_scope_opened_by_hand { equal((true, false)) }
-        }
-    }
-
-    expect(native_destroyed_when_the_scope_closes(opened)) as the_native_request_of_a_request_of_the_scope_the_adapter_opens {
-        let opened = Opened::OnAWorker;
-        to is_destroyed_when_the_scope_closes_on_a_worker { equal(true) }
-        when the_scope_is_on_the_thread_of_the_system {
-            let opened = Opened::OnTheThreadOfTheSystem;
-            to is_left_when_the_scope_closes { equal(false) }
         }
     }
 
@@ -1730,26 +2127,34 @@ lets_expect! {
             to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
         }
         when it_is_the_scope_of_a_request_runtime_whose_system_returns {
-            let closing = Closing::RuntimeReturns;
+            let closing = Closing::OfAThreadOfASystem(Opener::RequestRuntime, ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns));
             to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
         }
         when it_is_the_scope_of_a_request_runtime_whose_root_future_panics {
-            let closing = Closing::RuntimePanics;
+            let closing = Closing::OfAThreadOfASystem(Opener::RequestRuntime, ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics));
             to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
         }
         when it_is_a_scope_opened_by_hand_on_a_system_without_request_runtime {
             let closing = Closing::DroppedOnASystem;
             to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
         }
+        when it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system {
+            let closing = Closing::OfAThreadOfASystem(Opener::TheAdapter, ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns));
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+            when its_root_future_panics {
+                let closing = Closing::OfAThreadOfASystem(Opener::TheAdapter, ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics));
+                to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+            }
+        }
         when it_is_the_scope_the_adapter_opens_on_a_worker {
-            let closing = Closing::WorkerStopped;
+            let closing = Closing::OfAThreadOfASystem(Opener::TheAdapter, ThreadEnd::OfAWorker(WorkerEnd::Stopped));
             to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
             when the_system_of_the_worker_is_stopped {
-                let closing = Closing::WorkerOfAStoppedSystem;
+                let closing = Closing::OfAThreadOfASystem(Opener::TheAdapter, ThreadEnd::OfAWorker(WorkerEnd::SystemStopped));
                 to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
             }
             when a_task_of_the_worker_panics {
-                let closing = Closing::WorkerWhoseTaskPanics;
+                let closing = Closing::OfAThreadOfASystem(Opener::TheAdapter, ThreadEnd::OfAWorker(WorkerEnd::TaskPanics));
                 to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
             }
         }

@@ -356,6 +356,7 @@ impl Registry {
     }
 }
 
+/// The most recently opened scope of this thread that is still open.
 fn current_registry() -> Option<Rc<Registry>> {
     SCOPES
         .try_with(|scopes| scopes.borrow().iter().rev().find_map(Weak::upgrade))
@@ -420,16 +421,15 @@ impl ScopeOfLives {
 pub(crate) enum ScopeEnd {
     /// No panic closed it: a [`RequestScope`] dropped while its thread did
     /// not unwind, and not after a runner of [`RequestRuntime`] returned a
-    /// panic; a scope of [`ensure_scope`] on an ntex worker whose runner
-    /// returned, or on the thread of an ntex System when the ntex storage of
-    /// that thread dropped its item while the thread did not unwind.
+    /// panic; a scope of [`ensure_scope`] whose thread's runner returned
+    /// without a panic.
     Returned,
     /// A panic closed it: a [`RequestScope`] dropped while its thread
     /// unwound, or after the runner of [`RequestRuntime`] returned the panic
-    /// of its thread; a scope of [`ensure_scope`] on an ntex worker whose
-    /// runner returned a panic, on the thread of an ntex System when the
-    /// ntex storage dropped its item while the thread unwound, or when the
-    /// thread destroyed its thread-local values while the scope was open.
+    /// of its thread; a scope of [`ensure_scope`] whose thread's runner
+    /// returned a panic or unwound, that was open when its thread
+    /// destroyed its thread-local values, or that [`close_left_scope`]
+    /// closed.
     Unwound,
 }
 
@@ -534,21 +534,19 @@ pub(crate) fn registration_scope() {
 /// thread runs an ntex System, and returns whether a scope is open on this
 /// thread afterwards.
 ///
-/// The scope opens when [`current_registry`] finds no open scope, the
-/// thread has a current ntex System, and no scope of this function closed
-/// on this thread under that System. Each call of this function that finds
+/// A scope of this function that the arbiter of its thread did not close
+/// closes when ntex clears the storage of the thread for the next System
+/// there, as [`close_left_scope`] says. The scope opens when
+/// [`current_registry`] finds no open scope, the thread has a current ntex
+/// System and an arbiter, and no scope of this function closed on this
+/// thread under that System. Each call of this function that finds
 /// such a scope as the current scope of its thread reclaims its retired
-/// entries, as [`collect_lazy`] says. Where it closes depends on the arbiter of the thread:
-///
-/// - on an ntex worker, a thread of an arbiter that is not the arbiter of
-///   the System, it closes in the `on_stop` callback of that arbiter, as
-///   [`worker_stopped`] says, with [`Teardown::Destroy`];
-/// - on the thread of the System, it closes when the ntex storage of the
-///   thread drops the item [`SystemThreadEnd`], with [`Teardown::Forget`],
-///   as its `Drop` says;
-/// - on both, when the thread destroys its thread-local values while the
-///   scope is open, it closes in the destructor of [`LAZY`], as
-///   [`ScopeEnd::Unwound`] with [`Teardown::Forget`].
+/// entries, as [`collect_lazy`] says. It closes in the `on_stop` callback of
+/// the arbiter of the thread, as [`arbiter_stopped`] says, on a worker and
+/// on the thread of the System alike; when the thread destroys its
+/// thread-local values while the scope is open, because that arbiter had
+/// already stopped when the scope opened, or never stops, it closes in the
+/// destructor of [`LAZY`], as [`LazySlot`] says.
 ///
 /// Each of these closes the scope as [`close`] says, with the panic policy
 /// of [`crate::owner::contained`]. A [`RequestScope`] that is open on the
@@ -559,42 +557,55 @@ pub(crate) fn ensure_scope() -> bool {
         collect_lazy(&current);
         return true;
     }
-    let Some(system) = ntex::rt::System::try_current() else {
+    let Some(system) = current_system() else {
+        return false;
+    };
+    let Some(arbiter) = current_arbiter() else {
         return false;
     };
     LAZY.try_with(|lazy| {
-        if lazy.closed_in.get() == Some(system.id()) {
+        if lazy.closed_in.get() == Some(system) {
             return false;
         }
-        let thread = if ntex::rt::Arbiter::current() == system.arbiter() {
-            LazyThread::System
-        } else {
-            LazyThread::Worker
-        };
-        let registry = open();
         *lazy.open.borrow_mut() = Some(Lazy {
-            registry: registry.clone(),
-            system: system.id(),
+            registry: open(),
+            system,
+            arbiter: arbiter.id(),
         });
-        match thread {
-            LazyThread::Worker => {
-                ntex::rt::set_item(WorkerRunning);
-                let _ = ntex::rt::Arbiter::current().on_stop(worker_stopped);
-            }
-            LazyThread::System => ntex::rt::set_item(SystemThreadEnd),
-        }
+        ntex::rt::set_item(RunnerPending {
+            _item: Rc::new(StorageItem),
+        });
+        let _ = arbiter.on_stop(arbiter_stopped);
         true
     })
     .unwrap_or(false)
 }
 
-/// The thread of a scope of [`ensure_scope`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LazyThread {
-    /// A thread of an ntex arbiter that is not the arbiter of its System.
-    Worker,
-    /// The thread of the arbiter of an ntex System.
-    System,
+/// The current ntex System of this thread. ntex-rt 4.9 reads it with
+/// `LocalKey::with`, which panics once the thread destroyed it; the panic is
+/// caught here, so the panic hook still runs and a build with
+/// `panic = "abort"` aborts. Only [`ensure_scope`] reads it, when no scope
+/// is open.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the one place that reads the System of a thread"
+)]
+fn current_system() -> Option<ntex::rt::Id> {
+    std::panic::catch_unwind(ntex::rt::System::try_current)
+        .ok()
+        .flatten()
+        .map(|system| system.id())
+}
+
+/// The arbiter of this thread, read as [`current_system`] reads the System,
+/// by [`ensure_scope`] when no scope is open and by [`close_left_scope`];
+/// `None` also where no arbiter runs.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the one place that reads the arbiter of a thread"
+)]
+fn current_arbiter() -> Option<ntex::rt::Arbiter> {
+    std::panic::catch_unwind(ntex::rt::Arbiter::current).ok()
 }
 
 /// The open scope of [`ensure_scope`] on a thread.
@@ -602,6 +613,8 @@ struct Lazy {
     registry: Rc<Registry>,
     /// The System that was current when it opened.
     system: ntex::rt::Id,
+    /// The arbiter on which [`arbiter_stopped`] is registered for it.
+    arbiter: ntex::rt::Id,
 }
 
 /// The scope of [`ensure_scope`] on this thread, and the System under which
@@ -619,11 +632,52 @@ impl LazySlot {
         self.closed_in.set(Some(lazy.system));
         Some(lazy)
     }
+
+    /// [`LazySlot::take`] when the open scope opened under another arbiter
+    /// than `arbiter`.
+    fn take_of_another(&self, arbiter: ntex::rt::Id) -> Option<Lazy> {
+        let another = self
+            .open
+            .borrow()
+            .as_ref()
+            .is_some_and(|open| open.arbiter != arbiter);
+        if another { self.take() } else { None }
+    }
+}
+
+/// Closes the scope of [`ensure_scope`] on this thread when it opened under
+/// another arbiter than the current one, as [`ScopeEnd::Unwound`] with
+/// [`Teardown::Destroy`] and the panic policy of [`crate::owner::contained`],
+/// since the arbiter of its System did not close it.
+///
+/// [`StorageItem`] calls it as ntex drops that item. While the thread
+/// destroys the ntex storage, it returns before it reads the arbiter. When
+/// ntex clears the storage as the next System starts on the thread, the
+/// arbiter is that of the next System, which ntex-rt 4.9 records just before.
+fn close_left_scope() {
+    let open = LAZY
+        .try_with(|lazy| lazy.open.borrow().is_some())
+        .unwrap_or(false);
+    if !open || !storage_alive() {
+        return;
+    }
+    let Some(arbiter) = current_arbiter() else {
+        return;
+    };
+    if let Some(left) = LAZY
+        .try_with(|lazy| lazy.take_of_another(arbiter.id()))
+        .ok()
+        .flatten()
+    {
+        crate::owner::contained(close(&left.registry, ScopeEnd::Unwound, Teardown::Destroy));
+    }
 }
 
 impl Drop for LazySlot {
     /// Closes a scope still open while the thread destroys its thread-local
-    /// values, as [`ScopeEnd::Unwound`] with [`Teardown::Forget`].
+    /// values, as [`ScopeEnd::Unwound`] with [`Teardown::Forget`]: the
+    /// thread-local values of ntex, Leptos and the adapter that the
+    /// destructors of the values of the scope would reach may be gone then.
     fn drop(&mut self) {
         if let Some(lazy) = self.open.get_mut().take() {
             crate::owner::contained(close(&lazy.registry, ScopeEnd::Unwound, Teardown::Forget));
@@ -640,48 +694,48 @@ thread_local! {
     };
 }
 
-/// The item of the ntex storage of a worker that says its runner has not
-/// returned: the ntex storage drops its items after the runner returned and
-/// before `on_stop`, and keeps them when the runner returned a panic.
-#[derive(Clone)]
-struct WorkerRunning;
+/// Whether the ntex storage of this thread is not destroyed yet.
+fn storage_alive() -> bool {
+    #[derive(Clone)]
+    struct Probe;
+    ntex::rt::set_item(Probe);
+    ntex::rt::get_item::<Probe>().is_some()
+}
 
-/// The `on_stop` callback of a worker with a scope of [`ensure_scope`]:
-/// closes it with [`Teardown::Destroy`], as [`ScopeEnd::Unwound`] while the
-/// ntex storage of the thread holds [`WorkerRunning`] and as
-/// [`ScopeEnd::Returned`] otherwise.
-fn worker_stopped() {
+/// The item of the ntex storage of a thread that says its runner has not
+/// returned without a panic: ntex-rt 4.9 removes the items of that storage
+/// after the runner returned without a panic and before the `on_stop`
+/// callbacks of the arbiter of the thread, and keeps them when the runner
+/// returned a panic or unwound. `ntex::rt::get_item` hands out clones, so
+/// [`StorageItem`] drops only when the storage drops this item.
+#[derive(Clone)]
+struct RunnerPending {
+    _item: Rc<StorageItem>,
+}
+
+/// What [`RunnerPending`] holds; its destructor calls [`close_left_scope`].
+struct StorageItem;
+
+impl Drop for StorageItem {
+    fn drop(&mut self) {
+        close_left_scope();
+    }
+}
+
+/// The `on_stop` callback of the arbiter of a thread with a scope of
+/// [`ensure_scope`]: closes it with [`Teardown::Destroy`], as
+/// [`ScopeEnd::Unwound`] while the ntex storage of the thread holds
+/// [`RunnerPending`] and as [`ScopeEnd::Returned`] otherwise.
+fn arbiter_stopped() {
     let Some(lazy) = LAZY.try_with(LazySlot::take).ok().flatten() else {
         return;
     };
-    let end = if ntex::rt::get_item::<WorkerRunning>().is_some() {
+    let end = if ntex::rt::get_item::<RunnerPending>().is_some() {
         ScopeEnd::Unwound
     } else {
         ScopeEnd::Returned
     };
     crate::owner::contained(close(&lazy.registry, end, Teardown::Destroy));
-}
-
-/// The item of the ntex storage of the thread of a System with a scope of
-/// [`ensure_scope`].
-struct SystemThreadEnd;
-
-impl Drop for SystemThreadEnd {
-    /// Closes the scope with [`Teardown::Forget`], as [`ScopeEnd::Unwound`]
-    /// while the thread unwinds and as [`ScopeEnd::Returned`] otherwise. The
-    /// ntex storage drops its items while it holds the borrow of its cell,
-    /// so the values of the scope that would reach that storage are left.
-    fn drop(&mut self) {
-        let Some(lazy) = LAZY.try_with(LazySlot::take).ok().flatten() else {
-            return;
-        };
-        let end = if std::thread::panicking() {
-            ScopeEnd::Unwound
-        } else {
-            ScopeEnd::Returned
-        };
-        crate::owner::contained(close(&lazy.registry, end, Teardown::Forget));
-    }
 }
 
 /// Reclaims the entries of `registry` whose final handle was dropped on
@@ -772,10 +826,9 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// registered. The reactive scope of the render of a page of a static route,
 /// and the scope of each regeneration function of that page that
 /// [`NtexExecutor`] defines, belong to the scope that owns the static
-/// generation of that render. The scope that the adapter opens on the
-/// thread of a System, and the scope that it opens on a thread that ends
-/// with that scope open, end none of them, as the next section says. Any
-/// other scope, when it closes, first ends each such reactive scope that
+/// generation of that render. The scope that the adapter opens on a thread
+/// that ends with that scope open ends none of them, as the next section
+/// says. Any other scope, when it closes, first ends each such reactive scope that
 /// belongs to it and that a value still holds, while the requests
 /// registered in the scope can still be read: it cleans up the reactive
 /// Owner of that reactive scope then. While it ends them, a task that
@@ -816,12 +869,21 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// is registered there, when such a route or [`handle_response_inner`]
 /// answers a request there, when static generation starts its work there,
 /// and when an [`NtexRequest`] or an [`NtexServerResponse`] is created there.
-/// It closes when the arbiter of the thread stops, on a worker of
-/// the System; on the thread of the System, when the System returns, and
-/// after a panic of the System when that thread starts another System or
-/// ends. On the thread of the System, and on a thread that ends with the
-/// scope still open, the scope ends none of the reactive scopes that belong
-/// to it. The reactive scopes of it that a value still holds when it closes,
+/// It closes when the arbiter of the thread stops, on a worker and on the
+/// thread of the System alike: after the runner of the thread returned,
+/// returned a panic or unwound, and on the thread of the System before its
+/// `block_on` or `run` returns or unwinds. It ends the reactive scopes that
+/// belong to it, as the previous section says, and destroys its native
+/// requests and what its static generations hold of the application; a
+/// panic of such a destructor is reported and does not leave the close.
+/// A scope that the adapter opened under one System and that is still open
+/// when a later System starts on the same thread, such as one opened after
+/// the `block_on` of the first System unwound, closes the same way when the
+/// later System starts.
+/// A scope that the adapter opens and that is still open when its thread
+/// ends, such as one opened on the thread of a System after its `block_on`
+/// unwound, closes then and ends none of the reactive scopes that belong to
+/// it. The reactive scopes of it that a value still holds when it closes,
 /// the native requests of the scope and what its static generations hold of
 /// the application, their tasks and callbacks, are not destroyed but left
 /// until the process exits: the reactive Owner of such a reactive scope is
@@ -974,8 +1036,8 @@ impl Drop for RequestScope {
 /// The scope closes after the inner Runner returns or unwinds, before normal
 /// thread-local teardown, ends the reactive scopes that belong to it, as the
 /// rustdoc of [`RequestScope`] says, and destroys its native requests and
-/// what its static generations hold of the application, also on the thread
-/// of the System. This guarantees origin-thread cleanup, not an active inner runtime
+/// what its static generations hold of the application. This guarantees
+/// origin-thread cleanup, not an active inner runtime
 /// during arbitrary native destructors. `SystemRunner::run_local` bypasses its
 /// Runner.
 #[derive(Clone, Copy, Debug)]
