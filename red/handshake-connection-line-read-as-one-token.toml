@@ -1,0 +1,17 @@
+about = "has_token compares the whole value of a line of Upgrade or Connection with the token, so a Connection line that lists keep-alive before Upgrade does not ask for an upgrade"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_the_handshakes_to_a_websocket_function_by_version_connection_line_and_declared_body::to_switch_protocols_after_the_function_ran",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(token))
+"""
+replace = """
+            value.trim().eq_ignore_ascii_case(token)
+"""

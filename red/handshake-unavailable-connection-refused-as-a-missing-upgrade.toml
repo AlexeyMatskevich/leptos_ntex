@@ -1,0 +1,11 @@
+about = "the refusal of a handshake whose connection is not available gives the reason phrase of a missing Upgrade field"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_a_connection_handed_over::to_answers_400_with_its_reason",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::ConnectionHandedOver => \"Connection upgrade is not available\",\n"
+replace = "            Self::ConnectionHandedOver => \"No WebSocket UPGRADE header found\",\n"

@@ -97,22 +97,135 @@ async fn probed_websocket(
 }
 
 /// A handshake: the one of `support::ws::handshake`, or one that differs
-/// from it as its variant names.
-#[derive(Clone, Copy, Debug)]
+/// from it in a line other than `connection` as its variant names.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Handshake {
     Valid,
     WithVersion(&'static str),
     WithoutVersion,
     WithTwoVersionLines,
     WithUpgrade(&'static str),
-    WithConnection(&'static str),
     WithKey(&'static str),
     WithTwoKeyLines,
     WithSubprotocols(&'static str),
-    InHttp10,
-    /// `connection: keep-alive, Upgrade`, with `content-length: 0` after
-    /// the `upgrade` line.
-    WithKeepAliveBeforeUpgrade,
+}
+
+/// The handshakes of the axis of the other requirements of [`Shape`]: the
+/// valid one, and one that misses one requirement after the `connection`
+/// line.
+const RESTS: [Handshake; 6] = [
+    Handshake::Valid,
+    Handshake::WithUpgrade("notwebsocket"),
+    Handshake::WithoutVersion,
+    Handshake::WithVersion("99"),
+    Handshake::WithKey("x"),
+    Handshake::WithSubprotocols("invalid protocol"),
+];
+
+/// The value of the `connection` line of a handshake.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ConnectionLine {
+    /// `upgrade`, the line of `support::ws::handshake`.
+    Upgrade,
+    /// `keep-alive, Upgrade`.
+    KeepAliveAndUpgrade,
+    /// `uPgRaDe`.
+    UpgradeInMixedCase,
+    /// `keep-alive`, without the token `upgrade`.
+    KeepAlive,
+}
+
+impl ConnectionLine {
+    const ALL: [Self; 4] = [
+        Self::Upgrade,
+        Self::KeepAliveAndUpgrade,
+        Self::UpgradeInMixedCase,
+        Self::KeepAlive,
+    ];
+
+    /// The values that list the token `upgrade`.
+    const ASKING_FOR_AN_UPGRADE: [Self; 3] = [
+        Self::Upgrade,
+        Self::KeepAliveAndUpgrade,
+        Self::UpgradeInMixedCase,
+    ];
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::Upgrade => "upgrade",
+            Self::KeepAliveAndUpgrade => "keep-alive, Upgrade",
+            Self::UpgradeInMixedCase => "uPgRaDe",
+            Self::KeepAlive => "keep-alive",
+        }
+    }
+}
+
+/// The body that a handshake declares. `wire::request` writes its
+/// `content-length` line after the other lines, so after the `upgrade`
+/// line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Declared {
+    /// No `content-length` line.
+    Nothing,
+    /// `content-length: 0`.
+    Empty,
+    /// `content-length: 5` and the body `hello`.
+    Hello,
+}
+
+impl Declared {
+    const ALL: [Self; 3] = [Self::Nothing, Self::Empty, Self::Hello];
+}
+
+/// A handshake by its axes: the version it is sent in, its `connection`
+/// line, the body it declares, and its other lines. The method is not an
+/// axis: the route of server functions refuses a method that the function
+/// at the path does not take before the handshake is checked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    version: Version,
+    connection: ConnectionLine,
+    declared: Declared,
+    rest: Handshake,
+}
+
+impl Shape {
+    /// `rest` in HTTP/1.1, with the `connection` line of
+    /// `support::ws::handshake` and no body.
+    fn of(rest: Handshake) -> Self {
+        Self {
+            version: Version::Http11,
+            connection: ConnectionLine::Upgrade,
+            declared: Declared::Nothing,
+            rest,
+        }
+    }
+}
+
+/// Each shape of the product of `versions`, `connections`,
+/// [`Declared::ALL`] and `rests`, with the item of `rests` that it takes.
+fn product<T: Clone>(
+    versions: &[Version],
+    connections: &[ConnectionLine],
+    rests: &[(Handshake, T)],
+) -> Vec<(Shape, T)> {
+    let mut shapes = Vec::new();
+    for &version in versions {
+        for &connection in connections {
+            for declared in Declared::ALL {
+                for (rest, item) in rests {
+                    let shape = Shape {
+                        version,
+                        connection,
+                        declared,
+                        rest: *rest,
+                    };
+                    shapes.push((shape, item.clone()));
+                }
+            }
+        }
+    }
+    shapes
 }
 
 /// `call` with the values of its lines `name` replaced by `value`.
@@ -152,42 +265,31 @@ fn with_line(call: &Call, name: &str) {
     );
 }
 
-/// The call of `handshake` to `target` and the version it is sent in.
-fn sent(handshake: Handshake, target: &str) -> (Call, Version) {
+/// The call of `shape` to `target` and the version it is sent in.
+fn sent(shape: Shape, target: &str) -> (Call, Version) {
     let call = support::ws::handshake(target);
-    match handshake {
-        Handshake::Valid => (call, Version::Http11),
-        Handshake::WithVersion(version) => (
-            replaced(call, "sec-websocket-version", version),
-            Version::Http11,
-        ),
-        Handshake::WithoutVersion => (without(call, "sec-websocket-version"), Version::Http11),
-        Handshake::WithTwoVersionLines => {
-            (call.header("sec-websocket-version", "13"), Version::Http11)
-        }
-        Handshake::WithUpgrade(upgrade) => (replaced(call, "upgrade", upgrade), Version::Http11),
-        Handshake::WithConnection(connection) => {
-            (replaced(call, "connection", connection), Version::Http11)
-        }
-        Handshake::WithKey(key) => (replaced(call, "sec-websocket-key", key), Version::Http11),
-        Handshake::WithTwoKeyLines => (
-            call.header("sec-websocket-key", support::ws::KEY),
-            Version::Http11,
-        ),
-        Handshake::WithSubprotocols(list) => {
-            (call.header("sec-websocket-protocol", list), Version::Http11)
-        }
-        Handshake::InHttp10 => (call, Version::Http10),
-        Handshake::WithKeepAliveBeforeUpgrade => (
-            replaced(call, "connection", "keep-alive, Upgrade").body([Vec::<u8>::new()]),
-            Version::Http11,
-        ),
-    }
+    let call = match shape.rest {
+        Handshake::Valid => call,
+        Handshake::WithVersion(version) => replaced(call, "sec-websocket-version", version),
+        Handshake::WithoutVersion => without(call, "sec-websocket-version"),
+        Handshake::WithTwoVersionLines => call.header("sec-websocket-version", "13"),
+        Handshake::WithUpgrade(upgrade) => replaced(call, "upgrade", upgrade),
+        Handshake::WithKey(key) => replaced(call, "sec-websocket-key", key),
+        Handshake::WithTwoKeyLines => call.header("sec-websocket-key", support::ws::KEY),
+        Handshake::WithSubprotocols(list) => call.header("sec-websocket-protocol", list),
+    };
+    let call = replaced(call, "connection", shape.connection.value());
+    let call = match shape.declared {
+        Declared::Nothing => call,
+        Declared::Empty => call.body([Vec::<u8>::new()]),
+        Declared::Hello => call.body([b"hello".to_vec()]),
+    };
+    (call, shape.version)
 }
 
 /// What a client sees of the answer to a handshake, and whether the body
 /// of the function had run when the head of the answer arrived.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Answer {
     status: u16,
     reason: String,
@@ -196,8 +298,9 @@ struct Answer {
     body_ran: bool,
 }
 
-/// The answer to `handshake`, sent to the probed function in memory.
-fn answered(handshake: Handshake) -> Answer {
+/// The head of the answer to `shape`, sent to the probed function in
+/// memory, and whether the body of the function had run when it arrived.
+fn answer_head(shape: Shape) -> (Head, bool) {
     support::runtime::run(move || async move {
         register_explicit::<ProbedWebsocket>();
         let ran = Arc::new(AtomicBool::new(false));
@@ -207,20 +310,53 @@ fn answered(handshake: Handshake) -> Answer {
             crate::handle_server_fns_with_context(move || provide_context(probe.clone())),
         ))
         .await;
-        let (call, version) = sent(handshake, ProbedWebsocket::PATH);
+        let (call, version) = sent(shape, ProbedWebsocket::PATH);
         peer.send(&wire::request(&call, version, Framing::ContentLength));
         let head = peer.response(&call).await.head;
-        Answer {
-            status: head.status,
-            versions: head
-                .values("sec-websocket-version")
-                .into_iter()
-                .map(|value| String::from_utf8(value.to_vec()).unwrap())
-                .collect(),
-            reason: head.reason,
-            body_ran: ran.load(Ordering::SeqCst),
-        }
+        (head, ran.load(Ordering::SeqCst))
     })
+}
+
+/// The values of the lines `name` of `head`, as text.
+fn texts(head: &Head, name: &str) -> Vec<String> {
+    head.values(name)
+        .into_iter()
+        .map(|value| String::from_utf8(value.to_vec()).unwrap())
+        .collect()
+}
+
+/// The answer to `shape`, sent to the probed function in memory.
+fn answered(shape: Shape) -> Answer {
+    let (head, body_ran) = answer_head(shape);
+    Answer {
+        status: head.status,
+        versions: texts(&head, "sec-websocket-version"),
+        reason: head.reason,
+        body_ran,
+    }
+}
+
+/// The values of the `connection` lines of the answer to `shape`, sent to
+/// the probed function in memory.
+fn connection_lines(shape: Shape) -> Vec<String> {
+    texts(&answer_head(shape).0, "connection")
+}
+
+/// The shapes of [`product`] for `versions`, `connections` and `rests`
+/// whose answer is not the answer that `rests` gives for their handshake,
+/// each with its answer.
+fn answered_otherwise(
+    versions: &[Version],
+    connections: &[ConnectionLine],
+    rests: &[(Handshake, Answer)],
+) -> Vec<(Shape, Answer)> {
+    product(versions, connections, rests)
+        .into_iter()
+        .filter_map(|(shape, expected)| {
+            let answer = answered(shape);
+            (answer != expected).then_some((shape, answer))
+        })
+        .collect()
 }
 
 /// A `101` answer with no `sec-websocket-version` line, whose head arrived
@@ -263,18 +399,21 @@ fn refused_for_its_version() -> Answer {
 fn answered_for_each(versions: Vec<&'static str>) -> Vec<(&'static str, Answer)> {
     versions
         .into_iter()
-        .map(|version| (version, answered(Handshake::WithVersion(version))))
+        .map(|version| {
+            (
+                version,
+                answered(Shape::of(Handshake::WithVersion(version))),
+            )
+        })
         .collect()
 }
 
 /// A request that a handler receives from ntex.
 #[derive(Clone, Copy, Debug)]
 enum Received {
-    /// The HTTP/1 service of ntex decoded the call of the handshake.
-    Decoded(Handshake),
-    /// The HTTP/1 service of ntex decoded the call of a valid handshake
-    /// with the body `hello`.
-    DecodedWithABody,
+    /// The HTTP/1 service of ntex decoded the call of the handshake of the
+    /// shape, in its version.
+    Decoded(Shape),
     /// The HTTP/1 service of ntex decoded `GET /` with `connection:
     /// upgrade` and no `upgrade` line.
     DecodedWithAConnectionUpgradeLineOnly,
@@ -289,7 +428,7 @@ enum Received {
 /// What a handler finds in a request: whether ntex flagged it as an
 /// upgrade, whether it has a connection, and whether `take_io` returned a
 /// connection.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Handed {
     upgrade: bool,
     connection: bool,
@@ -300,13 +439,18 @@ struct Handed {
 /// handler through the HTTP/1 service of ntex with the control service of
 /// ntex; a control service of an application is outside this table.
 fn handed(received: Received) -> Handed {
-    let call = match received {
-        Received::Decoded(handshake) => sent(handshake, "/").0,
-        Received::DecodedWithABody => support::ws::handshake("/").body([b"hello".to_vec()]),
-        Received::DecodedWithAConnectionUpgradeLineOnly => Call::get("/")
-            .header("host", "example.test")
-            .header("connection", "upgrade"),
-        Received::DecodedPlain => Call::get("/").header("host", "example.test"),
+    let (call, version) = match received {
+        Received::Decoded(shape) => sent(shape, "/"),
+        Received::DecodedWithAConnectionUpgradeLineOnly => (
+            Call::get("/")
+                .header("host", "example.test")
+                .header("connection", "upgrade"),
+            Version::Http11,
+        ),
+        Received::DecodedPlain => (
+            Call::get("/").header("host", "example.test"),
+            Version::Http11,
+        ),
         Received::Built => {
             let request = test::TestRequest::default()
                 .header(ntex::http::header::CONNECTION, "upgrade")
@@ -335,19 +479,32 @@ fn handed(received: Received) -> Handed {
             }),
         ))
         .await;
-        peer.send(&wire::request(
-            &call,
-            Version::Http11,
-            Framing::ContentLength,
-        ));
+        peer.send(&wire::request(&call, version, Framing::ContentLength));
         support::runtime::within("the request reaching the handler", recorded.next())
             .await
             .expect("the handler records the request")
     })
 }
 
+/// The shapes of [`product`] for `versions`, `connections` and the valid
+/// handshake in which a handler finds other than `expected`, each with what
+/// it finds.
+fn handed_otherwise(
+    versions: &[Version],
+    connections: &[ConnectionLine],
+    expected: Handed,
+) -> Vec<(Shape, Handed)> {
+    product(versions, connections, &[(Handshake::Valid, expected)])
+        .into_iter()
+        .filter_map(|(shape, expected)| {
+            let found = handed(Received::Decoded(shape));
+            (found != expected).then_some((shape, found))
+        })
+        .collect()
+}
+
 lets_expect! {
-    expect(answered(handshake)) as a_handshake_to_a_websocket_function {
+    expect(answered(Shape::of(handshake))) as a_handshake_to_a_websocket_function {
         let handshake = Handshake::Valid;
         to switches_protocols_after_the_function_ran { equal(switched()) }
         when the_upgrade_line_lists_websocket_in_another_case_after_another_protocol {
@@ -358,53 +515,69 @@ lets_expect! {
             let handshake = Handshake::WithSubprotocols("json");
             to switches_protocols_after_the_function_ran { equal(switched()) }
         }
-        when the_request_is_http_1_0 {
-            let handshake = Handshake::InHttp10;
-            to is_refused_for_its_version_before_the_function_runs {
-                equal(refused("WebSocket requires HTTP/1.1"))
-            }
-        }
-        when the_upgrade_line_names_another_protocol {
-            let handshake = Handshake::WithUpgrade("notwebsocket");
-            to is_refused_for_its_upgrade_line_before_the_function_runs {
-                equal(refused("No WebSocket UPGRADE header found"))
-            }
-        }
-        when the_connection_line_does_not_ask_for_an_upgrade {
-            let handshake = Handshake::WithConnection("keep-alive");
-            to is_refused_for_its_connection_line_before_the_function_runs {
-                equal(refused("No CONNECTION upgrade"))
-            }
-        }
-        when the_version_line_is_missing {
-            let handshake = Handshake::WithoutVersion;
-            to is_refused_for_the_missing_version_before_the_function_runs {
-                equal(refused("Websocket version header is required"))
-            }
-        }
         when the_version_line_is_repeated {
             let handshake = Handshake::WithTwoVersionLines;
             to is_refused_with_the_supported_version_before_the_function_runs {
                 equal(refused_for_its_version())
             }
         }
-        when the_key_is_malformed {
-            let handshake = Handshake::WithKey("x");
-            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
-        }
         when the_key_line_is_repeated {
             let handshake = Handshake::WithTwoKeyLines;
             to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
         }
-        when the_subprotocol_list_holds_an_invalid_token {
-            let handshake = Handshake::WithSubprotocols("invalid protocol");
-            to is_refused_for_its_subprotocol_list_before_the_function_runs {
-                equal(refused("Invalid Sec-WebSocket-Protocol"))
+    }
+    expect(answered_otherwise(&versions, &connections, &rests)) as the_handshakes_to_a_websocket_function_by_version_connection_line_and_declared_body {
+        let versions = [Version::Http11];
+        let connections = ConnectionLine::ASKING_FOR_AN_UPGRADE;
+        let rests = [(Handshake::Valid, switched())];
+        to switch_protocols_after_the_function_ran { equal(Vec::<(Shape, Answer)>::new()) }
+        when another_requirement_is_missed {
+            let rests = [
+                (Handshake::WithUpgrade("notwebsocket"), refused("No WebSocket UPGRADE header found")),
+                (Handshake::WithoutVersion, refused("Websocket version header is required")),
+                (Handshake::WithVersion("99"), refused_for_its_version()),
+                (Handshake::WithKey("x"), refused("Handshake error")),
+                (Handshake::WithSubprotocols("invalid protocol"), refused("Invalid Sec-WebSocket-Protocol")),
+            ];
+            to are_refused_for_that_requirement_before_the_function_runs {
+                equal(Vec::<(Shape, Answer)>::new())
             }
         }
-        when the_connection_line_lists_keep_alive_before_upgrade {
-            let handshake = Handshake::WithKeepAliveBeforeUpgrade;
-            to switches_protocols_after_the_function_ran { equal(switched()) }
+        when the_connection_line_does_not_ask_for_an_upgrade {
+            let connections = [ConnectionLine::KeepAlive];
+            let rests = [
+                Handshake::Valid,
+                Handshake::WithoutVersion,
+                Handshake::WithVersion("99"),
+                Handshake::WithKey("x"),
+                Handshake::WithSubprotocols("invalid protocol"),
+            ]
+            .map(|rest| (rest, refused("No CONNECTION upgrade")));
+            to are_refused_for_their_connection_line_before_the_function_runs {
+                equal(Vec::<(Shape, Answer)>::new())
+            }
+            when the_upgrade_line_names_another_protocol {
+                let rests = [(Handshake::WithUpgrade("notwebsocket"), refused("No WebSocket UPGRADE header found"))];
+                to are_refused_for_their_upgrade_line_before_the_function_runs {
+                    equal(Vec::<(Shape, Answer)>::new())
+                }
+            }
+        }
+        when the_request_is_http_1_0 {
+            let versions = [Version::Http10];
+            let connections = ConnectionLine::ALL;
+            let rests = RESTS.map(|rest| (rest, refused("WebSocket requires HTTP/1.1")));
+            to are_refused_for_their_version_before_the_function_runs {
+                equal(Vec::<(Shape, Answer)>::new())
+            }
+        }
+    }
+    expect(connection_lines(shape)) as the_connection_lines_of_a_refusal_of_a_handshake_of_http_1_1 {
+        let shape = Shape::of(Handshake::WithVersion("99"));
+        to are_close_when_ntex_flagged_the_request_as_an_upgrade { equal(vec!["close".to_owned()]) }
+        when the_connection_line_of_the_request_does_not_ask_for_an_upgrade {
+            let shape = Shape { connection: ConnectionLine::KeepAlive, ..Shape::of(Handshake::Valid) };
+            to are_none { equal(Vec::<String>::new()) }
         }
     }
     expect(answered_for_each(versions)) as a_handshake_by_the_value_of_its_version_line {
@@ -441,26 +614,14 @@ lets_expect! {
         }
     }
     expect(handed(received)) as a_request_that_a_handler_receives_from_ntex {
-        let received = Received::Decoded(Handshake::Valid);
+        let received = Received::Decoded(Shape::of(Handshake::Valid));
         to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
             equal(Handed { upgrade: true, connection: true, taken: true })
-        }
-        when it_declares_a_body {
-            let received = Received::DecodedWithABody;
-            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
-                equal(Handed { upgrade: true, connection: true, taken: true })
-            }
         }
         when it_asks_for_an_upgrade_in_its_connection_line_only {
             let received = Received::DecodedWithAConnectionUpgradeLineOnly;
             to carries_a_connection_that_take_io_does_not_return {
                 equal(Handed { upgrade: false, connection: true, taken: false })
-            }
-        }
-        when its_connection_line_lists_keep_alive_before_upgrade {
-            let received = Received::Decoded(Handshake::WithKeepAliveBeforeUpgrade);
-            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
-                equal(Handed { upgrade: true, connection: true, taken: true })
             }
         }
         when it_does_not_ask_for_an_upgrade {
@@ -473,6 +634,29 @@ lets_expect! {
             let received = Received::Built;
             to carries_the_upgrade_flag_without_a_connection {
                 equal(Handed { upgrade: true, connection: false, taken: false })
+            }
+        }
+    }
+    expect(handed_otherwise(&versions, &connections, expected)) as the_handshakes_that_a_handler_receives_from_ntex_by_version_connection_line_and_declared_body {
+        let versions = [Version::Http11];
+        let connections = ConnectionLine::ASKING_FOR_AN_UPGRADE;
+        let expected = Handed { upgrade: true, connection: true, taken: true };
+        to carry_the_upgrade_flag_and_a_connection_that_take_io_returns {
+            equal(Vec::<(Shape, Handed)>::new())
+        }
+        when the_connection_line_does_not_ask_for_an_upgrade {
+            let connections = [ConnectionLine::KeepAlive];
+            let expected = Handed { upgrade: false, connection: true, taken: false };
+            to carry_a_connection_that_take_io_does_not_return {
+                equal(Vec::<(Shape, Handed)>::new())
+            }
+        }
+        when the_request_is_http_1_0 {
+            let versions = [Version::Http10];
+            let connections = ConnectionLine::ALL;
+            let expected = Handed { upgrade: false, connection: true, taken: false };
+            to carry_a_connection_that_take_io_does_not_return {
+                equal(Vec::<(Shape, Handed)>::new())
             }
         }
     }

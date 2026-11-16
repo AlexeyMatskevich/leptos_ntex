@@ -1,0 +1,11 @@
+about = "RequestBody::new hands the body of a request with an Upgrade line through unread although ntex did not flag the request as an upgrade, as it does not for HTTP/1.0"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_a_refused_handshake_with_keep_alive_and_upgrade_in_its_connection_line_given_a_request_body::when_the_request_is_http_1_0::to_answers_the_next_request_on_the_connection",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            payload if carries_connection(req) => passthrough(payload),\n"
+replace = "            payload if carries_connection(req) || req.headers().contains_key(header::UPGRADE) => passthrough(payload),\n"

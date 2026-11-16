@@ -1234,6 +1234,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settled a redirect of `Res::redirect` on it; and `Accept` in the
   `ResponseOptions` whose `Location` `redirect` sets. 0.8.0 named none of
   them.
+- Upgrade the connection of a server-function WebSocket handshake whose
+  `Connection` field is `keep-alive, Upgrade` and whose `Content-Length: 0`
+  line follows its `Upgrade` line by the rules for any other handshake, which
+  the rustdoc of `NtexRequest::try_into_websocket` gives; ntex 4.8 flags such
+  a request of HTTP/1.1 as an upgrade. With 0.8.0, on ntex 3.12.3, which did
+  not, such a handshake that met the other requirements was refused with the
+  reason phrase `No WebSocket UPGRADE header found`.
 - Generate at startup the pages of a static route with optional parameters,
   such as `/blog/:page?`, as the rustdoc of
   `StaticRouteGenerator::try_generate` gives. In 0.8.0, `try_generate`

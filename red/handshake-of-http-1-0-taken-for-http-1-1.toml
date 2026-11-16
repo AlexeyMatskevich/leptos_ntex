@@ -1,0 +1,11 @@
+about = "the requirement of HTTP/1.1 holds for a handshake of HTTP/1.0"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_the_handshakes_to_a_websocket_function_by_version_connection_line_and_declared_body::when_the_request_is_http_1_0::to_are_refused_for_their_version_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::Http11 => request.version() == http::Version::HTTP_11,\n"
+replace = "            Self::Http11 => true,\n"

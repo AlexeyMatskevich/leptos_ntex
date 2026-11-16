@@ -3691,7 +3691,8 @@ fn reads_its_body(entry: Entry) -> bool {
 ///   flag, and the adapter does not read the body of such a request (the arm
 ///   of `Kind::Passthrough` in `RequestBody::new`, which the leaves of the
 ///   upgrade flag in `server_fn_http`, `method_ownership`, `file_fallback`
-///   and `protocol_contract` hold);
+///   and `protocol_contract` hold); [`responses_after_a_refused_handshake`]
+///   sends it also in HTTP/1.0, where ntex does not flag it;
 /// - for [`GivenBody::Stalled`], the entries for which [`reads_its_body`]
 ///   holds: their function holds the reader of the body while it waits for
 ///   the rest, and a body whose reader is held is not read by the adapter.
@@ -3732,18 +3733,23 @@ fn next_request() -> Call {
         .header("connection", "close")
 }
 
-/// The bytes on the wire of `call`, whose body is replaced, with `body`, and
-/// of the request of [`next_request`] after it, unless `body` is
+/// The bytes on the wire of `call` in HTTP/1.1, whose body is replaced, with
+/// `body`, and of the request of [`next_request`] after it, unless `body` is
 /// [`GivenBody::Stalled`].
 fn sent_with(call: Call, body: GivenBody) -> Vec<u8> {
+    sent_in(Version::Http11, call, body)
+}
+
+/// [`sent_with`], with `call` in `version`.
+fn sent_in(version: Version, call: Call, body: GivenBody) -> Vec<u8> {
     let given = vec![b'a'; GIVEN];
     let mut bytes = match body {
         GivenBody::Short(framing) => {
-            wire::request(&call.body([vec![b'a'; SHORT]]), Version::Http11, framing)
+            wire::request(&call.body([vec![b'a'; SHORT]]), version, framing)
         }
-        GivenBody::Within(framing) => wire::request(&call.body([given]), Version::Http11, framing),
+        GivenBody::Within(framing) => wire::request(&call.body([given]), version, framing),
         GivenBody::Stalled(framing) => {
-            let mut bytes = wire::request(&call.body([given]), Version::Http11, framing);
+            let mut bytes = wire::request(&call.body([given]), version, framing);
             let head = bytes
                 .windows(4)
                 .position(|window| window == b"\r\n\r\n")
@@ -3757,12 +3763,12 @@ fn sent_with(call: Call, body: GivenBody) -> Vec<u8> {
         }
         GivenBody::DeclaredBeyond => wire::request(
             &call.body([vec![b'a'; BODY_LIMIT + GIVEN]]),
-            Version::Http11,
+            version,
             Framing::ContentLength,
         ),
         GivenBody::ReadBeyond => wire::request(
             &call.body([given.clone(), given, vec![b'a'; LAST_CHUNK]]),
-            Version::Http11,
+            version,
             Framing::Chunked,
         ),
     };
@@ -3791,7 +3797,13 @@ fn responses_under(
     call: Call,
     body: GivenBody,
 ) -> Result<usize, String> {
-    let bytes = sent_with(call, body);
+    responses_to(sent_with(call, body), layer, entry)
+}
+
+/// The number of responses that a client reads until the server ends the
+/// connection, after it sent `bytes` to the application of
+/// [`responses_under`] for `layer` and `entry`.
+fn responses_to(bytes: Vec<u8>, layer: Option<Layer>, entry: Entry) -> Result<usize, String> {
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
@@ -3866,6 +3878,30 @@ fn answered_otherwise(
                 )),
                 Err(failure) => Some((entry, asked, body, failure)),
             }
+        })
+        .collect()
+}
+
+/// Each of `bodies` with the number of responses that a client reads until
+/// the server ends the connection, after it sent the request of
+/// [`Entry::RefusedHandshake`] with `connection: keep-alive, Upgrade`, in
+/// `version`, with that body, and the request of [`next_request`], to the
+/// application of that entry as [`responses_after`] has it.
+fn responses_after_a_refused_handshake(
+    version: Version,
+    bodies: &[GivenBody],
+) -> Vec<(GivenBody, Result<usize, String>)> {
+    bodies
+        .iter()
+        .map(|&body| {
+            let (mut call, _) = request(Entry::RefusedHandshake);
+            for (name, value) in &mut call.headers {
+                if name == "connection" {
+                    *value = b"keep-alive, Upgrade".to_vec();
+                }
+            }
+            let bytes = sent_in(version, call, body);
+            (body, responses_to(bytes, None, Entry::RefusedHandshake))
         })
         .collect()
 }
@@ -5040,6 +5076,27 @@ lets_expect! {
             let responses = 1;
             to end_the_connection_after_their_answer {
                 equal(Vec::<(Entry, AskedBy, GivenBody, String)>::new())
+            }
+        }
+    }
+    expect(responses_after_a_refused_handshake(version, &bodies)) as a_refused_handshake_with_keep_alive_and_upgrade_in_its_connection_line_given_a_request_body {
+        let bodies = [GivenBody::Short(Framing::ContentLength), GivenBody::Within(Framing::ContentLength)];
+        when the_request_is_http_1_0 {
+            let version = Version::Http10;
+            to answers_the_next_request_on_the_connection {
+                equal(vec![
+                    (GivenBody::Short(Framing::ContentLength), Ok(2)),
+                    (GivenBody::Within(Framing::ContentLength), Ok(2)),
+                ])
+            }
+        }
+        when the_request_is_http_1_1 {
+            let version = Version::Http11;
+            to ends_the_connection_after_its_answer {
+                equal(vec![
+                    (GivenBody::Short(Framing::ContentLength), Ok(1)),
+                    (GivenBody::Within(Framing::ContentLength), Ok(1)),
+                ])
             }
         }
     }

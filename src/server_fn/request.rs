@@ -311,6 +311,24 @@ where
     /// Checks the WebSocket handshake of the request and returns the incoming
     /// stream, the outgoing sink and the response of the upgrade.
     ///
+    /// The handshake is checked against these requirements, in this order:
+    /// the method is `GET`; the request is HTTP/1.1; an `Upgrade` field whose
+    /// bytes are all ASCII lists `websocket`, and a `Connection` field whose
+    /// bytes are all ASCII lists `upgrade`, in any case, among the elements
+    /// that its commas separate, as `Connection: keep-alive, Upgrade` does;
+    /// the request has a `Sec-WebSocket-Version` field; it has one, whose
+    /// value is `13`; it has one `Sec-WebSocket-Key` field, whose value is 16
+    /// bytes in base64; its `Sec-WebSocket-Protocol` fields, if it has any,
+    /// are of ASCII bytes and list one or more tokens, none of them twice;
+    /// and ntex flagged the request as an upgrade, as
+    /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and
+    /// its connection is available. A `Content-Length` field is not among
+    /// them. For a request that it reads and that misses one, the call
+    /// returns an error for the first one that it misses. ntex 4.8 does not
+    /// flag a `GET` request of HTTP/1.0 as an upgrade; the rustdoc of
+    /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+    /// gives what the routes of this crate do with the body of such a request.
+    ///
     /// In the service of a server function, which the handlers of this crate
     /// and [`get_server_fn_service`](crate::get_server_fn_service) build, the
     /// connection is upgraded after the function and its server-function
