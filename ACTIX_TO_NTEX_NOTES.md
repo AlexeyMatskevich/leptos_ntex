@@ -343,10 +343,11 @@ Legacy HTML without metadata keeps plain-file behavior.
 The section "Static routes and deployment" of [README.md](README.md) gives
 the directory through which the file routes and static routes read their
 files.
-`NamedFile` receives the original request when it carries none of the
-conditional and range fields that `NamedFile` reads, and otherwise a request
-whose only header field is the range that the adapter selected, or a request
-without header fields when the adapter selected no range.
+`NamedFile` receives the original request when it carries none of
+`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` and
+`Range`, and otherwise a request whose only header field is the range that
+the adapter selected, or a request without header fields when the adapter
+selected no range.
 
 On-demand work and regeneration are owned by the route listing's shared runtime.
 A persisted HTML hit does not recreate a regeneration callback or its reactive

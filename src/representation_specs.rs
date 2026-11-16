@@ -559,6 +559,14 @@ lets_expect! {
             let lines: Vec<&'static [u8]> = vec![b"x"];
             to are_a_list_without_tags { equal(listed(Vec::new())) }
         }
+        when a_tag_of_its_list_has_a_comma {
+            let lines: Vec<&'static [u8]> = vec![b"\"a,b\", \"e\""];
+            to are_that_tag_and_the_other { equal(listed(vec![strong("a,b"), strong("e")])) }
+        }
+        when one_quote_precedes_its_only_comma {
+            let lines: Vec<&'static [u8]> = vec![b"\"x, \"e\""];
+            to are_a_list_without_tags { equal(listed(Vec::new())) }
+        }
         when it_is_any_tag {
             let lines: Vec<&'static [u8]> = vec![b"*"];
             to are_any_tag { equal((Field::Read(IfMatch::Any), Field::Read(IfNoneMatch::Any))) }
@@ -1169,7 +1177,7 @@ lets_expect! {
 
 /// The `ETag` of the [`Validators::of`] the status of a file of the six
 /// bytes `abcdef`, and the `ETag` that `ntex_files::NamedFile` of ntex-files
-/// 3.2.0 writes, with its own validators, for that file to a GET without
+/// 4.4.0 writes, with its own validators, for that file to a GET without
 /// header fields.
 fn tags_of_one_file() -> (Option<String>, Option<String>) {
     let root = crate::tests::support::root::TempRoot::new("tags_of_one_file");
@@ -1214,7 +1222,7 @@ lets_expect! {
             to streams_it { be_true }
             when the_request_asks_for_a_range {
                 let ranged = true;
-                to streams_it { be_true }
+                to does_not_stream_it { be_false }
             }
         }
         when the_answer_is_a_206 {
@@ -1245,9 +1253,99 @@ lets_expect! {
     }
 }
 
-/// What `ntex_files::NamedFile` of ntex-files 3.2.0 answers to a GET with
+/// Each part `start-end` of the [`page`] of six bytes, `0 <= start <= end
+/// <= 5`, for which [`respond`] to a GET without header fields gives other
+/// than `206` with `Content-Range: bytes start-end/6`, with what it gives.
+fn parts_answered_otherwise() -> Vec<String> {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    (0..6u64)
+        .flat_map(|start| (start..6).map(move |end| (start, end)))
+        .filter_map(|(start, end)| {
+            let answer = respond(
+                page(Coding::Identity),
+                partial(start, end),
+                StatusCode::OK,
+                &request,
+            )
+            .map(|response| {
+                (
+                    response.status().as_u16(),
+                    response
+                        .headers()
+                        .get(header::CONTENT_RANGE)
+                        .map(|value| value.to_str().unwrap().to_owned()),
+                )
+            });
+            let expected = Ok((206, Some(format!("bytes {start}-{end}/6"))));
+            (answer != expected).then(|| format!("{start}-{end}: {answer:?}"))
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(parts_answered_otherwise()) as the_parts_of_a_file_not_answered_with_their_range {
+        to are_none { equal(Vec::<String>::new()) }
+    }
+}
+
+/// What `ntex_files::NamedFile` of ntex-files 4.4.0, with its validators
+/// turned off as [`body`] turns them off, answers to a GET with the header
+/// lines `headers` for the [`page`] file: its status.
+fn named_file_without_its_validators(headers: Vec<(&'static str, &'static [u8])>) -> u16 {
+    let root = crate::tests::support::root::TempRoot::new("named_file_without_its_validators");
+    let path = root.join("page.txt");
+    std::fs::write(&path, "abcdef").unwrap();
+    let mut request = ntex::web::test::TestRequest::default();
+    for (name, value) in headers {
+        request = request.header(name, HeaderValue::from_bytes(value).unwrap());
+    }
+    ntex_files::NamedFile::open(&path)
+        .unwrap()
+        .use_etag(false)
+        .use_last_modified(false)
+        .into_response(&request.to_http_request())
+        .status()
+        .as_u16()
+}
+
+// The fields of a request that `NamedFile::into_response` of ntex-files
+// 4.4.0 reads, one per context; [`body`] hands it a request with none of
+// them but the range that the adapter selected.
+lets_expect! {
+    expect(named_file_without_its_validators(headers)) as the_answers_of_ntex_files_without_its_validators {
+        let headers = Vec::new();
+        to are_the_file { equal(200) }
+        when the_request_has_if_match_with_a_tag {
+            let headers = vec![("if-match", b"\"x\"".as_slice())];
+            to are_a_failed_precondition { equal(412) }
+        }
+        when the_request_has_if_none_match_with_any_tag {
+            let headers = vec![("if-none-match", b"*".as_slice())];
+            to are_not_modified { equal(304) }
+        }
+        when the_request_has_if_modified_since {
+            let headers = vec![("if-modified-since", LATER.as_bytes())];
+            to are_the_file { equal(200) }
+        }
+        when the_request_has_if_unmodified_since {
+            let headers = vec![("if-unmodified-since", EARLIER.as_bytes())];
+            to are_the_file { equal(200) }
+        }
+        when the_request_has_if_range_without_range {
+            let headers = vec![("if-range", b"\"x\"".as_slice())];
+            to are_the_file { equal(200) }
+        }
+        when the_request_has_range {
+            let headers = vec![("range", b"bytes=3-4".as_slice())];
+            to are_a_part { equal(206) }
+        }
+    }
+}
+
+/// What `ntex_files::NamedFile` of ntex-files 4.4.0 answers to a GET with
 /// `Range: range` for a file of the six bytes `abcdef`, with its own
-/// validators: the status and the `Content-Range`.
+/// validators: the status and the `Content-Range`. The adapter asks it only
+/// for a part `bytes=start-end` that [`decide`] selected.
 fn named_file_answer(range: &'static str) -> (u16, Option<String>) {
     let root = crate::tests::support::root::TempRoot::new("named_file_answer");
     let path = root.join("file.txt");
@@ -1273,28 +1371,29 @@ lets_expect! {
         to are_a_part { equal((206, Some("bytes 1-2/6".to_owned()))) }
         when the_range_is_an_empty_suffix {
             let range = "bytes=-0";
-            to are_a_part_that_ends_before_it_starts { equal((206, Some("bytes 6-5/6".to_owned()))) }
+            to are_not_satisfiable { equal((416, Some("bytes */6".to_owned()))) }
         }
         when the_range_covers_the_file {
             let range = "bytes=0-5";
-            to are_the_whole_file_with_a_range { equal((200, Some("bytes 0-5/6".to_owned()))) }
+            to are_a_part_of_the_whole_file { equal((206, Some("bytes 0-5/6".to_owned()))) }
         }
         when the_unit_is_in_another_case {
             let range = "Bytes=0-1";
-            to are_not_satisfiable { equal((416, Some("bytes */6".to_owned()))) }
+            to are_a_part { equal((206, Some("bytes 0-1/6".to_owned()))) }
         }
         when the_set_has_no_range {
             let range = "bytes=";
-            to panic
+            to are_not_satisfiable { equal((416, Some("bytes */6".to_owned()))) }
         }
     }
 }
 
-/// What `ntex_files::NamedFile` of ntex-files 3.2.0 answers, with its own
+/// What `ntex_files::NamedFile` of ntex-files 4.4.0 answers, with its own
 /// validators, to a GET without header fields for a file of six bytes last
-/// modified ten seconds before the Unix epoch: its status.
+/// modified ten seconds before the Unix epoch: its status, its `ETag` and its
+/// `Last-Modified`.
 #[cfg(all(test, unix))]
-fn named_file_before_the_epoch() -> u16 {
+fn named_file_before_the_epoch() -> (u16, Option<String>, Option<String>) {
     let root = crate::tests::support::root::TempRoot::new("named_file_before_the_epoch");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
@@ -1307,16 +1406,59 @@ fn named_file_before_the_epoch() -> u16 {
         )
         .unwrap();
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    ntex_files::NamedFile::open(&path)
+    let response = ntex_files::NamedFile::open(&path)
         .unwrap()
-        .into_response(&request)
-        .status()
-        .as_u16()
+        .into_response(&request);
+    let value = |name| {
+        response
+            .headers()
+            .get(name)
+            .map(|value: &HeaderValue| value.to_str().unwrap().to_owned())
+    };
+    (
+        response.status().as_u16(),
+        value(header::ETAG),
+        value(header::LAST_MODIFIED),
+    )
 }
 
 #[cfg(all(test, unix))]
 lets_expect! {
     expect(named_file_before_the_epoch()) as the_answer_of_ntex_files_for_a_file_modified_before_the_epoch {
-        to panic
+        to is_the_file_without_validators { equal((200, None, None)) }
+    }
+}
+
+/// The `Content-Disposition` of [`respond`] for [`Decision::Full`] of the
+/// six bytes `abcdef` opened for the path `name`, to a GET without header
+/// fields, as UTF-8.
+fn content_disposition_of(name: &'static str) -> Option<String> {
+    let root = crate::tests::support::root::TempRoot::new("content_disposition_of");
+    let path = root.join("page.txt");
+    std::fs::write(&path, "abcdef").unwrap();
+    let representation = Representation::of_file(
+        Opened::of(std::fs::File::open(&path).unwrap()),
+        Path::new(name),
+        Coding::Identity,
+    )
+    .unwrap();
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    respond(representation, Decision::Full, StatusCode::OK, &request)
+        .unwrap()
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .map(|value| String::from_utf8(value.as_bytes().to_vec()).unwrap())
+}
+
+lets_expect! {
+    expect(content_disposition_of(name)) as the_content_disposition_of_a_file {
+        let name = "page.txt";
+        to is_inline_with_its_name { equal(Some("inline; filename=\"page.txt\"".to_owned())) }
+        when its_name_is_not_ascii {
+            let name = "é-=@.txt";
+            to also_has_its_name_percent_encoded_in_utf_8 {
+                equal(Some("inline; filename=\"é-=@.txt\"; filename*=UTF-8''%C3%A9-%3D%40.txt".to_owned()))
+            }
+        }
     }
 }

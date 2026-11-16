@@ -1833,6 +1833,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route resolve to more than once, such as with `page = [1, 1]`, as the
   rustdoc of `StaticRouteGenerator::try_generate` gives. In 0.8.0,
   `try_generate` rendered and counted the page once for each such path.
+- Send the `filename*` of the `Content-Disposition` of a stored file whose
+  name is not ASCII as ntex-files 4.4 encodes it: for `é-=@.txt`,
+  `UTF-8''%C3%A9-%3D%40.txt`. With 0.8.0 and ntex-files 3.2, it was
+  `UTF-8''%C3%A9%2D=@.txt`.
+- Split a UTF-8 line of `If-Match` or `If-None-Match` of a request for a
+  stored file at each comma that an even number of the double quotes of
+  the line precedes, as ntex-files 4.4 reads it: `"a,b", "e"` is the tags
+  `a,b` and `e`, and `"x, "e"` no tag. With 0.8.0 and ntex-files 3.2, both
+  were the tag `e`.
 
 ### Removed
 

@@ -47,10 +47,15 @@ impl Validators {
 
     /// The validators of a file with `inode` and `len` bytes, last modified
     /// at `modified`. When [`dated`] gives `modified` a time, the strong
-    /// `ETag` is `"{inode:x}:{len:x}:{seconds:x}:{nanoseconds:x}"`, the form
-    /// that ntex-files 3.2.0 gives, with the seconds and nanoseconds of that
-    /// time since the Unix epoch, and `Last-Modified` is that time.
-    /// Otherwise there are neither.
+    /// `ETag` is `"{inode:x}:{len:x}:{seconds:x}:{nanoseconds:x}"`, with the
+    /// seconds and nanoseconds of that time since the Unix epoch, and
+    /// `Last-Modified` is that time. Otherwise there are neither.
+    ///
+    /// That `ETag` is the one that `NamedFile` of ntex-files 4.4.0 writes,
+    /// with its own validators, for a file to which [`dated`] gives a time.
+    /// For a file last modified in the year 10000 or later, that `NamedFile`
+    /// writes an `ETag` and no `Last-Modified`, and this function gives
+    /// neither.
     fn at(inode: u64, len: u64, modified: Option<SystemTime>) -> Self {
         match dated(modified) {
             Some((modified, since)) => Self {
@@ -89,7 +94,8 @@ impl Validators {
 }
 
 /// `modified` with its time since the Unix epoch, when `modified` is set
-/// and falls in the years 1970 to 9999.
+/// and falls in the years 1970 to 9999. An HTTP-date carries no other time,
+/// and [`Validators::at`] makes both validators of a file from this one time.
 fn dated(modified: Option<SystemTime>) -> Option<(SystemTime, std::time::Duration)> {
     let modified = modified?;
     let since = modified.duration_since(UNIX_EPOCH).ok()?;
@@ -284,10 +290,10 @@ impl Conditions {
     /// The conditions of `request`:
     ///
     /// - `If-Match` and `If-None-Match`: each line of the field, read by
-    ///   the `Header` implementation of ntex-files 3.2.0 as one field;
+    ///   the `Header` implementation of ntex-files as one field;
     ///   [`Field::Unread`] when it gives an error;
     /// - `If-Unmodified-Since` and `If-Modified-Since`: the HTTP-date of the
-    ///   field, read by ntex-files 3.2.0, when the field has one line;
+    ///   field, read by ntex-files, when the field has one line;
     ///   [`Field::Unread`] when it has more than one, or when that reader
     ///   gives an error;
     /// - `Range`: its first line, read by [`ranges`];
@@ -409,7 +415,7 @@ fn ranges(value: &HeaderValue) -> Ranges {
 
 /// The value of `value`, a line of `If-Range`: [`IfRange::Malformed`] when
 /// [`field::text`](crate::field::text) gives no text of `value`; else an
-/// entity-tag when ntex-files 3.2.0 reads one from that text, else an
+/// entity-tag when ntex-files reads one from that text, else an
 /// HTTP-date when it reads one, else [`IfRange::Malformed`].
 fn if_range(value: &HeaderValue) -> IfRange {
     let Some(text) = crate::field::text(value) else {
@@ -600,9 +606,7 @@ pub(crate) fn respond(
             (response, !crate::entry::forbids_content(base))
         }
         Decision::Partial { start, end } => {
-            let mut response = body(representation, Some((start, end)), request)?;
-            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-            (response, true)
+            (body(representation, Some((start, end)), request)?, true)
         }
         Decision::NotModified => {
             let response = HttpResponse::builder(StatusCode::NOT_MODIFIED)
@@ -645,8 +649,17 @@ pub(crate) fn respond(
 /// `range`, the bytes `start` to `end` are asked of it in a request that
 /// carries only `Range: bytes=start-end`; without `range`, it is handed
 /// `request` when that has none of `If-Match`, `If-None-Match`,
-/// `If-Modified-Since`, `If-Unmodified-Since` and `Range`, which it reads,
-/// and else a request without header fields.
+/// `If-Modified-Since`, `If-Unmodified-Since` and `Range`, and else a
+/// request without header fields.
+///
+/// The adapter evaluates the request in [`decide`] and sets the validators
+/// of the response in [`respond`]; `NamedFile` is asked only for the bytes
+/// that the decision selected. With its validators off, `NamedFile` of
+/// ntex-files 4.4.0 still evaluates a request: to a `GET` of a file of six
+/// bytes, it answers `If-Match: "x"` with `412`, `If-None-Match: *` with
+/// `304` and `Range: bytes=3-4` with `206`, so a request with one of these
+/// fields is not handed to it. `If-Range` changes its answer only together
+/// with `Range`, and it takes a range only from a request.
 ///
 /// The error is [`FileRefusal::Unreadable`] when [`streams`] does not hold
 /// for that answer.
@@ -702,9 +715,18 @@ fn body(
 
 /// Whether an answer of `ntex_files::NamedFile` with `status`, to a request
 /// that asks it for a range when `ranged` holds, streams the bytes of the
-/// file: `200`, and `206` to a range.
+/// file: `200` to a request without a range, `206` to a request for a range.
+/// To the request for the bytes `start` to `end`, `start` not above `end`,
+/// that [`body`] builds, `NamedFile` of ntex-files 4.4.0 answers `206` when
+/// `start` is below the length that it read from the file, and `416`
+/// otherwise.
 fn streams(status: StatusCode, ranged: bool) -> bool {
-    status == StatusCode::OK || (ranged && status == StatusCode::PARTIAL_CONTENT)
+    let streamed = if ranged {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    status == streamed
 }
 
 #[cfg(test)]

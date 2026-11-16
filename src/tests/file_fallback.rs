@@ -845,7 +845,7 @@ lets_expect! {
         }
         when range_has_no_members {
             let headers = vec![("range", "bytes=")];
-            to rejects_without_panicking { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal("".to_owned()) }
+            to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal("".to_owned()) }
         }
         when if_match_fails_and_range_is_unsatisfiable {
             let headers = vec![("if-match", "\"not-current\""), ("range", "bytes=99-100")];
@@ -1001,7 +1001,7 @@ lets_expect::lets_expect! {
 #[cfg(all(test, unix))]
 lets_expect::lets_expect! {
     expect(support::runtime::run(move || boundary_file_response(true))) as the_pre_epoch_file_timestamp {
-        to serves_without_panicking_in_etag_generation { equal((StatusCode::OK,"world!".to_owned(),false,false,false)) }
+        to serves_the_file_without_validators { equal((StatusCode::OK,"world!".to_owned(),false,false,false)) }
     }
 }
 
