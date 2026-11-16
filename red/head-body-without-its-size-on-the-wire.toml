@@ -1,9 +1,9 @@
-about = "Contained reports no size for the body of a reply to HEAD, so the head of the response to HEAD carries neither the content-length nor the transfer-encoding of GET"
+about = "sent hands out a body without a size for a reply to HEAD, so the head of the response to HEAD carries neither the content-length nor the transfer-encoding of GET"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
-replace = "    fn size(&self) -> BodySize {\n        if self.head_only {\n            return BodySize::None;\n        }\n        self.size\n    }\n"
+find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply { request: body },\n"
+replace = "    let response = if req.method() == ntex::http::Method::HEAD {\n        response.map_body(|_, _| ResponseBody::Other(Body::None))\n    } else {\n        response\n    };\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply { request: body },\n"

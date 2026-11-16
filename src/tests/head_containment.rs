@@ -1,22 +1,73 @@
-//! HEAD requests never evaluate the body the response would carry.
+//! A HEAD request of a streamed page never runs the deferred work that the
+//! body of the response to GET carries.
 
+use super::support::{
+    http::Call,
+    wire::{self, Framing, MemoryPeer, Version},
+};
 use leptos::prelude::*;
 use lets_expect::*;
-use ntex::{
-    http::Method,
-    web::{App, test},
-};
+use ntex::web::App;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-/// A streamed SSR route with a deferred fragment: GET must render it, HEAD
-/// must return the same status without ever running the deferred work.
-/// The fragment waits for an external release, like a slow resource, so that
-/// neither the synchronous render nor the first-chunk collection can finish
-/// it; only the body stream can.
-async fn deferred_fragment(method: Method) -> (u16, bool, usize) {
+/// The release of the deferred fragment, which [`ReleaseAfterTheHandler`]
+/// sends once.
+type Release = std::rc::Rc<std::cell::RefCell<Option<futures::channel::oneshot::Sender<()>>>>;
+
+/// A middleware of the application that sends its [`Release`] once the
+/// handler has returned its response, so that from then on only a poll of
+/// the body of that response can run the deferred fragment.
+struct ReleaseAfterTheHandler(Release);
+
+impl<S, St> ntex::service::Middleware<S, St> for ReleaseAfterTheHandler {
+    type Service = ReleasingService<S>;
+
+    fn create(&self, _: &St, service: S) -> Self::Service {
+        ReleasingService {
+            service,
+            release: std::rc::Rc::clone(&self.0),
+        }
+    }
+}
+
+/// The service of [`ReleaseAfterTheHandler`].
+struct ReleasingService<S> {
+    service: S,
+    release: Release,
+}
+
+impl<S, St, In> ntex::service::Service<St, ntex::web::WebRequest<In>> for ReleasingService<S>
+where
+    S: ntex::service::Service<St, ntex::web::WebRequest<In>, Res = ntex::web::WebResponse>,
+{
+    type Res = ntex::web::WebResponse;
+    type Error = S::Error;
+
+    ntex::forward!(St, service);
+
+    async fn call(
+        &self,
+        req: ntex::web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
+    ) -> Result<ntex::web::WebResponse, S::Error> {
+        let response = ctx.call(&self.service, req).await?;
+        if let Some(release) = self.release.borrow_mut().take() {
+            let _ = release.send(());
+        }
+        Ok(response)
+    }
+}
+
+/// Sends `method` to `/`, a streamed SSR route whose deferred fragment
+/// waits for the release that [`ReleaseAfterTheHandler`] sends, and then GET
+/// `/next` on the same connection. Returns the status and the number of body
+/// bytes of the response to `method`, and whether the fragment ran by the
+/// time the response to `/next` was read; bytes after the head of a
+/// response to HEAD fail the read of that response.
+async fn deferred_fragment(method: &'static str) -> (u16, bool, usize) {
     let rendered = Arc::new(AtomicBool::new(false));
     let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
     let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
@@ -36,8 +87,10 @@ async fn deferred_fragment(method: Method) -> (u16, bool, usize) {
             </Suspense>
         }
     };
-    let app = test::init_service(
+    let release = std::rc::Rc::new(std::cell::RefCell::new(Some(release_tx)));
+    let mut peer = MemoryPeer::serve(
         App::new()
+            .middleware(ReleaseAfterTheHandler(release))
             .with_config(
                 ntex::web::WebAppConfig::new()
                     .set_value(LeptosOptions::builder().output_name("head").build()),
@@ -45,16 +98,33 @@ async fn deferred_fragment(method: Method) -> (u16, bool, usize) {
             .route(
                 "/",
                 crate::render_app_to_stream::<_, (), ()>(app_fn, leptos_router::Method::Get),
-            ),
+            )
+            .route("/next", ntex::web::get().to(|| async { "next" })),
     )
     .await;
-    let request = test::TestRequest::with_uri("/").method(method).to_request();
-    let response = test::call_service(&app, request).await;
-    let status = response.status().as_u16();
-    // Headers are out; from here only the body stream can drive the fragment.
-    let _ = release_tx.send(());
-    let body = test::read_body(response).await;
-    (status, rendered.load(Ordering::SeqCst), body.len())
+    let page = Call {
+        method,
+        ..Call::get("/")
+    };
+    let next = Call::get("/next");
+    let mut bytes = wire::request(&page, Version::Http11, Framing::ContentLength);
+    bytes.extend(wire::request(
+        &next,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    peer.send(&bytes);
+    let response = peer.response(&page).await;
+    let length = match response.body {
+        wire::Body::Complete(body) => body.len(),
+        wire::Body::Forbidden => 0,
+    };
+    let _ = peer.response(&next).await;
+    (
+        response.head.status,
+        rendered.load(Ordering::SeqCst),
+        length,
+    )
 }
 
 fn head_skips_the_body((status, rendered, length): &(u16, bool, usize)) -> AssertionResult {
@@ -78,10 +148,10 @@ fn get_renders_the_fragment((status, rendered, length): &(u16, bool, usize)) -> 
 
 lets_expect! {
     expect(crate::tests::support::runtime::run(move || deferred_fragment(method))) as the_streamed_route {
-        let method = Method::HEAD;
+        let method = "HEAD";
         to answers_head_without_running_deferred_work { head_skips_the_body }
         when the_method_is_get {
-            let method = Method::GET;
+            let method = "GET";
             to renders_the_deferred_fragment { get_renders_the_fragment }
         }
     }

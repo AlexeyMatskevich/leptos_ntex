@@ -12,6 +12,7 @@ use super::adapter;
 pub mod characters;
 pub mod collection;
 pub mod gate;
+pub mod h2;
 pub mod http;
 pub mod ntex_family;
 pub mod panics;

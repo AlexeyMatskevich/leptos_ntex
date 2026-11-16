@@ -268,8 +268,10 @@ Rejections before context setup, including an oversized declared
 `Content-Length`, do not run the context callback.
 
 HEAD still constructs the response, including SSR setup and any required
-prefetch. Once constructed, the response retains its body size and ownership
-for headers and cleanup, but does not poll its body producer.
+prefetch, and the adapter hands out its body as it hands out the body of any
+other response. The HTTP/1 and HTTP/2 services of ntex 4.8 write no byte of
+that body and do not poll it. A middleware of the application that reads the
+body of a response to HEAD reads what the handler built for that request.
 
 The WebSocket bridge has one I/O task per connection. How far it reads the
 client ahead of the application is given by `try_into_websocket` of

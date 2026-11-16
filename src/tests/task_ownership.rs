@@ -53,8 +53,9 @@
 //!   headers exist, since that code does not wait. The cancellation before
 //!   the headers is a row of the page, whose stream builder waits, and of the
 //!   server function, which waits.
-//! - A `HEAD` request ends a body without polling it, as the row of a body
-//!   dropped before its end does.
+//! - The HTTP/1 and HTTP/2 services of ntex drop the body of a response to
+//!   `HEAD` without polling it, as the row of a body dropped before its end
+//!   does.
 //! - The response of a static route does not hold the scope of the render
 //!   of its page: the static generation of the page, not the response, holds
 //!   that scope, so one row covers the ends of the response.

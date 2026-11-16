@@ -3,9 +3,9 @@ spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
     "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_lists_get::to_comes_from_the_page",
-    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_lists_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_lists_get::when_the_method_is_head::to_answers_as_for_get",
     "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_lists_get::to_comes_from_the_page",
-    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_lists_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_lists_get::when_the_method_is_head::to_answers_as_for_get",
 ]
 
 [[edit]]

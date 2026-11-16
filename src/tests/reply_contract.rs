@@ -3,8 +3,8 @@
 //!
 //! Each entry is served on a System of its own, on a thread of its own:
 //! by the HTTP/1 service of ntex over `support::wire::MemoryPeer`, whose
-//! responses are read with `MemoryPeer::response`, or in the process, where
-//! `support::http::call` reads the response that the route hands to ntex.
+//! responses are read with `MemoryPeer::response`, or by its HTTP/2 service
+//! over `support::h2::H2Peer`.
 
 use super::*;
 use crate::entry::RefusalKind;
@@ -20,7 +20,8 @@ use std::{
     panic::{self, AssertUnwindSafe},
 };
 use support::{
-    http::{Call, Head, Snapshot},
+    h2::{H2Peer, Streamed},
+    http::{Call, Head},
     wire::{self, Framing, MemoryPeer, Version},
 };
 
@@ -1790,46 +1791,6 @@ where
     })
 }
 
-/// [`exchanged`] with two peers of one service of the application, whose
-/// first two cache misses of a static page wait for each other.
-fn exchanged_by_two_misses<T, F>(
-    entry: Entry,
-    exchange: impl FnOnce([MemoryPeer; 2]) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = T> + 'static,
-    T: Send + 'static,
-{
-    on_stand(entry, move || async move {
-        let site = site(entry).await;
-        let root = site.root.clone();
-        let _misses = crate::checkpoint::arm_async(
-            crate::checkpoint::AsyncStep::CacheMissed,
-            crate::checkpoint::Key::path(std::path::Path::new(&*site.options.site_root)),
-            crate::checkpoint::AsyncAction::Meet(2),
-        );
-        let peers = MemoryPeer::serve_each(application!(entry, site)).await;
-        let outcome = exchange(peers).await;
-        drop(root);
-        outcome
-    })
-}
-
-/// Calls the application of `entry` with `call` in the process, without
-/// the HTTP/1 service of ntex, on the stand of `entry`, and reads the
-/// response whole with `support::http::call`, as [`on_stand`] runs a
-/// future.
-fn called(entry: Entry, call: Call) -> Result<Snapshot, String> {
-    on_stand(entry, move || async move {
-        let site = site(entry).await;
-        let root = site.root.clone();
-        let service = ntex::web::test::init_service(application!(entry, site)).await;
-        let snapshot = support::http::call(&service, call).await;
-        drop(root);
-        snapshot
-    })
-}
-
 /// The entries among `entries` whose request is answered with another
 /// status than [`answer`] names, each with what was observed.
 fn misanswered(entries: &[Entry]) -> Vec<(Entry, String)> {
@@ -1927,12 +1888,12 @@ fn unrepeated(get: &Head, head: &Head) -> Vec<String> {
     found
 }
 
-/// How [`heads_unlike_get`] sends HEAD and GET of an entry, so that the
-/// site answers each in the state that the entry names.
+/// How [`paired`] sends HEAD and GET of an entry, so that the site answers
+/// each in the state that the entry names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pairing {
-    /// HEAD and then GET on one connection at once: the answer to HEAD
-    /// leaves the state of the site as it was.
+    /// HEAD and then GET on one connection: the answer to HEAD leaves the
+    /// state of the site as it was.
     OneConnection,
     /// HEAD and GET on two connections, as two cache misses of a static
     /// page that wait for each other and then for one generation: the
@@ -1982,93 +1943,352 @@ fn pairing(entry: Entry) -> Pairing {
     }
 }
 
+/// The protocol over which [`paired`] sends HEAD and GET.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol {
+    /// HTTP/1.1, to the HTTP/1 service of ntex over [`MemoryPeer`].
+    Http11,
+    /// HTTP/2, to the HTTP/2 service of ntex over [`H2Peer`].
+    Http2,
+}
+
+/// The middleware of the application in front of the routes of an entry
+/// that [`paired`] serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Front {
+    /// No middleware.
+    Bare,
+    /// A [`BodyLayer`] of the [`Layer`].
+    Body(Layer),
+    /// [`PollCounting`].
+    CountingPolls,
+}
+
+/// For each response that [`PollCounting`] saw, in the order in which the
+/// routes returned them, the method of its request and the polls of its
+/// body so far.
+type Polls =
+    std::rc::Rc<std::cell::RefCell<Vec<(ntex::http::Method, std::rc::Rc<std::cell::Cell<usize>>)>>>;
+
+/// A middleware of the application that wraps the body of each response in
+/// [`Counted`] and records it in its [`Polls`].
+struct PollCounting(Polls);
+
+/// A body that yields the chunks of `body`, has its size, and counts the
+/// calls of its `poll_next_chunk` in `polls`.
+struct Counted {
+    body: ntex::http::body::ResponseBody<ntex::http::body::Body>,
+    polls: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl ntex::http::body::MessageBody for Counted {
+    fn size(&self) -> ntex::http::body::BodySize {
+        self.body.size()
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<ntex::util::Bytes, std::rc::Rc<dyn std::error::Error>>>>
+    {
+        self.polls.set(self.polls.get() + 1);
+        self.body.poll_next_chunk(cx)
+    }
+}
+
+impl<S, St> ntex::service::Middleware<S, St> for PollCounting {
+    type Service = PollCountingService<S>;
+
+    fn create(&self, _: &St, service: S) -> Self::Service {
+        PollCountingService {
+            service,
+            polls: std::rc::Rc::clone(&self.0),
+        }
+    }
+}
+
+/// The service of [`PollCounting`].
+struct PollCountingService<S> {
+    service: S,
+    polls: Polls,
+}
+
+impl<S, St, In> ntex::service::Service<St, ntex::web::WebRequest<In>> for PollCountingService<S>
+where
+    S: ntex::service::Service<St, ntex::web::WebRequest<In>, Res = ntex::web::WebResponse>,
+{
+    type Res = ntex::web::WebResponse;
+    type Error = S::Error;
+
+    ntex::forward!(St, service);
+
+    async fn call(
+        &self,
+        req: ntex::web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
+    ) -> Result<ntex::web::WebResponse, S::Error> {
+        use ntex::http::body::{Body, ResponseBody};
+        let method = req.method().clone();
+        let response = ctx.call(&self.service, req).await?;
+        let polls = std::rc::Rc::new(std::cell::Cell::new(0));
+        self.polls
+            .borrow_mut()
+            .push((method, std::rc::Rc::clone(&polls)));
+        Ok(response
+            .map_body(|_, body| ResponseBody::Other(Body::from_message(Counted { body, polls }))))
+    }
+}
+
+/// What [`paired`] observed of the responses to HEAD and to GET of the
+/// target of an entry.
+struct Paired {
+    of_get: Head,
+    /// The number of bytes of the body of the response to GET.
+    get_body: usize,
+    of_head: Head,
+    /// What the response to HEAD carried after its head, as text.
+    after_head: Vec<String>,
+    /// The [`Polls`] of [`Front::CountingPolls`], with each method as
+    /// text, once both responses were read; empty behind another front.
+    polls: Vec<(String, usize)>,
+}
+
+/// What a client observes of the responses to HEAD and to GET of the target
+/// of `entry`, sent over `protocol` as the [`Pairing`] of `entry` says to
+/// the application of `entry` behind `front`, as [`on_stand`] runs a future.
+fn paired(entry: Entry, protocol: Protocol, front: Front) -> Result<Paired, String> {
+    let (get, framing) = request(entry);
+    let head = Call {
+        method: "HEAD",
+        ..get.clone()
+    };
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let _misses = (pairing(entry) == Pairing::TwoCacheMisses).then(|| {
+            crate::checkpoint::arm_async(
+                crate::checkpoint::AsyncStep::CacheMissed,
+                crate::checkpoint::Key::path(std::path::Path::new(&*site.options.site_root)),
+                crate::checkpoint::AsyncAction::Meet(2),
+            )
+        });
+        let polls = Polls::default();
+        let pair = Pair {
+            protocol,
+            pairing: pairing(entry),
+            get: &get,
+            head: &head,
+            framing,
+        };
+        let mut observed = match front {
+            Front::Bare => pair.exchange(application!(entry, site)).await,
+            Front::Body(layer) => {
+                let app = App::new().middleware(BodyLayer(layer));
+                pair.exchange(application!(
+                    app,
+                    ntex::web::WebAppConfig::new(),
+                    |_: &mut ServiceConfig| {},
+                    entry,
+                    site,
+                    LIMIT
+                ))
+                .await
+            }
+            Front::CountingPolls => {
+                let app = App::new().middleware(PollCounting(std::rc::Rc::clone(&polls)));
+                pair.exchange(application!(
+                    app,
+                    ntex::web::WebAppConfig::new(),
+                    |_: &mut ServiceConfig| {},
+                    entry,
+                    site,
+                    LIMIT
+                ))
+                .await
+            }
+        };
+        observed.polls = polls
+            .borrow()
+            .iter()
+            .map(|(method, count)| (method.to_string(), count.get()))
+            .collect();
+        drop(root);
+        observed
+    })
+}
+
+/// HEAD and GET of one target, as [`paired`] sends them.
+struct Pair<'a> {
+    protocol: Protocol,
+    pairing: Pairing,
+    get: &'a Call,
+    head: &'a Call,
+    /// The framing of the requests over HTTP/1.1.
+    framing: Framing,
+}
+
+impl Pair<'_> {
+    /// Serves `app` with the service of ntex for the protocol, sends HEAD and
+    /// GET, and reads both responses.
+    ///
+    /// On one connection over HTTP/1.1 the response to GET is read from the
+    /// bytes that follow the head of the response to HEAD, so bytes after
+    /// that head make the read of the second response fail; on two
+    /// connections the bytes that the server writes after that head while
+    /// the runtime settles are what followed it. Over HTTP/2 what followed
+    /// the head is the DATA of the stream of HEAD, and a stream that its
+    /// head did not end.
+    async fn exchange<U, S>(&self, app: U) -> Paired
+    where
+        U: ntex::service::IntoServiceFactory<S, (), ntex::http::Request>,
+        S: ntex::service::ServiceFactory<(), ntex::http::Request> + 'static,
+        S::Error: ntex::http::ResponseError + 'static,
+        S::InitError: ntex::error::IntoFailure,
+        S::Res: Into<ntex::http::Response>,
+    {
+        let length = |body: wire::Body| match body {
+            wire::Body::Complete(bytes) => bytes.len(),
+            wire::Body::Forbidden => 0,
+        };
+        let written = |bytes: Vec<u8>| {
+            (!bytes.is_empty())
+                .then(|| {
+                    format!(
+                        "bytes after the head of the response to HEAD: {:?}",
+                        String::from_utf8_lossy(&bytes)
+                    )
+                })
+                .into_iter()
+                .collect()
+        };
+        let streamed = |of_head: &Streamed| {
+            let mut found = Vec::new();
+            if !of_head.ended_by_its_head {
+                found.push("the head of the response to HEAD did not end its stream".to_owned());
+            }
+            if !of_head.data.is_empty() {
+                found.push(format!(
+                    "DATA after the head of the response to HEAD: {:?}",
+                    String::from_utf8_lossy(&of_head.data)
+                ));
+            }
+            found
+        };
+        let (of_get, get_body, of_head, after_head) = match (self.protocol, self.pairing) {
+            (Protocol::Http11, Pairing::OneConnection) => {
+                let mut peer = MemoryPeer::connector(ntex::SharedCfg::default(), app)();
+                let mut bytes = wire::request(self.head, Version::Http11, self.framing);
+                bytes.extend(wire::request(self.get, Version::Http11, self.framing));
+                peer.send(&bytes);
+                let of_head = peer.response(self.head).await.head;
+                let of_get = peer.response(self.get).await;
+                (of_get.head, length(of_get.body), of_head, Vec::new())
+            }
+            (Protocol::Http11, Pairing::TwoCacheMisses) => {
+                let connect = MemoryPeer::connector(ntex::SharedCfg::default(), app);
+                let (mut for_head, mut for_get) = (connect(), connect());
+                for_head.send(&wire::request(self.head, Version::Http11, self.framing));
+                for_get.send(&wire::request(self.get, Version::Http11, self.framing));
+                let of_head = for_head.response(self.head).await.head;
+                let after_head = for_head.written_while_settling().await;
+                let of_get = for_get.response(self.get).await;
+                (
+                    of_get.head,
+                    length(of_get.body),
+                    of_head,
+                    written(after_head),
+                )
+            }
+            (Protocol::Http2, Pairing::OneConnection) => {
+                let peer = H2Peer::connector(app)();
+                let of_head = peer.response(self.head).await;
+                let of_get = peer.response(self.get).await;
+                let after_head = streamed(&of_head);
+                (of_get.head, of_get.data.len(), of_head.head, after_head)
+            }
+            (Protocol::Http2, Pairing::TwoCacheMisses) => {
+                let connect = H2Peer::connector(app);
+                let (for_head, for_get) = (connect(), connect());
+                let (of_head, of_get) =
+                    futures::join!(for_head.response(self.head), for_get.response(self.get));
+                let after_head = streamed(&of_head);
+                (of_get.head, of_get.data.len(), of_head.head, after_head)
+            }
+        };
+        Paired {
+            of_get,
+            get_body,
+            of_head,
+            after_head,
+            polls: Vec::new(),
+        }
+    }
+}
+
 /// The entries among `entries` whose method is [`Methods::GetAndHead`] and
-/// whose response to HEAD does not repeat the response to GET, each with
-/// what differs.
-///
-/// HEAD and GET of the target of the entry are sent as its [`Pairing`]
-/// says. On one connection the response to GET is read from the bytes that
-/// follow the head of the response to HEAD, so bytes after that head make
-/// the read of the second response fail; on two connections the bytes that
-/// the server writes after that head while the runtime settles are among
-/// what differs.
-fn heads_unlike_get(entries: &[Entry]) -> Vec<(Entry, String)> {
+/// whose response to HEAD does not repeat the response to GET, sent over
+/// `protocol` with the application behind a [`BodyLayer`] of `layer` when
+/// there is one, each with what differs.
+fn heads_unlike_get(
+    entries: &[Entry],
+    protocol: Protocol,
+    layer: Option<Layer>,
+) -> Vec<(Entry, String)> {
+    let front = layer.map_or(Front::Bare, Front::Body);
     entries
         .iter()
         .filter(|&&entry| method(entry) == Methods::GetAndHead)
-        .filter_map(|&entry| {
-            let (get, framing) = request(entry);
-            let head = Call {
-                method: "HEAD",
-                ..get.clone()
-            };
-            let observed = match pairing(entry) {
-                Pairing::OneConnection => exchanged(entry, move |mut peer| async move {
-                    let mut bytes = wire::request(&head, Version::Http11, framing);
-                    bytes.extend(wire::request(&get, Version::Http11, framing));
-                    peer.send(&bytes);
-                    let of_head = peer.response(&head).await.head;
-                    let of_get = peer.response(&get).await.head;
-                    (of_get, of_head, Vec::new())
-                }),
-                Pairing::TwoCacheMisses => {
-                    exchanged_by_two_misses(entry, move |[mut for_head, mut for_get]| async move {
-                        for_head.send(&wire::request(&head, Version::Http11, framing));
-                        for_get.send(&wire::request(&get, Version::Http11, framing));
-                        let of_head = for_head.response(&head).await.head;
-                        let after_head = for_head.written_while_settling().await;
-                        let of_get = for_get.response(&get).await.head;
-                        (of_get, of_head, after_head)
-                    })
-                }
-            };
-            match observed {
-                Ok((of_get, of_head, after_head)) => {
-                    let mut found = unrepeated(&of_get, &of_head);
-                    if !after_head.is_empty() {
-                        found.push(format!(
-                            "bytes after the head of the response to HEAD: {:?}",
-                            String::from_utf8_lossy(&after_head)
-                        ));
-                    }
-                    (!found.is_empty()).then(|| (entry, found.join("; ")))
-                }
-                Err(failure) => Some((entry, failure)),
+        .filter_map(|&entry| match paired(entry, protocol, front) {
+            Ok(paired) => {
+                let mut found = unrepeated(&paired.of_get, &paired.of_head);
+                found.extend(paired.after_head);
+                (!found.is_empty()).then(|| (entry, found.join("; ")))
             }
+            Err(failure) => Some((entry, failure)),
         })
         .collect()
 }
 
 /// The entries among `entries` whose method is [`Methods::GetAndHead`] and
-/// whose response to HEAD, called in the process, has a body that yields
-/// bytes, each with those bytes as text.
-///
-/// In the process the body is the one that the route hands to ntex; the
-/// HTTP/1 service of `ntex` 3.12.3, which writes no body for HEAD, is not
-/// involved.
-fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
+/// for which [`PollCounting`] in front of their routes, over `protocol`,
+/// saw other than one response to HEAD whose body was not polled and one
+/// response to GET whose body was polled when it carried bytes, each with
+/// what it saw.
+fn head_bodies_polled(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
     entries
         .iter()
         .filter(|&&entry| method(entry) == Methods::GetAndHead)
-        .filter_map(|&entry| {
-            let (get, _) = request(entry);
-            let head = Call {
-                method: "HEAD",
-                ..get
-            };
-            match called(entry, head) {
-                Ok(snapshot) if snapshot.body.is_empty() => None,
-                Ok(snapshot) => Some((
-                    entry,
-                    format!(
-                        "{} bytes of body: {:?}",
-                        snapshot.body.len(),
-                        String::from_utf8_lossy(&snapshot.body)
-                    ),
-                )),
+        .filter_map(
+            |&entry| match paired(entry, protocol, Front::CountingPolls) {
+                Ok(paired) => {
+                    let of = |method: &str| -> Vec<usize> {
+                        paired
+                            .polls
+                            .iter()
+                            .filter(|(of, _)| of == method)
+                            .map(|&(_, polls)| polls)
+                            .collect()
+                    };
+                    let mut found = Vec::new();
+                    let head = of("HEAD");
+                    if head != [0] {
+                        found.push(format!(
+                            "polls of the bodies of the responses to HEAD: {head:?}"
+                        ));
+                    }
+                    let get = of("GET");
+                    match get.as_slice() {
+                        [polls] if *polls > 0 || paired.get_body == 0 => {}
+                        _ => found.push(format!(
+                            "polls of the bodies of the responses to GET, of {} bytes: {get:?}",
+                            paired.get_body
+                        )),
+                    }
+                    (!found.is_empty()).then(|| (entry, found.join("; ")))
+                }
                 Err(failure) => Some((entry, failure)),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -3697,11 +3917,30 @@ lets_expect! {
     expect(misanswered(Entry::ALL)) as the_entries_of_the_adapter {
         to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
     }
-    expect(heads_unlike_get(Entry::ALL)) as the_entries_answering_get_and_head {
+    expect(heads_unlike_get(Entry::ALL, protocol, layer)) as the_entries_answering_get_and_head {
+        let protocol = Protocol::Http11;
+        let layer = None;
         to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+        when a_middleware_of_the_application_reads_the_body {
+            let layer = Some(Layer::Buffering);
+            to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when over_http_2 {
+            let protocol = Protocol::Http2;
+            to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+            when a_middleware_of_the_application_reads_the_body {
+                let layer = Some(Layer::Buffering);
+                to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+            }
+        }
     }
-    expect(heads_with_a_body(Entry::ALL)) as the_entries_answering_head_in_the_process {
-        to head_yields_no_body { equal(Vec::<(Entry, String)>::new()) }
+    expect(head_bodies_polled(Entry::ALL, protocol)) as the_bodies_of_the_responses_to_head_under_a_middleware_that_wraps_them {
+        let protocol = Protocol::Http11;
+        to are_dropped_unpolled { equal(Vec::<(Entry, String)>::new()) }
+        when over_http_2 {
+            let protocol = Protocol::Http2;
+            to are_dropped_unpolled { equal(Vec::<(Entry, String)>::new()) }
+        }
     }
     expect(refusals_with_fields_of_the_application(Entry::ALL)) as the_refusals_after_the_context_of_the_application {
         to keep_their_status_and_leave_out_its_content_selection_and_freshness_fields { equal(Vec::<(Entry, String)>::new()) }

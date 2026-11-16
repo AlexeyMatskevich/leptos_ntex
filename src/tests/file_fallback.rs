@@ -271,7 +271,6 @@ lets_expect! {
             when the_method_is_head {
                 let request = FileRequest { uri: "/missing".into(), method: HttpMethod::HEAD, ..Default::default() };
                 to preserves_the_404_mime { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
-                to yields_no_shell_body { have(body) equal(String::new()) }
             }
             when additional_context_sets_a_header {
                 let request = FileRequest { uri: "/missing".into(), context: true, ..Default::default() };
@@ -291,7 +290,7 @@ lets_expect! {
             to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
             when the_method_is_head {
                 let request = FileRequest { uri: "/./hello.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
-                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())), have(body) equal(String::new()) }
+                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
             }
         }
         when a_letter_of_the_file_name_is_percent_encoded {
@@ -299,7 +298,7 @@ lets_expect! {
             to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
             when the_method_is_head {
                 let request = FileRequest { uri: "/hell%6F.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
-                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())), have(body) equal(String::new()) }
+                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
             }
         }
         when the_target_is_a_well_known_resource {
@@ -506,7 +505,7 @@ lets_expect! {
             to is_sent_with_the_bytes_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
             when the_method_is_head {
                 let method = HttpMethod::HEAD;
-                to is_sent_with_the_head_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal(String::new()), have(encoding) equal(Some("br".to_owned())) }
+                to is_sent_with_the_head_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(encoding) equal(Some("br".to_owned())) }
             }
             when the_status_is_a_redirection {
                 let set_status = Some(StatusCode::FOUND);
@@ -663,7 +662,7 @@ lets_expect! {
         to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
         when the_method_is_head {
             let method = HttpMethod::HEAD;
-            to answers_with_that_status_without_content { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal(String::new()) }
+            to answers_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT) }
         }
         when a_range_is_requested {
             let condition = Some(("range", "bytes=1-2"));
@@ -2126,7 +2125,7 @@ mod methods {
             to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
             when the_method_is_head {
                 let method = "HEAD";
-                to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
+                to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
             }
             when the_request_has_a_body {
                 let body = RequestBody::WithinTheLimit;
@@ -2137,7 +2136,7 @@ mod methods {
                 to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("card".to_owned())) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
+                    to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("card".to_owned())) }
                 }
             }
             when the_file_is_at_the_templates_of_two_pages_that_do_not_list_get {
@@ -2145,7 +2144,7 @@ mod methods {
                 to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("note".to_owned())) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
+                    to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("note".to_owned())) }
                 }
             }
             when the_file_is_at_the_template_of_a_page_that_lists_get {
@@ -2153,7 +2152,7 @@ mod methods {
                 to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_response(200, None, HTML_TYPE, Content::Empty) }
+                    to answers_as_for_get { each_response(200, None, HTML_TYPE, Content::Page) }
                 }
             }
             when the_path_has_no_file {
@@ -2161,7 +2160,7 @@ mod methods {
                 to renders_the_shell_with_404 { each_response(404, None, HTML_TYPE, Content::Shell) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_response(404, None, HTML_TYPE, Content::Empty) }
+                    to answers_as_for_get { each_response(404, None, HTML_TYPE, Content::Shell) }
                 }
                 when the_request_has_a_body {
                     let body = RequestBody::WithinTheLimit;
@@ -2188,7 +2187,7 @@ mod methods {
                     to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to answers_as_for_get_without_the_content { each_response(200, None, HTML_TYPE, Content::Empty) }
+                        to answers_as_for_get { each_response(200, None, HTML_TYPE, Content::Page) }
                     }
                 }
             }
@@ -2443,8 +2442,8 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
 }
 
 /// The answers to `GET` and `HEAD` of [`package_mount_answers`] that serve
-/// the file of the directory that each path below it names, with the size of
-/// that file and with its body for `GET` alone, and answer the path of the
+/// the file of the directory that each path below it names, with the size
+/// and the body of that file for both methods, and answer the path of the
 /// directory itself, with and without a trailing `/`, with the `404` of the
 /// package scope.
 fn the_files_below_the_package_directory()
@@ -2467,7 +2466,7 @@ fn the_files_below_the_package_directory()
         } else {
             let size = BodySize::Sized(body.len() as u64);
             answers.push((below, "GET", 200, size, body.to_owned()));
-            answers.push((below, "HEAD", 200, size, String::new()));
+            answers.push((below, "HEAD", 200, size, body.to_owned()));
         }
     }
     answers

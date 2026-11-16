@@ -1,9 +1,0 @@
-about = "sent hands a response to ntex without contain, so its body is not inside Contained"
-spec = "src/tests/file_fallback.rs"
-target = "lib"
-fails = ["tests::file_fallback::expect_the_fallback_response::when_the_target_is_missing::when_the_method_is_head::to_yields_no_shell_body"]
-
-[[edit]]
-file = "src/entry/reply.rs"
-find = "    let head_only = req.method() == Method::HEAD;\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply {\n            head_only,\n            request: body,\n        },\n        period,\n    )\n"
-replace = "    let _ = (req, period, body);\n    response\n"

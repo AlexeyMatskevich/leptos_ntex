@@ -1,4 +1,4 @@
-about = "Contained closes the connection of an HTTP/1.0 request when the streamed body that it wraps ends, also for HEAD, so a body layer of the application loses what it writes after that end"
+about = "Contained closes the connection of an HTTP/1.0 request when the streamed body that it wraps ends, so a body layer of the application loses what it writes after that end"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [
@@ -12,13 +12,13 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n"
-replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n        closes,\n"
+find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n"
+replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    closing(body, io, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        closes,\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    head_only: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
-replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
+find = "    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
+replace = "    closes: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
@@ -27,5 +27,5 @@ replace = "        if self.closes\n            && let Some(io) = &self.io\n     
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            None => contained(body, io, head_only, period, request),\n"
-replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, head_only, period, request, closes)\n            }\n"
+find = "            None => contained(body, io, period, request),\n"
+replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, period, request, closes)\n            }\n"

@@ -1,9 +1,9 @@
 about = "sent hands a response to ntex without contain, so its body is not inside Contained"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
-fails = ["tests::reply_contract::expect_the_entries_answering_head_in_the_process::to_head_yields_no_body"]
+fails = ["tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::to_leaves_the_connection_to_the_next_request"]
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    let head_only = req.method() == Method::HEAD;\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply {\n            head_only,\n            request: body,\n        },\n        period,\n    )\n"
+find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply { request: body },\n        period,\n    )\n"
 replace = "    let _ = (req, period, body);\n    response\n"

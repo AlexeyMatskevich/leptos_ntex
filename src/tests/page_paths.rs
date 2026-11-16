@@ -566,51 +566,53 @@ fn to_the_end(ended: wire::Ended, call: &Call) -> (Head, Vec<u8>) {
     (head, body)
 }
 
-/// For each stand, and each route that takes `method`, `seen` of the route.
-fn each_cell(method: &'static str, seen: impl Fn(&Mounted) -> Seen) -> Vec<(String, Seen)> {
+/// For each stand, and each route that takes `method`, `seen` of the stand
+/// and the route.
+fn each_cell(method: &'static str, seen: impl Fn(Stand, &Mounted) -> Seen) -> Vec<(String, Seen)> {
     Stand::ALL
         .iter()
         .flat_map(|stand| {
             routes()
                 .into_iter()
                 .filter(|mounted| mounted.takes().contains(&method))
-                .map(|mounted| (cell(*stand, method, &mounted), seen(&mounted)))
+                .map(|mounted| (cell(*stand, method, &mounted), seen(*stand, &mounted)))
                 .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// The text that a page shows: `text`, and nothing for `HEAD`, whose
-/// answer has no body.
-fn shown(method: &str, text: String) -> Option<String> {
-    (method != "HEAD").then_some(text)
+/// The text that a page shows on `stand`: `text`, and nothing for `HEAD` on
+/// a wire stand, where its answer has no body. In the process the body of
+/// the answer to `HEAD` is the body of the answer to `GET`.
+fn shown(stand: Stand, method: &str, text: String) -> Option<String> {
+    (stand == Stand::InProcess || method != "HEAD").then_some(text)
 }
 
 /// For each stand and each route that takes `method`, the status of a page
 /// of the route, the `Content-Type` of a page, and the prefix of the route
 /// followed by `rest`.
 fn located(rest: &'static str, method: &'static str) -> Vec<(String, Seen)> {
-    each_cell(method, |mounted| Seen {
+    each_cell(method, |stand, mounted| Seen {
         status: mounted.page_status(),
         content_type: vec![PAGE_TYPE.to_owned()],
-        text: shown(method, format!("{}{rest}", mounted.prefix)),
+        text: shown(stand, method, format!("{}{rest}", mounted.prefix)),
     })
 }
 
 /// For each stand and each route that takes `method`, the status of a page
 /// of the route, the `Content-Type` of a page, and `name`.
 fn named(name: &'static str, method: &'static str) -> Vec<(String, Seen)> {
-    each_cell(method, |mounted| Seen {
+    each_cell(method, |stand, mounted| Seen {
         status: mounted.page_status(),
         content_type: vec![PAGE_TYPE.to_owned()],
-        text: shown(method, name.to_owned()),
+        text: shown(stand, method, name.to_owned()),
     })
 }
 
 /// For each stand and each route that takes `method`, `404` without a
 /// `Content-Type` and with an empty body.
 fn refused(method: &'static str) -> Vec<(String, Seen)> {
-    each_cell(method, |_| Seen {
+    each_cell(method, |_, _| Seen {
         status: 404,
         content_type: Vec::new(),
         text: Some(String::new()),

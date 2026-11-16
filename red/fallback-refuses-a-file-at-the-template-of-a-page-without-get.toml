@@ -3,9 +3,9 @@ spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
     "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_does_not_list_get::to_serves_the_file",
-    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_does_not_list_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_does_not_list_get::when_the_method_is_head::to_answers_as_for_get",
     "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_templates_of_two_pages_that_do_not_list_get::to_serves_the_file",
-    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_templates_of_two_pages_that_do_not_list_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_templates_of_two_pages_that_do_not_list_get::when_the_method_is_head::to_answers_as_for_get",
 ]
 
 [[edit]]

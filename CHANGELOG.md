@@ -864,9 +864,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
-  for a path without a file. 0.8.0 handed this body to ntex as it was, and
-  the HTTP/1 dispatcher of `ntex` 3.12.3 polls a sized or streamed body to
-  its end for HEAD although it writes none of it.
+  for a path without a file. 0.8.0 handed this body to `ntex` 3.12.3, whose
+  HTTP/1 dispatcher polls a sized or streamed body to its end for HEAD
+  although it writes none of it; the HTTP/1 and HTTP/2 services of `ntex` 4.8
+  do not poll the body of a response to HEAD.
 - End the route walk of `generate_route_list*` before the function returns, as
   the documentation of `generate_route_list` describes. The Owner that was
   current where the function was called is current again. The adapter cleans
@@ -1232,6 +1233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Hand out the body of a response to HEAD as the body of any other response,
+  so a middleware of the application that reads it reads what the handler
+  built for that request. For HEAD, 0.8.0 ended the body of a page, of a
+  file, of a server function and of a page of a static route at its first
+  poll, so such a middleware read no byte of it.
 - On Unix, when the static generation of an existing page with one name is
   keyed, take whether the directory of the page folds ASCII case from a
   lookup of the page under the opposite ASCII case where that lookup shows

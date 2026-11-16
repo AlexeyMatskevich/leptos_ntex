@@ -11,7 +11,7 @@ use crate::server_fn::request::carries_connection;
 use crate::static_routes::RenderedPage;
 use ntex::{
     http::{
-        Method, Payload, ResponseHead, StatusCode, Version,
+        Payload, ResponseHead, StatusCode, Version,
         body::{Body, BodySize, MessageBody, ResponseBody},
         error::PayloadError,
         header::{self, HeaderMap, HeaderName, HeaderValue},
@@ -428,15 +428,11 @@ fn sent(
     period: Millis,
     body: RequestBody,
 ) -> HttpResponse {
-    let head_only = req.method() == Method::HEAD;
     contain(
         req.version(),
         req.io().cloned(),
         response,
-        Exit::Reply {
-            head_only,
-            request: body,
-        },
+        Exit::Reply { request: body },
         period,
     )
 }
@@ -519,8 +515,7 @@ fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
 
 /// `response` for `req` as the service that `get_server_fn_service`
 /// returns hands it out, through [`contain`] at [`Exit::Service`]: its body
-/// inside [`Contained`], which yields the chunks of that body also for HEAD,
-/// and its head framed by [`frame`].
+/// inside [`Contained`], and its head framed by [`frame`].
 pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
     contain(
         req.version(),
@@ -533,12 +528,9 @@ pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResp
 
 /// The exit through which [`contain`] hands out a response.
 enum Exit {
-    /// [`sent`], the exit of [`Reply::finish`], for a request whose method
-    /// is HEAD when `head_only` and whose body is `request`.
-    Reply {
-        head_only: bool,
-        request: RequestBody,
-    },
+    /// [`sent`], the exit of [`Reply::finish`], for a request whose body
+    /// is `request`.
+    Reply { request: RequestBody },
     /// [`terminating`], the exit of the service that `get_server_fn_service`
     /// returns, which holds no body of a request. Its body is not replaced
     /// by [`without_content`]: the handler that runs the service decides the
@@ -551,7 +543,7 @@ enum Exit {
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one; otherwise with its body inside
 /// [`Contained`], given `io` as [`held`] gives it, `period` for its
-/// [`Probe`], and, at [`Exit::Reply`], its `head_only` and its `request`.
+/// [`Probe`], and, at [`Exit::Reply`], its `request`.
 /// At each exit its head is framed by [`frame`] for the size of the body
 /// that this function hands out.
 fn contain(
@@ -562,9 +554,9 @@ fn contain(
     period: Millis,
 ) -> HttpResponse {
     let io = held(version, io);
-    let (head_only, request) = match exit {
-        Exit::Reply { head_only, request } => (head_only, Some(request)),
-        Exit::Service => (false, None),
+    let request = match exit {
+        Exit::Reply { request } => Some(request),
+        Exit::Service => None,
     };
     response.map_body(|head, body| {
         let bodiless = match request {
@@ -573,7 +565,7 @@ fn contain(
         };
         let body = match bodiless {
             Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, head_only, period, request),
+            None => contained(body, io, period, request),
         };
         frame(head, body.size());
         body
@@ -600,7 +592,6 @@ const PROBE_PERIOD: Millis = Millis(1_000);
 fn contained(
     body: ResponseBody<Body>,
     io: Option<IoRef>,
-    head_only: bool,
     period: Millis,
     request: Option<RequestBody>,
 ) -> ResponseBody<Body> {
@@ -608,7 +599,6 @@ fn contained(
         size: body.size(),
         body: Some(body),
         io,
-        head_only,
         probe: Probe {
             period,
             timer: None,
@@ -620,23 +610,24 @@ fn contained(
 /// The body that [`contain`] hands out around the body of a response: at
 /// [`Exit::Service`], and at [`Exit::Reply`] unless [`without_content`]
 /// gives a body in its place. It reports the size of that body and yields
-/// its chunks, except in two cases:
+/// its chunks. When that body fails and `io`, the connection of an HTTP/1
+/// request, is present, the connection is terminated before the error is
+/// returned. After the head was written, the HTTP/1 dispatcher of ntex 4.8
+/// answers a body error with the orderly close of the connection, which
+/// also ends a whole body that the close delimits; the termination resets
+/// the connection, so the client tells a cut body from a whole one.
 ///
-/// - At [`Exit::Reply`] for HEAD (`head_only`) it never polls that body.
-///   The HTTP/1 dispatcher of ntex 3.12.3 writes no bytes of a body for
-///   HEAD, but polls a sized or streamed body to its end.
-/// - When that body fails and `io`, the connection of an HTTP/1 request, is
-///   present, the connection is terminated before the error is returned.
-///   After the head was written, the HTTP/1 dispatcher of ntex 4.8 answers a
-///   body error with the orderly close of the connection, which also ends a
-///   whole body that the close delimits; the termination resets the
-///   connection, so the client tells a cut body from a whole one.
+/// The body of a response to HEAD is handed out as the body of any other
+/// response. The HTTP/1 and HTTP/2 services of ntex 4.8 write no byte of it
+/// and do not poll it, so it is dropped unpolled with the response. A
+/// middleware of the application that reads the body of a response to HEAD
+/// reads its chunks.
 ///
-/// When that body ends, and at once for HEAD, it drops that body, then, at
-/// [`Exit::Reply`], polls [`RequestBody::poll_discard`] of `request`, and
-/// ends when that poll is ready with `Ok`; when it is ready with `Err`, the
-/// connection `io`, when present, is terminated and the error is returned,
-/// as for an error of that body. At [`Exit::Service`] it ends once that body
+/// When that body ends, it drops that body, then, at [`Exit::Reply`],
+/// polls [`RequestBody::poll_discard`] of `request`, and ends when that poll
+/// is ready with `Ok`; when it is ready with `Err`, the connection `io`,
+/// when present, is terminated and the error is returned, as for an error
+/// of that body. At [`Exit::Service`] it ends once that body
 /// ends.
 ///
 /// When that body answers a poll with `Pending` and `io` is present, the
@@ -656,7 +647,6 @@ struct Contained {
     /// The size of the body of the response.
     size: BodySize,
     io: Option<IoRef>,
-    head_only: bool,
     probe: Probe,
     /// The body of the request, at [`Exit::Reply`].
     request: Option<RequestBody>,
@@ -694,9 +684,6 @@ impl MessageBody for Contained {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
-        if self.head_only {
-            self.body = None;
-        }
         if let Some(body) = &mut self.body {
             match body.poll_next_chunk(cx) {
                 Poll::Ready(None) => {}

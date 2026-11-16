@@ -629,9 +629,6 @@ enum Moment {
     AtTheEndOfAResponseOverHttp2,
     /// [`Moment::AtTheEndOfTheResponse`] with no reader handed out.
     AtTheEndOfAResponseThatHandedOutNoReader,
-    /// [`Moment::AtTheEndOfTheResponse`] for a request of HEAD, whose body
-    /// [`contain`] never polls, with no reader handed out.
-    AtTheEndOfAResponseToHead,
     /// The reader of [`RequestBody::reader`], polled until it ends.
     InTheReader,
     /// The last handle of the body, dropped with no read.
@@ -746,8 +743,7 @@ async fn panicking(head: Head, moment: Moment, panic: Panic) -> Seen {
         }
         Moment::AtTheEndOfTheResponse
         | Moment::AtTheEndOfAResponseOverHttp2
-        | Moment::AtTheEndOfAResponseThatHandedOutNoReader
-        | Moment::AtTheEndOfAResponseToHead => {
+        | Moment::AtTheEndOfAResponseThatHandedOutNoReader => {
             if let Moment::AtTheEndOfTheResponse | Moment::AtTheEndOfAResponseOverHttp2 = moment {
                 let_go(&body);
             }
@@ -762,7 +758,6 @@ async fn panicking(head: Head, moment: Moment, panic: Panic) -> Seen {
                 Some(io.get_ref().clone()),
                 HttpResponse::Ok().body("the page"),
                 Exit::Reply {
-                    head_only: moment == Moment::AtTheEndOfAResponseToHead,
                     request: body.clone(),
                 },
                 PROBE_PERIOD,
@@ -1247,42 +1242,6 @@ lets_expect! {
                     equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: false }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
                 }
             }
-            when the_response_is_to_head {
-                let moment = Moment::AtTheEndOfAResponseToHead;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                }
-                when it_panics_after_a_piece {
-                    let panic = Panic::AfterAPiece;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                    }
-                }
-                when it_panics_in_its_drop_at_its_end {
-                    let panic = Panic::InItsDrop;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Ended), reports: vec![Boundary::Handler] })
-                    }
-                }
-                when it_panics_in_its_drop_after_an_error {
-                    let panic = Panic::InItsDropAfterAnError;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Ended), reports: vec![Boundary::Handler] })
-                    }
-                }
-                when it_panics_in_its_drop_beyond_the_limit {
-                    let panic = Panic::InItsDropBeyondTheLimit;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                    }
-                }
-                when it_panics_in_its_drop_after_the_wait {
-                    let panic = Panic::InItsDropAfterTheWait;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                    }
-                }
-            }
         }
         when the_reader_reads_it {
             let moment = Moment::InTheReader;
@@ -1354,12 +1313,6 @@ lets_expect! {
                             equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: false }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
                         }
                     }
-                    when the_response_is_to_head {
-                        let moment = Moment::AtTheEndOfAResponseToHead;
-                        to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                            equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                        }
-                    }
                 }
                 when the_reader_reads_it {
                     let moment = Moment::InTheReader;
@@ -1391,12 +1344,6 @@ lets_expect! {
                 let moment = Moment::AtTheEndOfAResponseThatHandedOutNoReader;
                 to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
                     equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: None, reports: vec![Boundary::Handler] })
-                }
-                when the_response_is_to_head {
-                    let moment = Moment::AtTheEndOfAResponseToHead;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: None, reports: vec![Boundary::Handler] })
-                    }
                 }
             }
             when its_last_handle_drops_unread {

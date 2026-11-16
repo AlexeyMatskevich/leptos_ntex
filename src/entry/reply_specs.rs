@@ -11,7 +11,10 @@ use crate::tests::support::{
 use futures::{FutureExt, StreamExt, channel::oneshot, future::poll_fn};
 use leptos::prelude::*;
 use lets_expect::*;
-use ntex::io::{Io, testing::IoTest};
+use ntex::{
+    http::Method,
+    io::{Io, testing::IoTest},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -129,7 +132,6 @@ impl Drop for Producer {
 }
 #[derive(Debug, PartialEq)]
 struct Lifetime {
-    eof: bool,
     size: BodySize,
     polls: usize,
     /// The producer was not dropped before the body was.
@@ -139,9 +141,9 @@ struct Lifetime {
     caller: Option<u8>,
 }
 /// Finishes, for HEAD, a reply of a page owned by a life whose HTML a
-/// [`Producer`] that the life holds yields, polls the body when `poll` is
-/// set, and drops it.
-async fn head_reply_of_a_life(poll: bool) -> Lifetime {
+/// [`Producer`] that the life holds yields, and drops its body unpolled, as
+/// the HTTP/1 and HTTP/2 services of ntex 4.8 drop it.
+async fn head_reply_of_a_life() -> Lifetime {
     let caller = Owner::new();
     caller.set();
     provide_context(Marker(7));
@@ -170,18 +172,12 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     let mut response = Reply::page(body, ResponseParts::default())
         .owned_by(life)
         .finish(&request, no_body(&request));
-    let mut body = response.take_body();
+    let body = response.take_body();
     let size = body.size();
-    let eof = if poll {
-        poll_fn(|cx| body.poll_next_chunk(cx)).await.is_none()
-    } else {
-        true
-    };
     let held_until_the_body_is_dropped = dropped.borrow().is_none();
     drop(body);
     drop(response);
     let result = Lifetime {
-        eof,
         size,
         polls: polls.get(),
         held_until_the_body_is_dropped,
@@ -192,32 +188,24 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     caller.unset_with_forced_cleanup();
     result
 }
-/// The [`Lifetime`] of a producer that was never polled, was dropped inside
+/// Whether `observed` is the [`Lifetime`] of a producer that was never
+/// polled, was held until the body was dropped and was then dropped inside
 /// the life with its context and after its cleanup ran once, with the
-/// context of the caller current again, and that was held until the body
-/// was dropped when `held_until_the_body_is_dropped`.
-fn unpolled_inside_the_life(
-    held_until_the_body_is_dropped: bool,
-) -> impl Fn(&Lifetime) -> AssertionResult {
-    move |observed| {
-        equal(Lifetime {
-            eof: true,
-            size: BodySize::Stream,
-            polls: 0,
-            held_until_the_body_is_dropped,
-            drop_context: Some(42),
-            cleaned: 1,
-            caller: Some(7),
-        })(observed)
-    }
+/// context of the caller current again.
+fn unpolled_inside_the_life(observed: &Lifetime) -> AssertionResult {
+    equal(Lifetime {
+        size: BodySize::Stream,
+        polls: 0,
+        held_until_the_body_is_dropped: true,
+        drop_context: Some(42),
+        cleaned: 1,
+        caller: Some(7),
+    })(observed)
 }
 lets_expect! {
-    expect(crate::tests::support::runtime::run(move || head_reply_of_a_life(poll))) as the_head_page_body_of_a_life {
-        let poll = true;
-        to skips_producer_poll_and_drops_it_inside_the_life_at_its_end { unpolled_inside_the_life(false) }
+    expect(crate::tests::support::runtime::run(head_reply_of_a_life)) as the_head_page_body_of_a_life {
         when dropped_without_poll {
-            let poll = false;
-            to preserves_the_unpolled_producer_lifetime { unpolled_inside_the_life(true) }
+            to preserves_the_unpolled_producer_lifetime { unpolled_inside_the_life }
         }
     }
 }
@@ -2594,7 +2582,7 @@ lets_expect! {
             to yields_its_chunks { equal((BodySize::Stream, "abc".to_owned())) }
             when the_request_is_head {
                 let method = Method::HEAD;
-                to yields_no_chunk_for_head { equal((BodySize::Stream, String::new())) }
+                to yields_its_chunks_also_for_head { equal((BodySize::Stream, "abc".to_owned())) }
             }
         }
     }
