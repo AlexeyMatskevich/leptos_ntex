@@ -1,0 +1,12 @@
+about = "contained reports the size of each body that it holds as a stream, so that a part of a file goes without its Content-Length, in chunks over HTTP/1.1 and up to the close of the connection over HTTP/1.0"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_a_partial_file::to_is_sent_with_the_length_of_its_part_and_keeps_the_connection",
+    "tests::reply_contract::expect_a_partial_file_behind_a_compressing_middleware::to_is_sent_uncompressed",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        size: body.size(),\n"
+replace = "        size: BodySize::Stream,\n"

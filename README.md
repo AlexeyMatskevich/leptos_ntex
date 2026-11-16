@@ -168,6 +168,10 @@ of the order in which they were added, so a middleware that is to see what
 `Compress` made of a response is added before `Compress`.
 A response that sends the bytes of a precompressed `.br` or `.gz` sibling
 carries its `Content-Encoding` field, so `Compress` leaves it as it is.
+The `206` with which this crate sends the part of a file that the `Range` of
+a request selects comes from `NamedFile` of ntex-files 4.4, which marks it as
+not to be encoded (`ContentEncoding::Identity`), so `Compress` leaves it as it
+is, whatever the length of the part.
 
 ## Public API at a glance
 

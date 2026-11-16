@@ -1,0 +1,11 @@
+about = "respond clears the extensions of the 206 of NamedFile, so that the Compress middleware of ntex encodes a part of a file of 1 KiB with the coding it negotiates"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_a_partial_file_behind_a_compressing_middleware::to_is_sent_uncompressed",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            (body(representation, Some((start, end)), request)?, true)\n"
+replace = "            {\n                let response = body(representation, Some((start, end)), request)?;\n                response.extensions_mut().clear();\n                (response, true)\n            }\n"

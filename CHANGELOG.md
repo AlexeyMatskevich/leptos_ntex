@@ -1248,6 +1248,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Send the part of a file that the `Range` of a request selects with the
+  `Content-Length` of that part, as `NamedFile` of ntex-files 4.4 builds it:
+  to `GET` of a file of six bytes with `Range: bytes=1-2`, the `206` carries
+  `Content-Length: 2` and no `Transfer-Encoding`. 0.8.0, on ntex-files 3.2,
+  sent a part shorter than the file as a stream without a `Content-Length`.
 - Hand out the body of a response to HEAD as the body of any other response,
   so a middleware of the application that reads it reads what the handler
   built for that request. For HEAD, 0.8.0 ended the body of a page, of a

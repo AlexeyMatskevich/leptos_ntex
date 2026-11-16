@@ -658,7 +658,8 @@ fn negotiating(stack: Stack, call: Call) -> Call {
 
 /// Static routes `/about`, whose page renders, `/fields`, whose page sets
 /// the fields of [`Fields::File`], `/gone`, whose render sets `410 Gone`,
-/// and `/empty`, whose render sets `204 No Content`.
+/// `/empty`, whose render sets `204 No Content`, and `/long`, whose page is
+/// longer than [`PARTED_FILE_LENGTH`].
 #[component]
 fn StaticPages() -> impl IntoView {
     provide_meta_context();
@@ -697,6 +698,11 @@ fn StaticPages() -> impl IntoView {
                         }
                         view! { <p>"Empty"</p> }
                     }
+                />
+                <Route
+                    path=path!("/long")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=|| view! { <p>{"long ".repeat(PARTED_FILE_LENGTH / 4)}</p> }
                 />
             </Routes>
         </Router>
@@ -2503,6 +2509,299 @@ fn stacks_not_encoding_a_page() -> Vec<(Stack, String)> {
         .collect()
 }
 
+table! {
+    /// A file of which a request asks a part with `Range`, by the handler
+    /// that serves it.
+    enum PartOf {
+        /// A file of the site, by `file_and_error_handler`.
+        SiteFile,
+        /// A file of the site with a precompressed `.br` sibling, by
+        /// `file_and_error_handler`.
+        SiteFileWithSibling,
+        /// A file of the package directory, by `site_pkg_dir_service`.
+        PackageFile,
+        /// A file of the package directory with a precompressed `.br`
+        /// sibling, by `site_pkg_dir_service`.
+        PackageFileWithSibling,
+        /// The page of the static route `/long`, generated at startup.
+        StaticPage,
+    }
+}
+
+/// The lengths of the parts that a request asks, from the second byte: one
+/// below the 1 KiB from which the `Compress` middleware of ntex 4.8 encodes a
+/// body of a known length, and that length itself.
+const PART_LENGTHS: [usize; 2] = [2, 1024];
+
+/// The length of each file that [`PartOf::files`] gives the site.
+const PARTED_FILE_LENGTH: usize = 1100;
+
+/// `PARTED_FILE_LENGTH` letters from `first` on, in a cycle of 26.
+fn letters(first: u8) -> Vec<u8> {
+    (0..PARTED_FILE_LENGTH)
+        .map(|at| first + (at % 26) as u8)
+        .collect()
+}
+
+impl PartOf {
+    /// The entry whose application serves the file.
+    fn entry(self) -> Entry {
+        match self {
+            Self::SiteFile | Self::SiteFileWithSibling => Entry::FallbackFile,
+            Self::PackageFile | Self::PackageFileWithSibling => Entry::PackageAsset,
+            Self::StaticPage => Entry::StaticHit,
+        }
+    }
+
+    /// The target of the request for the file.
+    fn path(self) -> &'static str {
+        match self {
+            Self::SiteFile => "/parted.txt",
+            Self::SiteFileWithSibling => "/coded.txt",
+            Self::PackageFile => "/pkg/parted.js",
+            Self::PackageFileWithSibling => "/pkg/coded.js",
+            Self::StaticPage => "/long",
+        }
+    }
+
+    /// The files that the site is given for the file, by their names below
+    /// the site root: the file in lower case letters, and its sibling in
+    /// upper case letters.
+    fn files(self) -> Vec<(&'static str, Vec<u8>)> {
+        match self {
+            Self::SiteFile => vec![("parted.txt", letters(b'a'))],
+            Self::SiteFileWithSibling => vec![
+                ("coded.txt", letters(b'a')),
+                ("coded.txt.br", letters(b'A')),
+            ],
+            Self::PackageFile => vec![("pkg/parted.js", letters(b'a'))],
+            Self::PackageFileWithSibling => vec![
+                ("pkg/coded.js", letters(b'a')),
+                ("pkg/coded.js.br", letters(b'A')),
+            ],
+            Self::StaticPage => Vec::new(),
+        }
+    }
+
+    /// The `accept-encoding` of the request: one that takes the sibling where
+    /// there is one, and `gzip`, which `Compress` would negotiate.
+    fn accept_encoding(self) -> &'static str {
+        match self {
+            Self::SiteFileWithSibling | Self::PackageFileWithSibling => "br, gzip",
+            Self::SiteFile | Self::PackageFile | Self::StaticPage => "gzip",
+        }
+    }
+
+    /// The file whose bytes the response sends a part of, by its name below
+    /// the site root; the `content-encoding` of the response; and bytes that
+    /// this file holds: all of them for a file of [`PartOf::files`], and the
+    /// text of the route for the page.
+    fn stored(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
+        match self {
+            Self::SiteFile => ("parted.txt", None, letters(b'a')),
+            Self::SiteFileWithSibling => ("coded.txt.br", Some("br"), letters(b'A')),
+            Self::PackageFile => ("pkg/parted.js", None, letters(b'a')),
+            Self::PackageFileWithSibling => ("pkg/coded.js.br", Some("br"), letters(b'A')),
+            Self::StaticPage => (
+                "long.html",
+                None,
+                "long ".repeat(PARTED_FILE_LENGTH / 4).into_bytes(),
+            ),
+        }
+    }
+}
+
+table! {
+    /// How a client asks to keep or close the connection that carries a
+    /// request, and what it sends after that request.
+    enum Asked {
+        /// HTTP/1.0 with `connection: keep-alive`, followed by the same
+        /// request without it.
+        Http10KeepAlive,
+        /// HTTP/1.0 without a `connection` line, followed by nothing.
+        Http10Plain,
+        /// HTTP/1.1 without a `connection` line, followed by the same request
+        /// with `connection: close`.
+        Http11Plain,
+        /// HTTP/1.1 with `connection: close`, followed by nothing.
+        Http11Close,
+    }
+}
+
+impl Asked {
+    /// The bytes of `call` asked in this way and of what follows it.
+    fn requests(self, call: Call) -> Vec<u8> {
+        let (version, sent) = match self {
+            Self::Http10KeepAlive => (
+                Version::Http10,
+                vec![call.clone().header("connection", "keep-alive"), call],
+            ),
+            Self::Http10Plain => (Version::Http10, vec![call]),
+            Self::Http11Plain => (
+                Version::Http11,
+                vec![call.clone(), call.header("connection", "close")],
+            ),
+            Self::Http11Close => (Version::Http11, vec![call.header("connection", "close")]),
+        };
+        sent.iter()
+            .flat_map(|call| wire::request(call, version, Framing::ContentLength))
+            .collect()
+    }
+
+    /// The `connection` lines due on the response, as the HTTP/1 encoder of
+    /// ntex 4.8 writes them, and whether the request after it is answered.
+    fn due(self) -> (&'static [&'static str], bool) {
+        match self {
+            Self::Http10KeepAlive => (&["keep-alive"], true),
+            Self::Http10Plain | Self::Http11Close => (&["close"], false),
+            Self::Http11Plain => (&[], true),
+        }
+    }
+}
+
+/// A request for the part of a file that starts at its second byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Part {
+    of: PartOf,
+    length: usize,
+    asked: Asked,
+}
+
+/// What a client reads of the response to a [`Part`], by [`read_of`], with
+/// the fields that [`ReadOverHttp1`] does not hold, and the bytes of the file
+/// of [`PartOf::stored`] on disk.
+struct PartRead {
+    read: ReadOverHttp1,
+    content_range: Vec<String>,
+    content_encoding: Vec<String>,
+    whole: Vec<u8>,
+}
+
+/// What a client reads of the response to `part`, a GET with
+/// `accept-encoding` of [`PartOf::accept_encoding`], asked as its [`Asked`]
+/// says on a connection of its own to the application of its entry under the
+/// middleware of `stack`; the file of [`PartOf::stored`] is read from disk
+/// before the application starts.
+fn read_of_a_part(stack: Stack, part: Part) -> Result<PartRead, String> {
+    let entry = part.of.entry();
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        for (name, bytes) in part.of.files() {
+            std::fs::write(site.root.join(name), bytes).expect("the site takes a file");
+        }
+        let (name, _, _) = part.of.stored();
+        let whole = std::fs::read(site.root.join(name))
+            .map_err(|error| format!("the site holds no {name}: {error}"))?;
+        let root = site.root.clone();
+        let mut peer = served_in(stack, entry, site).await;
+        let call = Call::get(part.of.path())
+            .header("accept-encoding", part.of.accept_encoding())
+            .header("range", format!("bytes=1-{}", part.length));
+        peer.send(&part.asked.requests(call));
+        let ended = peer.read_to_end().await;
+        let fields = |name: &str| {
+            ended
+                .head
+                .as_ref()
+                .map(|head| lines(head, name))
+                .unwrap_or_default()
+        };
+        let content_range = fields("content-range");
+        let content_encoding = fields("content-encoding");
+        let read = read_of(ended, false);
+        drop(root);
+        read.map(|read| PartRead {
+            read,
+            content_range,
+            content_encoding,
+            whole,
+        })
+    })?
+}
+
+/// The number of [`Part`]s asked, each [`PartOf`] with each of
+/// [`PART_LENGTHS`] in each way of [`Asked`], and those whose response under
+/// the middleware of `stack`, read by [`read_of_a_part`], is not this, each
+/// with what differs: `206`; one `content-length` line, the length of the
+/// part; no `transfer-encoding` line; a `content-range` of the part and of
+/// the length of the file on disk; the `content-encoding` of
+/// [`PartOf::stored`]; the bytes of the part of the file on disk as its body;
+/// and the `connection` lines and the answer to the next request of
+/// [`Asked::due`]. The file on disk holds the bytes of [`PartOf::stored`].
+fn parts_sent_otherwise(stack: Stack) -> (usize, Vec<(Part, String)>) {
+    let mut count = 0;
+    let mut otherwise = Vec::new();
+    for &of in PartOf::ALL {
+        for length in PART_LENGTHS {
+            for &asked in Asked::ALL {
+                let part = Part { of, length, asked };
+                count += 1;
+                let sent = match read_of_a_part(stack, part) {
+                    Ok(sent) => sent,
+                    Err(failure) => {
+                        otherwise.push((part, failure));
+                        continue;
+                    }
+                };
+                let read = &sent.read;
+                let (name, coding, held) = of.stored();
+                let mut found = Vec::new();
+                if !sent.whole.windows(held.len()).any(|run| run == held) {
+                    found.push(format!(
+                        "{name} on disk {:?} without {:?}",
+                        String::from_utf8_lossy(&sent.whole),
+                        String::from_utf8_lossy(&held)
+                    ));
+                }
+                if read.status != 206 {
+                    found.push(format!("status {}", read.status));
+                }
+                if read.content_length != [length.to_string()] {
+                    found.push(format!("content-length {:?}", read.content_length));
+                }
+                if !read.transfer_encoding.is_empty() {
+                    found.push(format!("transfer-encoding {:?}", read.transfer_encoding));
+                }
+                let range = format!("bytes 1-{length}/{}", sent.whole.len());
+                if sent.content_range != [range.clone()] {
+                    found.push(format!(
+                        "content-range {:?} where {range:?} is due",
+                        sent.content_range
+                    ));
+                }
+                if sent.content_encoding != Vec::from_iter(coding) {
+                    found.push(format!("content-encoding {:?}", sent.content_encoding));
+                }
+                match sent.whole.get(1..=length) {
+                    Some(due) if read.body.as_bytes() == due => {}
+                    due => found.push(format!(
+                        "a body {:?} where {:?} is due",
+                        read.body,
+                        due.map(String::from_utf8_lossy)
+                    )),
+                }
+                let (connection, next_answered) = asked.due();
+                if read.connection != connection {
+                    found.push(format!(
+                        "connection {:?} where {connection:?} is due",
+                        read.connection
+                    ));
+                }
+                if read.next_answered != next_answered {
+                    found.push(format!(
+                        "a status line after the body: {}",
+                        read.next_answered
+                    ));
+                }
+                if !found.is_empty() {
+                    otherwise.push((part, found.join("; ")));
+                }
+            }
+        }
+    }
+    (count, otherwise)
+}
+
 /// Whether the request of an entry is sent over HTTP/1.0 to the leaves of
 /// HTTP/1.0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2720,55 +3019,20 @@ fn body_over_http_11(entry: Entry, call: Call, framing: Framing) -> Result<Strin
     })
 }
 
-/// A producer of the responses that the leaves of HTTP/1.0 read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Producer {
-    /// The handler of the entry, for its [`request_over_http_10`].
-    Of(Entry),
-    /// The handler of [`Entry::FallbackFile`] for a GET of its file with
-    /// [`SATISFIED_RANGE`], which the file satisfies: ntex-files answers
-    /// `206 Partial Content` with a streamed body.
-    SatisfiedRange,
+/// The entries of the leaves of HTTP/1.0: each entry of [`Entry::ALL`] for
+/// which [`http_10`] gives [`Http10::Sent`].
+fn entries_over_http_10() -> Vec<Entry> {
+    Entry::ALL
+        .iter()
+        .copied()
+        .filter(|&entry| http_10(entry) == Http10::Sent)
+        .collect()
 }
 
-/// A `Range` that `hello.txt` of the site, six bytes long, satisfies.
-const SATISFIED_RANGE: &str = "bytes=1-3";
-
-impl Producer {
-    /// The producers of the leaves of HTTP/1.0: each entry of [`Entry::ALL`]
-    /// for which [`http_10`] gives [`Http10::Sent`], then
-    /// [`Producer::SatisfiedRange`].
-    fn over_http_10() -> Vec<Producer> {
-        Entry::ALL
-            .iter()
-            .copied()
-            .filter(|&entry| http_10(entry) == Http10::Sent)
-            .map(Producer::Of)
-            .chain([Producer::SatisfiedRange])
-            .collect()
-    }
-
-    /// The entry whose application answers, the request and how it delimits
-    /// its body.
-    fn request(self) -> (Entry, Call, Framing) {
-        match self {
-            Producer::Of(entry) => {
-                let (call, framing) = request_over_http_10(entry);
-                (entry, call, framing)
-            }
-            Producer::SatisfiedRange => (
-                Entry::FallbackFile,
-                Call::get("/hello.txt").header("range", SATISFIED_RANGE),
-                Framing::ContentLength,
-            ),
-        }
-    }
-}
-
-/// The producers among `producers` whose entry, for a form with the method
-/// HEAD, has the method [`Methods::GetAndHead`], and whose response to their
-/// request in `form` over HTTP/1.0 is read by [`read_over_http_10`]
-/// otherwise than this; each with what differs:
+/// The entries among `entries` that, for a form with the method HEAD, have
+/// the method [`Methods::GetAndHead`], and whose response to their
+/// [`request_over_http_10`] in `form` over HTTP/1.0 is read by
+/// [`read_over_http_10`] otherwise than this; each with what differs:
 ///
 /// - It has no `transfer-encoding` line.
 /// - For a form other than HEAD, its body has as many bytes as the body of
@@ -2785,13 +3049,13 @@ impl Producer {
 ///   HEAD a status line follows its body. After a request with a body,
 ///   whether the connection is kept depends on how much of that body was
 ///   read, which this leaf does not set.
-fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Producer, String)> {
-    producers
+fn misframed_over_http_10(entries: &[Entry], form: Http10Form) -> Vec<(Entry, String)> {
+    entries
         .iter()
         .copied()
-        .map(|producer| (producer, producer.request()))
-        .filter(|(_, (entry, _, _))| !form.is_head() || method(*entry) == Methods::GetAndHead)
-        .filter_map(|(producer, (entry, call, framing))| {
+        .filter(|&entry| !form.is_head() || method(entry) == Methods::GetAndHead)
+        .filter_map(|entry| {
+            let (call, framing) = request_over_http_10(entry);
             let without_a_body = call.body.iter().all(Vec::is_empty);
             let reference = if form.is_head() {
                 Ok(String::new())
@@ -2803,7 +3067,7 @@ fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Prod
             });
             let (reference, read) = match observed {
                 Ok(observed) => observed,
-                Err(failure) => return Some((producer, failure)),
+                Err(failure) => return Some((entry, failure)),
             };
             let mut found = Vec::new();
             if !read.transfer_encoding.is_empty() {
@@ -2860,7 +3124,7 @@ fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Prod
                     read.status, read.content_length
                 ));
             }
-            (!found.is_empty()).then(|| (producer, found.join("; ")))
+            (!found.is_empty()).then(|| (entry, found.join("; ")))
         })
         .collect()
 }
@@ -4139,23 +4403,31 @@ lets_expect! {
             equal(Vec::<(Stack, String)>::new())
         }
     }
-    expect(misframed_over_http_10(&Producer::over_http_10(), form)) as the_entries_answering_http_10 {
+    expect(parts_sent_otherwise(Stack::Bare)) as a_partial_file {
+        to is_sent_with_the_length_of_its_part_and_keeps_the_connection {
+            equal((40, Vec::<(Part, String)>::new()))
+        }
+    }
+    expect(parts_sent_otherwise(Stack::Compressed)) as a_partial_file_behind_a_compressing_middleware {
+        to is_sent_uncompressed { equal((40, Vec::<(Part, String)>::new())) }
+    }
+    expect(misframed_over_http_10(&entries_over_http_10(), form)) as the_entries_answering_http_10 {
         let form = Http10Form::Plain;
         to frame_no_body_in_chunks_and_end_a_body_without_a_length_with_the_connection {
-            equal(Vec::<(Producer, String)>::new())
+            equal(Vec::<(Entry, String)>::new())
         }
         when the_client_asks_to_keep_the_connection {
             let form = Http10Form::KeepAlive;
             to keep_the_connection_after_each_body_but_one_that_its_end_delimits {
-                equal(Vec::<(Producer, String)>::new())
+                equal(Vec::<(Entry, String)>::new())
             }
         }
         when the_request_is_head {
             let form = Http10Form::Head;
-            to carry_no_transfer_coding_and_no_body { equal(Vec::<(Producer, String)>::new()) }
+            to carry_no_transfer_coding_and_no_body { equal(Vec::<(Entry, String)>::new()) }
             when the_client_asks_to_keep_the_connection {
                 let form = Http10Form::HeadKeepAlive;
-                to keep_the_connection_after_the_head { equal(Vec::<(Producer, String)>::new()) }
+                to keep_the_connection_after_the_head { equal(Vec::<(Entry, String)>::new()) }
             }
         }
     }

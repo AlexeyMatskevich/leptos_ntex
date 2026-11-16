@@ -885,7 +885,7 @@ lets_expect! {
         when the_decision_is_a_part {
             let decision = partial(1, 2);
             to have_the_range_of_the_part {
-                equal(Ok(represented(206, Some("bytes 1-2/6"), "Stream")))
+                equal(Ok(represented(206, Some("bytes 1-2/6"), "Sized(2)")))
             }
             when the_part_covers_the_representation {
                 let decision = partial(0, 5);
@@ -896,7 +896,7 @@ lets_expect! {
             when the_file_is_precompressed {
                 let coding = Coding::Precompressed(Precompressed::Gzip);
                 to also_have_its_content_encoding {
-                    equal(Ok(encoded(represented(206, Some("bytes 1-2/6"), "Stream"), "gzip")))
+                    equal(Ok(encoded(represented(206, Some("bytes 1-2/6"), "Sized(2)"), "gzip")))
                 }
             }
             when the_part_is_past_the_end_of_the_file {
@@ -914,7 +914,7 @@ lets_expect! {
                 when the_decision_is_a_part {
                     let decision = partial(1, 2);
                     to have_the_range_of_the_part {
-                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Stream")))
+                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Sized(2)")))
                     }
                 }
             }
@@ -926,7 +926,7 @@ lets_expect! {
                 when the_decision_is_a_part {
                     let decision = partial(1, 2);
                     to have_the_range_of_the_part {
-                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Stream")))
+                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Sized(2)")))
                     }
                 }
             }
@@ -950,7 +950,7 @@ lets_expect! {
                 when the_decision_is_a_part {
                     let decision = partial(1, 2);
                     to have_the_range_of_the_part {
-                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Stream")))
+                        equal(Ok(represented(206, Some("bytes 1-2/6"), "Sized(2)")))
                     }
                 }
             }
