@@ -24,6 +24,8 @@ allow = [
 exceptions = [
     # Only the tests use colored, through lets_expect.
     { crate = "colored", allow = ["MPL-2.0"] },
+    # Only the tests use zstd-sys, through the `compress` feature of ntex.
+    { crate = "zstd-sys", allow = ["BSD-2-Clause"] },
 ]
 
 [sources]

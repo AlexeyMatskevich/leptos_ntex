@@ -1617,8 +1617,9 @@ lets_expect! {
     }
 }
 
-/// The body that [`Reply::finish`] hands to ntex, told apart as the
-/// `Compress` middleware of ntex tells bodies apart.
+/// The body that [`Reply::finish`] hands to ntex: the body without content
+/// that it put in place of the body of the response, or another body with
+/// its size.
 #[derive(Debug, PartialEq)]
 enum Handed {
     /// `ResponseBody::Other(Body::None)`.

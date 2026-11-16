@@ -937,12 +937,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The section "Status" of the rustdoc of `ResponseOptions` gives the rule.
 - Send the `404` of the adapter, the `500` that it answers in place of an
   informational status and the `304` of a stored file without
-  `Content-Encoding` under the `Compress` middleware of ntex 3.12.3: the adapter
-  hands their empty body to ntex as `ResponseBody::Other(Body::Empty)`, which
-  that middleware passes on without an encoder. 0.8.0 handed it as
-  `ResponseBody::Body`, which that middleware encodes when it negotiates a
-  coding for the request; such a response then carried `Content-Encoding` and a
-  streamed body.
+  `Content-Encoding` under the `Compress` middleware of ntex 4.8, which does
+  not encode an absent or empty body; the README says which responses it
+  leaves unencoded. 0.8.0, on ntex 3, handed their empty body to ntex as
+  `ResponseBody::Body`, which the `Compress` middleware of ntex 3 encoded when
+  it negotiated a coding for the request; such a response then carried
+  `Content-Encoding` and a streamed body.
 - Answer `500` in place of a response whose status, set through
   `ResponseOptions`, is informational (`1xx`), and report the first such
   status in a process once. This `500` leaves out the content and the

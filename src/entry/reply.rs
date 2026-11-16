@@ -507,9 +507,6 @@ pub(crate) fn forbids_content(status: StatusCode) -> bool {
 ///   for the size `Empty`, which that encoder sends with `Content-Length: 0`
 ///   except `Body::None` in a response to HEAD, and `None` for a size `Sized`
 ///   or `Stream`.
-///
-/// The `Compress` middleware of ntex 3.12.3 hands `ResponseBody::Other`
-/// of these two bodies on without an encoder.
 fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
     match (status, size) {
         (StatusCode::RESET_CONTENT, _) => Some(Body::Empty),

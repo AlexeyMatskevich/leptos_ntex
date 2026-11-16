@@ -485,6 +485,33 @@ enum Layer {
     /// Reads the body to its end before it returns the response, and puts
     /// the bytes it read in its place.
     Buffering,
+    /// Moves the body of `ResponseBody::Body` to `ResponseBody::Other` and
+    /// the body of `ResponseBody::Other` to `ResponseBody::Body`.
+    Swapping,
+    /// Wraps the body in [`SizeKept`], as the `Logger` middleware of ntex
+    /// 4.8 wraps it.
+    Wrapping,
+    /// Leaves the body as it is.
+    Leaving,
+}
+
+/// A body that yields the chunks of `body` and has its size.
+struct SizeKept {
+    body: ntex::http::body::ResponseBody<ntex::http::body::Body>,
+}
+
+impl ntex::http::body::MessageBody for SizeKept {
+    fn size(&self) -> ntex::http::body::BodySize {
+        self.body.size()
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<ntex::util::Bytes, std::rc::Rc<dyn std::error::Error>>>>
+    {
+        self.body.poll_next_chunk(cx)
+    }
 }
 
 /// The bytes that [`Suffixed`] writes after the end of the body it wraps.
@@ -577,7 +604,53 @@ where
                 response
                     .map_body(|_, _| ResponseBody::Other(Body::from(ntex::util::Bytes::from(read))))
             }
+            Layer::Swapping => response.map_body(|_, body| match body {
+                ResponseBody::Body(body) => ResponseBody::Other(body),
+                ResponseBody::Other(body) => ResponseBody::Body(body),
+            }),
+            Layer::Wrapping => response
+                .map_body(|_, body| ResponseBody::Other(Body::from_message(SizeKept { body }))),
+            Layer::Leaving => response,
         })
+    }
+}
+
+table! {
+    /// The middleware of the application in front of the routes of an
+    /// entry, named by what a response meets on its way from the handler to
+    /// the `Compress` middleware of ntex.
+    enum Stack {
+        /// No middleware.
+        Bare,
+        /// `Compress`, and nothing between it and the handler.
+        Compressed,
+        /// `Compress`, and a [`BodyLayer`] of [`Layer::Swapping`].
+        CompressedSwapped,
+        /// `Compress`, and a [`BodyLayer`] of [`Layer::Wrapping`].
+        CompressedWrapped,
+        /// `Compress`, a [`BodyLayer`] of [`Layer::Wrapping`] and, nearer the
+        /// handler, one of [`Layer::Swapping`].
+        CompressedWrappedSwapped,
+        /// `Compress`, and the `Logger` middleware of ntex.
+        CompressedLogged,
+        /// `Compress`, `Logger` and, nearer the handler, a [`BodyLayer`] of
+        /// [`Layer::Swapping`].
+        CompressedLoggedSwapped,
+    }
+}
+
+/// `call` as it is sent under `stack`: with `accept-encoding: gzip` when
+/// `stack` holds `Compress` and `call` has no `accept-encoding` of its own,
+/// so that `Compress` negotiates a coding for it.
+fn negotiating(stack: Stack, call: Call) -> Call {
+    let own = call
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"));
+    if stack == Stack::Bare || own {
+        call
+    } else {
+        call.header("accept-encoding", "gzip")
     }
 }
 
@@ -1602,6 +1675,57 @@ where
     })
 }
 
+/// A peer of the HTTP/1 service of ntex that serves the application of
+/// `entry` over `site` with the middleware of `stack`.
+///
+/// ntex 4.8 passes a request through the middleware of an `App` in the
+/// order in which they were added and a response in the reverse order, so
+/// `Compress`, added first, sees the response last.
+async fn served_in(stack: Stack, entry: Entry, site: Site) -> MemoryPeer {
+    use ntex::web::middleware::{Compress, Logger};
+    let layered = |outer, inner| {
+        App::new()
+            .middleware(Compress::default())
+            .middleware(BodyLayer(outer))
+            .middleware(BodyLayer(inner))
+    };
+    let logged = |inner| {
+        App::new()
+            .middleware(Compress::default())
+            .middleware(Logger::default())
+            .middleware(BodyLayer(inner))
+    };
+    let config = ntex::web::WebAppConfig::new;
+    let before = |_: &mut ServiceConfig| {};
+    match stack {
+        Stack::Bare => MemoryPeer::serve(application!(entry, site)).await,
+        Stack::Compressed => {
+            let app = layered(Layer::Leaving, Layer::Leaving);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+        Stack::CompressedSwapped => {
+            let app = layered(Layer::Leaving, Layer::Swapping);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+        Stack::CompressedWrapped => {
+            let app = layered(Layer::Wrapping, Layer::Leaving);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+        Stack::CompressedWrappedSwapped => {
+            let app = layered(Layer::Wrapping, Layer::Swapping);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+        Stack::CompressedLogged => {
+            let app = logged(Layer::Leaving);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+        Stack::CompressedLoggedSwapped => {
+            let app = logged(Layer::Swapping);
+            MemoryPeer::serve(application!(app, config(), before, entry, site, LIMIT)).await
+        }
+    }
+}
+
 /// Serves the application of `entry` with the HTTP/1 service of ntex, on
 /// the stand of `entry`, and runs `exchange` with a peer of it, as
 /// [`on_stand`] runs a future.
@@ -1613,10 +1737,24 @@ where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
+    exchanged_in(Stack::Bare, entry, exchange)
+}
+
+/// [`exchanged`] with the application of `entry` under the middleware of
+/// `stack`, as [`served_in`] serves it.
+fn exchanged_in<T, F>(
+    stack: Stack,
+    entry: Entry,
+    exchange: impl FnOnce(MemoryPeer) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
-        let peer = MemoryPeer::serve(application!(entry, site)).await;
+        let peer = served_in(stack, entry, site).await;
         let outcome = exchange(peer).await;
         drop(root);
         outcome
@@ -1949,7 +2087,7 @@ enum Silenced {
     ByItsAnswer,
 }
 
-/// The status and the framing lines of a response.
+/// The status, the framing lines and the content coding of a response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     status: u16,
@@ -1957,21 +2095,38 @@ struct Sent {
     content_length: Vec<String>,
     /// The values of its `transfer-encoding` lines.
     transfer_encoding: Vec<String>,
+    /// The values of its `content-encoding` lines.
+    content_encoding: Vec<String>,
+}
+
+/// The [`Sent`] of `head`.
+fn sent_of(head: &Head) -> Sent {
+    Sent {
+        status: head.status,
+        content_length: lines(head, "content-length"),
+        transfer_encoding: lines(head, "transfer-encoding"),
+        content_encoding: lines(head, "content-encoding"),
+    }
 }
 
 /// Each entry that `silenced` names, with the method and the version of the
-/// request that `silenced` makes and what was observed, whose response to
-/// that request is not `sent`, or after which the request of the entry,
-/// sent next on the connection over HTTP/1.1, is not answered with the
-/// status that [`answer`] names. Bytes that the server writes after the
-/// head of the first response make the read of the second fail.
+/// request that `silenced` makes, the [`Stack`] that served it and what was
+/// observed, whose response to that request is not `sent`, or after which
+/// the request of the entry, sent next on the connection over HTTP/1.1, is
+/// not answered with the status that [`answer`] names. Bytes that the server
+/// writes after the head of the first response make the read of the second
+/// fail.
 ///
 /// The request that `silenced` makes is sent with each method for which the
 /// entry is defined: its own, and HEAD when [`method`] gives
-/// [`Methods::GetAndHead`]; and over each version: HTTP/1.1, and HTTP/1.0
-/// with `connection: keep-alive` when [`http_10`] gives [`Http10::Sent`].
-/// Each of these requests goes on a connection of its own.
-fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, &'static str, Version, String)> {
+/// [`Methods::GetAndHead`]; over each version: HTTP/1.1, and HTTP/1.0 with
+/// `connection: keep-alive` when [`http_10`] gives [`Http10::Sent`]; and to
+/// the application under each [`Stack`], as [`negotiating`] sends it. Each
+/// of these requests goes on a connection of its own.
+fn silenced_unlike(
+    silenced: Silenced,
+    sent: Sent,
+) -> Vec<(Entry, &'static str, Version, Stack, String)> {
     let entries = Entry::ALL.iter().copied().filter(|&entry| match silenced {
         Silenced::ByTheContext(_) => {
             matches!(author(entry), Author::Application | Author::File)
@@ -1989,11 +2144,15 @@ fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, &'static str, 
             .flat_map(move |first_method| {
                 std::iter::once(Version::Http11)
                     .chain(http_10)
-                    .map(move |version| (entry, first_method, version))
+                    .flat_map(move |version| {
+                        Stack::ALL
+                            .iter()
+                            .map(move |&stack| (entry, first_method, version, stack))
+                    })
             })
     });
     cells
-        .filter_map(|(entry, first_method, version)| {
+        .filter_map(|(entry, first_method, version, stack)| {
             let (next, framing) = request(entry);
             let base = match version {
                 Version::Http11 => next.clone(),
@@ -2001,28 +2160,24 @@ fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, &'static str, 
                     .0
                     .header("connection", "keep-alive"),
             };
-            let first = Call {
-                method: first_method,
-                ..match silenced {
-                    Silenced::ByTheContext(fields) => base.header(SET, fields.value()),
-                    Silenced::CurrentCopy => Form::CurrentCopy.of(base),
-                    Silenced::ByItsAnswer => base,
-                }
-            };
-            let observed = exchanged(entry, move |mut peer| async move {
+            let first = negotiating(
+                stack,
+                Call {
+                    method: first_method,
+                    ..match silenced {
+                        Silenced::ByTheContext(fields) => base.header(SET, fields.value()),
+                        Silenced::CurrentCopy => Form::CurrentCopy.of(base),
+                        Silenced::ByItsAnswer => base,
+                    }
+                },
+            );
+            let observed = exchanged_in(stack, entry, move |mut peer| async move {
                 let mut bytes = wire::request(&first, version, framing);
                 bytes.extend(wire::request(&next, Version::Http11, framing));
                 peer.send(&bytes);
                 let first = peer.response(&first).await.head;
                 let next = peer.response(&next).await.head;
-                (
-                    Sent {
-                        status: first.status,
-                        content_length: lines(&first, "content-length"),
-                        transfer_encoding: lines(&first, "transfer-encoding"),
-                    },
-                    next.status,
-                )
+                (sent_of(&first), next.status)
             });
             let unlike = match observed {
                 Ok((of_first, of_next)) if of_first == sent && of_next == answer(entry) => None,
@@ -2032,7 +2187,88 @@ fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, &'static str, 
                 )),
                 Err(failure) => Some(failure),
             };
-            unlike.map(|what| (entry, first_method, version, what))
+            unlike.map(|what| (entry, first_method, version, stack, what))
+        })
+        .collect()
+}
+
+/// The entries whose response to their request, sent over HTTP/1.1 to the
+/// application without middleware, has `content-length: 0`; and each of
+/// them with a [`Stack`] that holds `Compress` and what was observed, whose
+/// response to that request, sent as [`negotiating`] sends it, is not the
+/// [`Sent`] of the response without middleware. An entry whose response
+/// cannot be read is named in the second part with [`Stack::Bare`].
+fn empty_answers_unlike_under_compress() -> (Vec<Entry>, Vec<(Entry, Stack, String)>) {
+    let sent_under = |stack: Stack, entry: Entry| {
+        let (call, framing) = request(entry);
+        let call = negotiating(stack, call);
+        exchanged_in(stack, entry, move |mut peer| async move {
+            peer.send(&wire::request(&call, Version::Http11, framing));
+            sent_of(&peer.response(&call).await.head)
+        })
+    };
+    let mut empty = Vec::new();
+    let mut unlike = Vec::new();
+    for &entry in Entry::ALL {
+        let bare = match sent_under(Stack::Bare, entry) {
+            Ok(bare) => bare,
+            Err(failure) => {
+                unlike.push((entry, Stack::Bare, failure));
+                continue;
+            }
+        };
+        if bare.content_length != ["0"] {
+            continue;
+        }
+        empty.push(entry);
+        for &stack in Stack::ALL {
+            if stack == Stack::Bare {
+                continue;
+            }
+            match sent_under(stack, entry) {
+                Ok(sent) if sent == bare => {}
+                Ok(sent) => unlike.push((entry, stack, format!("{sent:?}, not {bare:?}"))),
+                Err(failure) => unlike.push((entry, stack, failure)),
+            }
+        }
+    }
+    (empty, unlike)
+}
+
+/// Each [`Stack`] that holds `Compress` under which the response to `GET /`
+/// of [`Entry::RenderedOutOfOrder`], a streamed page, with
+/// `accept-encoding: gzip` lacks `content-encoding: gzip` or a `vary` that
+/// names `accept-encoding`, with what was observed.
+fn stacks_not_encoding_a_page() -> Vec<(Stack, String)> {
+    let entry = Entry::RenderedOutOfOrder;
+    Stack::ALL
+        .iter()
+        .copied()
+        .filter(|&stack| stack != Stack::Bare)
+        .filter_map(|stack| {
+            let (call, framing) = request(entry);
+            let call = negotiating(stack, call);
+            let observed = exchanged_in(stack, entry, move |mut peer| async move {
+                peer.send(&wire::request(&call, Version::Http11, framing));
+                let head = peer.response(&call).await.head;
+                (lines(&head, "content-encoding"), lines(&head, "vary"))
+            });
+            match observed {
+                Ok((coding, vary))
+                    if coding == ["gzip"]
+                        && vary.iter().any(|value| {
+                            value
+                                .split(',')
+                                .any(|name| name.trim().eq_ignore_ascii_case("accept-encoding"))
+                        }) =>
+                {
+                    None
+                }
+                Ok((coding, vary)) => {
+                    Some((stack, format!("content-encoding {coding:?}, vary {vary:?}")))
+                }
+                Err(failure) => Some((stack, failure)),
+            }
         })
         .collect()
 }
@@ -2542,9 +2778,6 @@ fn read_of_switched_over_http_11() -> Result<SwitchedOverHttp11, String> {
     })?
 }
 
-/// The body of known length of the response of [`handed_by`].
-const HANDED_BODY: &str = "handed to ntex";
-
 /// The body of the response with which the [`crate::PanicResponse`] of
 /// [`read_of_a_finished_service_response`] answers a panic of
 /// [`PanicsInItsBody`], which panics with `std::panic::resume_unwind`, so its
@@ -2621,32 +2854,6 @@ fn finished(finish: Finish, mut response: HttpResponse) -> HttpResponse {
             })
         }
         Finish::SetsTheBody(code) => set_body(response, code),
-    }
-}
-
-/// The body that a response hands to ntex, told apart as the `Compress`
-/// middleware of ntex 3.12.3 tells bodies apart (`Encoder::response`).
-#[derive(Debug, PartialEq, Eq)]
-enum Handed {
-    /// `ResponseBody::Other(Body::None)`.
-    OtherNone,
-    /// `ResponseBody::Other(Body::Empty)`.
-    OtherEmpty,
-    /// Another `ResponseBody::Other`, with its size.
-    Other(ntex::http::body::BodySize),
-    /// `ResponseBody::Body`, with its size.
-    Body(ntex::http::body::BodySize),
-}
-
-/// The body that the response `200` with the body of known length
-/// [`HANDED_BODY`] hands to ntex as `finish` leaves it.
-fn handed_by(finish: Finish) -> Handed {
-    use ntex::http::body::{Body, MessageBody, ResponseBody};
-    match finished(finish, HttpResponse::Ok().body(HANDED_BODY)).body() {
-        ResponseBody::Other(Body::None) => Handed::OtherNone,
-        ResponseBody::Other(Body::Empty) => Handed::OtherEmpty,
-        ResponseBody::Other(body) => Handed::Other(body.size()),
-        ResponseBody::Body(body) => Handed::Body(body.size()),
     }
 }
 
@@ -2797,6 +3004,37 @@ fn read_of_a_finished_service_response(
         let peer = MemoryPeer::serve(app).await;
         read_up_to_the_next_response(peer, &call, Version::Http11).await
     })?
+}
+
+/// The values of the `content-encoding` lines of the response to a request
+/// of [`StreamedReply`] with `accept-encoding: gzip` when an application
+/// under the `Compress` middleware of ntex, whose route at the path of that
+/// function is [`finished_service_response`] of `finish`, returns that
+/// response.
+fn coding_of_a_finished_service_response_under_compress(
+    finish: Finish,
+) -> Result<Vec<String>, String> {
+    let entry = Entry::FunctionStream;
+    let call = negotiating(Stack::Compressed, request(entry).0);
+    on_stand(entry, move || async move {
+        let app = App::new()
+            .middleware(ntex::web::middleware::Compress::default())
+            .route(
+                &call.target,
+                ntex::web::post().to(
+                    move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                        finished_service_response(finish, req, payload)
+                    },
+                ),
+            );
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        lines(&peer.response(&call).await.head, "content-encoding")
+    })
 }
 
 /// The request header whose value, decimal digits, names the status of the
@@ -3495,35 +3733,61 @@ lets_expect! {
         }
     }
     expect(silenced_unlike(silenced, sent)) as the_responses_whose_status_leaves_them_without_content {
-        let sent = Sent { status: 204, content_length: vec![], transfer_encoding: vec![] };
+        let sent = Sent { status: 204, content_length: vec![], transfer_encoding: vec![], content_encoding: vec![] };
 
         when the_application_sets_204 {
             let silenced = Silenced::ByTheContext(Fields::NoContent);
-            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
         }
         when the_application_sets_304 {
             let silenced = Silenced::ByTheContext(Fields::NotModified);
-            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![] };
-            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![], content_encoding: vec![] };
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
         }
         when the_application_sets_205 {
             let silenced = Silenced::ByTheContext(Fields::ResetContent);
-            let sent = Sent { status: 205, content_length: vec!["0".to_owned()], transfer_encoding: vec![] };
-            to carry_empty_content { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            let sent = Sent { status: 205, content_length: vec!["0".to_owned()], transfer_encoding: vec![], content_encoding: vec![] };
+            to carry_empty_content { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
         }
         when the_application_sets_an_informational_status {
             let silenced = Silenced::ByTheContext(Fields::EarlyHints);
-            let sent = Sent { status: 500, content_length: vec!["0".to_owned()], transfer_encoding: vec![] };
-            to are_answered_with_an_empty_500 { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            let sent = Sent { status: 500, content_length: vec!["0".to_owned()], transfer_encoding: vec![], content_encoding: vec![] };
+            to are_answered_with_an_empty_500 { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
         }
         when the_copy_of_the_client_of_a_file_is_current {
             let silenced = Silenced::CurrentCopy;
-            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![] };
-            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![], content_encoding: vec![] };
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
         }
         when the_render_of_a_static_page_set_204 {
             let silenced = Silenced::ByItsAnswer;
-            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, String)>::new()) }
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, &'static str, Version, Stack, String)>::new()) }
+        }
+    }
+    expect(empty_answers_unlike_under_compress()) as the_entries_answering_with_an_empty_body {
+        to are_sent_as_they_are_under_the_compress_middleware_of_ntex {
+            equal((
+                vec![
+                    Entry::FallbackRefusedCoding,
+                    Entry::FallbackFailedPrecondition,
+                    Entry::FallbackUnsatisfiableRange,
+                    Entry::FallbackNonTextRange,
+                    Entry::PackageMiss,
+                    Entry::PackageUnlistedMethod,
+                    Entry::StaticFailedPrecondition,
+                    Entry::StaticUnsatisfiableRange,
+                    Entry::StaticNonTextRange,
+                    Entry::StaticSpelling,
+                    Entry::FunctionMiddleware,
+                    Entry::RefusedHandshake,
+                ],
+                Vec::<(Entry, Stack, String)>::new(),
+            ))
+        }
+    }
+    expect(stacks_not_encoding_a_page()) as the_streamed_page_under_the_compress_middleware_of_ntex {
+        to is_encoded_with_the_negotiated_coding_and_varies_by_accept_encoding {
+            equal(Vec::<(Stack, String)>::new())
         }
     }
     expect(misframed_over_http_10(&Producer::over_http_10(), form)) as the_entries_answering_http_10 {
@@ -3666,26 +3930,18 @@ lets_expect! {
             }))
         }
     }
-    expect(handed_by(finish)) as the_body_that_a_handler_hands_to_ntex_for_a_status_without_content {
-        when it_removes_the_body_as_the_example_of_the_service_does {
-            when the_status_is_205 {
-                let finish = Finish::ResetsTheContent;
-                to is_the_other_body_empty { equal(Handed::OtherEmpty) }
-            }
+    expect(coding_of_a_finished_service_response_under_compress(finish)) as the_streamed_response_of_the_service_of_a_function_returned_by_a_handler_under_the_compress_middleware_of_ntex {
+        when the_handler_sets_304_and_keeps_the_body {
+            let finish = Finish::KeepsTheBody(304);
+            to carries_the_negotiated_coding { equal(Ok(vec!["gzip".to_owned()])) }
         }
-        when it_sets_the_body_with_set_body {
-            when the_status_is_204 {
-                let finish = Finish::SetsTheBody(204);
-                to is_the_body_of_the_response_without_a_size { equal(Handed::Body(ntex::http::body::BodySize::None)) }
-            }
-            when the_status_is_205 {
-                let finish = Finish::SetsTheBody(205);
-                to is_the_body_of_the_response_of_the_empty_size { equal(Handed::Body(ntex::http::body::BodySize::Empty)) }
-            }
-            when the_status_is_304 {
-                let finish = Finish::SetsTheBody(304);
-                to is_the_body_of_the_response_without_a_size { equal(Handed::Body(ntex::http::body::BodySize::None)) }
-            }
+        when the_handler_sets_304_and_puts_a_body_without_a_size_in_place_of_the_body_with_set_body {
+            let finish = Finish::SetsTheBody(304);
+            to carries_no_content_coding { equal(Ok(Vec::<String>::new())) }
+        }
+        when the_handler_sets_205_and_removes_the_body {
+            let finish = Finish::ResetsTheContent;
+            to carries_no_content_coding { equal(Ok(Vec::<String>::new())) }
         }
     }
     expect(read_of_a_finished_service_response(output, finish)) as the_response_of_the_service_of_a_function_returned_by_a_handler_of_the_application_over_http_11 {

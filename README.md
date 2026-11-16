@@ -148,17 +148,24 @@ such a page on an `App` without a `default_service` does; with it,
 a route of `GET` that the application registers itself at `/x` in that scope
 gets an empty `404` when no page and no file of the site is at `/app/x`.
 
-The `Compress` middleware of ntex 3.12.3 does not encode a response that has a
-`Content-Encoding` field, and to a response that it encodes it adds
-`Content-Encoding` and leaves the `ETag` field as it is (`Encoder::response`).
-A response of this crate that serves a file and that `Compress` encodes
-therefore keeps its `ETag` while its bytes become the encoded ones. The
-`ETag` of a response of this crate that serves a file, when the response
-carries one, is the strong `ETag` that the adapter writes for the file; the
-section "Header fields" of the documentation of `ResponseOptions` says which
-fields set by the application join such a response. For a file whose
-response carries an `ETag`, the encoded and the identity representation
-therefore carry one strong `ETag`.
+The `Compress` middleware of ntex 4.8 does not encode a response that has a
+`Content-Encoding` field or the status `101` or `204`, or whose body is absent,
+empty or of a known length below 1 KiB (`Encoder::response`). It therefore does
+not encode a response that a handler of this crate sends without content: a
+`204`, a `205`, a `304`, or a refusal of the adapter without a body. It adds
+`Accept-Encoding` to `Vary` of each response whose coding it negotiates, and
+to a response that it encodes it adds `Content-Encoding` and leaves the
+`ETag` field as it is. A response of this crate that serves a file and that
+`Compress` encodes therefore keeps its `ETag` while its bytes become the
+encoded ones. The `ETag` of a response of this crate that serves a file, when
+the response carries one, is the strong `ETag` that the adapter writes for
+the file; the section "Header fields" of the documentation of
+`ResponseOptions` says which fields set by the application join such a
+response. For a file whose response carries an `ETag`, the encoded and the
+identity representation therefore carry one strong `ETag`.
+ntex 4.8 passes a response through the middleware of an `App` in the reverse
+of the order in which they were added, so a middleware that is to see what
+`Compress` made of a response is added before `Compress`.
 A response that sends the bytes of a precompressed `.br` or `.gz` sibling
 carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 

@@ -374,14 +374,10 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// `101` without `Content-Length` and `Transfer-Encoding` lines and serves no
 /// next request on its connection.
 ///
-/// `Response::set_body` of ntex 3.12.3 puts the body that it is given in
-/// `ResponseBody::Body`. When the `Compress` middleware of ntex 3.12.3 has
-/// chosen a content coding for a response, which it does not for a response
-/// with the status `101` or `204` or with a `Content-Encoding` field, it
-/// hands `ResponseBody::Other(Body::None)` and
-/// `ResponseBody::Other(Body::Empty)` on as they are and puts any other body,
-/// `ResponseBody::Body` among them, inside its encoder (`Encoder::response`).
-/// A middleware of the application that wraps the handler can put another
+/// The `Compress` middleware of ntex 4.8 decides by the size of a body, not
+/// by the variant of `ResponseBody` that holds it (`Encoder::response`), so
+/// a `304` whose body `Response::set_body` replaces with `Body::None` is
+/// sent without a `Content-Encoding` as well. A middleware of the application that wraps the handler can put another
 /// body in place of the body that the handler returns; what it hands to ntex
 /// is up to that middleware.
 ///
