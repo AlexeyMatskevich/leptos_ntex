@@ -941,12 +941,13 @@ where
 /// Answers `req`, whose body is `body`, with the reply of `handler`, called
 /// with `req` and what the [`BodyUse`] `B` gives of `body`, which it takes
 /// before the first poll of the returned future, and which
-/// [`Reply::finish`] makes the response that ntex sends, with `body`.
+/// [`Reply::finish`] makes the response that ntex sends.
 /// `handler` and [`Reply::finish`] run in
 /// [`guarded`](crate::owner::guarded), inside
 /// [`RequestBody::while_unread`] of `body`, and then
-/// [`RequestBody::discard`] of `body` runs; the response is returned once it
-/// returned. The answer is the reply of [`Refusal::ApplicationPanic`] when
+/// [`RequestBody::discard`] of `body` runs; once it returned,
+/// [`RequestBody::read_once_released`] of `body` runs, given the connection
+/// of `req`, and the response is returned. The answer is the reply of [`Refusal::ApplicationPanic`] when
 /// `handler` or [`Reply::finish`] panic, when
 /// [`RequestBody::while_unread`] gives [`BodyFailed::Panicked`], or when
 /// [`RequestBody::discard`] returns `Err`; otherwise, when
@@ -963,14 +964,15 @@ where
 {
     let given = B::given(&body);
     let request = req.clone();
-    let exit = body.clone();
+    let exit = body;
     let answer = crate::owner::guarded(move || async move {
         let reply = handler(req.clone(), given).await;
-        reply.finish(&req, body)
+        reply.finish(&req)
     });
     async move {
         let answered = exit.while_unread(answer).await;
         let discarded = exit.discard().await;
+        exit.read_once_released(request.io().cloned());
         let refusal = match (answered, discarded) {
             (Ok(Ok(response)), Ok(())) => return response,
             (Ok(Err(cause)), _) => Refusal::stopped(cause),
@@ -978,7 +980,7 @@ where
             (_, Err(cause)) => Refusal::stopped(cause),
             (Err(BodyFailed::Errored), Ok(())) => Refusal::BodyFailed,
         };
-        Reply::refused(refusal, None).finish(&request, exit)
+        Reply::refused(refusal, None).finish(&request)
     }
 }
 

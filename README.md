@@ -750,16 +750,18 @@ A panic in a poll or in the destructor of the body of the request to such a rout
 or to that future, such as a stream that a middleware of the application puts in
 place of that body, does not unwind into the ntex runtime when that route or that
 future reads or drops that body at one of the times that the documentation of
-`LeptosServerFnConfig::payload_limit` lists: the panic is reported once, and the
-request is answered as the documentation of `PanicResponse` says. A panic in the
-destructor of that body when it is dropped unread otherwise, while that route or
-that future still holds it, is reported once and does not unwind into the ntex
-runtime either. The reader of the body of a request over HTTP/1 whose head does
-not have the upgrade flag, which the route of a server function hands to its
-service as the documentation of `LeptosServerFnConfig::payload_limit` says,
-reports nothing of a panic in a poll of that body, or in the destructor of that
-body at its end or at an error of it: it resumes the panic in the poll of the
-reader in which it happened, and the route reads nothing more of that body.
+`LeptosServerFnConfig::payload_limit` lists: the panic is reported once, and,
+when it happens before that route or that future hands the head of its response
+to ntex, the request is answered as the documentation of `PanicResponse` says. A
+panic in the destructor of that body when it is dropped unread otherwise, while
+that route or that future still holds it, is reported once and does not unwind
+into the ntex runtime either. The reader of the body of a request over HTTP/1
+whose head does not have the upgrade flag, which the route of a server function
+hands to its service as the documentation of
+`LeptosServerFnConfig::payload_limit` says, reports nothing of a panic in a poll
+of that body, or in the destructor of that body at its end or at an error of it:
+it resumes the panic in the poll of the reader in which it happened, and the
+route reads nothing more of that body.
 State that the application shares between requests may be left inconsistent by
 the panic; report the failure from the application's own code if the process
 must stop. The documentation of `NtexExecutor` says under which reactive Owner

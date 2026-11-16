@@ -363,15 +363,14 @@ impl Reply {
     /// returns `Err` of a cause, the response is that of the refusal that
     /// [`Refusal::stopped`](super::Refusal::stopped) gives for that cause.
     /// For a [`Reply::detached`], it is a response with status `200`, no header
-    /// fields and an empty body, and the life of the reply and `body` are
-    /// dropped; otherwise [`sent`] receives `body`, the body of `req`.
-    pub(super) fn finish(self, req: &HttpRequest, body: RequestBody) -> HttpResponse {
-        self.finish_with(req, PROBE_PERIOD, body)
+    /// fields and an empty body, and the life of the reply is dropped.
+    pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
+        self.finish_with(req, PROBE_PERIOD)
     }
 
     /// [`Reply::finish`], with `period` as the period of the [`Probe`] of
     /// the body that [`sent`] gives.
-    fn finish_with(self, req: &HttpRequest, period: Millis, body: RequestBody) -> HttpResponse {
+    fn finish_with(self, req: &HttpRequest, period: Millis) -> HttpResponse {
         let Self {
             content,
             parts,
@@ -416,23 +415,18 @@ impl Reply {
                 .unwrap_or_else(|cause| super::Refusal::stopped(cause).response(req)),
             None => response,
         };
-        sent(req, response, period, body)
+        sent(req, response, period)
     }
 }
 
-/// `response` as ntex sends it for `req`, whose body is `body`, through
-/// [`contain`] at [`Exit::Reply`], whose [`Probe`] has `period`.
-fn sent(
-    req: &HttpRequest,
-    response: HttpResponse,
-    period: Millis,
-    body: RequestBody,
-) -> HttpResponse {
+/// `response` as ntex sends it for `req`, through [`contain`] at
+/// [`Exit::Reply`], whose [`Probe`] has `period`.
+fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpResponse {
     contain(
         req.version(),
         req.io().cloned(),
         response,
-        Exit::Reply { request: body },
+        Exit::Reply,
         period,
     )
 }
@@ -528,9 +522,8 @@ pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResp
 
 /// The exit through which [`contain`] hands out a response.
 enum Exit {
-    /// [`sent`], the exit of [`Reply::finish`], for a request whose body
-    /// is `request`.
-    Reply { request: RequestBody },
+    /// [`sent`], the exit of [`Reply::finish`].
+    Reply,
     /// [`terminating`], the exit of the service that `get_server_fn_service`
     /// returns, which holds no body of a request. Its body is not replaced
     /// by [`without_content`]: the handler that runs the service decides the
@@ -542,8 +535,8 @@ enum Exit {
 /// `exit` hands it out: at [`Exit::Reply`], with the body of
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one; otherwise with its body inside
-/// [`Contained`], given `io` as [`held`] gives it, `period` for its
-/// [`Probe`], and, at [`Exit::Reply`], its `request`.
+/// [`Contained`], given `io` as [`held`] gives it and `period` for its
+/// [`Probe`].
 /// At each exit its head is framed by [`frame`] for the size of the body
 /// that this function hands out.
 fn contain(
@@ -554,18 +547,14 @@ fn contain(
     period: Millis,
 ) -> HttpResponse {
     let io = held(version, io);
-    let request = match exit {
-        Exit::Reply { request } => Some(request),
-        Exit::Service => None,
-    };
     response.map_body(|head, body| {
-        let bodiless = match request {
-            Some(_) => without_content(head.status, body.size()),
-            None => None,
+        let bodiless = match exit {
+            Exit::Reply => without_content(head.status, body.size()),
+            Exit::Service => None,
         };
         let body = match bodiless {
             Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, period, request),
+            None => contained(body, io, period),
         };
         frame(head, body.size());
         body
@@ -587,14 +576,8 @@ fn held(version: Version, io: Option<IoRef>) -> Option<IoRef> {
 /// [`terminating`] gives [`contain`].
 const PROBE_PERIOD: Millis = Millis(1_000);
 
-/// `body` inside [`Contained`], whose [`Probe`] has `period` and which
-/// holds `request`.
-fn contained(
-    body: ResponseBody<Body>,
-    io: Option<IoRef>,
-    period: Millis,
-    request: Option<RequestBody>,
-) -> ResponseBody<Body> {
+/// `body` inside [`Contained`], whose [`Probe`] has `period`.
+fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {
     ResponseBody::Body(Body::from_message(Contained {
         size: body.size(),
         body: Some(body),
@@ -603,7 +586,6 @@ fn contained(
             period,
             timer: None,
         },
-        request,
     }))
 }
 
@@ -623,12 +605,7 @@ fn contained(
 /// middleware of the application that reads the body of a response to HEAD
 /// reads its chunks.
 ///
-/// When that body ends, it drops that body, then, at [`Exit::Reply`],
-/// polls [`RequestBody::poll_discard`] of `request`, and ends when that poll
-/// is ready with `Ok`; when it is ready with `Err`, the connection `io`,
-/// when present, is terminated and the error is returned, as for an error
-/// of that body. At [`Exit::Service`] it ends once that body
-/// ends.
+/// When that body ends, it drops that body and ends.
 ///
 /// When that body answers a poll with `Pending` and `io` is present, the
 /// waker of that poll is registered on the timer of `probe` by
@@ -648,8 +625,6 @@ struct Contained {
     size: BodySize,
     io: Option<IoRef>,
     probe: Probe,
-    /// The body of the request, at [`Exit::Reply`].
-    request: Option<RequestBody>,
 }
 
 /// The timer on which [`Contained`] registers the waker of a poll that its
@@ -703,36 +678,25 @@ impl MessageBody for Contained {
             }
             self.body = None;
         }
-        match &self.request {
-            Some(request) => match request.poll_discard(cx) {
-                Poll::Ready(Ok(())) => Poll::Ready(None),
-                Poll::Ready(Err(stopped)) => {
-                    if let Some(io) = self.io.as_ref() {
-                        io.terminate();
-                    }
-                    Poll::Ready(Some(Err(Rc::new(stopped))))
-                }
-                Poll::Pending => Poll::Pending,
-            },
-            None => Poll::Ready(None),
-        }
+        Poll::Ready(None)
     }
 }
 
-/// The wait of [`RequestBody::poll_discard`] for the next piece of a body
-/// on the routes of an application whose configuration holds no [`UnreadBodyIdle`].
+/// The wait of [`Finite::poll_drain`] for the next piece of a body on the
+/// routes of an application whose configuration holds no [`UnreadBodyIdle`].
 const UNREAD_BODY_IDLE: Millis = Millis(5_000);
 
-/// The wait of [`RequestBody::poll_discard`] for the next piece of a body,
-/// in place of [`UNREAD_BODY_IDLE`], on the routes of an application that
+/// The wait of [`Finite::poll_drain`] for the next piece of a body, in
+/// place of [`UNREAD_BODY_IDLE`], on the routes of an application that
 /// registered it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UnreadBodyIdle(pub(crate) Millis);
 
 /// The body of a request, of a [`Kind`]: [`RequestBody::reader`] hands out
 /// its reader, and what [`RequestBody::poll_unread`] does with the body while
-/// the handler works, and [`RequestBody::poll_discard`] once the handler
-/// answered, their rustdoc gives by that [`Kind`].
+/// the handler works, [`RequestBody::poll_discard`] once the handler
+/// answered, and [`RequestBody::read_once_released`] after the response,
+/// their rustdoc gives by that [`Kind`].
 #[derive(Clone)]
 pub(crate) struct RequestBody(Kind);
 
@@ -892,7 +856,7 @@ impl RequestBody {
     ///   [`Finite::poll_drain`] gives.
     ///
     /// When it is ready, it wakes the task of `cx`. The HTTP/1 dispatcher of
-    /// ntex 3.12.3 returns `Pending` without a watch of the connection from
+    /// ntex 4.8 returns `Pending` without a watch of the connection from
     /// the poll in which it finds the body of the request dropped
     /// (`poll_request_payload_inner`); a later poll, with no body left to it,
     /// watches the connection (`poll_request`).
@@ -984,6 +948,34 @@ impl RequestBody {
     /// [`RequestBody::poll_discard`] until it is ready.
     pub(super) async fn discard(&self) -> Result<(), Stopped> {
         std::future::poll_fn(|cx| self.poll_discard(cx)).await
+    }
+
+    /// For [`Kind::Finite`] in [`BodyState::Reading`], spawns by
+    /// [`crate::owner::spawn`] a task that polls
+    /// [`RequestBody::poll_unread`] of this body until it is ready, so the
+    /// body is read once the reader is dropped, and then wakes the
+    /// dispatcher of `io`, the connection of the request, when present;
+    /// otherwise nothing. The HTTP/1 dispatcher of ntex 4.8 that waits for
+    /// more of the body is not woken when its receiver is dropped while the
+    /// stream of the body is below its high watermark.
+    pub(super) fn read_once_released(&self, io: Option<IoRef>) {
+        let Kind::Finite(finite) = &self.0 else {
+            return;
+        };
+        if finite.state.get() != BodyState::Reading {
+            return;
+        }
+        let body = self.clone();
+        // `crate::owner::spawn` says what becomes of a task that it refuses.
+        let _refused = crate::owner::spawn(
+            Box::pin(async move {
+                let _read = std::future::poll_fn(|cx| body.poll_unread(cx)).await;
+                if let Some(io) = io {
+                    io.notify_dispatcher();
+                }
+            }),
+            None,
+        );
     }
 }
 

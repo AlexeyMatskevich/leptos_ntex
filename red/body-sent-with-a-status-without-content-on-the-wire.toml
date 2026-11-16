@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            Some(_) => without_content(head.status, body.size()),\n"
-replace = "            Some(_) => {\n                let _ = without_content;\n                None\n            }\n"
+find = "            Exit::Reply => without_content(head.status, body.size()),\n"
+replace = "            Exit::Reply => {\n                let _ = without_content;\n                None\n            }\n"

@@ -1,9 +1,12 @@
 about = "sent hands a response to ntex without contain, so its body is not inside Contained"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
-fails = ["tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::to_leaves_the_connection_to_the_next_request"]
+fails = [
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_205::to_carry_empty_content",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_304::to_carry_neither_content_nor_its_framing",
+]
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply { request: body },\n        period,\n    )\n"
-replace = "    let _ = (req, period, body);\n    response\n"
+find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply,\n        period,\n    )\n"
+replace = "    let _ = (req, period);\n    response\n"

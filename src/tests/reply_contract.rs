@@ -1659,7 +1659,16 @@ where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    panic::catch_unwind(AssertUnwindSafe(|| match stand(entry) {
+    run_on(stand(entry), make)
+}
+
+/// [`on_stand`] with the runtime of `stand`.
+fn run_on<T, F>(stand: Stand, make: impl FnOnce() -> F + Send + 'static) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    panic::catch_unwind(AssertUnwindSafe(|| match stand {
         Stand::Scoped => support::runtime::run(make),
         Stand::Plain => support::runtime::run_with(ntex::rt::DefaultRuntime, make),
     }))
@@ -3584,20 +3593,21 @@ fn provocations_answered_otherwise() -> Vec<(RefusalKind, Entry)> {
 const BODY_LIMIT: usize = 512 * 1024;
 
 /// The length of a body within [`BODY_LIMIT`] that a request of
-/// [`responses_after`] carries: far above what ntex 3.12.3 decodes of a body
-/// ahead of a handler that does not read it. While the stream of the body
-/// holds fewer than 32 768 bytes (`MAX_BUFFER_SIZE` and `feed_data` of
-/// `ntex_util::channel::bstream` in ntex-util 3.6.1), the dispatcher decodes
-/// every item that its read buffer holds (`poll_request_payload_inner` of
-/// `ntex::http::h1::dispatcher` in ntex 3.12.3). Once it decoded the end of
-/// the body, its arm of `PayloadItem::Eof` drops the side of the stream that
-/// the dispatcher holds, and neither the `ConnectionType::Close` of
-/// `send_response` nor the `PayloadDropped` of `poll_request_payload_inner`
-/// follows from a handler that dropped the body.
+/// [`responses_after`] carries: far above what ntex 4.8.0 decodes of a body
+/// ahead of a handler that does not read it. In one poll, the HTTP/1
+/// dispatcher decodes every item that its read buffer holds, and it stops
+/// reading once the stream of the body holds 32 768 bytes (`HIGH_WATERMARK`
+/// of `ntex_util::channel::bstream` in ntex-util 4.11.0). Once it decoded the
+/// end of the body, it drops its side of the stream, and neither the
+/// `Connection: close` of `send_response` nor the `PayloadDropped` of
+/// `poll_request_payload_inner` follows from a handler that dropped the body.
 const GIVEN: usize = 256 * 1024;
 
 /// The length of the body of [`GivenBody::Short`]: within what ntex decodes
-/// ahead, as [`GIVEN`] gives.
+/// ahead, as [`GIVEN`] gives. ntex 4.8.0 hands a body of that length whose
+/// `content-length` the head declares, and which came whole with the head,
+/// to the handler without a stream (`buffered_payload`), so a handler that
+/// drops it does not end the connection.
 const SHORT: usize = 1024;
 
 /// The bytes of its input that [`TakesAPartOfItsInput`] takes at least.
@@ -3911,6 +3921,69 @@ fn responses_after_a_function_that_took_a_part(
             (body, responses)
         })
         .collect()
+}
+
+/// The number of responses that a client of HTTP/1.1 reads until the server
+/// ends the connection, after it sent the bytes of [`sent_with`] for a
+/// request of `method` of [`TakesAPartOfItsInput`] and `body`, to an
+/// application under [`BODY_LIMIT`] and [`IDLE`] whose route at the path of
+/// that function, for any method, is [`returns_the_service_response`], and
+/// whose route at `/next` answers [`next_request`].
+fn responses_after_the_service_of_a_function_that_took_a_part(
+    method: &'static str,
+    body: GivenBody,
+) -> Result<usize, String> {
+    crate::register_explicit::<TakesAPartOfItsInput>();
+    let call = Call {
+        method,
+        ..Call::post(TakesAPartOfItsInput::PATH)
+            .header("host", "example.test")
+            .header("content-type", "text/plain")
+            .header("accept", "text/plain")
+    };
+    let bytes = sent_with(call, body);
+    run_on(Stand::Scoped, move || async move {
+        let app = App::new()
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
+                    .set_value(crate::entry::UnreadBodyIdle(IDLE)),
+            )
+            .route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            )
+            .route(
+                TakesAPartOfItsInput::PATH,
+                ntex::web::route().to(returns_the_service_response),
+            );
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&bytes);
+        peer.read_to_end().await.status_lines
+    })
+}
+
+/// The cells of POST and HEAD and of `bodies` after which a client reads
+/// another number of responses than `expected` by
+/// [`responses_after_the_service_of_a_function_that_took_a_part`], each with
+/// what it read.
+fn answered_otherwise_after_the_service_of_a_function_that_took_a_part(
+    bodies: &[GivenBody],
+    expected: usize,
+) -> Vec<(&'static str, GivenBody, String)> {
+    let mut otherwise = Vec::new();
+    for method in ["POST", "HEAD"] {
+        for &body in bodies {
+            let read =
+                match responses_after_the_service_of_a_function_that_took_a_part(method, body) {
+                    Ok(read) if read == expected => continue,
+                    Ok(read) => format!("{read} responses, not {expected}"),
+                    Err(failure) => failure,
+                };
+            otherwise.push((method, body, read));
+        }
+    }
+    otherwise
 }
 
 lets_expect! {
@@ -4754,6 +4827,186 @@ fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize)
     })
 }
 
+/// The answer of the handler of [`responses_after_the_reader_was_taken`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Status `200` with a body of [`HeldReader`] of the size `Stream`.
+    Streamed,
+    /// Status `200` with a body of [`HeldReader`] of its length.
+    Sized,
+    /// Status `204` with a body of [`HeldReader`] of the size `Stream`.
+    WithoutContent,
+    /// The refusal [`crate::entry::Refusal::NotFound`], after the handler
+    /// dropped the reader.
+    Refused,
+}
+
+/// What the handler of [`responses_after_the_reader_was_taken`] takes of
+/// the body through the reader before it answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    Nothing,
+    /// The pieces of the body until it took [`PART`] bytes or the body
+    /// ended.
+    APart,
+}
+
+/// The chunk of a body of [`HeldReader`].
+const HELD_CHUNK: &[u8] = b"held";
+
+/// A body of a response that yields [`HELD_CHUNK`] and ends, and holds the
+/// reader of the body of the request until it is dropped.
+struct HeldReader {
+    _reader: ntex::http::Payload,
+    chunk: Option<ntex::util::Bytes>,
+    size: ntex::http::body::BodySize,
+}
+
+impl ntex::http::body::MessageBody for HeldReader {
+    fn size(&self) -> ntex::http::body::BodySize {
+        self.size
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<ntex::util::Bytes, std::rc::Rc<dyn std::error::Error>>>>
+    {
+        std::task::Poll::Ready(self.chunk.take().map(Ok))
+    }
+}
+
+/// The number of responses that a client of HTTP/1.1 reads until the server
+/// ends the connection, after it sent the bytes of [`sent_with`] for a
+/// request of `method` to `/` and `body`, to an application under
+/// [`BODY_LIMIT`] and [`IDLE`] whose route at `/` is a route of the adapter
+/// whose handler takes the reader of the body, takes `taken` of it, and
+/// gives `answer`, and whose route at `/next` answers [`next_request`].
+fn responses_after_the_reader_was_taken(
+    answer: Answer,
+    method: &'static str,
+    taken: Taken,
+    body: GivenBody,
+) -> Result<usize, String> {
+    let call = Call {
+        method,
+        ..Call::post("/").header("host", "example.test")
+    };
+    let bytes = sent_with(call, body);
+    run_on(Stand::Scoped, move || async move {
+        use ntex::http::body::{Body, BodySize};
+        let route = crate::entry::plain_route::<(), (), ntex::http::Payload, _, _>(
+            crate::entry::Methods::Any,
+            move |_, mut reader: ntex::http::Payload| async move {
+                let mut took = 0;
+                while taken == Taken::APart && took < PART {
+                    match reader.recv().await {
+                        Some(Ok(piece)) => took += piece.len(),
+                        Some(Err(_)) | None => break,
+                    }
+                }
+                let held = |size| {
+                    Body::from_message(HeldReader {
+                        _reader: reader,
+                        chunk: Some(ntex::util::Bytes::from_static(HELD_CHUNK)),
+                        size,
+                    })
+                };
+                let response = match answer {
+                    Answer::Streamed => HttpResponse::Ok().body(held(BodySize::Stream)),
+                    Answer::Sized => {
+                        HttpResponse::Ok().body(held(BodySize::Sized(HELD_CHUNK.len() as u64)))
+                    }
+                    Answer::WithoutContent => {
+                        HttpResponse::NoContent().body(held(BodySize::Stream))
+                    }
+                    Answer::Refused => {
+                        drop(held);
+                        return crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None);
+                    }
+                };
+                crate::entry::Reply::server_fn(
+                    crate::server_fn::handlers::ChainOutput::of(response, None),
+                    None,
+                )
+            },
+        );
+        let app = App::new()
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
+                    .set_value(crate::entry::UnreadBodyIdle(IDLE)),
+            )
+            .route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            )
+            .route("/", route.into_route());
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&bytes);
+        peer.read_to_end().await.status_lines
+    })
+}
+
+/// The cells of `bodies` and of each [`Answer`], of POST and HEAD and of
+/// each [`Taken`] after which a client reads another number of responses
+/// than `expected` by [`responses_after_the_reader_was_taken`], each with
+/// what it read.
+fn answered_otherwise_after_the_reader_was_taken(
+    bodies: &[GivenBody],
+    expected: usize,
+) -> Vec<(Answer, &'static str, Taken, GivenBody, String)> {
+    let mut otherwise = Vec::new();
+    for answer in [
+        Answer::Streamed,
+        Answer::Sized,
+        Answer::WithoutContent,
+        Answer::Refused,
+    ] {
+        for method in ["POST", "HEAD"] {
+            for taken in [Taken::Nothing, Taken::APart] {
+                for &body in bodies {
+                    let read =
+                        match responses_after_the_reader_was_taken(answer, method, taken, body) {
+                            Ok(read) if read == expected => continue,
+                            Ok(read) => format!("{read} responses, not {expected}"),
+                            Err(failure) => failure,
+                        };
+                    otherwise.push((answer, method, taken, body, read));
+                }
+            }
+        }
+    }
+    otherwise
+}
+
+/// The number of responses that a client of HTTP/1.1 reads until the server
+/// ends the connection, after it sent the bytes of [`sent_with`] for a POST
+/// to `path` and `body`, to an application whose route at `/` is a handler of
+/// ntex that answers `200` without reading the body, whose route at `/next`
+/// answers [`next_request`], and whose default service, that of ntex, answers
+/// any other path.
+fn responses_after_a_route_of_ntex_that_reads_no_body(
+    path: &'static str,
+    body: GivenBody,
+) -> Result<usize, String> {
+    let bytes = sent_with(Call::post(path).header("host", "example.test"), body);
+    run_on(Stand::Scoped, move || async move {
+        let app = App::new()
+            .route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            )
+            .route(
+                "/",
+                ntex::web::post().to(async || HttpResponse::Ok().build()),
+            );
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&bytes);
+        peer.read_to_end().await.status_lines
+    })
+}
+
 lets_expect! {
     expect(answered_otherwise(&bodies, responses)) as the_entries_given_a_request_body {
         let bodies = [
@@ -4837,6 +5090,79 @@ lets_expect! {
     expect([Framing::ContentLength, Framing::Chunked].map(responses_after_a_handler_that_panicked)) as the_answer_to_a_panic_of_a_handler_given_a_request_body {
         to leaves_the_connection_to_the_next_request {
             equal([(Framing::ContentLength, 2), (Framing::Chunked, 2)])
+        }
+    }
+    // Each answer, method and take: what becomes of the connection follows
+    // from the body of the request alone.
+    expect(answered_otherwise_after_the_reader_was_taken(&bodies, responses)) as the_answers_of_a_handler_that_took_the_reader_of_the_body {
+        let bodies = [
+            GivenBody::Short(Framing::ContentLength),
+            GivenBody::Short(Framing::Chunked),
+            GivenBody::Within(Framing::ContentLength),
+            GivenBody::Within(Framing::Chunked),
+        ];
+        let responses = 2;
+
+        to answer_the_next_request_on_the_connection {
+            equal(Vec::<(Answer, &'static str, Taken, GivenBody, String)>::new())
+        }
+        when it_stalls_after_its_first_piece {
+            let bodies = [GivenBody::Stalled(Framing::ContentLength), GivenBody::Stalled(Framing::Chunked)];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(Answer, &'static str, Taken, GivenBody, String)>::new())
+            }
+        }
+        when it_exceeds_the_limit_by_its_declared_length_or_once_read {
+            let bodies = [GivenBody::DeclaredBeyond, GivenBody::ReadBeyond];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(Answer, &'static str, Taken, GivenBody, String)>::new())
+            }
+        }
+    }
+    // The HTTP/1 service of ntex 4.8, for a body that no route of the
+    // adapter holds.
+    expect(responses_after_a_route_of_ntex_that_reads_no_body(path, body)) as a_route_of_ntex_that_leaves_the_body_of_its_request_unread {
+        let path = "/";
+        let body = GivenBody::Within(Framing::ContentLength);
+
+        to ends_the_connection_after_its_answer { equal(Ok(1)) }
+        when the_body_came_whole_with_the_head {
+            let body = GivenBody::Short(Framing::ContentLength);
+            to answers_the_next_request_on_the_connection { equal(Ok(2)) }
+        }
+        when no_route_takes_the_request {
+            let path = "/absent";
+            to ends_the_connection_after_its_answer { equal(Ok(1)) }
+            when the_body_came_whole_with_the_head {
+                let body = GivenBody::Short(Framing::ContentLength);
+                to answers_the_next_request_on_the_connection { equal(Ok(2)) }
+            }
+        }
+    }
+    // No route of the adapter holds the body at this exit: what becomes of
+    // the connection is what the HTTP/1 service of ntex 4.8 does.
+    expect(answered_otherwise_after_the_service_of_a_function_that_took_a_part(&bodies, responses)) as the_service_of_a_function_run_by_a_handler_of_the_application_given_a_request_body {
+        let bodies = [GivenBody::Short(Framing::ContentLength), GivenBody::Short(Framing::Chunked)];
+        let responses = 2;
+
+        to answer_the_next_request_on_the_connection {
+            equal(Vec::<(&'static str, GivenBody, String)>::new())
+        }
+        when the_function_leaves_a_rest_that_the_adapter_does_not_read {
+            let bodies = [
+                GivenBody::Within(Framing::ContentLength),
+                GivenBody::Within(Framing::Chunked),
+                GivenBody::Stalled(Framing::ContentLength),
+                GivenBody::Stalled(Framing::Chunked),
+                GivenBody::DeclaredBeyond,
+                GivenBody::ReadBeyond,
+            ];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(&'static str, GivenBody, String)>::new())
+            }
         }
     }
 }

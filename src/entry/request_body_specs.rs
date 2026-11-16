@@ -6,8 +6,8 @@
 //! gives at each [`Moment`] at which the body is read or dropped.
 //!
 //! Pruned: a payload of `Payload::H2`, whose `ntex::http::h2::Payload` a
-//! specification cannot make: `Payload::create` of ntex 3.12.3 takes an
-//! `ntex_h2::Capacity`, and `Capacity::new` of ntex-h2 3.13.0 is private.
+//! specification cannot make: `Payload::create` of ntex 4.8.0 takes an
+//! `ntex_h2::Capacity`, and `Capacity::new` of ntex-h2 4.5.0 is private.
 //! Of the payloads that panic:
 //! - When the last handle drops, for a declared length beyond the limit,
 //!   and for the upgrade flag, no poll of the payload comes first (the drop
@@ -23,11 +23,6 @@
 //! - A destructor that panics beyond the limit or after the wait, for the
 //!   reader: the reader has no exit at the limit or after the wait (`Reader`
 //!   in `src/entry/reply.rs`).
-//! - The panics other than at the first poll at the end of a response over
-//!   HTTP/2: what `Contained` does after a discard that failed depends on
-//!   whether it holds the connection (`held` in `src/entry/reply.rs`), and
-//!   the panics at the end of a response over HTTP/1.1 vary how the discard
-//!   failed.
 
 use super::*;
 use crate::owner::Boundary;
@@ -619,16 +614,6 @@ enum Moment {
     /// [`RequestBody::discard`] after a reader was handed out and dropped
     /// before it took anything.
     OnceTheHandlerAnsweredAfterTheReaderLetGo,
-    /// The body of a response that [`contain`] hands out at [`Exit::Reply`]
-    /// over a connection of HTTP/1.1, polled to its end, after a reader was
-    /// handed out and dropped before it took anything: the read of the body
-    /// at the end of the response.
-    AtTheEndOfTheResponse,
-    /// [`Moment::AtTheEndOfTheResponse`] over a connection of HTTP/2, which
-    /// [`contain`] does not hold.
-    AtTheEndOfAResponseOverHttp2,
-    /// [`Moment::AtTheEndOfTheResponse`] with no reader handed out.
-    AtTheEndOfAResponseThatHandedOutNoReader,
     /// The reader of [`RequestBody::reader`], polled until it ends.
     InTheReader,
     /// The last handle of the body, dropped with no read.
@@ -646,9 +631,6 @@ enum Gave {
     Failed,
     /// The stop of a panic of the payload.
     Panicked,
-    /// The body of the response ended: with an error when `failed`, and
-    /// with the connection terminated when `terminated`.
-    Ended { failed: bool, terminated: bool },
 }
 
 /// What a moment did with the body of a [`Panics`] payload.
@@ -740,48 +722,6 @@ async fn panicking(head: Head, moment: Moment, panic: Panic) -> Seen {
             caught_until_ready(|cx| discard.as_mut().poll(cx))
                 .await
                 .map(gave_by_the_discard)
-        }
-        Moment::AtTheEndOfTheResponse
-        | Moment::AtTheEndOfAResponseOverHttp2
-        | Moment::AtTheEndOfAResponseThatHandedOutNoReader => {
-            if let Moment::AtTheEndOfTheResponse | Moment::AtTheEndOfAResponseOverHttp2 = moment {
-                let_go(&body);
-            }
-            let (_peer, transport) = ntex::io::testing::IoTest::create();
-            let io = ntex::io::Io::new(transport, ntex::SharedCfg::default());
-            let version = match moment {
-                Moment::AtTheEndOfAResponseOverHttp2 => Version::HTTP_2,
-                _ => Version::HTTP_11,
-            };
-            let mut response = contain(
-                version,
-                Some(io.get_ref().clone()),
-                HttpResponse::Ok().body("the page"),
-                Exit::Reply {
-                    request: body.clone(),
-                },
-                PROBE_PERIOD,
-            );
-            let mut out = response.take_body();
-            let mut failed = false;
-            caught_until_ready(|cx| {
-                loop {
-                    match out.poll_next_chunk(cx) {
-                        Poll::Ready(Some(Ok(_))) => {}
-                        Poll::Ready(Some(Err(_))) => {
-                            failed = true;
-                            return Poll::Ready(());
-                        }
-                        Poll::Ready(None) => return Poll::Ready(()),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-            })
-            .await
-            .map(|()| Gave::Ended {
-                failed,
-                terminated: !io.is_active(),
-            })
         }
         Moment::InTheReader => {
             let mut reader = body.reader();
@@ -1201,48 +1141,6 @@ lets_expect! {
                 }
             }
         }
-        when the_response_ends {
-            let moment = Moment::AtTheEndOfTheResponse;
-            to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-            }
-            when it_panics_after_a_piece {
-                let panic = Panic::AfterAPiece;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                }
-            }
-            when it_panics_in_its_drop_at_its_end {
-                let panic = Panic::InItsDrop;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Ended), reports: vec![Boundary::Handler] })
-                }
-            }
-            when it_panics_in_its_drop_after_an_error {
-                let panic = Panic::InItsDropAfterAnError;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Ended), reports: vec![Boundary::Handler] })
-                }
-            }
-            when it_panics_in_its_drop_beyond_the_limit {
-                let panic = Panic::InItsDropBeyondTheLimit;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                }
-            }
-            when it_panics_in_its_drop_after_the_wait {
-                let panic = Panic::InItsDropAfterTheWait;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                }
-            }
-            when the_response_is_over_http_2 {
-                let moment = Moment::AtTheEndOfAResponseOverHttp2;
-                to ends_the_response_with_an_error_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: false }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                }
-            }
-        }
         when the_reader_reads_it {
             let moment = Moment::InTheReader;
             to leaves_the_panic_to_the_caller_of_the_reader {
@@ -1302,18 +1200,6 @@ lets_expect! {
                         }
                     }
                 }
-                when the_response_ends {
-                    let moment = Moment::AtTheEndOfTheResponse;
-                    to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                        equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                    }
-                    when the_response_is_over_http_2 {
-                        let moment = Moment::AtTheEndOfAResponseOverHttp2;
-                        to ends_the_response_with_an_error_and_reports_the_panic {
-                            equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: false }, state: Some(BodyState::Exhausted), reports: vec![Boundary::Handler] })
-                        }
-                    }
-                }
                 when the_reader_reads_it {
                     let moment = Moment::InTheReader;
                     to has_nothing_to_read_and_keeps_the_payload {
@@ -1338,12 +1224,6 @@ lets_expect! {
                 let moment = Moment::OnceTheHandlerAnswered;
                 to stops_the_discard_and_reports_the_panic {
                     equal(Seen { left: false, gave: Gave::Panicked, state: None, reports: vec![Boundary::Handler] })
-                }
-            }
-            when the_response_ends_with_no_reader_handed_out {
-                let moment = Moment::AtTheEndOfAResponseThatHandedOutNoReader;
-                to ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic {
-                    equal(Seen { left: false, gave: Gave::Ended { failed: true, terminated: true }, state: None, reports: vec![Boundary::Handler] })
                 }
             }
             when its_last_handle_drops_unread {

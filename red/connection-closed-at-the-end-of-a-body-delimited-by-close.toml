@@ -12,20 +12,20 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n"
-replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    closing(body, io, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    request: Option<RequestBody>,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        closes,\n"
+find = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n"
+replace = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, period: Millis) -> ResponseBody<Body> {\n    closing(body, io, period, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    period: Millis,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        closes,\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
-replace = "    closes: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
+find = "    io: Option<IoRef>,\n    probe: Probe,\n}\n"
+replace = "    io: Option<IoRef>,\n    closes: bool,\n    probe: Probe,\n}\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        match &self.request {\n            Some(request) => match request.poll_discard(cx) {\n"
-replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        match &self.request {\n            Some(request) => match request.poll_discard(cx) {\n"
+find = "            self.body = None;\n        }\n        Poll::Ready(None)\n"
+replace = "            self.body = None;\n        }\n        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        Poll::Ready(None)\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            None => contained(body, io, period, request),\n"
-replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, period, request, closes)\n            }\n"
+find = "            None => contained(body, io, period),\n"
+replace = "            None => {\n                let closes = version == Version::HTTP_10 && body.size() == BodySize::Stream;\n                closing(body, io, period, closes)\n            }\n"

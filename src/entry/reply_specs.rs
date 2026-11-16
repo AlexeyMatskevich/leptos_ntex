@@ -26,11 +26,6 @@ use std::{
     },
 };
 
-/// The body of `request`, a request without a body.
-fn no_body(request: &HttpRequest) -> RequestBody {
-    RequestBody::new(request, Payload::None, 0, UNREAD_BODY_IDLE)
-}
-
 struct OneBody(Option<Result<Bytes, Rc<dyn Error>>>);
 impl MessageBody for OneBody {
     fn size(&self) -> BodySize {
@@ -171,7 +166,7 @@ async fn head_reply_of_a_life() -> Lifetime {
         .to_http_request();
     let mut response = Reply::page(body, ResponseParts::default())
         .owned_by(life)
-        .finish(&request, no_body(&request));
+        .finish(&request);
     let body = response.take_body();
     let size = body.size();
     let held_until_the_body_is_dropped = dropped.borrow().is_none();
@@ -585,8 +580,7 @@ fn language_of_a_page_file(
         ..Default::default()
     };
     parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
-    let response =
-        crate::files::serve(open(), &request, Some(parts)).finish(&request, no_body(&request));
+    let response = crate::files::serve(open(), &request, Some(parts)).finish(&request);
     (
         response.status().as_u16(),
         response
@@ -1000,7 +994,7 @@ fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, Stri
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(super::super::Refusal::File { refusal, coding }, Some(parts))
-        .finish(&request, no_body(&request));
+        .finish(&request);
     let mut fields = response
         .headers()
         .iter()
@@ -1105,7 +1099,7 @@ fn freshness_of_a_refusal(kind: RefusalKind) -> Freshness {
         );
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::refused(kind.sample(), Some(parts)).finish(&request, no_body(&request));
+    let response = Reply::refused(kind.sample(), Some(parts)).finish(&request);
     let lines = |name: &str| {
         response
             .headers()
@@ -1167,7 +1161,7 @@ fn kinds_varied_by_accept_encoding() -> Vec<RefusalKind> {
         .iter()
         .copied()
         .filter(|kind| {
-            vary_members(&Reply::refused(kind.sample(), None).finish(&request, no_body(&request)))
+            vary_members(&Reply::refused(kind.sample(), None).finish(&request))
                 .iter()
                 .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
         })
@@ -1184,8 +1178,8 @@ fn vary_of_a_406(context: Option<&'static str>) -> Vec<String> {
         parts.insert_header(header::VARY, HeaderValue::from_static(context));
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::refused(super::super::Refusal::NotAcceptable, Some(parts))
-        .finish(&request, no_body(&request));
+    let response =
+        Reply::refused(super::super::Refusal::NotAcceptable, Some(parts)).finish(&request);
     vary_members(&response)
 }
 
@@ -1240,7 +1234,7 @@ fn vary_of_a_page(context: Option<&'static str>) -> Vec<String> {
         futures::stream::empty(),
         PageSelection::of(&HeaderMap::new()),
     );
-    let response = Reply::page(page, parts_with_vary(context)).finish(&request, no_body(&request));
+    let response = Reply::page(page, parts_with_vary(context)).finish(&request);
     vary_members(&response)
 }
 
@@ -1318,8 +1312,7 @@ fn vary_of_a_server_fn(chained: Chained, context: Option<&'static str>) -> Vec<S
         Chained::Settled | Chained::SettledRedirect => Some(&request),
     };
     let output = crate::server_fn::handlers::ChainOutput::of(response, settled_for);
-    let response = Reply::server_fn(output, Some(parts_with_vary(context)))
-        .finish(&request, no_body(&request));
+    let response = Reply::server_fn(output, Some(parts_with_vary(context))).finish(&request);
     vary_members(&response)
 }
 
@@ -1378,7 +1371,7 @@ lets_expect! {
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
 fn detached_response() -> (u16, usize, BodySize) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::detached().finish(&request, no_body(&request));
+    let response = Reply::detached().finish(&request);
     (
         response.status().as_u16(),
         response.headers().len(),
@@ -1662,9 +1655,7 @@ async fn finished_page(status: Option<u16>) -> Finished {
         ..Default::default()
     };
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::page(body, parts)
-        .owned_by(life)
-        .finish(&request, no_body(&request));
+    let response = Reply::page(body, parts).owned_by(life).finish(&request);
     let finished = Finished {
         status: response.status().as_u16(),
         body: handed(response.body()),
@@ -1705,8 +1696,7 @@ fn finished_file(
         status: Some(StatusCode::from_u16(status).unwrap()),
         ..Default::default()
     };
-    let response =
-        crate::files::serve(file, &request, Some(parts)).finish(&request, no_body(&request));
+    let response = crate::files::serve(file, &request, Some(parts)).finish(&request);
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1714,7 +1704,7 @@ fn finished_file(
 /// [`RefusalKind::sample`] of `kind`.
 fn finished_refusal(kind: RefusalKind) -> (u16, Handed) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::refused(kind.sample(), None).finish(&request, no_body(&request));
+    let response = Reply::refused(kind.sample(), None).finish(&request);
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1739,7 +1729,7 @@ fn finished_with_fields(status: u16) -> (u16, Vec<(String, String)>) {
         futures::stream::empty(),
         PageSelection::of(&HeaderMap::new()),
     );
-    let response = Reply::page(page, parts).finish(&request, no_body(&request));
+    let response = Reply::page(page, parts).finish(&request);
     let mut fields = response
         .headers()
         .iter()
@@ -1898,7 +1888,7 @@ fn status_of_a_finished_reply(before: BeforeTheFinish) -> u16 {
     );
     Reply::page(body, ResponseParts::default())
         .owned_by(life)
-        .finish(&request, no_body(&request))
+        .finish(&request)
         .status()
         .as_u16()
 }
@@ -2091,7 +2081,7 @@ async fn handed_out(
     response: HttpResponse,
 ) -> HttpResponse {
     match producer {
-        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD, no_body(&request)),
+        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD),
         HandedOutBy::Service => {
             PREPARED.with(|prepared| *prepared.borrow_mut() = Some(response));
             let mut service = crate::get_server_fn_service(
@@ -2727,7 +2717,7 @@ async fn waiting_body(
         ResponseParts::default(),
     )
     .owned_by(life)
-    .finish_with(&req, PERIOD, no_body(&req))
+    .finish_with(&req, PERIOD)
 }
 
 /// Serves `earlier` responses whose bodies wait once and then end, and one

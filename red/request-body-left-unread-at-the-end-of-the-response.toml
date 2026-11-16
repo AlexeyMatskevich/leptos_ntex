@@ -1,7 +1,8 @@
-about = "Contained ends without RequestBody::poll_discard, so a body whose reader the body of the response held stays unread when the response ends"
+about = "entry::serve does not call RequestBody::read_once_released, so a body whose reader the body of the response held stays unread when the response ends"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [
+    "tests::reply_contract::expect_the_answers_of_a_handler_that_took_the_reader_of_the_body::to_answer_the_next_request_on_the_connection",
     "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::to_leaves_the_connection_to_the_next_request",
     "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::when_a_layer_of_the_application_reencodes_the_body_of_the_answer::to_leaves_the_connection_to_the_next_request",
     "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::when_a_layer_of_the_application_appends_to_the_body_of_the_answer::to_leaves_the_connection_to_the_next_request",
@@ -9,22 +10,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/entry/reply.rs"
-find = """
-            Some(request) => match request.poll_discard(cx) {
-                Poll::Ready(Ok(())) => Poll::Ready(None),
-                Poll::Ready(Err(stopped)) => {
-                    if let Some(io) = self.io.as_ref() {
-                        io.terminate();
-                    }
-                    Poll::Ready(Some(Err(Rc::new(stopped))))
-                }
-                Poll::Pending => Poll::Pending,
-            },
-"""
-replace = """
-            Some(request) => {
-                let _ = request;
-                Poll::Ready(None)
-            }
-"""
+file = "src/entry.rs"
+find = "        exit.read_once_released(request.io().cloned());\n"
+replace = ""

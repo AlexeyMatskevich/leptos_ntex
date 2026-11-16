@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    let answer = crate::owner::guarded(move || async move {\n        let reply = handler(req.clone(), given).await;\n        reply.finish(&req, body)\n    });\n    async move {\n"
-replace = "    async move {\n        let answer = crate::owner::guarded(move || async move {\n            let reply = handler(req.clone(), given).await;\n            reply.finish(&req, body)\n        });\n"
+find = "    let answer = crate::owner::guarded(move || async move {\n        let reply = handler(req.clone(), given).await;\n        reply.finish(&req)\n    });\n    async move {\n"
+replace = "    async move {\n        let answer = crate::owner::guarded(move || async move {\n            let reply = handler(req.clone(), given).await;\n            reply.finish(&req)\n        });\n"

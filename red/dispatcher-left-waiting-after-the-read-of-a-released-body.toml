@@ -1,0 +1,12 @@
+about = "RequestBody::read_once_released does not wake the dispatcher of the connection after its read, so a connection whose body stalled after the response stays open"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+timeout = 300
+fails = [
+    "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::when_the_rest_stalls::to_ends_the_connection_after_the_answer",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "                if let Some(io) = io {\n                    io.notify_dispatcher();\n                }\n"
+replace = "                drop(io);\n"

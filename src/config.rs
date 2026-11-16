@@ -85,9 +85,8 @@ pub struct LeptosServerFnConfig {
     /// - while its handler works;
     /// - before it hands the head of its response to ntex, when no reader
     ///   holds the body once its handler answered;
-    /// - before the body of its response ends, after that body is dropped,
-    ///   when a reader held the body when its handler answered and none holds
-    ///   it then.
+    /// - after its handler answered while a reader held the body, once that
+    ///   reader is dropped before the end of the body.
     ///
     /// It stops at the end of the body or at an error of it; once the bytes of
     /// the body that the reader and the route took exceed this limit; and once
@@ -99,6 +98,10 @@ pub struct LeptosServerFnConfig {
     /// and "Header fields" of the rustdoc of
     /// [`ResponseOptions`](crate::ResponseOptions) give what that answer
     /// takes of them.
+    /// When it stops before the end of the body that the HTTP/1 service of
+    /// ntex 4.8 handed to the route, that service closes the connection after
+    /// the response unless it had already read the end of that body; a read
+    /// that reaches the end of the body does not make it close the connection.
     ///
     /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
     /// or of the path of a server function among the routes of

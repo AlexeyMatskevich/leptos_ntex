@@ -29,11 +29,11 @@
 //! handler and `crate::entry::serve` give; `crate::entry::reply`
 //! `request_body_specs` specifies what each moment does with such a payload.
 //! Pruned:
-//! - The read at the end of the body of the response: it comes after a
-//!   reader that the body of the response held was dropped before the end of
-//!   the body of the request, and `Contained` of `crate::entry::reply`,
-//!   whose poll reads nothing of the route, makes it; `request_body_specs`
-//!   holds it.
+//! - The read after the response: the task of
+//!   `RequestBody::read_once_released` of `crate::entry::reply` makes it by
+//!   `RequestBody::poll_unread` once a reader that the body of the response
+//!   held was dropped, and `request_body_specs` holds that poll after the
+//!   reader let go.
 //! - A body that the route drops unread, such as when ntex drops the future
 //!   of the handler: the last handle of the body, a `RequestBody` or its
 //!   reader, holds nothing of the route, and `request_body_specs` holds the
