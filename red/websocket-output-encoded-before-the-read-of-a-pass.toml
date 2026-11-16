@@ -30,10 +30,7 @@ find = """
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
-                            .encode(
-                                Message::Binary(NBytes::copy_from_slice(&bytes)),
-                                &codec.codec,
-                            )
+                            .encode(Message::Binary(NBytes::copy_from_slice(&bytes)), codec)
                             .is_err()
                         {
                             return Poll::Ready(End::Gone);
@@ -64,10 +61,7 @@ replace = """
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
-                            .encode(
-                                Message::Binary(NBytes::copy_from_slice(&bytes)),
-                                &codec.codec,
-                            )
+                            .encode(Message::Binary(NBytes::copy_from_slice(&bytes)), codec)
                             .is_err()
                         {
                             return Poll::Ready(End::Gone);

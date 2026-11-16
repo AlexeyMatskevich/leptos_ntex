@@ -9,10 +9,10 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = "            _ => return Ok(None),\n"
+find = "            Frame::Ping(_) | Frame::Pong(_) | Frame::Close(_) => Ok(None),\n"
 replace = """
-            _ => {
+            Frame::Ping(_) | Frame::Pong(_) | Frame::Close(_) => {
                 self.0 = None;
-                return Ok(None);
+                Ok(None)
             }
 """

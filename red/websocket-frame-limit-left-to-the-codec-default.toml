@@ -1,0 +1,13 @@
+about = "the codec of a connection keeps the frame limit of 64 KiB that ws::Codec::new sets in place of the larger of payload_limit and 125 bytes"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_a_message_under_a_limit_above_4_mib::to_is_delivered_whole",
+    "server_fn::websocket::specs::expect_a_message_under_a_limit_above_4_mib::when_the_message_is_as_long_as_the_limit::to_is_delivered_whole",
+    "server_fn::websocket::specs::expect_a_message_under_a_limit_above_4_mib::when_the_message_arrives_in_two_fragments::to_is_delivered_whole",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        .max_size(limit.max(125))\n"
+replace = ""

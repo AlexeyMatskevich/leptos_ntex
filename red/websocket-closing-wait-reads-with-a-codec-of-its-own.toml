@@ -13,5 +13,5 @@ find = """
             close(&io, &codec, farewell, closing_wait).await;
 """
 replace = """
-            close(&io, &CheckedCodec::new(limit), farewell, closing_wait).await;
+            close(&io, &connection_codec(limit), farewell, closing_wait).await;
 """

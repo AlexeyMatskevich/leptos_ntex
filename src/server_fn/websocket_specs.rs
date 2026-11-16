@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::support::ws as client;
 use lets_expect::*;
 use ntex::web::test::TestRequest;
 use server_fn::error::ServerFnError;
@@ -565,6 +566,29 @@ fn owns_payload(expected: Vec<u8>) -> impl Fn(&PayloadStorage) -> AssertionResul
     }
 }
 
+/// The Close reason with `code` and `description`.
+fn closing_reason(code: CloseCode, description: &str) -> CloseReason {
+    CloseReason {
+        code,
+        description: Some(description.to_owned()),
+    }
+}
+
+/// The messages that a connection with `limit` as `payload_limit` delivers
+/// from the client frames `bytes`, through its codec and its assembly, or
+/// the Close reason of the first frame that it refuses.
+fn read_by_a_connection(limit: usize, bytes: &[u8]) -> Result<Vec<Bytes>, CloseReason> {
+    let refusal = |error| close_reason(error, limit);
+    let codec = connection_codec(limit);
+    let mut assembly = Assembly::default();
+    let mut input = NBytesMut::copy_from_slice(bytes);
+    let mut messages = Vec::new();
+    while let Some(frame) = codec.decode(&mut input).map_err(refusal)? {
+        messages.extend(assembly.accept(frame).map_err(refusal)?);
+    }
+    Ok(messages)
+}
+
 fn complete_frame(text: bool, payload: &[u8]) -> Frame {
     let bytes = NBytes::copy_from_slice(payload);
     if text {
@@ -588,9 +612,9 @@ fn message_storage(text: bool, payload_len: usize) -> PayloadStorage {
     input.extend_from_slice(&vec![b'x'; payload_len]);
     let allocation = input.as_ptr() as usize;
     let capacity = input.capacity();
-    let codec = CheckedCodec::new(1024);
+    let codec = connection_codec(1024);
     let frame = codec.decode(&mut input).unwrap().unwrap();
-    let payload = Assembly::default().accept(frame, 1024).unwrap().unwrap();
+    let payload = Assembly::default().accept(frame).unwrap().unwrap();
     let shares_transport_storage =
         (allocation..allocation + capacity).contains(&(payload.as_ptr() as usize));
     // Keep the input alive until after comparing addresses, so a copy cannot reuse it.
@@ -635,28 +659,28 @@ lets_expect! {
             }
         }
     }
-    expect(Assembly::default().data(complete_frame(text, &payload), limit)) as complete_message_validation {
+    expect(read_by_a_connection(limit, &client::client_frame(if text { 0x81 } else { 0x82 }, &payload))) as complete_message_validation {
         let text = false;
         let payload = vec![b'x'; 24];
         let limit = 24;
-        to accepts_the_inclusive_limit { be_ok_and be_some_and equal(Bytes::from(payload)) }
+        to accepts_the_inclusive_limit { equal(Ok(vec![Bytes::from(payload)])) }
         when the_message_exceeds_the_limit {
             let limit = 23;
-            to rejects_an_oversized_message { match_pattern!(Err(FrameError::TooBig)) }
+            to rejects_an_oversized_message { equal(Err(closing_reason(CloseCode::Size, "message exceeds limit of 23 bytes"))) }
         }
         when the_message_is_text {
             let text = true;
-            to accepts_the_inclusive_limit { be_ok_and be_some_and equal(Bytes::from(payload)) }
+            to accepts_the_inclusive_limit { equal(Ok(vec![Bytes::from(payload)])) }
             when the_message_exceeds_the_limit {
                 let limit = 23;
-                to rejects_an_oversized_message { match_pattern!(Err(FrameError::TooBig)) }
+                to rejects_an_oversized_message { equal(Err(closing_reason(CloseCode::Size, "message exceeds limit of 23 bytes"))) }
             }
             when the_text_is_invalid {
                 let payload = vec![0xff; 24];
-                to rejects_invalid_text { match_pattern!(Err(FrameError::InvalidText)) }
+                to rejects_invalid_text { equal(Err(closing_reason(CloseCode::Invalid, "text frame payload is not valid UTF-8"))) }
                 when the_message_exceeds_the_limit {
                     let limit = 23;
-                    to rejects_size_before_text { match_pattern!(Err(FrameError::TooBig)) }
+                    to rejects_size_before_text { equal(Err(closing_reason(CloseCode::Size, "message exceeds limit of 23 bytes"))) }
                 }
             }
         }
@@ -692,7 +716,7 @@ fn retained_capacities(text: bool, sizes: &[usize]) -> Vec<usize> {
         .into_iter()
         .filter_map(|frame| {
             assembly
-                .accept(frame, 1024)
+                .accept(frame)
                 .expect("the assembly accepts the frame")
         })
         .map(|message| Vec::<u8>::from(message).capacity())
@@ -745,23 +769,21 @@ lets_expect! {
 
 /// Pairs of split points `(i, j)`, `i <= j`, at which `text` sent as three
 /// fragments — first `..i`, continuation `i..j`, last `j..` — is not
-/// delivered whole by the assembly.
+/// delivered whole by a connection with the length of `text` as
+/// `payload_limit`.
 fn rejected_splits(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    let limit = bytes.len();
-    let part = |range: std::ops::Range<usize>| NBytes::copy_from_slice(&bytes[range]);
     let mut rejected = Vec::new();
     for i in 0..=bytes.len() {
         for j in i..=bytes.len() {
-            let mut assembly = Assembly::default();
-            let first = assembly.accept(Frame::Continuation(Item::FirstText(part(0..i))), limit);
-            let middle = assembly.accept(Frame::Continuation(Item::Continue(part(i..j))), limit);
-            let last =
-                assembly.accept(Frame::Continuation(Item::Last(part(j..bytes.len()))), limit);
-            let whole = matches!(first, Ok(None))
-                && matches!(middle, Ok(None))
-                && matches!(last, Ok(Some(ref message)) if message.as_ref() == bytes);
-            if !whole {
+            let frames = [
+                client::client_frame(0x01, &bytes[..i]),
+                client::client_frame(0x00, &bytes[i..j]),
+                client::client_frame(0x80, &bytes[j..]),
+            ]
+            .concat();
+            if read_by_a_connection(bytes.len(), &frames) != Ok(vec![Bytes::copy_from_slice(bytes)])
+            {
                 rejected.push((i, j));
             }
         }
@@ -777,6 +799,130 @@ lets_expect! {
     }
 }
 
+/// A `payload_limit` above the limit of 4 MiB that `ws::Codec::new` sets for
+/// a message: 5 MiB.
+const ABOVE_4_MIB: usize = 5 * 1024 * 1024;
+
+/// The lengths of the messages that a connection with [`ABOVE_4_MIB`] as
+/// `payload_limit` delivers from a binary message whose frames carry
+/// `sizes` bytes each, a complete frame for one size and a first and a last
+/// fragment for two, or the Close reason of its refusal.
+fn delivered_above_4_mib(sizes: &[usize]) -> Result<Vec<usize>, CloseReason> {
+    let frames: Vec<u8> = match sizes {
+        [size] => client::client_frame(0x82, &vec![b'x'; *size]),
+        [first, last] => [
+            client::client_frame(0x02, &vec![b'x'; *first]),
+            client::client_frame(0x80, &vec![b'y'; *last]),
+        ]
+        .concat(),
+        _ => panic!("the fixture is written for messages of one or two frames"),
+    };
+    read_by_a_connection(ABOVE_4_MIB, &frames)
+        .map(|messages| messages.iter().map(Bytes::len).collect())
+}
+
+lets_expect! {
+    expect(delivered_above_4_mib(&sizes)) as a_message_under_a_limit_above_4_mib {
+        let sizes = vec![4_194_305];
+        to is_delivered_whole { equal(Ok(vec![4_194_305])) }
+        when the_message_is_as_long_as_the_limit {
+            let sizes = vec![5_242_880];
+            to is_delivered_whole { equal(Ok(vec![5_242_880])) }
+        }
+        when the_message_is_one_byte_longer_than_the_limit {
+            let sizes = vec![5_242_881];
+            to is_refused_with_1009 { equal(Err(closing_reason(CloseCode::Size, "message exceeds limit of 5242880 bytes"))) }
+        }
+        when the_message_arrives_in_two_fragments {
+            let sizes = vec![2_097_152, 2_097_153];
+            to is_delivered_whole { equal(Ok(vec![4_194_305])) }
+            when the_message_is_one_byte_longer_than_the_limit {
+                let sizes = vec![2_621_440, 2_621_441];
+                to is_refused_with_1009 { equal(Err(closing_reason(CloseCode::Size, "message exceeds limit of 5242880 bytes"))) }
+            }
+        }
+    }
+}
+
+/// The head of a masked client frame with the first byte `first` and a
+/// payload of `length` bytes, its length in its shortest form, followed by
+/// the masking key and no payload.
+fn a_masked_head(first: u8, length: u64) -> Vec<u8> {
+    let length = match length {
+        0..=125 => vec![0x80 | length as u8],
+        126..=0xffff => [&[0x80 | 126][..], &(length as u16).to_be_bytes()].concat(),
+        _ => [&[0x80 | 127][..], &length.to_be_bytes()].concat(),
+    };
+    [&[first][..], &length, &[0; 4]].concat()
+}
+
+/// `outcome` of each cell of the product of `limits`, `firsts` and
+/// `lengths`, next to the cell.
+fn cells<T>(
+    limits: &[usize],
+    firsts: &[u8],
+    lengths: &[u64],
+    outcome: impl Fn(usize, u8, u64) -> T,
+) -> Vec<((usize, u8, u64), T)> {
+    let mut cells = Vec::new();
+    for &limit in limits {
+        for &first in firsts {
+            for &length in lengths {
+                cells.push(((limit, first, length), outcome(limit, first, length)));
+            }
+        }
+    }
+    cells
+}
+
+/// For each cell of `limits`, `firsts` and `lengths`, the Close reason with
+/// which the codec of a connection with that limit as `payload_limit`
+/// refuses [`a_masked_head`] with that first byte and that length, or `None`
+/// when it does not refuse it.
+fn refusals_of_heads(
+    limits: &[usize],
+    firsts: &[u8],
+    lengths: &[u64],
+) -> Vec<((usize, u8, u64), Option<CloseReason>)> {
+    cells(limits, firsts, lengths, |limit, first, length| {
+        let mut input = NBytesMut::copy_from_slice(a_masked_head(first, length));
+        connection_codec(limit)
+            .decode(&mut input)
+            .err()
+            .map(|error| close_reason(error, limit))
+    })
+}
+
+/// The refusal of a frame as an invalid control frame, in any cell.
+fn as_an_invalid_control_frame(_: usize, _: u8, _: u64) -> Option<CloseReason> {
+    Some(closing_reason(CloseCode::Protocol, "invalid control frame"))
+}
+
+/// The refusal of a frame as longer than `limit`, in a cell with `limit`.
+fn as_longer_than_the_limit(limit: usize, _: u8, _: u64) -> Option<CloseReason> {
+    Some(closing_reason(
+        CloseCode::Size,
+        &format!("message exceeds limit of {limit} bytes"),
+    ))
+}
+
+lets_expect! {
+    expect(refusals_of_heads(&limits, &firsts, &lengths)) as the_refusal_of_a_frame_by_the_length_in_its_head {
+        let limits = vec![16, 125, 256, ABOVE_4_MIB];
+        // Close, Ping and Pong.
+        let firsts = vec![0x88, 0x89, 0x8a];
+        // The first two in 16 bits, the others in 64 bits.
+        let lengths = vec![126, 65_535, 65_536, 70_000, 4_294_967_296, 0x7fff_ffff_ffff_ffff];
+        to refuses_a_control_frame_as_invalid_under_every_limit { equal(cells(&limits, &firsts, &lengths, as_an_invalid_control_frame)) }
+        when the_frame_is_a_data_frame {
+            // Text, binary and continuation, final and first fragments.
+            let firsts = vec![0x81, 0x82, 0x80, 0x01, 0x02];
+            let lengths = vec![4_294_967_296];
+            to refuses_it_as_longer_than_the_limit { equal(cells(&limits, &firsts, &lengths, as_longer_than_the_limit)) }
+        }
+    }
+}
+
 /// What `Assembly::accept` did with one frame.
 #[derive(Debug, PartialEq)]
 enum Accepted {
@@ -784,32 +930,35 @@ enum Accepted {
     Kept,
     /// It returned `Ok(Some(message))`, with the bytes of the message.
     Delivered(Vec<u8>),
-    /// It returned `Err`, of this variant.
-    Refused(FrameFault),
+    /// It returned `Err`, with the Close reason of the refusal.
+    Refused(CloseReason),
 }
 
-/// The variant of a `FrameError`, without its description.
-#[derive(Debug, PartialEq)]
-enum FrameFault {
-    Protocol,
-    InvalidText,
-    TooBig,
-    Codec,
+/// The refusal of a frame that interrupts a fragmented message.
+fn interrupting() -> Accepted {
+    Accepted::Refused(closing_reason(
+        CloseCode::Protocol,
+        "data frame interrupts a fragmented message",
+    ))
 }
 
-/// What one assembly with `limit` does with each frame of `frames`, in
-/// order, up to and including the first frame that it refuses.
-fn accepted(frames: Vec<Frame>, limit: usize) -> Vec<Accepted> {
+/// The refusal of a fragment while no fragmented message is open.
+fn unstarted() -> Accepted {
+    Accepted::Refused(closing_reason(CloseCode::Protocol, "fragment not started"))
+}
+
+/// What one assembly does with each frame of `frames`, in order, up to and
+/// including the first frame that it refuses.
+fn accepted(frames: Vec<Frame>) -> Vec<Accepted> {
     let mut assembly = Assembly::default();
     let mut outcomes = Vec::new();
     for frame in frames {
-        let outcome = match assembly.accept(frame, limit) {
+        let outcome = match assembly.accept(frame) {
             Ok(None) => Accepted::Kept,
             Ok(Some(message)) => Accepted::Delivered(message.to_vec()),
-            Err(FrameError::Protocol(_)) => Accepted::Refused(FrameFault::Protocol),
-            Err(FrameError::InvalidText) => Accepted::Refused(FrameFault::InvalidText),
-            Err(FrameError::TooBig) => Accepted::Refused(FrameFault::TooBig),
-            Err(FrameError::Ntex(_)) => Accepted::Refused(FrameFault::Codec),
+            // The assembly refuses no frame for its size, so the limit is
+            // not read.
+            Err(error) => Accepted::Refused(close_reason(error, 0)),
         };
         let refused = matches!(outcome, Accepted::Refused(_));
         outcomes.push(outcome);
@@ -853,7 +1002,7 @@ fn close_frame() -> Frame {
 }
 
 lets_expect! {
-    expect(accepted(frames, 4)) as message_assembly {
+    expect(accepted(frames)) as message_assembly {
         let before = Vec::<Frame>::new();
         let next = binary_frame(b"ab");
         let frames = followed_by(before, next);
@@ -872,27 +1021,15 @@ lets_expect! {
         }
         when the_frame_continues_a_message_that_is_not_open {
             let next = continuation(b"ab");
-            to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
-            when the_frame_exceeds_the_limit {
-                let next = continuation(b"abcde");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
-            }
+            to refuses_it_as_a_protocol_violation { equal(vec![unstarted()]) }
         }
         when the_frame_ends_a_message_that_is_not_open {
             let next = last_fragment(b"ab");
-            to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
-            when the_frame_exceeds_the_limit {
-                let next = last_fragment(b"abcde");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
-            }
+            to refuses_it_as_a_protocol_violation { equal(vec![unstarted()]) }
         }
         when the_frame_is_a_ping {
             let next = ping_frame();
             to delivers_nothing { equal(vec![Accepted::Kept]) }
-            when the_ping_exceeds_the_limit {
-                let next = Frame::Ping(NBytes::from_static(b"abcde"));
-                to delivers_nothing { equal(vec![Accepted::Kept]) }
-            }
         }
         when the_frame_is_a_pong {
             let next = pong_frame();
@@ -912,30 +1049,18 @@ lets_expect! {
             }
             when a_complete_data_frame_interrupts_the_message {
                 let next = binary_frame(b"cd");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                 when the_frame_is_text {
                     let next = text_frame(b"cd");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
-                }
-                when the_frame_is_invalid_text {
-                    let next = text_frame(&[0xff]);
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
-                }
-                when the_frame_exceeds_the_limit {
-                    let next = binary_frame(b"cdefg");
-                    to refuses_it_as_too_big { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::TooBig)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                 }
             }
             when another_fragmented_message_opens_inside_it {
                 let next = first_binary(b"cd");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                 when the_other_message_is_text {
                     let next = first_text(b"cd");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
-                }
-                when the_fragment_exceeds_the_limit {
-                    let next = first_binary(b"cdefg");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                 }
             }
             when a_ping_arrives_between_its_fragments {
@@ -962,18 +1087,18 @@ lets_expect! {
                 }
                 when a_complete_data_frame_interrupts_the_message {
                     let next = binary_frame(b"cd");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                     when the_frame_is_text {
                         let next = text_frame(b"cd");
-                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                     }
                 }
                 when another_fragmented_message_opens_inside_it {
                     let next = first_binary(b"cd");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                     when the_other_message_is_text {
                         let next = first_text(b"cd");
-                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, interrupting()]) }
                     }
                 }
             }
@@ -983,11 +1108,11 @@ lets_expect! {
                 to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
                 when a_complete_data_frame_interrupts_the_message {
                     let next = binary_frame(b"d");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, interrupting()]) }
                 }
                 when another_fragmented_message_opens_inside_it {
                     let next = first_binary(b"d");
-                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, interrupting()]) }
                 }
             }
         }
@@ -1001,26 +1126,26 @@ lets_expect! {
             }
             when the_frame_continues_a_message_that_is_not_open {
                 let next = continuation(b"ef");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Refused(FrameFault::Protocol)]) }
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), unstarted()]) }
             }
             when the_frame_ends_a_message_that_is_not_open {
                 let next = last_fragment(b"ef");
-                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Refused(FrameFault::Protocol)]) }
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), unstarted()]) }
             }
         }
     }
 }
 
 struct RecordingCodec {
-    inner: CheckedCodec,
+    inner: ConnectionCodec,
     capacities: std::cell::RefCell<Vec<usize>>,
 }
 
 impl Decoder for RecordingCodec {
     type Item = Frame;
-    type Error = FrameError;
+    type Error = ProtocolError;
 
-    fn decode(&self, input: &mut NBytesMut) -> Result<Option<Frame>, FrameError> {
+    fn decode(&self, input: &mut NBytesMut) -> Result<Option<Frame>, ProtocolError> {
         let capacity = input.capacity();
         let frame = self.inner.decode(input)?;
         if frame.is_some() {
@@ -1044,7 +1169,7 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
     let (client, server) = IoTest::create();
     let io = Io::new(server, ntex::SharedCfg::default()).boxed();
     let codec = RecordingCodec {
-        inner: CheckedCodec::new(256 * 1024),
+        inner: connection_codec(256 * 1024),
         capacities: Default::default(),
     };
     let outgoing = ws::Codec::new().set_client_mode();
@@ -1095,7 +1220,7 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
             Frame::Binary(bytes) | Frame::Text(bytes) => bytes.clone(),
             frame => panic!("expected a data frame, got {frame:?}"),
         };
-        let payload = assembly.accept(frame, 256 * 1024).unwrap().unwrap();
+        let payload = assembly.accept(frame).unwrap().unwrap();
         shares_transport_storage |= payload.as_ptr() == lease.as_ptr();
         // Live leases prevent allocator address reuse from looking like shared ownership.
         transport_leases.push(lease);
@@ -1388,35 +1513,96 @@ lets_expect! {
                 equal((Goodbye::Close(Some(CloseReason { code: CloseCode::Away, description: None })), Wait::PeerClose))
             }
         }
+        // One context for each variant of `ProtocolError`.
         when the_client_broke_the_protocol {
-            when by_a_frame_that_the_crate_refuses {
-                let end = End::Violation(FrameError::Protocol("invalid close code"));
-                to closes_with_1002_and_waits_for_the_end_of_the_client {
-                    equal((closing_with(CloseCode::Protocol, "invalid close code"), Wait::PeerEnd))
-                }
-            }
-            when by_a_frame_that_ntex_refuses {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::InvalidOpcode(3)));
-                to closes_with_1002_and_waits_for_the_end_of_the_client {
-                    equal((closing_with(CloseCode::Protocol, "Invalid opcode: 3"), Wait::PeerEnd))
+            when by_a_message_over_the_limit {
+                let end = End::Violation(ProtocolError::Overflow);
+                to closes_with_1009_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
                 }
             }
             when by_invalid_text {
-                let end = End::Violation(FrameError::InvalidText);
+                let end = End::Violation(ProtocolError::InvalidUtf8);
                 to closes_with_1007_and_waits_for_the_end_of_the_client {
                     equal((closing_with(CloseCode::Invalid, "text frame payload is not valid UTF-8"), Wait::PeerEnd))
                 }
             }
-            when by_a_message_over_the_limit {
-                let end = End::Violation(FrameError::TooBig);
-                to closes_with_1009_and_waits_for_the_end_of_the_client {
-                    equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
+            when by_reserved_bits {
+                let end = End::Violation(ProtocolError::ReservedBits(0b100));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "reserved frame bits without an extension"), Wait::PeerEnd))
                 }
             }
-            when by_a_frame_over_the_frame_limit_of_ntex {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
-                to closes_with_1009_and_waits_for_the_end_of_the_client {
-                    equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
+            when by_a_frame_without_a_mask {
+                let end = End::Violation(ProtocolError::UnmaskedFrame);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "frame without a mask"), Wait::PeerEnd))
+                }
+            }
+            when by_an_unknown_opcode {
+                let end = End::Violation(ProtocolError::InvalidOpcode(3));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "unknown frame opcode"), Wait::PeerEnd))
+                }
+            }
+            when by_a_fragmented_control_frame {
+                let end = End::Violation(ProtocolError::FragmentedControlFrame(ws::OpCode::Ping));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "invalid control frame"), Wait::PeerEnd))
+                }
+            }
+            when by_a_control_frame_longer_than_125_bytes {
+                let end = End::Violation(ProtocolError::InvalidLength(126));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "invalid control frame"), Wait::PeerEnd))
+                }
+            }
+            when by_an_extended_length_that_is_not_its_shortest_form {
+                let end = End::Violation(ProtocolError::InvalidLengthEncoding);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "invalid extended frame length"), Wait::PeerEnd))
+                }
+            }
+            when by_a_close_of_one_byte {
+                let end = End::Violation(ProtocolError::InvalidClosePayload);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "incomplete close code"), Wait::PeerEnd))
+                }
+            }
+            when by_an_invalid_close_code {
+                let end = End::Violation(ProtocolError::InvalidCloseCode(1006));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "invalid close code"), Wait::PeerEnd))
+                }
+            }
+            when by_a_fragment_without_a_fragmented_message {
+                let end = End::Violation(ProtocolError::ContinuationNotStarted);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "fragment not started"), Wait::PeerEnd))
+                }
+            }
+            when by_a_data_frame_inside_a_fragmented_message {
+                let end = End::Violation(ProtocolError::ContinuationStarted);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "data frame interrupts a fragmented message"), Wait::PeerEnd))
+                }
+            }
+            when by_a_masked_frame {
+                let end = End::Violation(ProtocolError::MaskedFrame);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "protocol error"), Wait::PeerEnd))
+                }
+            }
+            when by_a_frame_after_a_close {
+                let end = End::Violation(ProtocolError::Closed);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "protocol error"), Wait::PeerEnd))
+                }
+            }
+            when by_compressed_data_that_does_not_decompress {
+                let end = End::Violation(ProtocolError::InvalidCompressedData);
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "protocol error"), Wait::PeerEnd))
                 }
             }
         }

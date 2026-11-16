@@ -17,7 +17,7 @@ replace = """
                 Recv::Invalid(_) => {
                     let _ = io.encode(
                         Message::Close(Some(CloseCode::Protocol.into())),
-                        &codec.codec,
+                        &ws::Codec::new(),
                     );
                     Heard::Garbled
                 }

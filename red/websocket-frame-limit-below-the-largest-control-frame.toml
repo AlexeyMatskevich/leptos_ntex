@@ -1,0 +1,11 @@
+about = "the codec of a connection limits a frame to payload_limit even below 125 bytes, so a Ping of 125 bytes is refused as too big"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_ping_of_125_bytes_under_a_limit_below_125_bytes::to_preserve_pong_payload",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        .max_size(limit.max(125))\n"
+replace = "        .max_size(limit)\n"

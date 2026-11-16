@@ -1,0 +1,16 @@
+about = "the codec of a connection refuses a control frame whose length is written in 64 bits and is above the frame limit as a message over payload_limit, with 1009, in place of an invalid control frame"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_refusal_of_a_frame_by_the_length_in_its_head::to_refuses_a_control_frame_as_invalid_under_every_limit",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Err(ProtocolError::InvalidLength(length))
+"""
+replace = """
+                let _ = length;
+                Err(ProtocolError::Overflow)
+"""

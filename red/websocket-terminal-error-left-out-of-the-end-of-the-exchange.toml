@@ -7,8 +7,7 @@ fails = [
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::to_ends_after_the_held_message_and_the_terminal_error",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message_and_the_terminal_error",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::when_the_input_is_full::to_ends_after_what_it_held_the_held_message_and_the_terminal_error",
-    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_frame_over_the_frame_limit_of_ntex::to_ends_after_the_terminal_error",
-    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_frame_that_ntex_refuses::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_an_unknown_opcode::to_ends_after_the_terminal_error",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_message_over_the_limit::to_ends_after_the_terminal_error",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_invalid_text::to_ends_after_the_terminal_error",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_the_input_has_room_for_one_message::to_ends_after_the_terminal_error",
@@ -19,7 +18,7 @@ fails = [
 file = "src/server_fn/websocket.rs"
 find = """
         End::Violation(error) => Some(Err(terminal_error(
-            error.reason(limit).description.unwrap_or_default(),
+            close_reason(*error, limit).description.unwrap_or_default(),
         ))),
 """
 replace = """

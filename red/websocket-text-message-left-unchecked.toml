@@ -1,0 +1,16 @@
+about = "the codec of a connection does not check the UTF-8 of a text message"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_a_text_message_is_not_utf_8::to_closes_with_1007_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_a_text_message_is_not_utf_8::when_in_the_first_fragment_of_a_message_that_goes_on::to_closes_with_1007_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_a_text_message_is_not_utf_8::when_across_the_boundary_of_two_fragments::to_closes_with_1007_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_a_text_message_is_not_utf_8::when_at_its_end_inside_a_character::to_closes_with_1007_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_the_limit_is_below_125_bytes::when_a_text_message_is_not_utf_8::to_closes_with_1007_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_the_limit_is_above_4_mib::when_a_text_message_is_not_utf_8::to_closes_with_1007_and_ends_the_input_with_the_description",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        .validate_utf8(true);\n"
+replace = "        .validate_utf8(false);\n"

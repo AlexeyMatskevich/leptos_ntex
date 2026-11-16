@@ -430,13 +430,21 @@ where
     /// of a data frame or of the fragmented message that it continues
     /// against
     /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit),
-    /// or of a frame against the larger of `payload_limit` and 125 bytes;
+    /// or of a data frame against the larger of `payload_limit` and 125 bytes;
     /// 1007 for a check of UTF-8, of the reason of a Close frame or of a
     /// text message; and 1002 for any other check, among them the check
     /// that a control frame is at most 125 bytes long and is not
     /// fragmented, the check that a complete text or binary frame does not
     /// come inside a fragmented message, and the checks of the order of
-    /// fragments.
+    /// fragments. The checks are those of `ntex::ws::Codec` of ntex 4.8 with
+    /// these limits. A frame that fails more than one of the following
+    /// checks is refused by the first of them in this order: the check of
+    /// size of a data frame; the check that a complete text or binary frame does
+    /// not come inside a fragmented message and the checks of the order of
+    /// fragments; the check of size of a message; the check of UTF-8. The
+    /// check of UTF-8 refuses a text message at its first frame after which
+    /// its text is not the beginning of valid UTF-8, or at its last frame
+    /// when it ends inside a character.
     ///
     /// When the exchange ends, the task waits for the function until the
     /// function is done with the incoming stream, by reading it to its end
@@ -465,15 +473,9 @@ where
     /// the close of the request scope, and closes the transport once it
     /// decodes a Close frame of the client,
     /// the transport stops or one second passes. Until then it decodes the
-    /// frames of the client and discards them. It checks them as the
-    /// reading step does, except for the checks of size of a data frame and
-    /// of the fragmented message that it continues against `payload_limit`,
-    /// the check of UTF-8 of a text message and the check that a complete
-    /// text or binary frame does not come inside a fragmented message; the
-    /// check of size of a frame against the larger of `payload_limit` and
-    /// 125 bytes is among the checks that it makes. After a frame that fails
-    /// a check that it makes, it discards the bytes of the client without
-    /// decoding them.
+    /// frames of the client, with the checks of the reading step, and
+    /// discards them; after a frame that fails a check, it discards the
+    /// bytes of the client without decoding them.
     /// After one that ends at a refused frame, it sends a Close frame with
     /// the code and the description of the refusal and nothing more, and
     /// discards the bytes of the client, without decoding them, until the

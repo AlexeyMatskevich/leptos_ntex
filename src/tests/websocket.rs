@@ -2229,49 +2229,63 @@ impl LastWrite {
     }
 }
 
+/// A client of `recording_websocket`, served through
+/// `handle_server_fns_with_context` with `config`, whose handshake is
+/// answered; with what the function reads from its input and the receiver
+/// that the cleanup of the context of its request settles.
+async fn a_recorded_connection(
+    config: crate::LeptosServerFnConfig,
+) -> (
+    support::wire::MemoryPeer,
+    ReadByTheFunction,
+    futures::channel::oneshot::Receiver<()>,
+) {
+    use support::wire::{self, Framing, MemoryPeer, Version};
+    register_explicit::<RecordingWebsocket>();
+    let read = ReadByTheFunction::default();
+    let (cleaned, cleaned_rx) = futures::channel::oneshot::channel();
+    let cleaned = Arc::new(Mutex::new(Some(cleaned)));
+    let context = {
+        let read = read.clone();
+        move || {
+            provide_context(read.clone());
+            let cleaned = cleaned.clone();
+            on_cleanup(move || {
+                if let Some(cleaned) = cleaned.lock().unwrap().take() {
+                    let _ = cleaned.send(());
+                }
+            });
+        }
+    };
+    let mut peer = MemoryPeer::serve(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(config))
+            .route(
+                "/api/{tail}*",
+                crate::handle_server_fns_with_context(context),
+            ),
+    )
+    .await;
+    let call = support::ws::handshake(RecordingWebsocket::PATH);
+    peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    let status = peer.response(&call).await.head.status;
+    assert_eq!(status, 101, "the handshake switches protocols");
+    (peer, read, cleaned_rx)
+}
+
 /// Serves `recording_websocket` through `handle_server_fns_with_context`
 /// with 1 as `ws_channel_buffer`, answers its handshake, writes the bytes of
 /// `last` and returns what the function read from its input once the
 /// context of its request was cleaned up.
 fn read_by_the_function(last: LastWrite) -> Vec<Result<String, ServerFnError>> {
     support::runtime::run(move || async move {
-        use support::wire::{self, Framing, MemoryPeer, Version};
-        register_explicit::<RecordingWebsocket>();
-        let read = ReadByTheFunction::default();
-        let (cleaned, cleaned_rx) = futures::channel::oneshot::channel();
-        let cleaned = Arc::new(Mutex::new(Some(cleaned)));
-        let context = {
-            let read = read.clone();
-            move || {
-                provide_context(read.clone());
-                let cleaned = cleaned.clone();
-                on_cleanup(move || {
-                    if let Some(cleaned) = cleaned.lock().unwrap().take() {
-                        let _ = cleaned.send(());
-                    }
-                });
-            }
-        };
-        let mut peer = MemoryPeer::serve(
-            NtexApp::new()
-                .with_config(
-                    ntex::web::WebAppConfig::new()
-                        .set_value(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1)),
-                )
-                .route(
-                    "/api/{tail}*",
-                    crate::handle_server_fns_with_context(context),
-                ),
-        )
-        .await;
-        let call = support::ws::handshake(RecordingWebsocket::PATH);
-        peer.send(&wire::request(
-            &call,
-            Version::Http11,
-            Framing::ContentLength,
-        ));
-        let status = peer.response(&call).await.head.status;
-        assert_eq!(status, 101, "the handshake switches protocols");
+        let (peer, read, cleaned_rx) =
+            a_recorded_connection(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1))
+                .await;
         peer.send(&last.bytes());
         let peer = match last {
             LastWrite::AMessageAndTheEndOfTheStream => {
@@ -2315,6 +2329,260 @@ lets_expect! {
                     Ok("two".to_owned()),
                     Err(ServerFnError::Args("reserved frame bits without an extension".to_owned())),
                 ])
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What the client of a WebSocket server function and the function receive
+// when the client breaks the protocol, by the check that the frame fails and
+// by `payload_limit`.
+// ---------------------------------------------------------------------------
+
+/// What a connection answered to a client that broke the protocol.
+#[derive(Debug, PartialEq)]
+struct Refusal {
+    /// The code and the description of the first frame that the client
+    /// received, when it is a Close frame with a code; that frame otherwise.
+    answer: Result<(u16, String), support::ws::Frame>,
+    /// What the function read from its input.
+    read: Vec<Result<String, ServerFnError>>,
+}
+
+/// The refusal with `code` and `description`: a Close frame with them, and
+/// the error with `description` as the one item of the input of the
+/// function.
+fn refused(code: u16, description: &str) -> Refusal {
+    Refusal {
+        answer: Ok((code, description.to_owned())),
+        read: vec![Err(ServerFnError::Args(description.to_owned()))],
+    }
+}
+
+/// The head of a masked binary frame of a client with a payload of `length`
+/// bytes, in its shortest form, without the masking key and the payload.
+fn a_head(length: u64) -> Vec<u8> {
+    match length {
+        0..=125 => vec![FINAL_BINARY, 0x80 | length as u8],
+        126..=0xffff => [
+            &[FINAL_BINARY, 0x80 | 126][..],
+            &(length as u16).to_be_bytes(),
+        ]
+        .concat(),
+        _ => [&[FINAL_BINARY, 0x80 | 127][..], &length.to_be_bytes()].concat(),
+    }
+}
+
+/// The first byte of a final binary frame.
+const FINAL_BINARY: u8 = 0x82;
+
+/// The head and the masking key of a masked Ping of 2^32 bytes, whose
+/// length is written in 64 bits.
+const A_PING_OF_4_GIB: [u8; 14] = [0x89, 0x80 | 127, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// The bytes of the client frames with the first byte and the payload of
+/// each of `frames`, in order.
+fn frames(frames: &[(u8, &[u8])]) -> Vec<u8> {
+    frames
+        .iter()
+        .flat_map(|(first, payload)| support::ws::client_frame(*first, payload))
+        .collect()
+}
+
+/// Serves `recording_websocket` with `limit` as `payload_limit`, answers
+/// its handshake, writes `bytes` and a Close frame with code 1000 in one
+/// write, and returns the first frame that the client receives and what the
+/// function read from its input once the context of its request was cleaned
+/// up.
+fn refusal_of(limit: usize, bytes: Vec<u8>) -> Refusal {
+    support::runtime::run(move || async move {
+        let (mut peer, read, cleaned) =
+            a_recorded_connection(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
+                .await;
+        peer.send(
+            &[
+                bytes,
+                support::ws::client_frame(0x88, &1000_u16.to_be_bytes()),
+            ]
+            .concat(),
+        );
+        let frame = peer.frames(1).await.remove(0);
+        support::runtime::within("the cleanup of the context of the request", cleaned)
+            .await
+            .expect("the context of the request is cleaned up once");
+        drop(peer);
+        let answer = match frame.payload.as_slice() {
+            [high, low, description @ ..] if frame.opcode == ntex::ws::OpCode::Close => Ok((
+                u16::from_be_bytes([*high, *low]),
+                String::from_utf8_lossy(description).into_owned(),
+            )),
+            _ => Err(frame),
+        };
+        let read = read.0.lock().unwrap().clone();
+        Refusal { answer, read }
+    })
+}
+
+lets_expect! {
+    expect(refusal_of(limit, bytes)) as a_connection_whose_client_breaks_the_protocol {
+        let limit = 256;
+        when a_frame_is_longer_than_the_limit {
+            let bytes = a_head(257);
+            to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 256 bytes")) }
+        }
+        when a_fragmented_message_is_longer_than_the_limit {
+            let bytes = frames(&[(0x02, &[b'a'; 200]), (0x80, &[b'b'; 57])]);
+            to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 256 bytes")) }
+        }
+        when a_text_message_is_not_utf_8 {
+            let bytes = frames(&[(0x81, &[0xff])]);
+            to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+            when in_the_first_fragment_of_a_message_that_goes_on {
+                let bytes = frames(&[(0x01, &[0xff])]);
+                to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+            }
+            when across_the_boundary_of_two_fragments {
+                let bytes = frames(&[(0x01, &[b'a', 0xc3]), (0x80, b"(")]);
+                to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+            }
+            when at_its_end_inside_a_character {
+                let bytes = frames(&[(0x01, &[b'a', 0xc3]), (0x80, b"")]);
+                to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+            }
+            when the_message_is_also_longer_than_the_limit {
+                let bytes = frames(&[(0x01, b"ab"), (0x80, &[0xff; 255])]);
+                to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 256 bytes")) }
+            }
+        }
+        when a_data_frame_comes_inside_a_fragmented_message {
+            let bytes = frames(&[(0x02, b"hel"), (FINAL_BINARY, b"lo")]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            when it_is_text {
+                let bytes = frames(&[(0x02, b"hel"), (0x81, b"lo")]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            }
+            when it_opens_another_message {
+                let bytes = frames(&[(0x02, b"hel"), (0x02, b"lo")]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            }
+            when it_opens_another_text_message {
+                let bytes = frames(&[(0x01, b"hel"), (0x01, b"lo")]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            }
+        }
+        when a_continuation_comes_without_a_fragmented_message {
+            let bytes = frames(&[(0x80, b"lo")]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "fragment not started")) }
+            when it_is_not_the_last_fragment {
+                let bytes = frames(&[(0x00, b"lo")]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "fragment not started")) }
+            }
+        }
+        when a_control_frame_is_fragmented {
+            let bytes = frames(&[(0x09, b"ping")]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+        }
+        when a_control_frame_is_longer_than_125_bytes {
+            let bytes = frames(&[(0x89, &[b'p'; 126])]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+            when its_length_is_written_in_64_bits_and_is_longer_than_the_limit {
+                let bytes = A_PING_OF_4_GIB.to_vec();
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+            }
+        }
+        when the_opcode_is_unknown {
+            let bytes = frames(&[(0x83, b"")]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "unknown frame opcode")) }
+        }
+        when a_reserved_bit_is_set {
+            let bytes = frames(&[(0xc2, b"x")]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "reserved frame bits without an extension")) }
+        }
+        when the_frame_is_not_masked {
+            let bytes = vec![FINAL_BINARY, 0x00];
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "frame without a mask")) }
+        }
+        when the_16_bit_length_is_below_126 {
+            let bytes = vec![FINAL_BINARY, 0x80 | 126, 0x00, 0x05];
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid extended frame length")) }
+        }
+        when the_64_bit_length_is_below_65536 {
+            let bytes = vec![FINAL_BINARY, 0x80 | 127, 0, 0, 0, 0, 0, 0, 0x00, 0x05];
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid extended frame length")) }
+        }
+        when the_64_bit_length_has_its_most_significant_bit_set {
+            let bytes = vec![FINAL_BINARY, 0x80 | 127, 0x80, 0, 0, 0, 0, 0, 0, 0];
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid extended frame length")) }
+        }
+        when a_close_carries_one_byte {
+            let bytes = frames(&[(0x88, &[3])]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "incomplete close code")) }
+        }
+        when a_close_carries_a_code_that_is_never_sent {
+            let bytes = frames(&[(0x88, &1006_u16.to_be_bytes())]);
+            to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid close code")) }
+        }
+        when a_close_carries_a_reason_that_is_not_utf_8 {
+            let bytes = frames(&[(0x88, &[0x03, 0xe8, 0xff])]);
+            to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+        }
+        when the_limit_is_below_125_bytes {
+            let limit = 16;
+            when a_frame_is_longer_than_125_bytes {
+                let bytes = a_head(126);
+                to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 16 bytes")) }
+            }
+            when a_message_of_one_frame_is_longer_than_the_limit {
+                let bytes = frames(&[(FINAL_BINARY, &[b'a'; 17])]);
+                to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 16 bytes")) }
+            }
+            when a_fragmented_message_is_longer_than_the_limit {
+                let bytes = frames(&[(0x02, &[b'a'; 10]), (0x80, &[b'b'; 7])]);
+                to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 16 bytes")) }
+            }
+            when a_text_message_is_not_utf_8 {
+                let bytes = frames(&[(0x81, &[0xff])]);
+                to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+                when the_message_is_also_longer_than_the_limit {
+                    let bytes = frames(&[(0x81, &[0xff; 17])]);
+                    to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 16 bytes")) }
+                }
+            }
+            when a_data_frame_longer_than_the_limit_comes_inside_a_fragmented_message {
+                let bytes = frames(&[(0x02, b"hel"), (FINAL_BINARY, &[b'x'; 64])]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            }
+            when a_control_frame_is_longer_than_125_bytes {
+                let bytes = frames(&[(0x89, &[b'p'; 126])]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+                when its_length_is_written_in_64_bits_and_is_longer_than_the_limit {
+                    let bytes = A_PING_OF_4_GIB.to_vec();
+                    to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+                }
+            }
+        }
+        when the_limit_is_above_4_mib {
+            let limit = 5_242_880;
+            when a_frame_is_longer_than_the_limit {
+                let bytes = a_head(5_242_881);
+                to closes_with_1009_and_ends_the_input_with_the_description { equal(refused(1009, "message exceeds limit of 5242880 bytes")) }
+            }
+            when a_text_message_is_not_utf_8 {
+                let bytes = frames(&[(0x81, &[0xff])]);
+                to closes_with_1007_and_ends_the_input_with_the_description { equal(refused(1007, "text frame payload is not valid UTF-8")) }
+            }
+            when a_data_frame_comes_inside_a_fragmented_message {
+                let bytes = frames(&[(0x02, b"hel"), (FINAL_BINARY, b"lo")]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "data frame interrupts a fragmented message")) }
+            }
+            when a_control_frame_is_longer_than_125_bytes {
+                let bytes = frames(&[(0x89, &[b'p'; 126])]);
+                to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+                when its_length_is_written_in_64_bits_and_is_longer_than_the_limit {
+                    let bytes = A_PING_OF_4_GIB.to_vec();
+                    to closes_with_1002_and_ends_the_input_with_the_description { equal(refused(1002, "invalid control frame")) }
+                }
             }
         }
     }

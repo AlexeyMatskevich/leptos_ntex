@@ -8,12 +8,12 @@ use futures::{
     future::{BoxFuture, Shared, poll_fn},
 };
 use ntex::{
-    codec::Decoder,
+    codec::{Decoder, Encoder},
     http::{self, Payload, StatusCode, header},
     io::{IoBoxed, IoRef, RecvError},
-    util::{Bytes as NBytes, BytesMut as NBytesMut},
+    util::{BytePages, Bytes as NBytes, BytesMut as NBytesMut},
     web::{HttpRequest, HttpResponse},
-    ws::{self, CloseCode, CloseReason, Frame, Item, Message},
+    ws::{self, CloseCode, CloseReason, Frame, Item, Message, error::ProtocolError},
 };
 use or_poisoned::OrPoisoned;
 use server_fn::{
@@ -728,8 +728,8 @@ fn serve(io: IoBoxed, connection: Connection) {
         closing_wait,
     } = connection;
     ntex::rt::spawn(async move {
-        let codec = CheckedCodec::new(limit);
-        let (end, remainder) = pump(&io, &codec, limit, input, output, &stop).await;
+        let codec = connection_codec(limit);
+        let (end, remainder) = pump(&io, &codec, input, output, &stop).await;
         let farewell = end.farewell(limit);
         // The transport is dropped once the connection is closed, while the
         // function may still read its input.
@@ -746,193 +746,150 @@ fn serve(io: IoBoxed, connection: Connection) {
     });
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum FrameError {
-    Protocol(&'static str),
-    InvalidText,
-    TooBig,
-    Ntex(ws::error::ProtocolError),
+/// The codec of a connection with `limit` as `payload_limit`. It makes
+/// every check of the frames of the client: it limits a message to `limit`
+/// bytes and a data frame to the larger of `limit` and 125 bytes, refuses a
+/// control frame longer than 125 bytes as an invalid control frame under
+/// any limit, and checks the UTF-8 of a text message.
+fn connection_codec(limit: usize) -> ConnectionCodec {
+    let codec = ws::Codec::new()
+        .max_size(limit.max(125))
+        .max_message_size(limit)
+        .validate_utf8(true);
+    ConnectionCodec(codec)
 }
 
-impl FrameError {
-    fn reason(self, limit: usize) -> CloseReason {
-        let (code, description) = match self {
-            Self::TooBig | Self::Ntex(ws::error::ProtocolError::Overflow) => (
-                CloseCode::Size,
-                format!("message exceeds limit of {limit} bytes"),
-            ),
-            Self::InvalidText => (
-                CloseCode::Invalid,
-                "text frame payload is not valid UTF-8".to_owned(),
-            ),
-            Self::Protocol(message) => (CloseCode::Protocol, message.to_owned()),
-            Self::Ntex(error) => (CloseCode::Protocol, error.to_string()),
-        };
-        CloseReason {
-            code,
-            description: Some(description),
-        }
+/// The codec of the frames of a connection: `ws::Codec`, whose refusals
+/// fall each in one row of [`close_reason`].
+struct ConnectionCodec(ws::Codec);
+
+impl Encoder for ConnectionCodec {
+    type Item = Message;
+    type Error = ProtocolError;
+
+    fn encode(&self, item: Message, dst: &mut BytePages) -> Result<(), ProtocolError> {
+        self.0.encode(item, dst)
     }
 }
 
-/// Validate fields that ntex's decoded Frame no longer represents.
-pub(crate) struct CheckedCodec {
-    codec: ws::Codec,
-}
-
-impl CheckedCodec {
-    pub(crate) fn new(limit: usize) -> Self {
-        Self {
-            // The adapter checks the text of a message and the size of a
-            // message itself, so ntex only limits the size of a frame.
-            codec: ws::Codec::new()
-                .max_size(limit.max(125))
-                .max_message_size(usize::MAX)
-                .validate_utf8(false),
-        }
-    }
-}
-
-impl Decoder for CheckedCodec {
+impl Decoder for ConnectionCodec {
     type Item = Frame;
-    type Error = FrameError;
+    type Error = ProtocolError;
 
-    fn decode(&self, bytes: &mut NBytesMut) -> Result<Option<Frame>, FrameError> {
-        use FrameError::Protocol;
-        if bytes.len() < 2 {
-            return Ok(None);
-        }
-        let first = bytes[0];
-        let opcode = first & 15;
-        let finished = first & 128 != 0;
-        let short_len = bytes[1] & 127;
-        if first & 0x70 != 0 {
-            return Err(Protocol("reserved frame bits without an extension"));
-        }
-        if opcode >= 8 && (!finished || short_len > 125) {
-            return Err(Protocol("invalid control frame"));
-        }
-        let header_len = match short_len {
-            126 => 4,
-            127 => 10,
-            _ => 2,
-        };
-        if bytes.len() < header_len {
-            return Ok(None);
-        }
-        if short_len == 126 && u16::from_be_bytes([bytes[2], bytes[3]]) < 126 {
-            return Err(Protocol("nonminimal frame length"));
-        }
-        if short_len == 127 {
-            let length =
-                u64::from_be_bytes(bytes[2..10].try_into().expect("header length checked"));
-            if length < 65536 || length >> 63 != 0 {
-                return Err(Protocol("invalid extended frame length"));
+    /// ntex compares a length written in 64 bits with the limit of a frame
+    /// before it compares the length of a control frame with 125 bytes, and
+    /// a control frame longer than 125 bytes breaks the protocol under any
+    /// limit; so a refusal for size of a control frame is the refusal of an
+    /// invalid control frame.
+    fn decode(&self, src: &mut NBytesMut) -> Result<Option<Frame>, ProtocolError> {
+        let control = src.first().is_some_and(|first| first & 0x08 != 0);
+        match self.0.decode(src) {
+            Err(ProtocolError::Overflow) if control => {
+                // The head of a refused frame is still in `src`.
+                let length = src
+                    .get(2..10)
+                    .and_then(|length| <[u8; 8]>::try_from(length).ok())
+                    .and_then(|length| usize::try_from(u64::from_be_bytes(length)).ok())
+                    .unwrap_or(usize::MAX);
+                Err(ProtocolError::InvalidLength(length))
             }
+            decoded => decoded,
         }
-        if opcode == 8 {
-            if short_len == 1 {
-                return Err(Protocol("incomplete close code"));
-            }
-            let masked = bytes[1] & 128 != 0;
-            let payload_start = header_len + usize::from(masked) * 4;
-            let payload_len = usize::from(short_len);
-            if bytes.len() < payload_start + payload_len {
-                return Ok(None);
-            }
-            let mut payload = [0; 125];
-            for (index, byte) in bytes[payload_start..payload_start + payload_len]
-                .iter()
-                .enumerate()
-            {
-                payload[index] = *byte
-                    ^ if masked {
-                        bytes[header_len + index % 4]
-                    } else {
-                        0
-                    };
-            }
-            if payload_len >= 2 {
-                let code = u16::from_be_bytes([payload[0], payload[1]]);
-                // RFC 6455 / IANA: exclude local-only and unassigned protocol codes.
-                if !matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
-                    return Err(Protocol("invalid close code"));
-                }
-                if std::str::from_utf8(&payload[2..payload_len]).is_err() {
-                    return Err(FrameError::InvalidText);
-                }
-            }
-        }
-        self.codec.decode(bytes).map_err(FrameError::Ntex)
     }
 }
 
+/// The Close reason of the refusal of a frame of the client for `error`,
+/// on a connection with `limit` as `payload_limit`; the terminal error of
+/// the input of the function carries its description.
+fn close_reason(error: ProtocolError, limit: usize) -> CloseReason {
+    let (code, description) = match error {
+        ProtocolError::Overflow => (
+            CloseCode::Size,
+            format!("message exceeds limit of {limit} bytes"),
+        ),
+        ProtocolError::InvalidUtf8 => (
+            CloseCode::Invalid,
+            "text frame payload is not valid UTF-8".to_owned(),
+        ),
+        ProtocolError::ReservedBits(_) => (
+            CloseCode::Protocol,
+            "reserved frame bits without an extension".to_owned(),
+        ),
+        ProtocolError::UnmaskedFrame => (CloseCode::Protocol, "frame without a mask".to_owned()),
+        ProtocolError::InvalidOpcode(_) => (CloseCode::Protocol, "unknown frame opcode".to_owned()),
+        ProtocolError::FragmentedControlFrame(_) | ProtocolError::InvalidLength(_) => {
+            (CloseCode::Protocol, "invalid control frame".to_owned())
+        }
+        ProtocolError::InvalidLengthEncoding => (
+            CloseCode::Protocol,
+            "invalid extended frame length".to_owned(),
+        ),
+        ProtocolError::InvalidClosePayload => {
+            (CloseCode::Protocol, "incomplete close code".to_owned())
+        }
+        ProtocolError::InvalidCloseCode(_) => {
+            (CloseCode::Protocol, "invalid close code".to_owned())
+        }
+        ProtocolError::ContinuationNotStarted => {
+            (CloseCode::Protocol, "fragment not started".to_owned())
+        }
+        ProtocolError::ContinuationStarted => (
+            CloseCode::Protocol,
+            "data frame interrupts a fragmented message".to_owned(),
+        ),
+        // A server codec without compression does not return these.
+        ProtocolError::MaskedFrame
+        | ProtocolError::Closed
+        | ProtocolError::InvalidCompressedData => {
+            (CloseCode::Protocol, "protocol error".to_owned())
+        }
+    };
+    CloseReason {
+        code,
+        description: Some(description),
+    }
+}
+
+/// The fragmented message of the client that a connection assembles.
 #[derive(Default)]
-struct Assembly(Option<(bool, BytesMut)>);
+struct Assembly(Option<BytesMut>);
 
 impl Assembly {
-    fn data(&mut self, frame: Frame, limit: usize) -> Result<Option<Bytes>, FrameError> {
-        let (text, bytes) = match frame {
-            Frame::Binary(b) => (false, b),
-            Frame::Text(b) => (true, b),
-            _ => return Ok(None),
-        };
-        if bytes.len() > limit {
-            return Err(FrameError::TooBig);
-        }
-        if self.0.is_some() {
-            return Err(FrameError::Protocol(
-                "data frame interrupts a fragmented message",
-            ));
-        }
-        if text && std::str::from_utf8(&bytes).is_err() {
-            return Err(FrameError::InvalidText);
-        }
-        Ok(Some(retained(&bytes)))
-    }
-
     /// Adds `frame` to the message that is being assembled and returns the
     /// message that it completes, if any; a control frame leaves the
-    /// assembly as it is.
-    ///
-    /// A complete text or binary frame larger than `limit` is refused with
-    /// [`FrameError::TooBig`], whether a fragmented message is open or not.
-    /// Otherwise, while a fragmented message is open, a complete text or
-    /// binary frame and the first fragment of another message are refused
-    /// with [`FrameError::Protocol`]; while none is, so are a continuation
-    /// and a last fragment.
-    fn accept(&mut self, frame: Frame, limit: usize) -> Result<Option<Bytes>, FrameError> {
+    /// assembly as it is. While a fragmented message is open, a complete
+    /// text or binary frame and the first fragment of another message are
+    /// refused with [`ProtocolError::ContinuationStarted`]; while none is, a
+    /// continuation and a last fragment are refused with
+    /// [`ProtocolError::ContinuationNotStarted`].
+    fn accept(&mut self, frame: Frame) -> Result<Option<Bytes>, ProtocolError> {
         match frame {
+            Frame::Text(ref b) | Frame::Binary(ref b) => {
+                if self.0.is_some() {
+                    return Err(ProtocolError::ContinuationStarted);
+                }
+                Ok(Some(retained(b)))
+            }
             Frame::Continuation(Item::FirstText(ref b) | Item::FirstBinary(ref b)) => {
                 if self.0.is_some() {
-                    return Err(FrameError::Protocol("fragment already started"));
+                    return Err(ProtocolError::ContinuationStarted);
                 }
-                if b.len() > limit {
-                    return Err(FrameError::TooBig);
-                }
-                let text = matches!(frame, Frame::Continuation(Item::FirstText(_)));
-                self.0 = Some((text, BytesMut::from(b.as_ref())));
+                self.0 = Some(BytesMut::from(b.as_ref()));
                 Ok(None)
             }
             Frame::Continuation(Item::Continue(ref b) | Item::Last(ref b)) => {
-                let Some((_, bytes)) = self.0.as_mut() else {
-                    return Err(FrameError::Protocol("fragment not started"));
+                let Some(bytes) = self.0.as_mut() else {
+                    return Err(ProtocolError::ContinuationNotStarted);
                 };
-                if b.len() > limit.saturating_sub(bytes.len()) {
-                    return Err(FrameError::TooBig);
-                }
                 bytes.extend_from_slice(b);
                 if matches!(frame, Frame::Continuation(Item::Last(_))) {
-                    let (text, bytes) = self.0.take().expect("fragment checked");
-                    if text && std::str::from_utf8(&bytes).is_err() {
-                        return Err(FrameError::InvalidText);
-                    }
+                    let bytes = self.0.take().expect("fragment checked");
                     Ok(Some(retained(&bytes)))
                 } else {
                     Ok(None)
                 }
             }
-            other => self.data(other, limit),
+            Frame::Ping(_) | Frame::Pong(_) | Frame::Close(_) => Ok(None),
         }
     }
 }
@@ -1024,7 +981,7 @@ enum End {
     /// At a Close frame of the peer, with this reason.
     PeerClosed(Option<CloseReason>),
     /// At a refused frame of the peer, for this failure.
-    Violation(FrameError),
+    Violation(ProtocolError),
     /// At the end of the output of the function.
     OutputFinished,
     /// At the end of the output of the function after the [`ScopeStop`] of
@@ -1049,10 +1006,10 @@ enum Goodbye {
 enum Wait {
     /// Nothing.
     Nothing,
-    /// A Close frame of the peer that `CheckedCodec` decodes, or the stop
-    /// of the transport, which the rustdoc of
+    /// A Close frame of the peer that the codec of the connection decodes,
+    /// or the stop of the transport, which the rustdoc of
     /// `NtexRequest::try_into_websocket` defines; other frames are
-    /// discarded, and after a frame that `CheckedCodec` refuses the wait
+    /// discarded, and after a frame that the codec refuses the wait
     /// becomes [`Wait::PeerEnd`].
     PeerClose,
     /// The stop of the transport, which the rustdoc of
@@ -1072,7 +1029,10 @@ impl End {
             // handshake (RFC 6455, section 7.1.1).
             Self::PeerClosed(reason) => (Goodbye::Close(reason.clone()), Wait::Nothing),
             // The bytes of the peer are no longer aligned on frames.
-            Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerEnd),
+            Self::Violation(error) => (
+                Goodbye::Close(Some(close_reason(*error, limit))),
+                Wait::PeerEnd,
+            ),
             Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
             Self::Stopped(cause) => {
                 let code = match cause {
@@ -1135,8 +1095,7 @@ struct Remainder {
 /// [`End::OutputFinished`] otherwise.
 async fn pump(
     io: &IoBoxed,
-    codec: &CheckedCodec,
-    limit: usize,
+    codec: &ConnectionCodec,
     input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
     stop: &ScopeStop,
@@ -1173,11 +1132,11 @@ async fn pump(
                             }
                             Frame::Ping(bytes) => {
                                 if write == Write::Open {
-                                    let _ = io.encode(Message::Pong(bytes), &codec.codec);
+                                    let _ = io.encode(Message::Pong(bytes), codec);
                                 }
                             }
                             Frame::Pong(_) => {}
-                            frame => match assembly.accept(frame, limit) {
+                            frame => match assembly.accept(frame) {
                                 Ok(Some(message)) => {
                                     if input.is_some() {
                                         held = Some(message);
@@ -1205,10 +1164,7 @@ async fn pump(
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
-                            .encode(
-                                Message::Binary(NBytes::copy_from_slice(&bytes)),
-                                &codec.codec,
-                            )
+                            .encode(Message::Binary(NBytes::copy_from_slice(&bytes)), codec)
                             .is_err()
                         {
                             return Poll::Ready(End::Gone);
@@ -1266,7 +1222,7 @@ async fn hand_over(
     } = remainder;
     let error = match end {
         End::Violation(error) => Some(Err(terminal_error(
-            error.reason(limit).description.unwrap_or_default(),
+            close_reason(*error, limit).description.unwrap_or_default(),
         ))),
         End::Gone | End::PeerClosed(_) | End::OutputFinished | End::Stopped(_) => None,
     };
@@ -1299,14 +1255,14 @@ async fn hand_over(
 /// is.
 async fn close(
     io: &IoBoxed,
-    codec: &CheckedCodec,
+    codec: &ConnectionCodec,
     (goodbye, wait): (Goodbye, Wait),
     closing_wait: ntex::time::Millis,
 ) {
     let Goodbye::Close(reason) = goodbye else {
         return;
     };
-    let _ = io.encode(Message::Close(reason), &codec.codec);
+    let _ = io.encode(Message::Close(reason), codec);
     let mut wait = wait;
     let _ = ntex::time::timeout(
         closing_wait,
@@ -1323,7 +1279,7 @@ enum Heard {
     Close,
     /// A frame or bytes to discard, or nothing that ends the wait.
     Other,
-    /// A frame that `CheckedCodec` refused.
+    /// A frame that the codec of the connection refused.
     Garbled,
     /// The stop of the transport, which the rustdoc of
     /// `NtexRequest::try_into_websocket` defines.
@@ -1336,7 +1292,7 @@ enum Heard {
 /// [`Wait::PeerEnd`].
 fn poll_wait(
     io: &IoBoxed,
-    codec: &CheckedCodec,
+    codec: &ConnectionCodec,
     wait: &mut Wait,
     cx: &mut Context<'_>,
 ) -> Poll<()> {

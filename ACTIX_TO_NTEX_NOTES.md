@@ -253,11 +253,10 @@ server-function service of the request takes it with `take_io` and writes the
 middleware have returned; the rustdoc of `NtexRequest::try_into_websocket`
 states which response decides. The axum and actix requests of `server_fn`
 0.8.13 return their upgrade as the response of the handler as well, so the
-function runs before the `101` there too. A private codec validates fields
-that ntex's decoded `Frame` loses: reserved bits, control-frame completeness,
-minimal lengths and Close payloads.
-The normal codec still handles masking, framing and encoding. Its frame limit
-is configured from `payload_limit`, with space for valid control frames.
+function runs before the `101` there too. `ntex::ws::Codec` checks the
+frames of the client, with `payload_limit` as its message limit, the larger
+of `payload_limit` and 125 bytes as its frame limit, and its check of UTF-8
+on.
 
 One pump polls both directions and the connection-disconnect signal. It owns
 one incoming sender and polls transport flushing before taking another outgoing
@@ -270,8 +269,8 @@ current output message, ntex watermarks and OS buffers are extra.
 Application-created sender clones and arbitrarily large outgoing messages are
 not bounded by the incoming message limit.
 
-Fragment assembly is private to the pump. Text is validated after complete
-assembly, so a Unicode scalar may span fragments. The rustdoc of
+Fragment assembly is private to the pump. Text is validated as its fragments
+arrive, and a Unicode scalar may span fragments. The rustdoc of
 `NtexRequest::try_into_websocket` states the close code of a frame that the
 exchange of a connection refuses, what a connection reads and sends after its
 exchange ends, and what it gives the input stream of the function then and how

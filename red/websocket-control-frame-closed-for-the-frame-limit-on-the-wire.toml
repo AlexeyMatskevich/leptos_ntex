@@ -1,0 +1,18 @@
+about = "a connection closes a control frame whose length is written in 64 bits and is above the frame limit with 1009 and the description of a message over payload_limit, in place of 1002 and an invalid control frame"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_a_control_frame_is_longer_than_125_bytes::when_its_length_is_written_in_64_bits_and_is_longer_than_the_limit::to_closes_with_1002_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_the_limit_is_below_125_bytes::when_a_control_frame_is_longer_than_125_bytes::when_its_length_is_written_in_64_bits_and_is_longer_than_the_limit::to_closes_with_1002_and_ends_the_input_with_the_description",
+    "tests::websocket::expect_a_connection_whose_client_breaks_the_protocol::when_the_limit_is_above_4_mib::when_a_control_frame_is_longer_than_125_bytes::when_its_length_is_written_in_64_bits_and_is_longer_than_the_limit::to_closes_with_1002_and_ends_the_input_with_the_description",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Err(ProtocolError::InvalidLength(length))
+"""
+replace = """
+                let _ = length;
+                Err(ProtocolError::Overflow)
+"""

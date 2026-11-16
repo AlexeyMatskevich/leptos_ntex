@@ -707,14 +707,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives the rule.
 - Give close code `1009` to the refusal, by the reading step of the
   exchange of a server-function WebSocket connection, of the frame after the
-  first fragment of a fragmented message when that frame is larger than
-  `LeptosServerFnConfig::payload_limit` and is a complete text or binary
-  frame, or the first fragment of another message larger than 125 bytes.
+  first fragment of a fragmented message when that frame is a complete text
+  or binary frame or the first fragment of another message, and is larger
+  than the larger of `LeptosServerFnConfig::payload_limit` and 125 bytes.
   0.8.0 closed the connection with `1002` in these cases: it refused a text
   or binary frame inside a fragmented message from the header of the frame,
-  before any check of its size. The refusal, by that reading step, of a
-  first fragment of another message that is larger than `payload_limit` and
-  at most 125 bytes long still has close code `1002`. The rustdoc of
+  before any check of its size. The refusal, by that reading step, of such a
+  frame that is larger than `payload_limit` and at most 125 bytes long still
+  has close code `1002`. The rustdoc of
   `NtexRequest::try_into_websocket` states what a connection sends after a
   refused frame.
 - Close a server-function WebSocket connection whose exchange ends at a
@@ -1310,6 +1310,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   close of the request scope with close code `1001` (Going Away) and no
   reason. The rustdoc of `NtexRequest::try_into_websocket` defines that end
   and gives the rule.
+- Describe a frame of a server-function WebSocket client refused by the
+  check of its mask, opcode, continuation start or minimal 16-bit length as
+  `frame without a mask`, `unknown frame opcode`, `fragment not started` or
+  `invalid extended frame length`, in that order; 0.8.0 used `Received an
+  unmasked frame from client`, `Invalid opcode: <opcode>`, `Continuation is
+  not started.` and `nonminimal frame length`. Check the UTF-8 of fragmented
+  text at each frame, not at the last. The order of the checks changed; an
+  unmasked Close that 0.8.0 refused with `1007` gets `1002`.
 - Read `ws_channel_buffer` + 2 messages of a client of a
   server-function WebSocket whose first frames on the connection are more
   messages than that, while the server function retains its receiver

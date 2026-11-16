@@ -1160,6 +1160,9 @@ lets_expect! {
             when it_is_a_close { let opcode = 0x88; to close_protocol_error { equal(close(1002)) } }
         }
     }
+    expect(support::runtime::run(move || frame_exchange_under(client_frame(0x89, &[b'x'; 125]), 16))) as a_ping_of_125_bytes_under_a_limit_below_125_bytes {
+        to preserve_pong_payload { equal(FrameObservation::Pong(vec![b'x'; 125])) }
+    }
     expect(support::runtime::run(move || frame_exchange(bytes))) as fragment_transition_contract {
         let bytes = joined(frame(0x02, "hel".as_bytes()), frame(0x80, "lo".as_bytes()));
         to echo_reassembled_binary { equal(FrameObservation::Binary("hello".as_bytes().to_vec())) }
@@ -1172,12 +1175,12 @@ lets_expect! {
         let interrupting = 0x82;
         let length = 2;
         to close_protocol_error { equal(close(1002)) }
-        when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+        when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
         when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
         when the_frame_is_text {
             let interrupting = 0x81;
             to close_protocol_error { equal(close(1002)) }
-            when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
             when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
         }
         when the_frame_opens_another_message {
@@ -1216,12 +1219,12 @@ lets_expect! {
         when the_message_is_text {
             let opening = 0x01;
             to close_protocol_error { equal(close(1002)) }
-            when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
             when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
             when the_frame_is_text {
                 let interrupting = 0x81;
                 to close_protocol_error { equal(close(1002)) }
-                when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+                when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
                 when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
             }
             when the_frame_opens_another_message {

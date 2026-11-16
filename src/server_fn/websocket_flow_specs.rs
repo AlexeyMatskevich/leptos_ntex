@@ -666,8 +666,8 @@ fn transport_with(shared: ntex::SharedCfg) -> (IoTest, IoBoxed) {
 }
 
 /// The codec of a connection with the default configuration.
-fn codec() -> CheckedCodec {
-    CheckedCodec::new(LeptosServerFnConfig::new().payload_limit)
+fn codec() -> ConnectionCodec {
+    connection_codec(LeptosServerFnConfig::new().payload_limit)
 }
 
 /// What a call of [`poll_frame`] returned, without its item or error.
@@ -935,10 +935,10 @@ fn the_end_of_an_exchange(departure: Departure) -> End {
             output: from_output,
             ..
         } = connection;
-        let codec = CheckedCodec::new(limit);
+        let codec = connection_codec(limit);
         runtime::within(
             "the end of the exchange",
-            pump(&io, &codec, limit, input, from_output, &stop),
+            pump(&io, &codec, input, from_output, &stop),
         )
         .await
         .0
@@ -962,7 +962,7 @@ lets_expect! {
         when a_frame_violates_the_protocol {
             let departure = Departure::AnInvalidFrame;
             to ends_with_the_violation {
-                match_pattern!(End::Violation(FrameError::Protocol("reserved frame bits without an extension")))
+                match_pattern!(End::Violation(ProtocolError::ReservedBits(_)))
             }
         }
         when the_output_of_the_function_ends {
@@ -1656,7 +1656,7 @@ fn a_close(
             let kept = kept.clone();
             async move {
                 let io = io.boxed();
-                let codec = CheckedCodec::new(limit);
+                let codec = connection_codec(limit);
                 close(&io, &codec, (goodbye, wait), A_LONG_CLOSING_WAIT).await;
                 returned.set(true);
                 *kept.borrow_mut() = Some(io);
@@ -1840,14 +1840,14 @@ lets_expect! {
                         to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                     }
                 }
-                when the_client_fails_a_check_that_the_wait_leaves_out {
+                when the_client_fails_a_check_that_the_wait_applies {
                     when with_a_text_frame_that_is_not_utf_8 {
                         let event = Event::ATextThatIsNotUtf8;
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1856,8 +1856,8 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1866,8 +1866,8 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1876,8 +1876,8 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1887,8 +1887,8 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1897,8 +1897,8 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
@@ -1907,13 +1907,11 @@ lets_expect! {
                         to waits { have(returned) be_false }
                         when the_client_closes_next {
                             let next = Next::AClose;
-                            to returns { have(returned) be_true }
-                            to closes_the_transport { have(closing) be_true }
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
                             to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
                         }
                     }
-                }
-                when the_client_fails_a_check_that_the_wait_applies {
                     when with_a_binary_frame_longer_than_125_bytes_and_the_limit {
                         let event = Event::ABinaryLongerThan125Bytes;
                         to waits { have(returned) be_false }
@@ -2160,10 +2158,10 @@ enum Pressed {
     AMessage,
     /// A Close frame with code 1000.
     AClose,
-    /// A binary frame with the RSV1 bit set, which `CheckedCodec` refuses.
+    /// A binary frame with the RSV1 bit set, which the codec refuses.
     AFrameThatTheCodecRefuses,
-    /// A binary frame of [`CLOSING_LIMIT`] + 1 bytes, which `Assembly`
-    /// refuses.
+    /// A binary frame of [`CLOSING_LIMIT`] + 1 bytes, which the codec
+    /// refuses for its size.
     AMessageOverTheLimit,
 }
 
@@ -2255,8 +2253,8 @@ fn an_output_ended_while_writes_are_pressed_back(
             let found = found.clone();
             let stop = stop.clone();
             async move {
-                let codec = CheckedCodec::new(limit);
-                let (end, _) = pump(&io, &codec, limit, input, from_output, &stop).await;
+                let codec = connection_codec(limit);
+                let (end, _) = pump(&io, &codec, input, from_output, &stop).await;
                 *found.borrow_mut() = Some((end, io.is_closed()));
             }
         });
@@ -2325,12 +2323,12 @@ lets_expect! {
         when the_client_sent_a_frame_that_the_codec_refuses {
             let pressed = Pressed::AFrameThatTheCodecRefuses;
             to ends_with_the_refusal {
-                have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
             }
         }
         when the_client_sent_a_message_over_the_limit {
             let pressed = Pressed::AMessageOverTheLimit;
-            to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+            to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
         }
         when the_stream_of_the_client_ends {
             let released = Released::EndsItsStream;
@@ -2354,13 +2352,13 @@ lets_expect! {
             when the_client_sent_a_frame_that_the_codec_refuses {
                 let pressed = Pressed::AFrameThatTheCodecRefuses;
                 to ends_with_the_refusal {
-                    have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                    have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
                 }
                 to finds_the_transport_stopped { have(stopped) be_true }
             }
             when the_client_sent_a_message_over_the_limit {
                 let pressed = Pressed::AMessageOverTheLimit;
-                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
                 to finds_the_transport_stopped { have(stopped) be_true }
             }
         }
@@ -2406,12 +2404,12 @@ lets_expect! {
             when the_client_sent_a_frame_that_the_codec_refuses {
                 let pressed = Pressed::AFrameThatTheCodecRefuses;
                 to ends_with_the_refusal {
-                    have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                    have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
                 }
             }
             when the_client_sent_a_message_over_the_limit {
                 let pressed = Pressed::AMessageOverTheLimit;
-                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
             }
             when the_stream_of_the_client_ends {
                 let released = Released::EndsItsStream;
@@ -2435,13 +2433,13 @@ lets_expect! {
                 when the_client_sent_a_frame_that_the_codec_refuses {
                     let pressed = Pressed::AFrameThatTheCodecRefuses;
                     to ends_with_the_refusal {
-                        have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                        have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
                     }
                     to finds_the_transport_stopped { have(stopped) be_true }
                 }
                 when the_client_sent_a_message_over_the_limit {
                     let pressed = Pressed::AMessageOverTheLimit;
-                    to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                    to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
                     to finds_the_transport_stopped { have(stopped) be_true }
                 }
             }
@@ -2488,12 +2486,12 @@ lets_expect! {
             when the_client_sent_a_frame_that_the_codec_refuses {
                 let pressed = Pressed::AFrameThatTheCodecRefuses;
                 to ends_with_the_refusal {
-                    have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                    have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
                 }
             }
             when the_client_sent_a_message_over_the_limit {
                 let pressed = Pressed::AMessageOverTheLimit;
-                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
             }
             when the_stream_of_the_client_ends {
                 let released = Released::EndsItsStream;
@@ -2517,13 +2515,13 @@ lets_expect! {
                 when the_client_sent_a_frame_that_the_codec_refuses {
                     let pressed = Pressed::AFrameThatTheCodecRefuses;
                     to ends_with_the_refusal {
-                        have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                        have(end) match_pattern!(Some(End::Violation(ProtocolError::ReservedBits(_))))
                     }
                     to finds_the_transport_stopped { have(stopped) be_true }
                 }
                 when the_client_sent_a_message_over_the_limit {
                     let pressed = Pressed::AMessageOverTheLimit;
-                    to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                    to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(ProtocolError::Overflow))) }
                     to finds_the_transport_stopped { have(stopped) be_true }
                 }
             }
@@ -2883,7 +2881,7 @@ lets_expect! {
             }
         }
         when the_task_refused_a_frame {
-            let end = End::Violation(FrameError::Protocol("invalid close code"));
+            let end = End::Violation(ProtocolError::InvalidCloseCode(1006));
             to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))])) }
             when the_input_has_room_for_one_message {
                 let left = Left::WithRoomForOne;
@@ -2925,20 +2923,16 @@ lets_expect! {
             // input takes the error whatever the failure, so the failures
             // other than the default one are not crossed with the input and
             // the held message.
-            when by_a_frame_that_ntex_refuses {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::InvalidOpcode(3)));
-                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"Invalid opcode: 3"))])) }
+            when by_an_unknown_opcode {
+                let end = End::Violation(ProtocolError::InvalidOpcode(3));
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"unknown frame opcode"))])) }
             }
             when by_invalid_text {
-                let end = End::Violation(FrameError::InvalidText);
+                let end = End::Violation(ProtocolError::InvalidUtf8);
                 to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"text frame payload is not valid UTF-8"))])) }
             }
             when by_a_message_over_the_limit {
-                let end = End::Violation(FrameError::TooBig);
-                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))])) }
-            }
-            when by_a_frame_over_the_frame_limit_of_ntex {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
+                let end = End::Violation(ProtocolError::Overflow);
                 to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))])) }
             }
         }
@@ -3115,7 +3109,7 @@ fn left_when_the_wait_passed() -> Option<Received> {
             held: Some(Bytes::from_static(HELD)),
             output,
         };
-        let end = End::Violation(FrameError::Protocol("invalid close code"));
+        let end = End::Violation(ProtocolError::InvalidCloseCode(1006));
         let handing = hand_over(
             remainder,
             &end,
