@@ -613,7 +613,6 @@ fn switching_protocols(
             .headers_mut()
             .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);
     }
-    response.headers_mut().remove(header::TRANSFER_ENCODING);
     response
 }
 

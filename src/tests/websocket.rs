@@ -1123,7 +1123,7 @@ lets_expect! {
                 }
                 when it_is_content_length {
                     let layer = Layer::SetsALine("content-length", "5");
-                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
                 }
                 when it_is_content_type {
                     let layer = Layer::SetsALine("content-type", "text/plain");
@@ -1171,7 +1171,7 @@ lets_expect! {
                 }
                 when it_is_transfer_encoding {
                     let layer = Layer::SetsALine("transfer-encoding", "chunked");
-                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
                 }
                 when it_is_content_disposition {
                     let layer = Layer::SetsALine("content-disposition", "attachment");
@@ -1188,6 +1188,32 @@ lets_expect! {
                 when it_is_expires {
                     let layer = Layer::SetsALine("expires", "Wed, 21 Oct 2015 07:28:00 GMT");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+            }
+            when the_field_frames_a_body {
+                when it_is_set_through_response_options {
+                    when it_is_transfer_encoding {
+                        let callback_field = Some(("transfer-encoding", "chunked"));
+                        to sends_the_101_without_framing_lines_and_echoes { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
+                    }
+                    when it_is_content_length {
+                        let callback_field = Some(("content-length", "5"));
+                        to sends_the_101_without_framing_lines_and_echoes { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
+                    }
+                }
+                // Both from one source is not walked: the middleware of the
+                // fixture sets one line.
+                when a_middleware_sets_one_and_response_options_the_other {
+                    when the_middleware_sets_transfer_encoding {
+                        let layer = Layer::SetsALine("transfer-encoding", "chunked");
+                        let callback_field = Some(("content-length", "5"));
+                        to sends_the_101_without_framing_lines_and_echoes { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
+                    }
+                    when the_middleware_sets_content_length {
+                        let layer = Layer::SetsALine("content-length", "5");
+                        let callback_field = Some(("transfer-encoding", "chunked"));
+                        to sends_the_101_without_framing_lines_and_echoes { have(status) equal(101), have(lines) equal(handshake_lines()), have(frames) equal(the_echo()) }
+                    }
                 }
             }
             when the_field_is_a_content_security_policy {

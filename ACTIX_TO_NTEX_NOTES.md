@@ -294,9 +294,7 @@ What a handshake must satisfy, in the order it is checked, and the protocol
 version it accepts are declared once, by `Requirement` and
 `SUPPORTED_VERSION` in `src/server_fn/websocket.rs`, and the reason phrase of
 the refusal of each requirement by `Requirement::reason`. The configured
-subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
-chunking: removing `Transfer-Encoding` alone does not prevent the HTTP/1
-encoder of ntex 3.12.3 from writing it for a 101 response.
+subprotocol is echoed only when offered.
 
 Origin policy, authentication and CSRF checks can run in middleware or in the
 function: the WebSocket server-function body executes before the 101 response.
