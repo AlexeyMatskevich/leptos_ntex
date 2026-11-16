@@ -1,6 +1,7 @@
 //! The order in which ntex-rt ends a thread of a System, as the request
-//! scope that the adapter opens on a thread relies on it: the arbiter of the
-//! thread runs its `on_stop` callbacks on a worker and on the thread of the
+//! scope that the adapter opens on a thread relies on it: the runtime of the
+//! thread destroys a task that still waits before its runner ends; the
+//! arbiter of the thread runs its `on_stop` callbacks on a worker and on the thread of the
 //! System, whether the runner of the thread returned, returned a panic or
 //! unwound; it runs them after the runner ended, and on the thread of the
 //! System before its `block_on` returns or unwinds; and they see the items
@@ -52,6 +53,9 @@ enum RunnerEnd {
 /// The events of the observed thread, in their order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
+    /// A task that the thread started, and that waits for ever, was
+    /// destroyed.
+    WaitingTaskDropped,
     /// The runtime of the runner of the thread returned.
     RunnerEnded,
     /// The `on_stop` callback that the thread registered on its arbiter
@@ -94,9 +98,24 @@ impl Runner for Observed {
     }
 }
 
-/// Puts [`Item`] into the ntex storage of this thread and registers on its
+/// Sends [`Event::WaitingTaskDropped`] when it is destroyed.
+struct AnnouncesItsDrop(mpsc::Sender<Event>);
+
+impl Drop for AnnouncesItsDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Event::WaitingTaskDropped);
+    }
+}
+
+/// Starts a task that waits for ever and holds an [`AnnouncesItsDrop`], puts
+/// [`Item`] into the ntex storage of this thread and registers on its
 /// arbiter an `on_stop` callback that sends [`Event::OnStop`].
 fn observe(sent: mpsc::Sender<Event>) {
+    let announces = AnnouncesItsDrop(sent.clone());
+    drop(ntex::rt::spawn(async move {
+        let _announces = announces;
+        std::future::pending::<()>().await;
+    }));
     ntex::rt::set_item(Item);
     let _ = Arbiter::current().on_stop(move || {
         let _ = sent.send(Event::OnStop {
@@ -249,25 +268,25 @@ lets_expect! {
     expect(events(thread, end)) as the_on_stop_callbacks_of_a_thread_of_a_system {
         let thread = Thread::AWorker;
         let end = RunnerEnd::Returns;
-        to run_after_the_runner_without_the_items_of_the_storage { equal(vec![Event::RunnerEnded, Event::OnStop { item: false }]) }
+        to run_after_the_runner_without_the_items_of_the_storage { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: false }]) }
         when the_runner_returns_a_panic {
             let end = RunnerEnd::ReturnsAPanic;
-            to run_after_the_runner_with_the_items_of_the_storage { equal(vec![Event::RunnerEnded, Event::OnStop { item: true }]) }
+            to run_after_the_runner_with_the_items_of_the_storage { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: true }]) }
         }
         when the_runner_unwinds {
             let end = RunnerEnd::Unwinds;
-            to run_after_the_runner_with_the_items_of_the_storage { equal(vec![Event::RunnerEnded, Event::OnStop { item: true }]) }
+            to run_after_the_runner_with_the_items_of_the_storage { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: true }]) }
         }
         when it_is_the_thread_of_the_system {
             let thread = Thread::TheSystem;
-            to run_after_the_runner_without_the_items_of_the_storage_before_block_on_returns { equal(vec![Event::RunnerEnded, Event::OnStop { item: false }, Event::Returned]) }
+            to run_after_the_runner_without_the_items_of_the_storage_before_block_on_returns { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: false }, Event::Returned]) }
             when the_runner_returns_a_panic {
                 let end = RunnerEnd::ReturnsAPanic;
-                to run_after_the_runner_with_the_items_of_the_storage_before_block_on_unwinds { equal(vec![Event::RunnerEnded, Event::OnStop { item: true }, Event::Unwound]) }
+                to run_after_the_runner_with_the_items_of_the_storage_before_block_on_unwinds { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: true }, Event::Unwound]) }
             }
             when the_runner_unwinds {
                 let end = RunnerEnd::Unwinds;
-                to run_after_the_runner_with_the_items_of_the_storage_before_block_on_unwinds { equal(vec![Event::RunnerEnded, Event::OnStop { item: true }, Event::Unwound]) }
+                to run_after_the_runner_with_the_items_of_the_storage_before_block_on_unwinds { equal(vec![Event::WaitingTaskDropped, Event::RunnerEnded, Event::OnStop { item: true }, Event::Unwound]) }
             }
         }
     }

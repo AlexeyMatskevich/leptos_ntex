@@ -19,5 +19,6 @@ pub mod panics;
 pub mod root;
 pub mod runtime;
 pub mod surface;
+pub mod thread_end;
 pub mod wire;
 pub mod ws;

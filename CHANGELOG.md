@@ -574,10 +574,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller whose own `site_root` has a policy and that joins a generation
   started without a policy is no longer counted; 0.8.0 counted it against
   the policy of its own `site_root`.
-- End a static generation when the request scope that owns it closes: the
-  outermost open `RequestScope` of the thread that started the generation,
-  which on a worker is the scope that the adapter or `RequestRuntime` opens. Closing a
-  nested scope does not end it. When the owning scope closes, a cache miss
+- End a static generation when the ntex runtime of the thread that started
+  it stops, or when the request scope that owns it closes while that runtime
+  runs: the outermost open `RequestScope` of that thread, which on a worker
+  is the scope that the adapter or `RequestRuntime` opens. Closing a
+  nested scope does not end it. When the generation ends, a cache miss
   that waits for the generation on another worker is answered with `500`,
   the render slot and the waiting and regeneration-stream units of the
   generation return to its policy, no more of its render runs, and the next
@@ -602,8 +603,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registered it in the most recently opened request scope that was open on
   the thread when the render began; when that scope closed before the render
   read the request, `Request::with` returned `RequestAccessError::Closed`.
-- Drop what a static generation holds of the application when the request
-  scope that owns it closes: its rendering callbacks, the app function and
+- Drop what a static generation holds of the application when it ends, as
+  the entry above says: its rendering callbacks, the app function and
   `additional_context`, its regeneration streams, and the reactive scopes of
   its renders, whose `on_cleanup` callbacks run then. A scope that the
   adapter opens leaves them instead where the rustdoc of `RequestScope` says
@@ -1501,9 +1502,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (limit <n>)` for each refused cache miss.
 - Report how many static generations ended with the request scope that ran them
   when a panic closes that scope, `static generations ended with the request
-  scope that ran them, which a panic closed: <n>`, or when a caller waited for
-  one of them as it ended, `static generations ended with the request scope that
-  ran them while callers waited: <n>`. A panic closes the scope when the scope
+  scope that ran them, which a panic closed: <n>`, or when a caller on any
+  thread waited for one of them as it ended, `static generations ended with
+  the request scope that ran them while callers waited: <n>`. A panic closes the scope when the scope
   closes while its thread unwinds, after the runner of `RequestRuntime`
   returned the panic of its thread, or, for a scope that the adapter opens,
   when the runner of its thread returned a panic or unwound, or its thread

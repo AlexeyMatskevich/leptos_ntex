@@ -1,0 +1,11 @@
+about = "a static generation whose task its runtime destroys after the task was polled since its last caller left is reported by its request scope as if that caller had waited for it"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_the_owner_scope_closing_after_its_runtime_destroyed_a_waiting_caller_and_the_task::when_the_task_was_polled_after_the_caller_left::to_reports_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let _ = work.visit((), |open, _, ()| open.left_since_poll = false);\n"
+replace = "        let _ = work.visit((), |_, _, ()| ());\n"

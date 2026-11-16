@@ -1,0 +1,11 @@
+about = "a static generation whose last caller left while its task awaited the write of its page is reported by its request scope, once its runtime destroyed the task, as if that caller had waited for it"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_the_owner_scope_closing_after_its_runtime_destroyed_a_task_polled_since_its_callers_left::to_reports_nothing_whatever_the_task_waited_for",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        work.task.register(cx.waker());\n"
+replace = ""

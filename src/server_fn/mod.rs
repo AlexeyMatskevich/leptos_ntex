@@ -230,7 +230,11 @@ pub struct ExecutorConstruction;
 /// or the [`RequestScope`](crate::RequestScope) that the scope belongs to
 /// ends it, as the documentation of `RequestScope` says, also after the
 /// response was completed or dropped, `try_generate` returned or the stream
-/// of the regeneration function was dropped. A task of the
+/// of the regeneration function was dropped. When the ntex runtime of the
+/// thread stops while the task waits, under Neon and under Tokio alike, it
+/// destroys the future of the task, and the reactive scope that the task
+/// keeps ends while the requests of the scope of that thread can still be
+/// read. A task of the
 /// route walk that the documentation of
 /// [`generate_route_list`](crate::generate_route_list) defines goes as that
 /// documentation says. A panic of any other task that `Server::spawn` started
@@ -261,7 +265,8 @@ pub struct ExecutorConstruction;
 /// In a dispatch of a WebSocket server function by the handlers of this crate,
 /// the tasks spawned through `Server::spawn` are cancelled when the connection
 /// that `try_into_websocket` of [`NtexRequest`] prepared for the handshake of
-/// that dispatch is released: for example when the service of the function
+/// that dispatch is released while the ntex runtime of its thread runs: for
+/// example when the service of the function
 /// drops that connection and returns its response without the upgrade, when the
 /// client leaves before the answer, and when the task of an upgraded connection
 /// stops waiting for the function after the exchange of messages ended, which

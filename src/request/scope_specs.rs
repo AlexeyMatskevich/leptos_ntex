@@ -2,6 +2,7 @@
 //! the adapter that belong to them.
 
 use super::*;
+use crate::tests::support::thread_end::*;
 use lets_expect::*;
 use std::sync::Mutex;
 
@@ -158,164 +159,8 @@ enum Closing {
     OfAThreadOfALaterSystem(Opener, ThreadEnd),
 }
 
-/// What opens the scope of a thread of a System.
-#[derive(Clone, Copy, Debug)]
-enum Opener {
-    /// The adapter, on a System without `RequestRuntime`.
-    TheAdapter,
-    /// `RequestRuntime`, around the Runner of the System.
-    RequestRuntime,
-}
-
-/// A kind of thread of a System.
-#[derive(Clone, Copy, Debug)]
-enum Side {
-    /// The thread that runs `block_on` or `run` of the System.
-    TheSystem,
-    /// A worker, an arbiter that the System starts.
-    AWorker,
-}
-
-/// How a thread of a System ends.
-#[derive(Clone, Copy, Debug)]
-enum ThreadEnd {
-    OfTheSystem(SystemEnd),
-    OfAWorker(WorkerEnd),
-}
-
-/// How the thread of a System ends.
-#[derive(Clone, Copy, Debug)]
-enum SystemEnd {
-    /// Its `block_on` returns.
-    BlockOnReturns,
-    /// Its `run` returns after `System::stop`.
-    RunStopped,
-    /// Its root future panics.
-    RootFuturePanics,
-    /// Its `block_on` returns, and its runner then ends as the
-    /// [`RunnerEnd`] says.
-    Runner(RunnerEnd),
-}
-
-/// How a worker of a System ends.
-#[derive(Clone, Copy, Debug)]
-enum WorkerEnd {
-    /// The System stops it through `Arbiter::stop`.
-    Stopped,
-    /// `System::stop` stops its System.
-    SystemStopped,
-    /// A task of it panics; the System then stops it through
-    /// `Arbiter::stop`.
-    TaskPanics,
-    /// The System stops it through `Arbiter::stop`, and its runner then
-    /// ends as the [`RunnerEnd`] says.
-    Runner(RunnerEnd),
-}
-
-/// How a Runner ends once its runtime returned.
-#[derive(Clone, Copy, Debug)]
-enum RunnerEnd {
-    ReturnsAPanic,
-    Unwinds,
-}
-
-/// The ends of a thread of `side`.
-fn ends_on(side: Side) -> [ThreadEnd; 5] {
-    match side {
-        Side::TheSystem => [
-            SystemEnd::BlockOnReturns,
-            SystemEnd::RunStopped,
-            SystemEnd::RootFuturePanics,
-            SystemEnd::Runner(RunnerEnd::ReturnsAPanic),
-            SystemEnd::Runner(RunnerEnd::Unwinds),
-        ]
-        .map(ThreadEnd::OfTheSystem),
-        Side::AWorker => [
-            WorkerEnd::Stopped,
-            WorkerEnd::SystemStopped,
-            WorkerEnd::TaskPanics,
-            WorkerEnd::Runner(RunnerEnd::ReturnsAPanic),
-            WorkerEnd::Runner(RunnerEnd::Unwinds),
-        ]
-        .map(ThreadEnd::OfAWorker),
-    }
-}
-
-/// Unwinds without the panic hook, so that the output of a run shows only
-/// the panics a specification does not expect.
-fn unwinds() -> ! {
-    std::panic::resume_unwind(Box::new("the thread unwinds"))
-}
-
-/// The backend of the ntex runtime that the features of this build select,
-/// told apart by the module of `ntex::rt` that `JoinError` comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Backend {
-    Neon,
-    Tokio,
-}
-
-fn backend() -> Backend {
-    let name = std::any::type_name::<ntex::rt::JoinError>();
-    if name.contains("rt_tokio") {
-        Backend::Tokio
-    } else if name.ends_with("::rt::JoinError") {
-        Backend::Neon
-    } else {
-        panic!(
-            "backend() is written for the default and tokio runtimes of ntex-rt 4.9, whose \
-             JoinError is in rt or rt_tokio; revisit it for {name}"
-        )
-    }
-}
-
-/// A Runner that runs `DefaultRuntime` and, on the threads of `on`, ends
-/// as `end` says once that returned; a worker is a thread whose name ends
-/// with `:worker`.
-#[derive(Clone, Copy)]
-struct Ends {
-    on: Side,
-    end: Option<RunnerEnd>,
-}
-
-impl ntex::rt::Runner for Ends {
-    fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
-        let outcome = ntex::rt::DefaultRuntime.block_on(future);
-        let on_a_worker = std::thread::current()
-            .name()
-            .is_some_and(|name| name.ends_with(":worker"));
-        let here = match self.on {
-            Side::TheSystem => !on_a_worker,
-            Side::AWorker => on_a_worker,
-        };
-        match self.end.filter(|_| here) {
-            None => outcome,
-            Some(RunnerEnd::ReturnsAPanic) => Err(Box::new("the runner returns a panic")),
-            Some(RunnerEnd::Unwinds) => unwinds(),
-        }
-    }
-}
-
 /// The technical deadline of a wait for a thread of this specification.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// A future of this specification with its type erased, so that the generic
-/// functions of ntex that run one are instantiated once for all of them.
-type Run = Pin<Box<dyn Future<Output = ()>>>;
-
-/// A function of this specification that runs on another thread, with its
-/// type erased for the same reason.
-type Job = Box<dyn FnOnce() + Send>;
-
-/// A function of this specification that runs on the thread of a scope
-/// before it closes, and the future that the thread awaits after it, before
-/// the scope closes.
-type Bind = Box<dyn FnOnce() -> Run + Send>;
-
-/// A future that is ready at once.
-fn ready() -> Run {
-    Box::pin(async {})
-}
 
 /// Awaits `run` on a thread without an ntex runtime, where it must be ready
 /// at once: no runtime polls a task there that it could wait for.
@@ -325,61 +170,6 @@ fn settled(mut run: Run) {
         run.as_mut().poll(&mut cx).is_ready(),
         "a thread without an ntex runtime has nothing to wait for"
     );
-}
-
-/// Runs `job` on a new thread and waits until that thread ended, also by a
-/// panic.
-fn on_a_thread(job: Job) {
-    let _ = std::thread::spawn(job).join();
-}
-
-/// Runs `run` on a new System of `runner` on this thread until it returns.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the subject is the end of a System, not built for testing, on a thread of the fixture"
-)]
-fn on_a_system(runner: impl ntex::rt::Runner, run: Run) {
-    crate::tests::support::runtime::system("lazy", std::convert::identity, runner).block_on(run);
-}
-
-/// Runs `start` on a new System of `runner` on this thread, until
-/// `System::stop`.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the subject is the end of a System, not built for testing, on a thread of the fixture"
-)]
-fn until_stopped(runner: impl ntex::rt::Runner, start: Run) {
-    let started: Box<dyn FnOnce() -> std::io::Result<()>> = Box::new(move || {
-        drop(ntex::rt::spawn(start));
-        Ok(())
-    });
-    let _ =
-        crate::tests::support::runtime::system("lazy", std::convert::identity, runner).run(started);
-}
-
-/// Starts a worker of the current System, runs `job` on it, and returns the
-/// worker once the future that `job` returned is ready.
-async fn worker_that_ran(job: Bind) -> ntex::rt::Arbiter {
-    let worker =
-        ntex::rt::Arbiter::with_name(format!("{}:worker", ntex::rt::System::current().name()));
-    let (ran, ran_rx) = futures::channel::oneshot::channel();
-    let run: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-        let job = job();
-        let ran: Run = Box::pin(async move {
-            job.await;
-            let _ = ran.send(());
-        });
-        drop(ntex::rt::spawn(ran));
-    });
-    drop(worker.handle().spawn(run));
-    ran_rx.await.unwrap();
-    worker
-}
-
-/// Stops `worker` and waits until its thread ended.
-fn stopped(mut worker: ntex::rt::Arbiter) {
-    worker.stop();
-    let _ = worker.join();
 }
 
 /// Binds to the scope of `executor_scope` on this thread a recorder that
@@ -445,26 +235,7 @@ fn closes(closing: Closing, bind: Bind) {
                 Closing::OfAThreadOfALaterSystem(..) => Left::AScopeOfAnEarlierSystem,
                 _ => Left::Nothing,
             };
-            let runner = match end {
-                ThreadEnd::OfTheSystem(SystemEnd::Runner(end)) => Ends {
-                    on: Side::TheSystem,
-                    end: Some(end),
-                },
-                ThreadEnd::OfAWorker(WorkerEnd::Runner(end)) => Ends {
-                    on: Side::AWorker,
-                    end: Some(end),
-                },
-                ThreadEnd::OfTheSystem(_) | ThreadEnd::OfAWorker(_) => Ends {
-                    on: Side::TheSystem,
-                    end: None,
-                },
-            };
-            match opener {
-                Opener::TheAdapter => on_its_thread(runner, end, left, bind),
-                Opener::RequestRuntime => {
-                    on_its_thread(RequestRuntime::new(runner), end, left, bind);
-                }
-            }
+            on_its_thread(opener, end, left, bind);
         }
         Closing::OpenedAfterItsSystemUnwound => {
             on_a_thread(Box::new(move || after_a_system_unwound(bind)));
@@ -495,11 +266,11 @@ enum Left {
     AScopeOfAnEarlierSystem,
 }
 
-/// Calls `bind` on the thread that `end` names, of a new System of `runner`
-/// on a new thread whose thread holds what `left` says, awaits the future
-/// that it returns, and then ends that thread as `end` says; returns once
-/// the thread of the System ended.
-fn on_its_thread(runner: impl ntex::rt::Runner, end: ThreadEnd, left: Left, bind: Bind) {
+/// Calls `bind` on the thread that `end` names, of a new System on a new
+/// thread whose scope `opener` opens and whose thread holds what `left`
+/// says, awaits the future that it returns, and then ends that thread as
+/// `end` says; returns once the thread of the System ended.
+fn on_its_thread(opener: Opener, end: ThreadEnd, left: Left, bind: Bind) {
     on_a_thread(Box::new(move || {
         if let Left::AScopeOfAnEarlierSystem = left {
             after_a_system_unwound(Box::new(|| {
@@ -507,61 +278,8 @@ fn on_its_thread(runner: impl ntex::rt::Runner, end: ThreadEnd, left: Left, bind
                 ready()
             }));
         }
-        ending(runner, end, bind);
+        ending_under(opener, end, bind);
     }));
-}
-
-/// Calls `bind` on the thread that `end` names, of a new System of `runner`
-/// on this thread, awaits the future that it returns, and then ends that
-/// thread as `end` says.
-fn ending(runner: impl ntex::rt::Runner, end: ThreadEnd, bind: Bind) {
-    match end {
-        ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns | SystemEnd::Runner(_)) => {
-            on_a_system(runner, Box::pin(async move { bind().await }));
-        }
-        ThreadEnd::OfTheSystem(SystemEnd::RunStopped) => until_stopped(
-            runner,
-            Box::pin(async move {
-                bind().await;
-                ntex::rt::System::current().stop();
-            }),
-        ),
-        ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics) => on_a_system(
-            runner,
-            Box::pin(async move {
-                bind().await;
-                unwinds();
-            }),
-        ),
-        ThreadEnd::OfAWorker(WorkerEnd::Stopped | WorkerEnd::Runner(_)) => on_a_system(
-            runner,
-            Box::pin(async move { stopped(worker_that_ran(bind).await) }),
-        ),
-        ThreadEnd::OfAWorker(WorkerEnd::SystemStopped) => until_stopped(
-            runner,
-            Box::pin(async move {
-                drop(worker_that_ran(bind).await);
-                ntex::rt::System::current().stop();
-            }),
-        ),
-        ThreadEnd::OfAWorker(WorkerEnd::TaskPanics) => on_a_system(
-            runner,
-            Box::pin(async move {
-                let worker = worker_that_ran(Box::new(move || {
-                    let bound = bind();
-                    Box::pin(async move {
-                        bound.await;
-                        let panics: Run = Box::pin(async {
-                            unwinds();
-                        });
-                        drop(ntex::rt::spawn(panics));
-                    }) as Run
-                }))
-                .await;
-                stopped(worker);
-            }),
-        ),
-    }
 }
 
 /// What the closing of a scope that a life of the adapter belongs to does,
@@ -594,6 +312,9 @@ enum Event {
     /// An `on_stop` callback that the thread of the scope registered after
     /// the scope opened ran.
     ArbiterStopped,
+    /// The future of the task of [`Holder::ATaskOfServerSpawnThatWaits`] was
+    /// destroyed.
+    TaskDestroyed,
 }
 
 /// A bound value that sends what it is told.
@@ -629,7 +350,8 @@ enum Holder {
     AHandleNeverDropped,
     /// A task that `Server::spawn` of `NtexServerFnBackend` started in the
     /// life on the ntex runtime of the thread, which was polled once and
-    /// waits for ever. The hook gives no task; it runs when the life ends,
+    /// waits for ever, and whose future sends [`Event::TaskDestroyed`] when it
+    /// is destroyed. The hook gives no task; it runs when the life ends,
     /// whether the runtime destroys the task or the close ends the life.
     ATaskOfServerSpawnThatWaits,
     /// A handle of the life that a value bound to the scope, before the
@@ -648,6 +370,15 @@ const HOLDERS: [Holder; 3] = [
     Holder::ATaskOfServerSpawnThatWaits,
     Holder::HandleDroppedAsTheScopeCloses,
 ];
+
+/// Sends [`Event::TaskDestroyed`] when it drops.
+struct AnnouncesTheEndOfItsTask(std::sync::mpsc::Sender<Event>);
+
+impl Drop for AnnouncesTheEndOfItsTask {
+    fn drop(&mut self) {
+        let _ = self.0.send(Event::TaskDestroyed);
+    }
+}
 
 /// Sends [`Event::HookEnded`] for the life that it numbers when it drops.
 struct AnnouncesTheEndOfItsHook {
@@ -742,6 +473,8 @@ fn live(sent: std::sync::mpsc::Sender<Event>, lives: u8, holder: Holder) -> Run 
         let (request, lives) = Request::try_new_in(Some(scope), &native).unwrap();
         std::mem::forget(request.clone());
         let hook = sent.clone();
+        let destroyed = matches!(holder, Holder::ATaskOfServerSpawnThatWaits)
+            .then(|| AnnouncesTheEndOfItsTask(sent.clone()));
         let held = Life::root(Tasks::Run, None, Some(lives));
         let (polled, first_poll) = futures::channel::oneshot::channel::<()>();
         held.enter(move || {
@@ -775,6 +508,7 @@ fn live(sent: std::sync::mpsc::Sender<Event>, lives: u8, holder: Holder) -> Run 
                 std::mem::forget(never);
                 <crate::NtexServerFnBackend as Server<server_fn::ServerFnError>>::spawn(
                     async move {
+                        let _destroyed = destroyed;
                         let _ = polled.send(());
                         let _ = waits.await;
                     },
@@ -1203,23 +937,15 @@ fn departure_while_destroyed() -> Option<String> {
 
 /// The events of [`lives_when`] for a scope of a thread of a System that
 /// ends as `end` says and whose life is held as `holder` says: the scope
-/// closes once, as [`ScopeEnd::Unwound`] when the runner of the thread
-/// returned a panic or unwound and as [`ScopeEnd::Returned`] otherwise,
-/// with [`Teardown::Destroy`].
+/// closes once, as [`ScopeEnd::Unwound`] when [`closes_as_a_panic`] says so
+/// and as [`ScopeEnd::Returned`] otherwise, with [`Teardown::Destroy`]; the
+/// runtime of the thread destroys the task of
+/// [`Holder::ATaskOfServerSpawnThatWaits`] first.
 fn close_of(end: ThreadEnd, holder: Holder) -> Vec<Event> {
-    let how = match end {
-        ThreadEnd::OfTheSystem(SystemEnd::BlockOnReturns | SystemEnd::RunStopped)
-        | ThreadEnd::OfAWorker(WorkerEnd::Stopped | WorkerEnd::SystemStopped) => ScopeEnd::Returned,
-        ThreadEnd::OfTheSystem(SystemEnd::RootFuturePanics | SystemEnd::Runner(_))
-        | ThreadEnd::OfAWorker(WorkerEnd::Runner(_)) => ScopeEnd::Unwound,
-        ThreadEnd::OfAWorker(WorkerEnd::TaskPanics) => match backend() {
-            // A panic of a task leaves the neon runtime, whose runner
-            // returns it.
-            Backend::Neon => ScopeEnd::Unwound,
-            // Tokio keeps the panic of a task in the task; the worker runs
-            // until it is stopped.
-            Backend::Tokio => ScopeEnd::Returned,
-        },
+    let how = if closes_as_a_panic(end) {
+        ScopeEnd::Unwound
+    } else {
+        ScopeEnd::Returned
     };
     let told = Event::Told(how, Teardown::Destroy);
     match holder {
@@ -1233,6 +959,7 @@ fn close_of(end: ThreadEnd, holder: Holder) -> Vec<Event> {
             Event::NativeDestroyed,
         ],
         Holder::ATaskOfServerSpawnThatWaits => vec![
+            Event::TaskDestroyed,
             Event::Hook {
                 life: 1,
                 request_readable: true,
@@ -1932,7 +1659,7 @@ lets_expect! {
             to is_ended_first_with_its_request_readable_and_tasks_refused { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: Some(true) }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
             when it_is_held_by_a_task_of_server_spawn_that_waits {
                 let holder = Holder::ATaskOfServerSpawnThatWaits;
-                to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed]) }
+                to is_ended_first_with_its_request_readable { equal(vec![Event::Hook { life: 1, request_readable: true, spawn_refused: None }, Event::Told(ScopeEnd::Returned, Teardown::Destroy), Event::NativeDestroyed, Event::TaskDestroyed]) }
             }
         }
         // A task of `Server::spawn` needs the runtime that the thread no

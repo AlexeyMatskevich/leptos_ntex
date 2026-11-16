@@ -18,10 +18,11 @@
 //!
 //! A work belongs to the request scope that
 //! [`crate::entry::work_scope`] finds on the thread it was registered
-//! on, and that scope closing ends it. Only that thread ends a work: callers
-//! on other threads enter it through [`StaticWork::visit`], which cannot end
-//! it, so [`WhileOpen`] sees the end of a work before the next poll of its
-//! task. The task of a work is held on that thread too, as [`WhileOpen`]
+//! on, and that scope closing ends it, unless the runtime of that thread
+//! destroyed its task first, as [`reports_for_end`] says. Only that thread
+//! ends a work: callers on other threads enter it through
+//! [`StaticWork::visit`], which cannot end it, so [`WhileOpen`] sees the end
+//! of a work before the next poll of its task. The task of a work is held on that thread too, as [`WhileOpen`]
 //! says, so that the scope closing destroys it there, or leaves it as
 //! [`StaticRuntime::scope_closed`] says.
 #![deny(
@@ -194,6 +195,8 @@ mod held {
         /// The callbacks of the caller that arrived while nobody waited and
         /// no render ran; the next render uses them.
         pub(super) offered: Held<RenderCallbacks>,
+        /// A caller left after the last poll of the task began.
+        pub(super) left_since_poll: bool,
     }
 
     impl Open {
@@ -216,6 +219,7 @@ mod held {
                 render_slot: None,
                 callers,
                 offered: Held(None),
+                left_since_poll: false,
             };
             (open, id, receiver)
         }
@@ -225,9 +229,11 @@ mod held {
             !self.callers.is_empty() || self.refresh_due
         }
 
-        /// Ends the work; whether a caller waited for it. Every field is
-        /// named: a new field does not compile until it is returned here or
-        /// handed to the outbox.
+        /// Ends the work; whether a caller waited for it: one waits now, or,
+        /// for [`Ended::TaskLost`], one left after the last poll of the task
+        /// began, since a runtime that stops destroys its tasks in an order
+        /// of its own. Every field is named: a new field does not compile
+        /// until it is returned here or handed to the outbox.
         pub(super) fn close(self, ended: Ended, out: &mut Outbox) -> bool {
             let Open {
                 turn,
@@ -236,8 +242,15 @@ mod held {
                 render_slot,
                 mut callers,
                 mut offered,
+                left_since_poll,
             } = self;
-            let waited = !callers.is_empty();
+            let waited = !callers.is_empty()
+                || match ended {
+                    Ended::TaskLost => left_since_poll,
+                    Ended::Finished | Ended::TaskPanicked | Ended::Fault | Ended::OwnerStopped => {
+                        false
+                    }
+                };
             callers.deliver(&Err(ended.error()), out);
             offered.withdraw(&mut out.discarded);
             drop((turn, render_slot, streams));
@@ -535,9 +548,9 @@ enum Told {
 /// of its task and a step out of turn are reported now, with the path,
 /// whether or not a caller waited. A task that its runtime destroyed and a
 /// work that ends with its owner scope are left to that scope, whether or not
-/// a caller waited: a runtime that stops, or whose thread unwinds, may
-/// destroy the task before or after the scope closes, and the scope reports
-/// the same line either way.
+/// a caller waited: a runtime of ntex 4 that stops destroys the task before
+/// the scope of its thread closes, and a work ends with its owner scope when
+/// that scope closes while the runtime runs.
 fn reports_for_end(path: &Arc<str>, ended: Ended) -> Told {
     match ended {
         Ended::Finished => Told::Nobody,
@@ -550,7 +563,7 @@ fn reports_for_end(path: &Arc<str>, ended: Ended) -> Told {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Unreported {
     pub(super) generations: usize,
-    /// A caller waited for one of them.
+    /// A caller waited for one of them, as `held::Open::close` says.
     pub(super) waited: bool,
 }
 
@@ -564,7 +577,10 @@ impl Unreported {
 /// What a request scope that closed as `end` reports about the works it
 /// owned that ended with nothing reported: how many ended, when it closed as
 /// [`ScopeEnd::Unwound`] or a caller waited for one of them. A scope that
-/// closes as [`ScopeEnd::Returned`] while nobody waits reports nothing.
+/// closes as [`ScopeEnd::Returned`] while nobody waits reports nothing. The
+/// end of a scope depends on the runtime in one case: a panic of a task that
+/// the application started with `ntex::rt::spawn` leaves the Neon runtime,
+/// which ends the thread, and stays in the task under Tokio.
 fn scope_report(end: ScopeEnd, ended: Unreported) -> Option<Report> {
     let panicked = end == ScopeEnd::Unwound;
     (ended.generations > 0 && (panicked || ended.waited)).then_some(Report::ScopeEnded {
@@ -687,6 +703,7 @@ pub(super) struct StaticWork {
     regenerates: bool,
     /// Locked by [`StaticWork::lock_state`] only.
     state: Mutex<State>,
+    /// Registered by [`WhileOpen`] at the start of each poll, and only there.
     task: Arc<AtomicWaker>,
     /// [`WhileOpen`] polls the task now, and the thread did not unwind when
     /// that poll began.
@@ -1228,10 +1245,12 @@ impl Drop for Polling {
 /// [`Teardown::Destroy`], as [`StaticRuntime::scope_closed`] says. Each
 /// destroys it under the destructor policy of [`crate::owner::finish_all`].
 /// An owner scope that closes with [`Teardown::Forget`] leaves the task
-/// undestroyed. A runtime that stops without destroying this future keeps
-/// only the handle.
+/// undestroyed. A runtime of ntex 4 that stops destroys this future before
+/// the scope of its thread closes, under Neon in the drop of its `Runtime`
+/// and under Tokio in the drop of its `LocalSet`.
 ///
-/// This is the only poll of the task, and it marks the work as polled while
+/// This is the only poll of the task. It registers the waker of the task,
+/// clears [`held::Open::left_since_poll`] and marks the work as polled while
 /// it polls the task, so that a panic that begins inside that poll ends the
 /// work as [`Ended::TaskPanicked`] before it leaves this poll, whether the
 /// task drops its seat while it unwinds or the panic reaches this poll
@@ -1271,8 +1290,14 @@ impl Future for WhileOpen {
         let Some(task) = taken.0.as_mut() else {
             return Poll::Ready(());
         };
+        let work = &slot.work;
+        // Registered before the mark is cleared, so that a caller that leaves
+        // on another thread in between finds the waker and wakes the task.
+        work.task.register(cx.waker());
+        // The transition leaves nothing to the outbox.
+        let _ = work.visit((), |open, _, ()| open.left_since_poll = false);
         let polled = {
-            let _panic = PanicOfThePoll::watch(&slot.work);
+            let _panic = PanicOfThePoll::watch(work);
             task.as_mut().poll(cx)
         };
         match polled {
@@ -1345,6 +1370,7 @@ impl Drop for StaticCaller {
         let id = self.id;
         let (_, outbox) = self.work.visit((), |open, out, ()| {
             if open.callers.remove(id) {
+                open.left_since_poll = true;
                 // Callbacks were offered only while this caller or a later
                 // one waited; nobody is left to render them for.
                 if open.callers.is_empty() {
@@ -1401,8 +1427,7 @@ impl TaskSeat {
 
     /// Ready when a render is wanted. A work with nothing wanted and nothing
     /// subscribed ends here.
-    pub(super) fn poll_wanted(&self, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
-        self.work.task.register(cx.waker());
+    pub(super) fn poll_wanted(&self) -> Poll<Result<(), Closed>> {
         let wanted = self.work.step(|open, _| match open.turn {
             Turn::Idle => {
                 if open.wanted() {
@@ -1442,8 +1467,7 @@ impl TaskSeat {
     /// [`super::policy::PermitPool::take_or_queue`] decides; in the queue,
     /// the [`Demand::Request`] callers are refused, unless the queue has
     /// already handed the place a slot, and the others wait.
-    pub(super) fn poll_begin(&self, cx: &mut Context<'_>) -> Poll<Result<Begin, Closed>> {
-        self.work.task.register(cx.waker());
+    pub(super) fn poll_begin(&self) -> Poll<Result<Begin, Closed>> {
         let policy = self.work.policy.as_ref();
         let task = &self.work.task;
         let begun = self.work.step(|open, out| {
@@ -1510,8 +1534,7 @@ impl TaskSeat {
 
     /// Ready once the render is given up: the route has no regeneration and
     /// every caller has left.
-    pub(super) fn poll_abandoned(&self, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
-        self.work.task.register(cx.waker());
+    pub(super) fn poll_abandoned(&self) -> Poll<Result<(), Closed>> {
         let regenerates = self.work.regenerates;
         let abandoned = self.work.step(|open, _| match open.turn {
             Turn::Rendering => {
@@ -1649,6 +1672,11 @@ impl StaticRuntime {
     /// How many works this runtime has registered.
     pub(super) fn works_started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
+    }
+
+    /// The request scopes whose ended works are still to be reported.
+    pub(super) fn unreported_scopes(&self) -> usize {
+        self.registry().ended.len()
     }
 }
 

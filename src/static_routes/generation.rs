@@ -96,7 +96,7 @@ impl Generation {
             let Begin::Render {
                 callbacks,
                 for_startup,
-            } = std::future::poll_fn(|cx| self.seat.poll_begin(cx)).await?
+            } = std::future::poll_fn(|_| self.seat.poll_begin()).await?
             else {
                 continue;
             };
@@ -122,14 +122,12 @@ impl Generation {
     /// a stream whose life stopped ends after it yields the cause.
     async fn wanted(&mut self) -> Result<(), Closed> {
         loop {
-            let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
+            let wanted = std::future::poll_fn(|_| self.seat.poll_wanted());
             return match select(std::pin::pin!(wanted), self.streams.next()).await {
                 Either::Left((wanted, _)) => wanted,
                 Either::Right((Some(Ok(())), _)) => self.seat.subscription_fired(),
                 Either::Right((Some(Err(_stopped)), _)) => continue,
-                Either::Right((None, _)) => {
-                    std::future::poll_fn(|cx| self.seat.poll_wanted(cx)).await
-                }
+                Either::Right((None, _)) => std::future::poll_fn(|_| self.seat.poll_wanted()).await,
             };
         }
     }
@@ -138,7 +136,7 @@ impl Generation {
     /// destroyed while its slot still belonged to the work.
     async fn render(&mut self) -> Result<Option<RenderedRoute>, Closed> {
         let render = (self.callbacks.render)(self.seat.owner());
-        let abandoned = std::future::poll_fn(|cx| self.seat.poll_abandoned(cx));
+        let abandoned = std::future::poll_fn(|_| self.seat.poll_abandoned());
         match select(render, std::pin::pin!(abandoned)).await {
             Either::Left((rendered, _)) => Ok(Some(rendered)),
             Either::Right((abandoned, render)) => {

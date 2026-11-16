@@ -5,7 +5,10 @@
 use super::*;
 use crate::{
     LeptosRoutes, RequestAccessError,
-    tests::support::runtime::{caught, run_with_deadline_ms, system, within},
+    tests::support::{
+        runtime::{caught, run_with_deadline_ms, system, within},
+        thread_end::{self, Opener, Side, ThreadEnd},
+    },
 };
 use futures::channel::oneshot;
 use leptos::prelude::*;
@@ -232,6 +235,23 @@ struct Gate {
     panics: std::sync::atomic::AtomicBool,
     /// What the render read of its request once it was released.
     read: Mutex<Option<RequestRead>>,
+    /// A value that the next render that passes the gate holds while it
+    /// waits there.
+    held_value: Mutex<Option<PanicsAsItDrops>>,
+}
+
+/// Sends on `dropped` when it is destroyed, then unwinds with `text` as the
+/// payload, without the panic hook.
+struct PanicsAsItDrops {
+    dropped: std::sync::mpsc::Sender<()>,
+    text: String,
+}
+
+impl Drop for PanicsAsItDrops {
+    fn drop(&mut self) {
+        let _ = self.dropped.send(());
+        std::panic::resume_unwind(Box::new(std::mem::take(&mut self.text)));
+    }
 }
 
 /// What a render of the page read of the request in its context.
@@ -315,10 +335,12 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                     let started = gate.started.lock().unwrap().take();
                     let release = gate.release.lock().unwrap().take();
                     let gone = GoneOnDrop(gate.gone.lock().unwrap().take());
+                    let held_value = gate.held_value.lock().unwrap().take();
                     let resumed = gate.clone();
                     let request = use_context::<crate::Request>();
                     Suspend::new(async move {
                         let _gone = gone;
+                        let _held_value = held_value;
                         if let (Some(started), Some(release)) = (started, release) {
                             let _ = started.send(());
                             let _ = release.await;
@@ -1294,6 +1316,411 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
     })
 }
 
+/// Where the generation of the page stands when the thread that owns it
+/// ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Its render waits at the gate.
+    Rendering,
+    /// Its publication waits before it writes the page.
+    AwaitingTheWrite,
+    /// Its publication wrote the metadata of the page and waits before it
+    /// puts the HTML in place.
+    Publishing,
+    /// It published the page and waits for an event of its regeneration
+    /// stream.
+    Subscribed,
+}
+
+/// Who waits for the generation of the page when the thread that owns it
+/// ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    Nobody,
+    /// The cache miss that started it, on that thread.
+    ItsThread,
+    /// That cache miss, and a cache miss on another thread that joined it.
+    ItsThreadAndAnother,
+    /// Nobody: the cache miss on another thread joined it, then it and the
+    /// cache miss that started it left while the thread ran.
+    NobodySinceBothLeft,
+}
+
+/// Each [`Stage`] with each [`Waiting`] that it has: a render or a
+/// publication runs for the cache miss that started it, a publication goes
+/// on once its callers left, and a subscribed generation is waited for by
+/// nobody.
+const STANDS: [(Stage, Waiting); 9] = [
+    (Stage::Rendering, Waiting::ItsThread),
+    (Stage::Rendering, Waiting::ItsThreadAndAnother),
+    (Stage::AwaitingTheWrite, Waiting::ItsThread),
+    (Stage::AwaitingTheWrite, Waiting::ItsThreadAndAnother),
+    (Stage::AwaitingTheWrite, Waiting::NobodySinceBothLeft),
+    (Stage::Publishing, Waiting::ItsThread),
+    (Stage::Publishing, Waiting::ItsThreadAndAnother),
+    (Stage::Publishing, Waiting::NobodySinceBothLeft),
+    (Stage::Subscribed, Waiting::Nobody),
+];
+
+/// The stored page of the site.
+#[derive(Debug, PartialEq)]
+enum Page {
+    Absent,
+    Readable,
+    Unreadable(String),
+}
+
+/// What the generation of the page leaves once the thread that owns it
+/// ended, the request scope of that thread closed and its publication, if
+/// any, was let go.
+#[derive(Debug, PartialEq)]
+struct Remains {
+    /// What the cache miss on another thread received, as `Debug` writes
+    /// it; `None` without that miss or once it left.
+    other: Option<String>,
+    reports: Vec<String>,
+    open_works: Option<usize>,
+    /// The request scopes whose ended works are still to be reported.
+    unreported_scopes: usize,
+    held: Held,
+    stream_units: u64,
+    slot_free: bool,
+    page: Page,
+}
+
+/// The answer of a cache miss on another thread that joins the generation,
+/// as [`Remains::other`] holds it.
+const LOST_TASK_ANSWER: &str = r#"Some(Err(Render("static render task ended before completion")))"#;
+
+/// What [`remains_at`] gives: the runtime of the thread destroys the task of
+/// the generation before the request scope of the thread closes, so the
+/// generation ends as its task lost, under every opener of the scope. The
+/// scope reports it as [`thread_end::closes_as_a_panic`] says, and otherwise
+/// when a caller waited, also on that thread. A publication that the end
+/// caught completes once it is let go.
+fn due(end: ThreadEnd, stage: Stage, waiting: Waiting) -> Remains {
+    let reports = if thread_end::closes_as_a_panic(end) {
+        vec![WORKER_PANICKED.to_owned()]
+    } else {
+        match waiting {
+            Waiting::Nobody | Waiting::NobodySinceBothLeft => Vec::new(),
+            Waiting::ItsThread | Waiting::ItsThreadAndAnother => {
+                vec![AWAITED_GENERATION_ENDED.to_owned()]
+            }
+        }
+    };
+    Remains {
+        other: (waiting == Waiting::ItsThreadAndAnother).then(|| LOST_TASK_ANSWER.to_owned()),
+        reports,
+        open_works: Some(0),
+        unreported_scopes: 0,
+        held: NOTHING_HELD,
+        stream_units: 0,
+        slot_free: true,
+        page: match stage {
+            Stage::Rendering => Page::Absent,
+            Stage::AwaitingTheWrite | Stage::Publishing | Stage::Subscribed => Page::Readable,
+        },
+    }
+}
+
+/// Sends on its channel when the request scope it is bound to closes.
+struct SaysWhenItsScopeCloses(Mutex<std::sync::mpsc::Sender<()>>);
+
+impl crate::request::ScopeBound for SaysWhenItsScopeCloses {
+    fn scope_closed(
+        &self,
+        _: crate::request::ScopeId,
+        _: crate::request::ScopeEnd,
+        _: crate::request::Teardown,
+    ) {
+        let _ = self.0.lock().unwrap().send(());
+    }
+}
+
+/// `call`, or `None` once `leaves` receives; a dropped sender of `leaves`
+/// lets `call` go on.
+async fn unless_it_leaves<T>(
+    call: impl Future<Output = T>,
+    leaves: oneshot::Receiver<()>,
+) -> Option<T> {
+    match futures::future::select(std::pin::pin!(call), leaves).await {
+        futures::future::Either::Left((answer, _)) => Some(answer),
+        futures::future::Either::Right((Ok(()), _)) => None,
+        futures::future::Either::Right((Err(oneshot::Canceled), call)) => Some(call.await),
+    }
+}
+
+/// A cache miss of the page, the render of the static runtime of `site`.
+fn render_of(site: &Site) -> impl Future<Output = Result<(), StaticPolicyError>> + use<> {
+    let routes = site.routes();
+    let runtime = routes[0].runtime.clone();
+    let regenerate = routes[0].regenerate.clone();
+    let options = options(site);
+    let app_fn = site.app_fn.clone();
+    async move {
+        runtime
+            .render(
+                Demand::Request,
+                leptos_router::Method::Get,
+                options,
+                ArtifactPath::from(PAGE),
+                move || app_fn(),
+                crate::environment::AppContext::new(|| {}),
+                regenerate,
+            )
+            .await
+            .map(drop)
+            .map_err(|failure| failure.error)
+    }
+}
+
+/// [`remains_at`] with the render of the page holding `held_value` while it
+/// waits at the gate.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the subject is the end of the thread of a System that owns the generation, and a cache miss on a System of its own"
+)]
+fn remains_holding(
+    opener: Opener,
+    end: ThreadEnd,
+    stage: Stage,
+    waiting: Waiting,
+    held_value: Option<PanicsAsItDrops>,
+) -> Remains {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    crate::entry::process();
+    let gate = Arc::new(Gate::default());
+    *gate.held_value.lock().unwrap() = held_value;
+    let site = Site::new(gate.clone());
+    let file = site.root.join("pages/held.html");
+    let (started, started_rx) = oneshot::channel();
+    if stage == Stage::Rendering {
+        let (release, release_rx) = oneshot::channel::<()>();
+        *gate.started.lock().unwrap() = Some(started);
+        *gate.release.lock().unwrap() = Some(release_rx);
+        *gate.releaser.lock().unwrap() = Some(release);
+    }
+    let (reached, reached_rx) = oneshot::channel();
+    let (resume, resumed) = std::sync::mpsc::channel::<()>();
+    let (committed, committed_rx) = std::sync::mpsc::channel::<()>();
+    let step = match stage {
+        Stage::AwaitingTheWrite => Some(BlockingStep::DigestStarting),
+        Stage::Publishing => Some(BlockingStep::MetadataCommitted),
+        Stage::Rendering | Stage::Subscribed => None,
+    };
+    let _held_step = step.map(|step| {
+        arm_blocking(
+            step,
+            Key::Path(file.clone()),
+            BlockingAction::Run(Box::new(move || {
+                let _ = reached.send(());
+                let _ = resumed.recv_timeout(crate::tests::step_deadline());
+                Ok(())
+            })),
+        )
+    });
+    let _committed = (stage == Stage::AwaitingTheWrite).then(|| {
+        arm_blocking(
+            BlockingStep::MetadataCommitted,
+            Key::Path(file.clone()),
+            BlockingAction::Run(Box::new(move || {
+                let _ = committed.send(());
+                Ok(())
+            })),
+        )
+    });
+    let (closed, closed_rx) = std::sync::mpsc::channel();
+    let other: Arc<Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Arc::default();
+    let bind: thread_end::Bind = {
+        let site = site.clone();
+        let other = other.clone();
+        Box::new(move || {
+            let runtime = site.routes()[0].runtime.clone();
+            let (first_leaves, leaves) = oneshot::channel();
+            let first = ntex::rt::spawn(unless_it_leaves(render_of(&site), leaves));
+            Box::pin(async move {
+                match stage {
+                    Stage::Rendering => within("the render of the page starts", started_rx)
+                        .await
+                        .unwrap(),
+                    Stage::AwaitingTheWrite | Stage::Publishing => {
+                        within("the publication of the page reaches its step", reached_rx)
+                            .await
+                            .unwrap();
+                    }
+                    Stage::Subscribed => {
+                        let first = within(FIRST_MISS_ANSWERED, first).await.unwrap();
+                        assert!(matches!(first, Some(Ok(()))), "the page is published");
+                    }
+                }
+                let (other_leaves, leaves) = oneshot::channel();
+                if matches!(
+                    waiting,
+                    Waiting::ItsThreadAndAnother | Waiting::NobodySinceBothLeft
+                ) {
+                    let visitor = site.clone();
+                    *other.lock().unwrap() = Some(std::thread::spawn(move || {
+                        let runner = system(
+                            "visitor",
+                            identity,
+                            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+                        );
+                        crate::tests::support::runtime::block_on(runner, || async move {
+                            unless_it_leaves(within_deadline(render_of(&visitor)), leaves)
+                                .await
+                                .map(|answer| format!("{answer:?}"))
+                        })
+                    }));
+                    within(
+                        "a cache miss on another thread joins the generation",
+                        runtime.until_waiting_callers(2),
+                    )
+                    .await;
+                }
+                if waiting == Waiting::NobodySinceBothLeft {
+                    let _ = other_leaves.send(());
+                    until("the cache miss on another thread leaves", || {
+                        runtime.waiting_callers() == 1
+                    })
+                    .await;
+                    let _ = first_leaves.send(());
+                    until("the cache miss on this thread leaves", || {
+                        runtime.waiting_callers() == 0
+                    })
+                    .await;
+                    // A task spawned after the leave runs after the task of
+                    // the generation, which the leave woke.
+                    let _ = within("a turn of this thread", ntex::rt::spawn(async {})).await;
+                }
+                let says = Arc::new(SaysWhenItsScopeCloses(Mutex::new(closed)));
+                let bound: Weak<dyn crate::request::ScopeBound> =
+                    Arc::downgrade(&says) as Weak<SaysWhenItsScopeCloses>;
+                crate::request::bind_to_scope(crate::request::executor_scope().unwrap(), bound)
+                    .unwrap();
+                std::mem::forget(says);
+            })
+        })
+    };
+    thread_end::on_a_thread(Box::new(move || {
+        thread_end::ending_under(opener, end, bind);
+    }));
+    let _ = closed_rx.recv_timeout(DEADLINE);
+    let other = other.lock().unwrap().take().and_then(joined);
+    let _ = resume.send(());
+    if step.is_some() {
+        if stage == Stage::AwaitingTheWrite {
+            let _ = committed_rx.recv_timeout(DEADLINE);
+        }
+        let policy = site.policy.clone();
+        crate::tests::support::runtime::run(move || async move {
+            drop(
+                within(
+                    "the publication of the page returns its render slot",
+                    policy.wait_for_render(),
+                )
+                .await,
+            );
+        });
+    }
+    let page = if file.exists() {
+        let directory = cap_std::fs::Dir::open_ambient_dir(
+            file.parent().unwrap(),
+            cap_std::ambient_authority(),
+        )
+        .unwrap();
+        drop(publication_lock(&directory, false).unwrap());
+        match read_page(&site.root, &file) {
+            Ok(_) => Page::Readable,
+            Err(error) => Page::Unreadable(error.to_string()),
+        }
+    } else {
+        Page::Absent
+    };
+    Remains {
+        other,
+        reports: site.reports(),
+        open_works: site.open_works(),
+        unreported_scopes: site
+            .runtime
+            .upgrade()
+            .map_or(0, |runtime| runtime.unreported_scopes()),
+        held: site.held(),
+        stream_units: site.policy.units_in_use().1,
+        slot_free: site.policy.render().is_ok(),
+        page,
+    }
+}
+
+/// What the generation of the page leaves when the thread of a System whose
+/// request scope `opener` opens and which owns the generation ends as `end`
+/// says while the generation stands at `stage` and `waiting` wait for it.
+fn remains_at(opener: Opener, end: ThreadEnd, stage: Stage, waiting: Waiting) -> Remains {
+    remains_holding(opener, end, stage, waiting, None)
+}
+
+/// The first end of a thread of `side` and the first stand of [`STANDS`] at
+/// which [`remains_at`] for the scope that `opener` opens departs from
+/// [`due`], with both; `None` when none departs.
+fn departure_at_the_end_of_its_thread(opener: Opener, side: Side) -> Option<String> {
+    for end in thread_end::ends_on(side) {
+        for (stage, waiting) in STANDS {
+            let seen = remains_at(opener, end, stage, waiting);
+            let due = due(end, stage, waiting);
+            if seen != due {
+                return Some(format!(
+                    "{end:?}, {stage:?}, {waiting:?}: {seen:?}, not {due:?}"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// What the end of a thread does to a value of the application whose
+/// destructor panics, held by the render that the thread runs: how often it
+/// was destroyed, the lines of the static runtime, and the reports of its
+/// panic.
+type DestroyedValue = (usize, Vec<String>, Vec<crate::owner::Boundary>);
+
+/// The first end of a thread of `side` at which the render that the thread
+/// runs for a cache miss on it, in the request scope that the adapter
+/// opens, holds a value whose destructor panics, and the value departs from
+/// one destruction, the lines of [`due`] and one report at
+/// [`crate::owner::Boundary::Destructor`], with what it did; `None` when
+/// none departs. A panic that left the destructor while the thread unwinds
+/// would abort the process.
+fn departure_of_a_panicking_value(side: Side) -> Option<String> {
+    for end in thread_end::ends_on(side) {
+        let text = format!("a value of the render panics as its thread ends: {end:?}");
+        let (dropped, destroyed) = std::sync::mpsc::channel();
+        let remains = remains_holding(
+            Opener::TheAdapter,
+            end,
+            Stage::Rendering,
+            Waiting::ItsThread,
+            Some(PanicsAsItDrops {
+                dropped,
+                text: text.clone(),
+            }),
+        );
+        let seen: DestroyedValue = (
+            destroyed.try_iter().count(),
+            remains.reports,
+            crate::owner::journal::reports_of(&text),
+        );
+        let due: DestroyedValue = (
+            1,
+            due(end, Stage::Rendering, Waiting::ItsThread).reports,
+            vec![crate::owner::Boundary::Destructor],
+        );
+        if seen != due {
+            return Some(format!("{end:?}: {seen:?}, not {due:?}"));
+        }
+    }
+    None
+}
+
 lets_expect! {
     expect(render_request(scopes, render)) as the_request_of_a_static_render {
         let scopes = Scopes::OnlyItsOwner;
@@ -1527,6 +1954,35 @@ lets_expect! {
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
             }
+        }
+    }
+
+    // Each leaf walks the five ends of its kind of thread and the stands of
+    // the generation, and names the first cell that departs from `due`.
+    expect(departure_at_the_end_of_its_thread(opener, side)) as a_static_generation_at_each_end_of_the_thread_that_owns_it {
+        let opener = Opener::TheAdapter;
+        let side = Side::TheSystem;
+        to ends_as_its_task_lost_and_is_reported_alike_on_each_runtime { equal(None) }
+        when it_is_on_a_worker {
+            let side = Side::AWorker;
+            to ends_as_its_task_lost_and_is_reported_alike_on_each_runtime { equal(None) }
+        }
+        when its_scope_is_the_scope_of_request_runtime {
+            let opener = Opener::RequestRuntime;
+            to ends_as_its_task_lost_and_is_reported_alike_on_each_runtime { equal(None) }
+            when it_is_on_a_worker {
+                let side = Side::AWorker;
+                to ends_as_its_task_lost_and_is_reported_alike_on_each_runtime { equal(None) }
+            }
+        }
+    }
+
+    expect(departure_of_a_panicking_value(side)) as a_value_of_a_render_whose_destructor_panics_as_the_thread_of_the_render_ends {
+        let side = Side::TheSystem;
+        to is_destroyed_once_and_its_panic_reported_once { equal(None) }
+        when it_is_on_a_worker {
+            let side = Side::AWorker;
+            to is_destroyed_once_and_its_panic_reported_once { equal(None) }
         }
     }
 

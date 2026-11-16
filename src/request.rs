@@ -872,10 +872,13 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// It closes when the arbiter of the thread stops, on a worker and on the
 /// thread of the System alike: after the runner of the thread returned,
 /// returned a panic or unwound, and on the thread of the System before its
-/// `block_on` or `run` returns or unwinds. It ends the reactive scopes that
-/// belong to it, as the previous section says, and destroys its native
-/// requests and what its static generations hold of the application; a
-/// panic of such a destructor is reported and does not leave the close.
+/// `block_on` or `run` returns or unwinds. Under the Neon runtime of ntex 4,
+/// a panic of a task that the application started with `ntex::rt::spawn`
+/// leaves the runtime, and the runner `DefaultRuntime` returns it; under
+/// Tokio it stays in the task, and the thread runs on. It ends the reactive
+/// scopes that belong to it, as the previous section says, and destroys its
+/// native requests and what its static generations hold of the application;
+/// a panic of such a destructor is reported and does not leave the close.
 /// A scope that the adapter opened under one System and that is still open
 /// when a later System starts on the same thread, such as one opened after
 /// the `block_on` of the first System unwound, closes the same way when the

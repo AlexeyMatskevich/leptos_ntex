@@ -1,0 +1,11 @@
+about = "a static generation whose runtime destroys its waiting caller before its task, as Tokio does when it stops, is reported by its request scope as if nobody had waited for it"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_the_owner_scope_closing_after_its_runtime_destroyed_a_waiting_caller_and_the_task::when_the_caller_went_first::to_reports_the_generation_that_the_caller_waited_for",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    Ended::TaskLost => left_since_poll,\n"
+replace = "                    Ended::TaskLost => false,\n"

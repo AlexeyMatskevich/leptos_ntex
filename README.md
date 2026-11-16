@@ -430,8 +430,9 @@ of its paths fail and when the missing scope is reported on stderr.
 
 A generation belongs to the outermost open request scope of the thread that
 started it: the scope that the adapter or `RequestRuntime` opens on that
-thread, or the outermost `RequestScope` opened by hand. It ends when that scope closes, as
-when the worker stops or panics, even while it renders. A cache miss that waits
+thread, or the outermost `RequestScope` opened by hand. It ends when the ntex
+runtime of that thread stops, as when the worker stops or panics, or when that
+scope closes while the runtime runs, even while it renders. A cache miss that waits
 for it on another worker is then answered with `500`, the capacity it holds
 returns to the policy, and its regeneration subscriptions end with it and are
 not moved to another worker. A request for a page that the generation had

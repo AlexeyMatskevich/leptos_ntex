@@ -507,11 +507,8 @@ impl Bench {
     }
 
     fn begin(&mut self) {
-        assert!(matches!(
-            poll(|cx| self.seat().poll_wanted(cx)),
-            Poll::Ready(Ok(()))
-        ));
-        match poll(|cx| self.seat().poll_begin(cx)) {
+        assert!(matches!(self.seat().poll_wanted(), Poll::Ready(Ok(()))));
+        match self.seat().poll_begin() {
             Poll::Ready(Ok(Begin::Render { callbacks, .. })) => {
                 if let Some(callbacks) = callbacks {
                     self.task_callbacks = Some(*callbacks);
@@ -598,7 +595,7 @@ impl Bench {
                     | Standing::HandedTheSlotAndJoinedByARequest => {
                         bench.slots.push(bench.policy.render().unwrap());
                         bench.seat().subscription_fired().ok().unwrap();
-                        assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
+                        assert!(bench.seat().poll_begin().is_pending());
                         if standing != Standing::AwaitingSlotForRefresh {
                             bench.slots.clear();
                         }
@@ -628,11 +625,8 @@ impl Bench {
             | Standing::HandedTheSlotAndLeftByTheRequestThatJoined => {
                 bench.start_for(Demand::Startup, true);
                 bench.slots.push(bench.policy.render().unwrap());
-                assert!(matches!(
-                    poll(|cx| bench.seat().poll_wanted(cx)),
-                    Poll::Ready(Ok(()))
-                ));
-                assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
+                assert!(matches!(bench.seat().poll_wanted(), Poll::Ready(Ok(()))));
+                assert!(bench.seat().poll_begin().is_pending());
                 if standing != Standing::AwaitingSlotForStartup {
                     bench.slots.clear();
                 }
@@ -660,19 +654,13 @@ impl Bench {
                 bench.begin();
                 if standing == Standing::Abandoning {
                     bench.callers.clear();
-                    assert!(matches!(
-                        poll(|cx| bench.seat().poll_abandoned(cx)),
-                        Poll::Ready(Ok(()))
-                    ));
+                    assert!(matches!(bench.seat().poll_abandoned(), Poll::Ready(Ok(()))));
                 }
             }
             Standing::Closed => {
                 bench.start(true);
                 bench.callers.clear();
-                assert!(matches!(
-                    poll(|cx| bench.seat().poll_wanted(cx)),
-                    Poll::Ready(Err(_))
-                ));
+                assert!(matches!(bench.seat().poll_wanted(), Poll::Ready(Err(_))));
             }
         }
         if pool == Pool::HeldByAnotherWork {
@@ -780,7 +768,7 @@ impl Bench {
                 self.seat = None;
                 Outcome::Lost
             }
-            Event::TheTaskWaitsForDemand => match poll(|cx| self.seat().poll_wanted(cx)) {
+            Event::TheTaskWaitsForDemand => match self.seat().poll_wanted() {
                 Poll::Ready(Ok(())) => Outcome::Ready,
                 Poll::Ready(Err(_)) => Outcome::Closed,
                 Poll::Pending => Outcome::Pending,
@@ -791,7 +779,7 @@ impl Bench {
                 Outcome::Done
             }
             Event::TheTaskBeginsARender => self.begin_a_render(),
-            Event::TheTaskChecksForAbandonment => match poll(|cx| self.seat().poll_abandoned(cx)) {
+            Event::TheTaskChecksForAbandonment => match self.seat().poll_abandoned() {
                 Poll::Ready(Ok(())) => Outcome::Ready,
                 Poll::Ready(Err(_)) => Outcome::Closed,
                 Poll::Pending => Outcome::Pending,
@@ -822,7 +810,7 @@ impl Bench {
     }
 
     fn begin_a_render(&mut self) -> Outcome {
-        match poll(|cx| self.seat().poll_begin(cx)) {
+        match self.seat().poll_begin() {
             Poll::Ready(Ok(Begin::Render { callbacks, .. })) => {
                 let outcome = if callbacks.is_some() {
                     Outcome::RenderWithOfferedCallbacks
@@ -1218,6 +1206,206 @@ fn torn_down(teardown: Teardown) -> TornDown {
     };
     drop(task);
     torn_down
+}
+
+/// The order in which the waiting caller of a work and the task of that work
+/// are destroyed, as a runtime that stops destroys its tasks.
+#[derive(Clone, Copy, Debug)]
+enum Departure {
+    CallerThenTask,
+    TaskThenCaller,
+    /// The caller, then a poll of the task, then the task.
+    CallerThenAPollThenTask,
+}
+
+/// The lines that the owner scope of a fresh work writes when it closes as
+/// [`ScopeEnd::Returned`], once its one waiting caller and its task, which
+/// waits, were destroyed in the order that `departure` names.
+fn lines_after(departure: Departure) -> Vec<String> {
+    let mut bench = Bench::reach(Pool::Free, Standing::Fresh);
+    let caller = bench.callers.pop().unwrap();
+    let seat = bench.seat.take().unwrap();
+    let mut task = Box::pin(WhileOpen::new(seat, move |seat| async move {
+        let _seat = seat;
+        std::future::pending::<Closed>().await
+    }));
+    match departure {
+        Departure::CallerThenTask => {
+            drop(caller);
+            drop(task);
+        }
+        Departure::TaskThenCaller => {
+            drop(task);
+            drop(caller);
+        }
+        Departure::CallerThenAPollThenTask => {
+            drop(caller);
+            assert!(poll(|cx| task.as_mut().poll(cx)).is_pending());
+            drop(task);
+        }
+    }
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &bench.runtime);
+    let scope = bench.scope.as_ref().unwrap().id();
+    bench
+        .runtime
+        .scope_closed(scope, ScopeEnd::Returned, Teardown::Destroy);
+    reports.notes()
+}
+
+/// What the task of a work waits for while its callers leave.
+#[derive(Clone, Copy, Debug)]
+enum Awaiting {
+    /// A step of its seat: it renders and waits until the render is given up.
+    ItsSeat,
+    /// A future of its own, as the write of a publication.
+    AnotherFuture,
+}
+
+/// How the callers of a fresh work leave, after its task was first polled.
+#[derive(Clone, Copy, Debug)]
+enum Leaving {
+    /// Its one caller leaves.
+    Alone,
+    /// A second caller joins and leaves, then the first leaves.
+    SecondThenFirst,
+    /// A second caller joins, the first leaves, then the second.
+    FirstThenSecond,
+}
+
+/// Counts the wakes of a task.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Polls a task as a running runtime does: once when it is spawned, then
+/// once after each wake, until it is ready.
+struct Polled {
+    task: Pin<Box<WhileOpen>>,
+    wakes: Arc<Wakes>,
+    seen: Option<usize>,
+    ready: bool,
+}
+
+impl Polled {
+    fn spawned(task: WhileOpen) -> Self {
+        let mut polled = Self {
+            task: Box::pin(task),
+            wakes: Arc::default(),
+            seen: None,
+            ready: false,
+        };
+        polled.run_woken();
+        polled
+    }
+
+    fn run_woken(&mut self) {
+        loop {
+            let wakes = self.wakes.0.load(Ordering::SeqCst);
+            if self.ready || self.seen == Some(wakes) {
+                return;
+            }
+            self.seen = Some(wakes);
+            let waker = std::task::Waker::from(self.wakes.clone());
+            self.ready = self
+                .task
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_ready();
+        }
+    }
+}
+
+/// The lines that the owner scope of a fresh work writes when it closes as
+/// [`ScopeEnd::Returned`] after its callers left as `leaving` says, while
+/// its task, polled on each wake, waited as `awaiting` says, and then the
+/// task was destroyed.
+fn lines_once_its_callers_left(awaiting: Awaiting, leaving: Leaving) -> Vec<String> {
+    let mut bench = Bench::reach(Pool::Free, Standing::Fresh);
+    let first = bench.callers.pop().unwrap();
+    let seat = bench.seat.take().unwrap();
+    let mut task = Polled::spawned(WhileOpen::new(seat, move |seat| async move {
+        match awaiting {
+            Awaiting::ItsSeat => {
+                let given_up = async {
+                    std::future::poll_fn(|_| seat.poll_wanted()).await?;
+                    drop(std::future::poll_fn(|_| seat.poll_begin()).await?);
+                    std::future::poll_fn(|_| seat.poll_abandoned()).await
+                };
+                match given_up.await {
+                    Err(closed) => closed,
+                    Ok(()) => std::future::pending().await,
+                }
+            }
+            Awaiting::AnotherFuture => {
+                let _seat = seat;
+                std::future::pending().await
+            }
+        }
+    }));
+    let join = |bench: &Bench| {
+        let Admission::Joined { caller, .. } = bench.admit(true, false) else {
+            panic!("a request joins an open work");
+        };
+        caller
+    };
+    match leaving {
+        Leaving::Alone => {
+            drop(first);
+            task.run_woken();
+        }
+        Leaving::SecondThenFirst => {
+            let second = join(&bench);
+            task.run_woken();
+            drop(second);
+            task.run_woken();
+            drop(first);
+            task.run_woken();
+        }
+        Leaving::FirstThenSecond => {
+            let second = join(&bench);
+            task.run_woken();
+            drop(first);
+            task.run_woken();
+            drop(second);
+            task.run_woken();
+        }
+    }
+    drop(task);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &bench.runtime);
+    let scope = bench.scope.as_ref().unwrap().id();
+    bench
+        .runtime
+        .scope_closed(scope, ScopeEnd::Returned, Teardown::Destroy);
+    reports.notes()
+}
+
+/// The first wait of the task and way of leaving at which
+/// [`lines_once_its_callers_left`] writes a line, with its lines; `None`
+/// when none does.
+fn lines_once_the_callers_left_a_task_polled_on_each_wake() -> Option<String> {
+    for awaiting in [Awaiting::ItsSeat, Awaiting::AnotherFuture] {
+        for leaving in [
+            Leaving::Alone,
+            Leaving::SecondThenFirst,
+            Leaving::FirstThenSecond,
+        ] {
+            let lines = lines_once_its_callers_left(awaiting, leaving);
+            if !lines.is_empty() {
+                return Some(format!("{awaiting:?}, {leaving:?}: {lines:?}"));
+            }
+        }
+    }
+    None
 }
 
 const UNWINDING_CHILD: &str = "LEPTOS_NTEX_WHILE_OPEN_UNWINDING_CHILD";
@@ -1848,6 +2036,23 @@ lets_expect! {
             to leaves_the_offered_callbacks { have(callbacks_destroyed) equal(0) }
             to leaves_its_task { have(task_destroyed) equal(false) }
         }
+    }
+    expect(lines_after(departure)) as the_owner_scope_closing_after_its_runtime_destroyed_a_waiting_caller_and_the_task {
+        when the_caller_went_first {
+            let departure = Departure::CallerThenTask;
+            to reports_the_generation_that_the_caller_waited_for { equal(vec!["static generations ended with the request scope that ran them while callers waited: 1".to_owned()]) }
+        }
+        when the_task_went_first {
+            let departure = Departure::TaskThenCaller;
+            to reports_the_generation_that_the_caller_waited_for { equal(vec!["static generations ended with the request scope that ran them while callers waited: 1".to_owned()]) }
+        }
+        when the_task_was_polled_after_the_caller_left {
+            let departure = Departure::CallerThenAPollThenTask;
+            to reports_nothing { equal(Vec::<String>::new()) }
+        }
+    }
+    expect(lines_once_the_callers_left_a_task_polled_on_each_wake()) as the_owner_scope_closing_after_its_runtime_destroyed_a_task_polled_since_its_callers_left {
+        to reports_nothing_whatever_the_task_waited_for { equal(None) }
     }
     expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
         to keeps_the_process_running { equal(Some(0)) }
