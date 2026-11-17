@@ -24,7 +24,7 @@ pub(crate) enum Step {
     /// [`PublicationGuard::admit`](storage::PublicationGuard::admit) does.
     Admission,
     /// Makes the missing directories of the page and takes its scratch lock,
-    /// as [`ScratchLock::awaiting`](scratch::ScratchLock::awaiting) takes it,
+    /// as [`ScratchLock::acquire`](scratch::ScratchLock::acquire) takes it,
     /// unless [`Step::Reclaim`] took it.
     Directory,
     /// Stages the HTML and the metadata record.
@@ -154,21 +154,11 @@ impl<'a> Tracked<'a> {
     }
 
     /// Holds the lock entry `name`, which [`Tracked::lock_entry`] opens,
-    /// exclusively: with [`FileLock::try_acquire`], and when that gives
-    /// `None`, with [`FileLock::acquire`] after `waiting` returns `Ok`.
+    /// exclusively, as [`FileLock::acquire`] takes it.
     ///
-    /// [`FileLock::try_acquire`]: crate::fs_boundary::FileLock::try_acquire
     /// [`FileLock::acquire`]: crate::fs_boundary::FileLock::acquire
-    pub(super) fn lock(
-        &self,
-        name: &Path,
-        waiting: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<crate::fs_boundary::FileLock> {
+    pub(super) fn lock(&self, name: &Path) -> io::Result<crate::fs_boundary::FileLock> {
         use crate::fs_boundary::{FileLock, LockMode};
-        if let Some(lock) = FileLock::try_acquire(self.lock_entry(name)?, LockMode::Exclusive)? {
-            return Ok(lock);
-        }
-        waiting()?;
         FileLock::acquire(self.lock_entry(name)?, LockMode::Exclusive)
     }
 }
@@ -249,14 +239,7 @@ fn steps(
             let (dir, name) = root.destination(artifact.file(), |dir, name| {
                 Tracked::new(dir, ledger).create_dir(name)
             })?;
-            scratch::ScratchLock::awaiting(dir, Path::new(&name), ledger, || {
-                #[cfg(test)]
-                crate::checkpoint::blocking(
-                    BlockingStep::ScratchLockContended,
-                    Key::path(file_path),
-                )?;
-                Ok(())
-            })
+            scratch::ScratchLock::acquire(dir, Path::new(&name), ledger)
         }
     })?;
     let dir = scratch.dir();
@@ -269,7 +252,7 @@ fn steps(
     })?;
     let (_publication, made) = step(Step::LockAndMetadataDirectory, file_path, || {
         Ok::<_, io::Error>((
-            at.lock(Path::new(PUBLICATION_LOCK), || Ok(()))?,
+            at.lock(Path::new(PUBLICATION_LOCK))?,
             metadata_directory(at)?,
         ))
     })?;

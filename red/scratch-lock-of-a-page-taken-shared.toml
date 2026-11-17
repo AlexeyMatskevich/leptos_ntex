@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "        let lock = at.lock(&lock_name(name), waiting)?;\n"
-replace = "        let lock = crate::fs_boundary::FileLock::try_acquire(\n            at.lock_entry(&lock_name(name))?,\n            crate::fs_boundary::LockMode::Shared,\n        )?\n        .ok_or_else(|| io::Error::other(\"the shared scratch lock is refused\"))?;\n        let _ = waiting;\n"
+find = "        let lock = at.lock(&lock_name(name))?;\n"
+replace = "        let lock = crate::fs_boundary::FileLock::try_acquire(\n            at.lock_entry(&lock_name(name))?,\n            crate::fs_boundary::LockMode::Shared,\n        )?\n        .ok_or_else(|| io::Error::other(\"the shared scratch lock is refused\"))?;\n"

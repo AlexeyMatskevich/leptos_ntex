@@ -4,9 +4,8 @@ use super::publication::Tracked;
 use super::*;
 
 /// The scratch lock of a page file in its directory, held exclusively
-/// from [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] until it is
-/// dropped. It changes the directory through a [`Tracked`] directory of its
-/// ledger.
+/// from [`ScratchLock::acquire`] until it is dropped. It changes the
+/// directory through a [`Tracked`] directory of its ledger.
 pub(super) struct ScratchLock<'l> {
     dir: cap_std::fs::Dir,
     name: PathBuf,
@@ -82,18 +81,8 @@ impl<'l> ScratchLock<'l> {
         name: &Path,
         ledger: &'l storage::Ledger,
     ) -> io::Result<Self> {
-        Self::awaiting(dir, name, ledger, || Ok(()))
-    }
-
-    /// [`ScratchLock::acquire`] that passes `waiting` to [`Tracked::lock`].
-    pub(super) fn awaiting(
-        dir: cap_std::fs::Dir,
-        name: &Path,
-        ledger: &'l storage::Ledger,
-        waiting: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<Self> {
         let at = Tracked::new(&dir, ledger);
-        let lock = at.lock(&lock_name(name), waiting)?;
+        let lock = at.lock(&lock_name(name))?;
         for (staging, len) in staged_files(&dir, name)? {
             at.remove_file(&staging, len).map_err(|error| {
                 io::Error::new(
@@ -151,11 +140,10 @@ impl<'l> ScratchLock<'l> {
 
     /// Writes and syncs `contents` under the [`staging_name`] of `part`.
     ///
-    /// [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] removed the
-    /// regular files under the staging names of the page, and only a holder
-    /// of the lock creates them, so an entry already under the name is of
-    /// another type: staging fails with [`io::ErrorKind::AlreadyExists`] and
-    /// an error that names the entry.
+    /// [`ScratchLock::acquire`] removed the regular files under the staging
+    /// names of the page, and only a holder of the lock creates them, so an
+    /// entry already under the name is of another type: staging fails with
+    /// [`io::ErrorKind::AlreadyExists`] and an error that names the entry.
     pub(super) fn stage(&self, part: Part, contents: &[u8]) -> io::Result<Staged<'_>> {
         let destination = part.destination(&self.name);
         let staging = staging_name(&destination);

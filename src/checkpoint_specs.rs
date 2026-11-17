@@ -320,7 +320,6 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::DigestStarting
         | BlockingStep::MetadataCommitted
         | BlockingStep::Publication(_)
-        | BlockingStep::ScratchLockContended
         | BlockingStep::PairRecording
         | BlockingStep::LockContended
         | BlockingStep::AssetOpening

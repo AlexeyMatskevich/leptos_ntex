@@ -1910,7 +1910,7 @@ mod steps {
     #[derive(Debug, PartialEq)]
     struct TwoPublishers {
         /// The second publisher found the scratch lock of the page held
-        /// within the step deadline.
+        /// before it ended.
         second_waited: bool,
         first: Outcome,
         second: Outcome,
@@ -1921,8 +1921,8 @@ mod steps {
     /// Over the pair of an earlier publication of `/page`, a publisher
     /// without a policy stages `first-body` and fails the step after
     /// staging once a second publisher of the page, of `second-body` with
-    /// `203`, found the scratch lock of the page held, or once the step
-    /// deadline passed without it.
+    /// `203`, found the scratch lock of the page held, or ended without
+    /// finding it held.
     async fn two_publishers() -> TwoPublishers {
         let root = TempRoot::new("static_publication_two");
         let options = options(&root);
@@ -1936,21 +1936,12 @@ mod steps {
         .await
         .expect("the earlier publication");
         let (mut first_staged, first) = gate();
-        let (contended, waited) = futures::channel::oneshot::channel();
         let _fails = arm_blocking(
             BlockingStep::Publication(Step::LockAndMetadataDirectory),
             Key::path(&file),
             BlockingAction::Run(Box::new(move || {
                 first.through_blocking();
                 Err(io::ErrorKind::Other.into())
-            })),
-        );
-        let _waits = arm_blocking(
-            BlockingStep::ScratchLockContended,
-            Key::path(&file),
-            BlockingAction::Run(Box::new(move || {
-                let _ = contended.send(());
-                Ok(())
             })),
         );
         let publisher = |body: &'static str, status| {
@@ -1963,13 +1954,36 @@ mod steps {
         first_staged
             .reached("the first publisher staged its files")
             .await;
+        // The first publisher holds the scratch lock of the page from here
+        // on, so its lock file exists.
+        let name = file.file_name().expect("the page file has a name");
+        let scratch_lock = file
+            .parent()
+            .expect("the page file is in a directory")
+            .join(lock_name(Path::new(name)));
+        let (contended, found) = futures::channel::oneshot::channel();
+        let _waits = crate::tests::lock_contention_at(
+            &scratch_lock,
+            BlockingAction::Run(Box::new(move || {
+                let _ = contended.send(());
+                Ok(())
+            })),
+        )
+        .expect("the first publisher made the scratch lock of the page");
         let second = publisher("second-body", StatusCode::NON_AUTHORITATIVE_INFORMATION);
-        let second_waited = ntex::time::timeout(crate::tests::step_deadline(), waited)
-            .await
-            .is_ok_and(|sent| sent.is_ok());
+        let mut second = std::pin::pin!(second);
+        let earlier = support::runtime::within(
+            "the second publisher ends or finds the scratch lock of the page held",
+            futures::future::select(found, second.as_mut()),
+        )
+        .await;
         first_staged.open();
+        let (second_waited, second) = match earlier {
+            futures::future::Either::Left((found, _)) => (found.is_ok(), second.await),
+            futures::future::Either::Right((ended, _)) => (false, ended),
+        };
         let first = outcome(first.await.expect("the first publisher ends"));
-        let second = outcome(second.await.expect("the second publisher ends"));
+        let second = outcome(second.expect("the second publisher ends"));
         TwoPublishers {
             second_waited,
             first,

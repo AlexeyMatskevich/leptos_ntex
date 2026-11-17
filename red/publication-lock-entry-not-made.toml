@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "            at.lock(Path::new(PUBLICATION_LOCK), || Ok(()))?,\n"
+find = "            at.lock(Path::new(PUBLICATION_LOCK))?,\n"
 replace = "            publication_lock(dir, false)?,\n"

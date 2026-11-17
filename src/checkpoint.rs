@@ -74,10 +74,6 @@ pub(crate) enum BlockingStep {
     /// of the step, and [`crate::static_routes::PublicationStep`] says what
     /// the publication does with it.
     Publication(crate::static_routes::PublicationStep),
-    /// The step `PublicationStep::Directory` of a publication found the
-    /// scratch lock of its page held by another holder, and waits for it
-    /// next.
-    ScratchLockContended,
     /// A publication renamed both files of its pair, and opens them again
     /// next, to record the pair in the memory of verified pairs.
     PairRecording,

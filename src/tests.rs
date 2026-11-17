@@ -648,25 +648,36 @@ pub(crate) fn step_deadline() -> std::time::Duration {
     std::time::Duration::from_millis(limits.step_ms)
 }
 
-/// Arms the place where a lock that waits finds the file at `path` held, so
-/// that the attempt announces it through `contention`; `None` when `path`
-/// names no file.
-pub(crate) fn contention_at(
+/// Arms the place where a lock that waits finds the file at `path` held,
+/// with `action`; `None` when `path` names no file.
+pub(crate) fn lock_contention_at(
     path: &std::path::Path,
-    contention: support::blocking::Contention,
+    action: crate::checkpoint::BlockingAction,
 ) -> Option<crate::checkpoint::Armed> {
-    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    use crate::checkpoint::{BlockingStep, Key, arm_blocking};
     let object = std::fs::metadata(path)
         .ok()
         .and_then(|metadata| crate::platform::object(&metadata))?;
     Some(arm_blocking(
         BlockingStep::LockContended,
         Key::Object(object),
-        BlockingAction::Run(Box::new(move || {
+        action,
+    ))
+}
+
+/// [`lock_contention_at`] whose attempt announces the held file through
+/// `contention`.
+pub(crate) fn contention_at(
+    path: &std::path::Path,
+    contention: support::blocking::Contention,
+) -> Option<crate::checkpoint::Armed> {
+    lock_contention_at(
+        path,
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             contention.found();
             Ok(())
         })),
-    ))
+    )
 }
 
 /// What `call` returns on a thread of its own, or `None` when it has not
