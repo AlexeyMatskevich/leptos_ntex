@@ -648,6 +648,27 @@ pub(crate) fn step_deadline() -> std::time::Duration {
     std::time::Duration::from_millis(limits.step_ms)
 }
 
+/// Arms the place where a lock that waits finds the file at `path` held, so
+/// that the attempt announces it through `contention`; `None` when `path`
+/// names no file.
+pub(crate) fn contention_at(
+    path: &std::path::Path,
+    contention: support::blocking::Contention,
+) -> Option<crate::checkpoint::Armed> {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    let object = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| crate::platform::object(&metadata))?;
+    Some(arm_blocking(
+        BlockingStep::LockContended,
+        Key::Object(object),
+        BlockingAction::Run(Box::new(move || {
+            contention.found();
+            Ok(())
+        })),
+    ))
+}
+
 /// What `call` returns on a thread of its own, or `None` when it has not
 /// returned within ten seconds, for a call that waits without end; that
 /// thread is then left behind. A panic of `call` resumes here.

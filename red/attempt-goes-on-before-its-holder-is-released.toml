@@ -1,0 +1,11 @@
+about = "an attempt that found its lock held goes on before the stand releases the holder"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_attempt_made_while_a_holder_is_alive::when_it_finds_its_lock_held::to_reports_that_it_waited_and_went_on_after_the_release",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "            drop(held);\n            release.open();\n"
+replace = "            release.open();\n"

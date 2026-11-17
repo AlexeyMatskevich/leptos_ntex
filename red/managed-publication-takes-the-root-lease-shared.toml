@@ -1,0 +1,12 @@
+about = "a publication under a policy takes the root lease shared"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_a_managed_guard_is_alive::to_waits_for_the_competing_publication",
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_arrives_while_a_managed_guard_is_alive::to_waits_for_the_competing_publication_and_requires_binding",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "    let mode = if storage.is_some() {\n        LockMode::Exclusive\n"
+replace = "    let mode = if storage.is_some() {\n        LockMode::Shared\n"

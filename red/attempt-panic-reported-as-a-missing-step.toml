@@ -1,0 +1,12 @@
+about = "a panic of an attempt, before or after the release, is reported as a step that did not happen"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_attempt_made_while_a_holder_is_alive::when_it_panics::to_fails_with_its_own_message",
+    "expect_an_attempt_made_while_a_holder_is_alive::when_it_finds_its_lock_held::when_it_panics_after_the_release::to_fails_with_its_own_message",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "    outcome.unwrap_or_else(|payload| panic::resume_unwind(payload))\n"
+replace = "    outcome.unwrap_or_else(|_| super::runtime::no_progress(\"the attempt\", super::runtime::step_deadline()))\n"

@@ -2183,7 +2183,7 @@ lets_expect! {
     }
 
 
-    expect(located(entry)) as the_located_entry {
+    expect(support::blocking::bounded("the lookup of an entry", move || located(entry))) as the_located_entry {
         let entry = Entry::RegularFile;
         to finds_the_regular_file { equal(Ok("INSIDE".to_owned())) }
         when the_name_is_missing { let entry = Entry::Missing; to is_absent { equal(Err(Fault::Absent)) } }
@@ -2423,7 +2423,7 @@ lets_expect! {
             when it_spells_a_path_that_a_later_resolution_was_given { let spelled = Spelled::AsASecondConfiguredPath; to finds_the_file_of_the_target { equal(found("A")) } }
         }
     }
-    expect(through_a_target(lookup, form)) as a_symlink_whose_target_names_a_path_through_another_name {
+    expect(support::blocking::bounded("the lookup through a symlink", move || through_a_target(lookup, form))) as a_symlink_whose_target_names_a_path_through_another_name {
         let lookup = Lookup::BelowTheLink;
         when its_target_goes_up_from_a_regular_file {
             let form = Form::UpFromARegularFile;
@@ -2691,14 +2691,14 @@ lets_expect! {
             to is_the_root_of_the_other_call { equal(Ok(true)) }
         }
     }
-    expect(opened(since)) as the_opened_located_entry {
+    expect(support::blocking::bounded("the open of a located entry", move || opened(since))) as the_opened_located_entry {
         let since = Since::Nothing;
         to opens_the_file { equal(Ok(())) }
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
         when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
         when the_file_was_removed { let since = Since::Removed; to is_absent { equal(Err(Fault::Absent)) } }
     }
-    expect(unrefused_lookups(target)) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
+    expect(support::blocking::bounded("the lookups through a symlink", move || unrefused_lookups(target))) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
         when it_leads_to_a_fifo { let target = NotAFile::Fifo; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
         when it_leads_to_a_socket { let target = NotAFile::Socket; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
         when it_leads_to_a_directory { let target = NotAFile::Directory; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
@@ -2847,7 +2847,7 @@ fn lock_entry_fault(error: LockEntryError) -> String {
 }
 
 lets_expect! {
-    expect(lock_entry_outcome(via, planted, replaced, create)) as the_lock_entry {
+    expect(support::blocking::bounded("the open of a lock entry", move || lock_entry_outcome(via, planted, replaced, create))) as the_lock_entry {
         let via = Via::Capability;
         let planted = Planted::Regular;
         let replaced = Replaced::Nothing;
@@ -3028,7 +3028,7 @@ fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
 }
 
 lets_expect! {
-    expect(accepted(via, opened, after)) as the_accepted_lock_entry {
+    expect(support::blocking::bounded("the check of an accepted lock entry", move || accepted(via, opened, after))) as the_accepted_lock_entry {
         let via = Via::Capability;
         let after = After::Nothing;
         when the_entry_itself_is_opened {
@@ -3157,8 +3157,15 @@ enum Held {
     TheFileReleased,
     /// The lock of the regular file `other`, exclusively.
     AnotherFile,
-    /// No lock, while another thread holds `lock` exclusively.
-    TheFileOnAnotherThread,
+}
+
+/// Whether another thread holds `lock` through a description of its own
+/// when the thread locks it, and in which mode.
+#[derive(Clone, Copy)]
+enum Beside {
+    Nobody,
+    Exclusively,
+    Shared,
 }
 
 /// The name of `lock` through which the locked description is opened.
@@ -3181,43 +3188,116 @@ enum Wait {
 /// What a lock of `lock` gives.
 #[derive(Debug, PartialEq)]
 enum Locking {
-    /// A [`FileLock`].
+    /// A [`FileLock`] that keeps another description from the exclusive
+    /// lock of the file while it lives.
     Locked,
+    /// A [`FileLock`] beside which another description took the exclusive
+    /// lock of the file.
+    NotExcluding,
     /// `None` of [`FileLock::try_acquire`].
     Contended,
     /// An error of that kind and text.
     Refused(io::ErrorKind, String),
-    /// Nothing, within the deadline of [`crate::tests::returned_in_time`].
-    Unfinished,
+    /// What the lock gave once the other thread released the file, after it
+    /// announced that it found the file held.
+    AfterTheRelease(Box<Locking>),
+}
+
+/// The side of the locking thread of [`another_holder`]: it has the other
+/// thread take the file.
+struct Taking {
+    take: std::sync::mpsc::Sender<()>,
+    took: std::sync::mpsc::Receiver<()>,
+}
+
+impl Taking {
+    /// Has the other thread take the file, and returns once it holds it.
+    fn take(self) {
+        self.take.send(()).unwrap();
+        self.took.recv().expect("the other thread takes the file");
+    }
+}
+
+/// The other thread of [`another_holder`]: once it is dropped, the thread
+/// has released the file and ended.
+struct OtherThread {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for OtherThread {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        // A failing leaf may leave the other thread waiting to be asked.
+        if !std::thread::panicking()
+            && let Some(thread) = self.thread.take()
+        {
+            thread
+                .join()
+                .expect("the other thread holds and releases the file");
+        }
+    }
+}
+
+/// Another thread that locks `file` in `mode` when its [`Taking`] asks it,
+/// and has released it once the returned [`OtherThread`] is dropped.
+fn another_holder(file: fs::File, mode: LockMode) -> (OtherThread, Taking) {
+    use std::sync::mpsc::channel;
+    let (take, asked) = channel::<()>();
+    let (taken, took) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let thread = std::thread::spawn(move || {
+        if asked.recv().is_ok() {
+            let _lock = FileLock::acquire(file, mode).unwrap();
+            taken.send(()).unwrap();
+            let _ = released.recv();
+        }
+    });
+    let holder = OtherThread {
+        release: Some(release),
+        thread: Some(thread),
+    };
+    (holder, Taking { take, took })
+}
+
+/// [`Locking::Locked`] when `probe`, another description of the file of
+/// `lock`, cannot take the exclusive lock of the file while `lock` lives;
+/// otherwise [`Locking::NotExcluding`].
+fn excluding(_lock: &FileLock, probe: &fs::File) -> Locking {
+    match fs4::FileExt::try_lock(probe) {
+        Ok(()) => Locking::NotExcluding,
+        Err(fs4::TryLockError::WouldBlock) => Locking::Locked,
+        Err(fs4::TryLockError::Error(error)) => panic!("the probe of the file fails: {error}"),
+    }
 }
 
 /// What a lock of `lock` in `mode`, waiting as `wait` says, through a
-/// description that `reach` opens, gives on a thread that holds `held`.
-fn locking(held: Held, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
-    use std::sync::mpsc::channel;
+/// description that `reach` opens, gives on a thread that holds `held`,
+/// while another thread holds `lock` as `beside` says. The other thread
+/// takes the file after the locking thread took and released what `held`
+/// names, and releases it once the lock announces that it found the file
+/// held.
+fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
     let dir = TempRoot::new("file_lock");
     fs::write(dir.join("lock"), "").unwrap();
     fs::write(dir.join("other"), "").unwrap();
     fs::hard_link(dir.join("lock"), dir.join("alias")).unwrap();
     let open = |name: &str| fs::File::open(dir.join(name)).unwrap();
-    let (release, released) = channel::<()>();
-    let holder = matches!(held, Held::TheFileOnAnotherThread).then(|| {
-        let file = open("lock");
-        let (taken, take) = channel();
-        let holder = std::thread::spawn(move || {
-            let _lock = FileLock::acquire(file, LockMode::Exclusive).unwrap();
-            taken.send(()).unwrap();
-            let _ = released.recv();
-        });
-        take.recv().unwrap();
-        holder
-    });
-    let (own, other) = (open("lock"), open("other"));
+    let (holder, taking) = match beside {
+        Beside::Nobody => None,
+        Beside::Exclusively => Some(LockMode::Exclusive),
+        Beside::Shared => Some(LockMode::Shared),
+    }
+    .map(|mode| another_holder(open("lock"), mode))
+    .unzip();
+    let (own, other, probe) = (open("lock"), open("other"), open("lock"));
     let attempted = open(match reach {
         Reach::TheSameName => "lock",
         Reach::ASecondName => "alias",
     });
-    let locking = crate::tests::returned_in_time(move || {
+    let lock = dir.join("lock");
+    let (attempt, locking) = support::blocking::attempt_while_held(holder, move |contention| {
+        let _announces = crate::tests::contention_at(&lock, contention);
         let _held = match held {
             Held::TheFile(mode) => Some(FileLock::acquire(own, mode).unwrap()),
             Held::TheFileReleased => {
@@ -3225,21 +3305,28 @@ fn locking(held: Held, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
                 None
             }
             Held::AnotherFile => Some(FileLock::acquire(other, LockMode::Exclusive).unwrap()),
-            Held::Nothing | Held::TheFileOnAnotherThread => None,
+            Held::Nothing => None,
         };
+        if let Some(taking) = taking {
+            taking.take();
+        }
         let locked = match wait {
             Wait::Without => FileLock::try_acquire(attempted, mode)
-                .map(|lock| lock.map_or(Locking::Contended, |_| Locking::Locked)),
-            Wait::With => FileLock::acquire(attempted, mode).map(|_| Locking::Locked),
+                .map(|lock| lock.map_or(Locking::Contended, |lock| excluding(&lock, &probe))),
+            Wait::With => FileLock::acquire(attempted, mode).map(|lock| excluding(&lock, &probe)),
         };
         locked.unwrap_or_else(|error| Locking::Refused(error.kind(), error.to_string()))
-    })
-    .unwrap_or(Locking::Unfinished);
-    drop(release);
-    if let Some(holder) = holder {
-        holder.join().unwrap();
+    });
+    match attempt {
+        support::blocking::Attempt::Completed => locking,
+        support::blocking::Attempt::WaitedForRelease => Locking::AfterTheRelease(Box::new(locking)),
     }
-    locking
+}
+
+/// What a lock that found the file held gives once the holder released it:
+/// a lock that excludes others.
+fn locked_after_the_release() -> Locking {
+    Locking::AfterTheRelease(Box::new(Locking::Locked))
 }
 
 /// The refusal of a lock of a file that the locking thread holds.
@@ -3251,8 +3338,9 @@ fn held_by_this_thread() -> Locking {
 }
 
 lets_expect! {
-    expect(locking(held, reach, wait, mode)) as the_lock_of_a_file {
+    expect(locking(held, beside, reach, wait, mode)) as the_lock_of_a_file {
         let held = Held::Nothing;
+        let beside = Beside::Nobody;
         let reach = Reach::ASecondName;
         let wait = Wait::Without;
         let mode = LockMode::Shared;
@@ -3314,6 +3402,16 @@ lets_expect! {
                 to locks_it { equal(Locking::Locked) }
                 when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
             }
+            // Pairwise with what the thread holds: the lock of another
+            // description does not depend on it.
+            when another_thread_holds_the_file_exclusively {
+                let beside = Beside::Exclusively;
+                when it_waits { let wait = Wait::With; to locks_it_once_the_holder_releases { equal(locked_after_the_release()) } }
+            }
+            when another_thread_holds_the_file_shared {
+                let beside = Beside::Shared;
+                when it_is_exclusive { let mode = LockMode::Exclusive; to finds_it_contended { equal(Locking::Contended) } }
+            }
         }
         when the_thread_holds_another_file_exclusively {
             let held = Held::AnotherFile;
@@ -3324,11 +3422,39 @@ lets_expect! {
                 to locks_it { equal(Locking::Locked) }
                 when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
             }
+            // Pairwise with what the thread holds: the lock of another
+            // description does not depend on it.
+            when another_thread_holds_the_file_exclusively {
+                let beside = Beside::Exclusively;
+                when it_is_exclusive { let mode = LockMode::Exclusive; to finds_it_contended { equal(Locking::Contended) } }
+            }
+            when another_thread_holds_the_file_shared {
+                let beside = Beside::Shared;
+                when it_waits {
+                    let wait = Wait::With;
+                    when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it_once_the_holder_releases { equal(locked_after_the_release()) } }
+                }
+            }
         }
         when another_thread_holds_the_file_exclusively {
-            let held = Held::TheFileOnAnotherThread;
+            let beside = Beside::Exclusively;
             to finds_it_contended { equal(Locking::Contended) }
             when it_is_exclusive { let mode = LockMode::Exclusive; to finds_it_contended { equal(Locking::Contended) } }
+            when it_waits {
+                let wait = Wait::With;
+                to locks_it_once_the_holder_releases { equal(locked_after_the_release()) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it_once_the_holder_releases { equal(locked_after_the_release()) } }
+            }
+        }
+        when another_thread_holds_the_file_shared {
+            let beside = Beside::Shared;
+            to locks_it { equal(Locking::Locked) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to finds_it_contended { equal(Locking::Contended) } }
+            when it_waits {
+                let wait = Wait::With;
+                to locks_it { equal(Locking::Locked) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it_once_the_holder_releases { equal(locked_after_the_release()) } }
+            }
         }
     }
 }

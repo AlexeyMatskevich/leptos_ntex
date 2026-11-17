@@ -1,0 +1,11 @@
+about = "a panic of bounded blocking work is reported as a step that did not happen"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_blocking_work_of_a_leaf::when_it_panics::to_fails_with_its_own_message",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "        Err(payload) => panic::resume_unwind(payload),\n"
+replace = "        Err(_) => super::runtime::no_progress(step, super::runtime::step_deadline()),\n"

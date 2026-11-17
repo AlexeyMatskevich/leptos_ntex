@@ -1,0 +1,12 @@
+about = "the installation of a policy waits for the holder of the root lease instead of refusing"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_guard_predates_installation::to_refuses_installation_without_waiting",
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_a_policy_is_installed_while_a_managed_guard_is_alive::to_refuses_installation_without_waiting",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        let Some(mut control) = FileLock::try_acquire(\n            open_control(Anchor::Capability(dir), true)?,\n            LockMode::Exclusive,\n        )?\n        else {\n            return Err(StaticStorageError::Busy);\n        };\n"
+replace = "        let mut control = FileLock::acquire(\n            open_control(Anchor::Capability(dir), true)?,\n            LockMode::Exclusive,\n        )?;\n"

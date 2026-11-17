@@ -1,8 +1,9 @@
 //! Specifications of the test support module: the runs and named steps of
 //! `support::runtime`, the gates of `support::gate`, the requests and
 //! snapshots of `support::http`, the assertion over unordered collections of
-//! `support::collection`, the peers of `support::wire` and the WebSocket
-//! frames of `support::ws`.
+//! `support::collection`, the peers of `support::wire`, the WebSocket
+//! frames of `support::ws`, and the bounded blocking work and attempts of
+//! `support::blocking`.
 
 mod support;
 
@@ -28,10 +29,15 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use support::{
+    blocking::{Attempt, Contention, attempt_while_held, bounded},
     gate::gate,
     http::{self, Call, Head, Snapshot},
     root::TempRoot,
@@ -243,6 +249,7 @@ enum Step {
     AnArrivalAtAGate,
     AnArrivalAtAGateAwaitedByBlocking,
     TheEndOfAWorker,
+    BlockingWork,
 }
 
 /// How a run with a step deadline of [`RUN_STEP_MS`] ends whose root future
@@ -277,6 +284,114 @@ fn awaiting(step: Step) -> Ended<u8> {
                             .finished("the worker finishes")
                             .await
                     }
+                    Step::BlockingWork => {
+                        let (_gate, pass) = gate();
+                        bounded("the blocking work", move || {
+                            pass.through_blocking();
+                            7
+                        })
+                    }
+                }
+            })
+        })
+    })
+}
+
+/// What blocking work of a leaf does.
+#[derive(Clone, Copy, Debug)]
+enum BlockingWork {
+    /// Returns 7.
+    Returns,
+    /// Panics with the message `the work fails`.
+    Panics,
+}
+
+/// How [`bounded`] ends for `work`.
+fn blocking_work(work: BlockingWork) -> Ended<u8> {
+    ended(|| {
+        bounded("the work", move || match work {
+            BlockingWork::Returns => 7,
+            BlockingWork::Panics => std::panic::resume_unwind(Box::new("the work fails")),
+        })
+    })
+}
+
+/// What an attempt does while its holder is alive.
+#[derive(Clone, Copy, Debug)]
+enum WhileHeld {
+    /// Returns.
+    Returns,
+    /// Announces that it found its lock held.
+    FindsItsLockHeld,
+    /// Neither returns nor announces.
+    NeitherReturnsNorFinds,
+    /// Panics with the message `the attempt fails`.
+    Panics,
+}
+
+/// What an attempt that found its lock held does once it goes on.
+#[derive(Clone, Copy, Debug)]
+enum AfterTheRelease {
+    /// Returns.
+    Returns,
+    /// Does not return.
+    DoesNotReturn,
+    /// Panics with the message `the attempt fails`.
+    Panics,
+}
+
+/// What a leaf sees of an attempt: how it ended, and whether the holder was
+/// alive when the attempt returned.
+#[derive(Debug, PartialEq)]
+struct Observed {
+    attempt: Attempt,
+    holder_alive: bool,
+}
+
+/// A holder whose drop marks it as gone.
+struct Holder(Arc<AtomicBool>);
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// How [`attempt_while_held`] ends for an attempt that does `while_held`
+/// and then `after_the_release`, in a run whose steps have a step deadline
+/// of `STEP_MS`. An attempt that does not return keeps its pass until the
+/// run ends.
+fn an_attempt(while_held: WhileHeld, after_the_release: AfterTheRelease) -> Ended<Observed> {
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || {
+            with_step_deadline_ms(STEP_MS, async move {
+                let alive = Arc::new(AtomicBool::new(true));
+                let (_gate, pass) = gate();
+                let seen = Arc::clone(&alive);
+                let (attempt, holder_alive) =
+                    attempt_while_held(Holder(alive), move |contention: Contention| {
+                        match while_held {
+                            WhileHeld::Returns => {}
+                            WhileHeld::FindsItsLockHeld => {
+                                contention.found();
+                                match after_the_release {
+                                    AfterTheRelease::Returns => {}
+                                    AfterTheRelease::DoesNotReturn => pass.through_blocking(),
+                                    AfterTheRelease::Panics => {
+                                        std::panic::resume_unwind(Box::new("the attempt fails"))
+                                    }
+                                }
+                            }
+                            WhileHeld::NeitherReturnsNorFinds => pass.through_blocking(),
+                            WhileHeld::Panics => {
+                                std::panic::resume_unwind(Box::new("the attempt fails"))
+                            }
+                        }
+                        seen.load(Ordering::SeqCst)
+                    });
+                Observed {
+                    attempt,
+                    holder_alive,
                 }
             })
         })
@@ -763,6 +878,57 @@ lets_expect! {
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the worker finishes: no progress within 2s".to_owned()))
             }
+        }
+        when it_is_blocking_work {
+            let step = Step::BlockingWork;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the blocking work: no progress within 2s".to_owned()))
+            }
+        }
+    }
+
+    expect(blocking_work(work)) as blocking_work_of_a_leaf {
+        let work = BlockingWork::Returns;
+        to returns_its_value { equal(Ended::Returned(7)) }
+        when it_panics {
+            let work = BlockingWork::Panics;
+            to fails_with_its_own_message { equal(Ended::Failed("the work fails".to_owned())) }
+        }
+    }
+
+    expect(an_attempt(while_held, after_the_release)) as an_attempt_made_while_a_holder_is_alive {
+        let while_held = WhileHeld::Returns;
+        let after_the_release = AfterTheRelease::Returns;
+        to reports_that_it_completed_under_the_hold {
+            equal(Ended::Returned(Observed { attempt: Attempt::Completed, holder_alive: true }))
+        }
+        when it_finds_its_lock_held {
+            let while_held = WhileHeld::FindsItsLockHeld;
+            to reports_that_it_waited_and_went_on_after_the_release {
+                equal(Ended::Returned(Observed { attempt: Attempt::WaitedForRelease, holder_alive: false }))
+            }
+            when it_does_not_return_after_the_release {
+                let after_the_release = AfterTheRelease::DoesNotReturn;
+                to fails_with_the_name_of_the_step {
+                    equal(Ended::Failed("the attempt returns after the release: no progress within 2s".to_owned()))
+                }
+            }
+            when it_panics_after_the_release {
+                let after_the_release = AfterTheRelease::Panics;
+                to fails_with_its_own_message { equal(Ended::Failed("the attempt fails".to_owned())) }
+            }
+        }
+        // What the attempt does after the release applies only to an attempt
+        // that found its lock held.
+        when it_neither_returns_nor_finds_its_lock_held {
+            let while_held = WhileHeld::NeitherReturnsNorFinds;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the attempt returns or finds its lock held: no progress within 2s".to_owned()))
+            }
+        }
+        when it_panics {
+            let while_held = WhileHeld::Panics;
+            to fails_with_its_own_message { equal(Ended::Failed("the attempt fails".to_owned())) }
         }
     }
 

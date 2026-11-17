@@ -1,0 +1,12 @@
+about = "a publication takes a root record that cannot be read for no record"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_the_record_of_the_root_is_damaged::to_refuses_the_record",
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_finds_a_damaged_record::to_refuses_the_record",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "    let record = read_record(control.file_mut())?;\n    let generation = match (storage, record) {\n"
+replace = "    let record = read_record(control.file_mut()).unwrap_or(None);\n    let generation = match (storage, record) {\n"

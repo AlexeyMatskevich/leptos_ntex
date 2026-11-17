@@ -1288,12 +1288,23 @@ pub(crate) struct FileLock {
 }
 impl FileLock {
     /// Locks `file` in `mode` with a wait, unless the calling thread
-    /// holds it: see [`FileLock`].
+    /// holds it: see [`FileLock`]. It first tries the lock without waiting,
+    /// and waits only when another holder has the file in a mode that
+    /// excludes `mode`.
     pub(crate) fn acquire(file: fs::File, mode: LockMode) -> io::Result<Self> {
         let object = Self::not_held(&file)?;
-        match mode {
-            LockMode::Shared => fs4::FileExt::lock_shared(&file)?,
-            LockMode::Exclusive => fs4::FileExt::lock(&file)?,
+        if !Self::locked_now(&file, mode)? {
+            #[cfg(test)]
+            if let Some(object) = object {
+                crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::LockContended,
+                    crate::checkpoint::Key::Object(object),
+                )?;
+            }
+            match mode {
+                LockMode::Shared => fs4::FileExt::lock_shared(&file)?,
+                LockMode::Exclusive => fs4::FileExt::lock(&file)?,
+            }
         }
         Ok(Self::held(file, object))
     }
@@ -1302,13 +1313,19 @@ impl FileLock {
     /// mode that excludes `mode`.
     pub(crate) fn try_acquire(file: fs::File, mode: LockMode) -> io::Result<Option<Self>> {
         let object = Self::not_held(&file)?;
+        Ok(Self::locked_now(&file, mode)?.then(|| Self::held(file, object)))
+    }
+    /// Whether `file` is now locked in `mode`, by a lock that does not
+    /// wait: `false` while another holder has it in a mode that excludes
+    /// `mode`.
+    fn locked_now(file: &fs::File, mode: LockMode) -> io::Result<bool> {
         let result = match mode {
-            LockMode::Shared => fs4::FileExt::try_lock_shared(&file),
-            LockMode::Exclusive => fs4::FileExt::try_lock(&file),
+            LockMode::Shared => fs4::FileExt::try_lock_shared(file),
+            LockMode::Exclusive => fs4::FileExt::try_lock(file),
         };
         match result {
-            Ok(()) => Ok(Some(Self::held(file, object))),
-            Err(fs4::TryLockError::WouldBlock) => Ok(None),
+            Ok(()) => Ok(true),
+            Err(fs4::TryLockError::WouldBlock) => Ok(false),
             Err(fs4::TryLockError::Error(error)) => Err(error),
         }
     }

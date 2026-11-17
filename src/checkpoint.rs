@@ -81,6 +81,12 @@ pub(crate) enum BlockingStep {
     /// A publication renamed both files of its pair, and opens them again
     /// next, to record the pair in the memory of verified pairs.
     PairRecording,
+    /// [`FileLock::acquire`] found its file held by another holder in a
+    /// mode that excludes its own, and waits for the release next; the key
+    /// is the [`Key::Object`] of the file.
+    ///
+    /// [`FileLock::acquire`]: crate::fs_boundary::FileLock::acquire
+    LockContended,
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.
     AssetOpening,

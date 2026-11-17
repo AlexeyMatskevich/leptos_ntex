@@ -121,7 +121,7 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
     }
 }
 lets_expect! {
-    expect(staging_over(part, occupant)) as the_staging_name_of_a_page {
+    expect(crate::tests::support::blocking::bounded("the staging of a file of a page", move || staging_over(part, occupant))) as the_staging_name_of_a_page {
         let part = Part::Html;
         let occupant = Occupant::Nothing;
         to holds_the_staged_bytes { have(staged) equal(Ok("RENDER".to_owned())) }

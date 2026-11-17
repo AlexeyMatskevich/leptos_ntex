@@ -1,0 +1,11 @@
+about = "a publication without a policy takes the root lease exclusively"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_arrives_while_an_unlimited_guard_is_alive::to_admits_beside_the_other_publisher",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "    } else {\n        LockMode::Shared\n    };\n    let mut control = FileLock::acquire("
+replace = "    } else {\n        LockMode::Exclusive\n    };\n    let mut control = FileLock::acquire("

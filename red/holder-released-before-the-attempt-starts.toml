@@ -1,0 +1,11 @@
+about = "the stand releases the holder before the attempt starts"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_attempt_made_while_a_holder_is_alive::to_reports_that_it_completed_under_the_hold",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "    let (events, event) = mpsc::channel();\n"
+replace = "    drop(held);\n    let held = ();\n    let (events, event) = mpsc::channel();\n"

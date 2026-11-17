@@ -1,12 +1,13 @@
 //! Runs of a specification on an ntex runtime, and the named steps of a
 //! scenario inside them.
 //!
-//! A named step ([`within`], [`Worker::finished`], and `Gate::reached` and
-//! `Gate::reached_blocking` of `super::gate`) waits with the step deadline
+//! A named step ([`within`], [`Worker::finished`], `Gate::reached` and
+//! `Gate::reached_blocking` of `super::gate`, and `bounded` and
+//! `attempt_while_held` of `super::blocking`) waits with the step deadline
 //! and fails the leaf with a message that names the step. [`within`],
 //! through which the other async steps await, checks its deadline when its
-//! runtime polls it; `Gate::reached_blocking` waits on the thread that calls
-//! it. A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
+//! runtime polls it; the blocking steps wait on the thread that calls them.
+//! A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
 //! with twice the step deadline of the run as the timeout, and fails the
 //! leaf with a message of its own. The step deadline is set by
 //! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states, and for the
@@ -105,7 +106,7 @@ pub fn limits_from(value: Option<&OsStr>) -> Limits {
 
 /// Who set the limits of the waits of a thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
+pub(super) enum Origin {
     /// The environment, through [`DEADLINE_VARIABLE`].
     Environment,
     /// The leaf, through [`run_with_deadline_ms`].
@@ -120,7 +121,7 @@ thread_local! {
 
 /// The limits of the run or worker on this thread and who set them; on
 /// another thread, the limits that the environment gives.
-fn bound() -> (Limits, Origin) {
+pub(super) fn bound() -> (Limits, Origin) {
     LIMITS.get().unwrap_or_else(|| {
         let limits = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref());
         (limits, Origin::Environment)
@@ -130,6 +131,24 @@ fn bound() -> (Limits, Origin) {
 /// The deadline of a named step on this thread.
 pub(super) fn step_deadline() -> Duration {
     bound().0.step()
+}
+
+/// Waits for the next message of `events` as the named step `step`, with
+/// the step deadline of the calling thread, and returns it.
+///
+/// # Panics
+///
+/// When no message comes within that deadline, it fails the leaf with
+/// [`no_progress`].
+pub(super) fn received<T>(step: &str, events: &mpsc::Receiver<T>) -> T {
+    let deadline = step_deadline();
+    match events.recv_timeout(deadline) {
+        Ok(event) => event,
+        Err(RecvTimeoutError::Timeout) => no_progress(step, deadline),
+        Err(RecvTimeoutError::Disconnected) => {
+            unreachable!("the thread of a step sends its event before it ends")
+        }
+    }
 }
 
 /// Fails the leaf: `step` did not happen within `deadline`.
@@ -331,7 +350,7 @@ where
 /// whose waits have the limits of `bound`, set by its origin, and hands its
 /// outcome, its value or the payload of its panic, to `deliver` on that
 /// thread.
-fn start<T>(
+pub(super) fn start<T>(
     bound: (Limits, Origin),
     work: impl FnOnce() -> T + Send + 'static,
     deliver: impl FnOnce(thread::Result<T>) + Send + 'static,

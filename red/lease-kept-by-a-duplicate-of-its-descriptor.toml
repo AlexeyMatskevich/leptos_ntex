@@ -1,0 +1,12 @@
+about = "a released lock leaves the file locked until every descriptor of its open file description closes"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_duplicated_storage_control::to_releases_the_shared_lease_before_the_duplicate_closes",
+    "static_routes::storage::specs::filesystem::expect_duplicated_storage_control::when_the_lease_is_exclusive::to_releases_the_exclusive_lease_before_the_duplicate_closes",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let _ = fs4::FileExt::unlock(&self.file);\n"
+replace = ""

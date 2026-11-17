@@ -133,6 +133,7 @@ mod filesystem {
     use crate::checkpoint::{
         Armed, BlockingAction, BlockingStep, InventoryStep, Key, arm_blocking,
     };
+    use crate::tests::support::blocking::{Attempt, attempt_while_held, bounded};
     use cap_std::ambient_authority;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::PathBuf;
@@ -507,48 +508,45 @@ mod filesystem {
             }
         }
     }
+    /// An operation that arrives at a site root, who holds the root lease
+    /// then, and what the record of the root carries.
     #[derive(Clone, Copy)]
     enum LockState {
+        /// A publication under the policy, after another one released the
+        /// lease.
         Released,
+        /// A publication under the policy, while another one holds the
+        /// lease.
         Held,
+        /// An installation, while a publication without a policy holds the
+        /// lease.
         DefaultHolder,
+        /// A publication without a policy, after a policy was installed.
         DefaultAfterPolicy,
-    }
-    /// Runs `attempt` on another thread while `held` is alive and reports
-    /// whether it waited for the release rather than completing or refusing:
-    /// an attempt that has not returned 300 ms after it started waited.
-    fn attempt_while_held<T: Send + 'static>(
-        held: impl Sized,
-        attempt: impl FnOnce() -> T + Send + 'static,
-    ) -> (Attempt, T) {
-        use std::sync::mpsc::RecvTimeoutError;
-        use std::time::Duration;
-        let (started, start) = std::sync::mpsc::channel();
-        let (returned, result) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            started.send(()).unwrap();
-            let _ = returned.send(attempt());
-        });
-        start.recv().unwrap();
-        let outcome = match result.recv_timeout(Duration::from_millis(300)) {
-            Ok(result) => Some((Attempt::Completed, result)),
-            Err(RecvTimeoutError::Timeout) => {
-                drop(held);
-                // TECHNICAL DEADLINE: an attempt that the release does not end.
-                match result.recv_timeout(Duration::from_secs(60)) {
-                    Ok(result) => Some((Attempt::WaitedForRelease, result)),
-                    Err(RecvTimeoutError::Timeout) => {
-                        panic!("the attempt did not return after the release")
-                    }
-                    Err(RecvTimeoutError::Disconnected) => None,
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => None,
-        };
-        if let Err(panic) = worker.join() {
-            std::panic::resume_unwind(panic);
-        }
-        outcome.expect("a worker that returned sent its result")
+        /// An installation, while a publication under the policy holds the
+        /// lease.
+        InstallationBesideAManagedGuard,
+        /// A publication without a policy, while another one holds the
+        /// lease.
+        UnlimitedBesideAnUnlimitedGuard,
+        /// A publication without a policy, while a publication under the
+        /// policy holds the lease.
+        UnlimitedBesideAManagedGuard,
+        /// A publication without a policy, while an installation that has
+        /// not written its record holds the lease.
+        UnlimitedBesideAnInstallationWithoutARecord,
+        /// A publication under the policy, into a root whose record carries
+        /// another policy.
+        AnotherPolicyInTheRecord,
+        /// A publication under the policy, into a root whose control file is
+        /// empty.
+        NoRecord,
+        /// A publication under the policy, into a root whose record is one
+        /// byte short.
+        ADamagedRecord,
+        /// A publication without a policy, into a root whose record is one
+        /// byte short.
+        UnlimitedBesideADamagedRecord,
     }
     /// Another cooperating process publishes between our admissions: its
     /// generation bump must retire our cached total before the next admission.
@@ -669,33 +667,84 @@ mod filesystem {
         }
     }
 
-    #[derive(Debug, PartialEq)]
-    enum Attempt {
-        WaitedForRelease,
-        Completed,
-    }
+    /// The operation of `state` at a site root, made while the holder of
+    /// `state` is alive, and whether it waited for that holder.
     fn coordinated(state: LockState) -> (Attempt, Result<(), StaticStorageError>) {
+        type Operation = Box<dyn FnOnce() -> Result<(), StaticStorageError> + Send>;
         let root = TempRoot::new("static_storage_coordination");
         let limits = StaticStorageLimits::new();
-        if matches!(state, LockState::DefaultHolder) {
-            let held = coordinate_unbound(&root).unwrap();
-            let owned = root.clone();
-            return attempt_while_held(held, move || install(&owned, limits).map(|_| ()));
-        }
-        let storage = install(&root, limits).unwrap();
-        if matches!(state, LockState::DefaultAfterPolicy) {
-            return (Attempt::Completed, coordinate_unbound(&root).map(|_| ()));
-        }
-        let held = coordinate(Publisher::Bound(&storage)).unwrap();
-        if matches!(state, LockState::Released) {
-            drop(held);
-            return (
-                Attempt::Completed,
-                coordinate(Publisher::Bound(&storage)).map(|_| ()),
-            );
-        }
-        attempt_while_held(held, move || {
-            coordinate(Publisher::Bound(&storage)).map(|_| ())
+        let control = root.join(CONTROL);
+        let owned = root.clone();
+        let bound = |storage: Storage| -> Operation {
+            Box::new(move || coordinate(Publisher::Bound(&storage)).map(|_| ()))
+        };
+        let unbound: Operation = Box::new(move || coordinate_unbound(&owned).map(|_| ()));
+        let owned = root.clone();
+        let installation: Operation = Box::new(move || install(&owned, limits).map(|_| ()));
+        let record = encode(limits);
+        let damaged = &record[..RECORD_LEN - 1];
+        let (held, operation): (Box<dyn std::any::Any>, Operation) = match state {
+            LockState::Released => {
+                let storage = install(&root, limits).unwrap();
+                drop(coordinate(Publisher::Bound(&storage)).unwrap());
+                (Box::new(()), bound(storage))
+            }
+            LockState::Held => {
+                let storage = install(&root, limits).unwrap();
+                let guard = coordinate(Publisher::Bound(&storage)).unwrap();
+                (Box::new(guard), bound(storage))
+            }
+            LockState::DefaultHolder => {
+                (Box::new(coordinate_unbound(&root).unwrap()), installation)
+            }
+            LockState::DefaultAfterPolicy => {
+                install(&root, limits).unwrap();
+                (Box::new(()), unbound)
+            }
+            LockState::InstallationBesideAManagedGuard => {
+                let storage = install(&root, limits).unwrap();
+                (
+                    Box::new(coordinate(Publisher::Bound(&storage)).unwrap()),
+                    installation,
+                )
+            }
+            LockState::UnlimitedBesideAnUnlimitedGuard => {
+                (Box::new(coordinate_unbound(&root).unwrap()), unbound)
+            }
+            LockState::UnlimitedBesideAManagedGuard => {
+                let storage = install(&root, limits).unwrap();
+                (
+                    Box::new(coordinate(Publisher::Bound(&storage)).unwrap()),
+                    unbound,
+                )
+            }
+            LockState::UnlimitedBesideAnInstallationWithoutARecord => {
+                fs::write(&control, b"").unwrap();
+                (Box::new(hold(&control, LockMode::Exclusive)), unbound)
+            }
+            LockState::AnotherPolicyInTheRecord => {
+                let storage = install(&root, limits).unwrap();
+                fs::write(&control, encode(limits.with_namespace_entries(7))).unwrap();
+                (Box::new(()), bound(storage))
+            }
+            LockState::NoRecord => {
+                let storage = install(&root, limits).unwrap();
+                fs::write(&control, b"").unwrap();
+                (Box::new(()), bound(storage))
+            }
+            LockState::ADamagedRecord => {
+                let storage = install(&root, limits).unwrap();
+                fs::write(&control, damaged).unwrap();
+                (Box::new(()), bound(storage))
+            }
+            LockState::UnlimitedBesideADamagedRecord => {
+                fs::write(&control, damaged).unwrap();
+                (Box::new(()), unbound)
+            }
+        };
+        attempt_while_held(held, move |contention| {
+            let _announces = crate::tests::contention_at(&control, contention);
+            operation()
         })
     }
 
@@ -838,11 +887,14 @@ mod filesystem {
             Holder::Shared => Some(hold(&control, LockMode::Shared)),
             Holder::Exclusive => Some(hold(&control, LockMode::Exclusive)),
         };
-        attempt_while_held(held, move || match reached {
-            Reached::ByPath => active_policy(Anchor::Ambient(&dir)),
-            Reached::ThroughItsHandle => active_policy(Anchor::Capability(
-                &Dir::open_ambient_dir(&*dir, ambient_authority()).unwrap(),
-            )),
+        attempt_while_held(held, move |contention| {
+            let _announces = crate::tests::contention_at(&control, contention);
+            match reached {
+                Reached::ByPath => active_policy(Anchor::Ambient(&dir)),
+                Reached::ThroughItsHandle => active_policy(Anchor::Capability(
+                    &Dir::open_ambient_dir(&*dir, ambient_authority()).unwrap(),
+                )),
+            }
         })
     }
     fn completed_with_io_kind(
@@ -946,19 +998,23 @@ mod filesystem {
             write_generation(&mut control, 1).unwrap();
         }
         let site = root.clone();
-        let (attempt, result) = attempt_while_held(held, move || match (operation, &bound) {
-            (Operation::Installation, _) => install(&site, limits).map(|_| ()),
-            (Operation::Unbound, _) => {
-                let page = match held_at {
-                    HeldAt::OnThePath => "d/page.html",
-                    _ => "page.html",
-                };
-                admit_page(&coordinate_unbound(&site)?, page, 1, 1)
+        let control = held_dir.join(CONTROL);
+        let (attempt, result) = attempt_while_held(held, move |contention| {
+            let _announces = crate::tests::contention_at(&control, contention);
+            match (operation, &bound) {
+                (Operation::Installation, _) => install(&site, limits).map(|_| ()),
+                (Operation::Unbound, _) => {
+                    let page = match held_at {
+                        HeldAt::OnThePath => "d/page.html",
+                        _ => "page.html",
+                    };
+                    admit_page(&coordinate_unbound(&site)?, page, 1, 1)
+                }
+                (Operation::BoundAfterAForeignPublication, Some(storage)) => {
+                    admit_page(&coordinate(Publisher::Bound(storage))?, "page.html", 1, 1)
+                }
+                (Operation::BoundAfterAForeignPublication, None) => unreachable!(),
             }
-            (Operation::BoundAfterAForeignPublication, Some(storage)) => {
-                admit_page(&coordinate(Publisher::Bound(storage))?, "page.html", 1, 1)
-            }
-            (Operation::BoundAfterAForeignPublication, None) => unreachable!(),
         });
         (attempt, result, root.exists())
     }
@@ -975,13 +1031,16 @@ mod filesystem {
         // A dup and an inherited descriptor refer to the same open file
         // description. Keep that extra reference beyond the logical lease.
         let duplicate = guard.control_file();
+        drop(guard);
         let owned = root.clone();
-        let (attempt, result) = attempt_while_held(guard, move || match &storage {
-            Some(storage) => coordinate(Publisher::Bound(storage)).map(|_| ()),
-            None => install(&owned, limits).map(|_| ()),
-        });
-        drop(duplicate);
-        (attempt, result)
+        let control = root.join(CONTROL);
+        attempt_while_held(duplicate, move |contention| {
+            let _announces = crate::tests::contention_at(&control, contention);
+            match &storage {
+                Some(storage) => coordinate(Publisher::Bound(storage)).map(|_| ()),
+                None => install(&owned, limits).map(|_| ()),
+            }
+        })
     }
 
     /// Where the second name of the control file of a site root is.
@@ -1211,41 +1270,38 @@ mod filesystem {
         }
         let mut child = ChildProcess(command.spawn().unwrap());
         let output = child.0.stdout.take().unwrap();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let reader = std::thread::spawn(move || {
-            let mut held = false;
-            for line in io::BufReader::new(output).lines() {
-                match line {
-                    Ok(line) if line.ends_with("STORAGE_HELD") => {
-                        held = true;
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
-                }
-            }
-            let _ = sender.send(held);
+        let (held, lines) = bounded("the other process holds the lease", move || {
+            let mut lines = io::BufReader::new(output).lines();
+            let held = lines
+                .by_ref()
+                .map_while(Result::ok)
+                .any(|line| line.ends_with("STORAGE_HELD"));
+            (held, lines)
         });
-        let held = receiver.recv_timeout(std::time::Duration::from_secs(20));
-        if !matches!(held, Ok(true)) {
-            let _ = child.0.kill();
-            let _ = child.0.wait();
-            reader.join().unwrap();
-            panic!("child did not reach the held-lock event: {held:?}");
-        }
-        reader.join().unwrap();
+        assert!(held, "child did not reach the held-lock event");
+        /// The other process, which holds the lease until this drops: it
+        /// writes the byte that releases the lease, or kills the process,
+        /// and waits for the end of its output within the step deadline.
         struct Release {
             child: Option<ChildProcess>,
+            lines: Option<io::Lines<io::BufReader<std::process::ChildStdout>>>,
             crash: bool,
         }
         impl Drop for Release {
             fn drop(&mut self) {
+                if std::thread::panicking() {
+                    return;
+                }
                 let mut child = self.child.take().unwrap();
                 if self.crash {
                     child.0.kill().unwrap();
                 } else {
                     child.0.stdin.take().unwrap().write_all(&[1]).unwrap();
                 }
+                let lines = self.lines.take().unwrap();
+                bounded("the other process ends", move || {
+                    lines.map_while(Result::ok).for_each(drop);
+                });
                 let status = child.0.wait().unwrap();
                 assert!(
                     self.crash || status.success(),
@@ -1255,10 +1311,13 @@ mod filesystem {
         }
         let release = Release {
             child: Some(child),
+            lines: Some(lines),
             crash,
         };
         let competing = storage.clone();
-        let (during, result) = attempt_while_held(release, move || {
+        let control = root.join(CONTROL);
+        let (during, result) = attempt_while_held(release, move |contention| {
+            let _announces = crate::tests::contention_at(&control, contention);
             coordinate(Publisher::Bound(&competing)).map(|_| ())
         });
         let guard = coordinate(Publisher::Bound(&storage)).unwrap();
@@ -1269,8 +1328,8 @@ mod filesystem {
     lets_expect! {
         expect(duplicated_control(managed)) as duplicated_storage_control {
             let managed = false;
-            to releases_the_shared_lease_before_the_duplicate_closes { equal((Attempt::Completed, Err(StaticStorageError::Busy))) }
-            when the_lease_is_exclusive { let managed = true; to releases_the_exclusive_lease_before_the_duplicate_closes { equal((Attempt::WaitedForRelease, Ok(()))) } }
+            to releases_the_shared_lease_before_the_duplicate_closes { equal((Attempt::Completed, Ok(()))) }
+            when the_lease_is_exclusive { let managed = true; to releases_the_exclusive_lease_before_the_duplicate_closes { equal((Attempt::Completed, Ok(()))) } }
         }
         expect(hardlinked_control(second, carried, bytes)) as hardlinked_policy_control {
             let second = SecondName::OutsideTheRoot;
@@ -1324,7 +1383,7 @@ mod filesystem {
                 when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
             }
         }
-        expect(unsafe_control(entry)) as nonregular_policy_control {
+        expect(bounded("the installation over a control entry", move || unsafe_control(entry))) as nonregular_policy_control {
             let entry = ControlEntry::Symlink;
             to refuses_the_symlink_and_preserves_its_target { equal((Err(StaticStorageError::InvalidPolicy), "MARKER".as_bytes().to_vec())) }
             when the_control_name_is_a_directory { let entry = ControlEntry::Directory; to refuses_a_directory { equal((Err(StaticStorageError::InvalidPolicy), "MARKER".as_bytes().to_vec())) } }
@@ -1410,7 +1469,7 @@ mod filesystem {
                 to keeps_two_new_staging_entries_in_the_peak { equal((Err(exceeded("namespace entries", 6, 8)), true)) }
             }
         }
-        expect(scanned(contents)) as storage_inventory {
+        expect(bounded("the inventory of a site root", move || scanned(contents))) as storage_inventory {
             let contents = Contents::Ordinary;
             to counts_assets_invalid_metadata_and_remnants { equal(Ok(Usage { bytes: 14, entries: 3 })) }
             when a_file_has_another_hard_link {
@@ -1434,7 +1493,7 @@ mod filesystem {
                 to propagates_the_inventory_error { have_io_kind(io::ErrorKind::PermissionDenied) }
             }
         }
-        expect(vanishing(holding, at, step, writer)) as an_entry_gone_during_the_inventory {
+        expect(bounded("the inventory beside a writer", move || vanishing(holding, at, step, writer))) as an_entry_gone_during_the_inventory {
             let holding = Holding::File;
             let at = At::Entry;
             let step = InventoryStep::Status;
@@ -1604,6 +1663,38 @@ mod filesystem {
             when an_unlimited_publisher_follows_installation {
                 let state = LockState::DefaultAfterPolicy;
                 to requires_binding { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired))) }
+            }
+            when a_policy_is_installed_while_a_managed_guard_is_alive {
+                let state = LockState::InstallationBesideAManagedGuard;
+                to refuses_installation_without_waiting { equal((Attempt::Completed, Err(StaticStorageError::Busy))) }
+            }
+            when an_unlimited_publisher_arrives_while_an_unlimited_guard_is_alive {
+                let state = LockState::UnlimitedBesideAnUnlimitedGuard;
+                to admits_beside_the_other_publisher { equal((Attempt::Completed, Ok(()))) }
+            }
+            when an_unlimited_publisher_arrives_while_a_managed_guard_is_alive {
+                let state = LockState::UnlimitedBesideAManagedGuard;
+                to waits_for_the_competing_publication_and_requires_binding { equal((Attempt::WaitedForRelease, Err(StaticStorageError::BindingRequired))) }
+            }
+            when an_unlimited_publisher_arrives_while_an_installation_holds_the_root_without_a_record {
+                let state = LockState::UnlimitedBesideAnInstallationWithoutARecord;
+                to waits_for_the_installation_and_admits { equal((Attempt::WaitedForRelease, Ok(()))) }
+            }
+            when the_record_of_the_root_carries_another_policy {
+                let state = LockState::AnotherPolicyInTheRecord;
+                to refuses_the_mismatch { equal((Attempt::Completed, Err(StaticStorageError::PolicyMismatch))) }
+            }
+            when the_record_of_the_root_is_gone {
+                let state = LockState::NoRecord;
+                to refuses_the_publication { match_pattern!((Attempt::Completed, Err(_))) }
+            }
+            when the_record_of_the_root_is_damaged {
+                let state = LockState::ADamagedRecord;
+                to refuses_the_record { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
+            }
+            when an_unlimited_publisher_finds_a_damaged_record {
+                let state = LockState::UnlimitedBesideADamagedRecord;
+                to refuses_the_record { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
             }
         }
         expect(inside_managed_storage(site_root, default)) as a_site_root_inside_managed_storage {

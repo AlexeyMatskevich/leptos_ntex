@@ -1,0 +1,12 @@
+about = "a publication without a policy is admitted into a root whose record carries a policy"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_follows_installation::to_requires_binding",
+    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_arrives_while_a_managed_guard_is_alive::to_waits_for_the_competing_publication_and_requires_binding",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        (None, Some(_)) => return Err(StaticStorageError::BindingRequired),\n"
+replace = "        (None, Some(_)) => 0,\n"
