@@ -1,0 +1,11 @@
+about = "the arm for partially blocked mode of the route of a listing builds the route with the in-order builder"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_is_partially_blocked::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "            stream_route_replacing_blocks(additional_context, app_fn, method, true, provided)\n"
+replace = "            in_order_route(additional_context, app_fn, method, provided)\n"

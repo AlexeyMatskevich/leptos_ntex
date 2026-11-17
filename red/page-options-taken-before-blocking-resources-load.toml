@@ -1,0 +1,28 @@
+about = "render_page takes the parts of ResponseOptions before it awaits the blocking resources of the page"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_resource_blocks_the_response::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_is_partially_blocked::when_the_resource_blocks_the_response::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_renders_in_order::when_the_resource_blocks_the_response::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    let built = life\n        .work(async move {\n"
+replace = "    let early_options = res_options.clone();\n    let built = life\n        .work(async move {\n"
+
+[[edit]]
+file = "src/response.rs"
+find = "            let stream = stream.await.ready_chunks(32).map(|n| n.join(\"\"));\n"
+replace = "            let stream = stream.await.ready_chunks(32).map(|n| n.join(\"\"));\n            let early_parts = early_options.commit();\n"
+
+[[edit]]
+file = "src/response.rs"
+find = "            PageBody {\n                stream: Box::pin(\n"
+replace = "            (early_parts, PageBody {\n                stream: Box::pin(\n"
+
+[[edit]]
+file = "src/response.rs"
+find = "                selection,\n            }\n        })\n        .await;\n    let mut parts = res_options.commit();\n    match built {\n        Ok(body) => {\n"
+replace = "                selection,\n            })\n        })\n        .await;\n    match built {\n        Ok((mut parts, body)) => {\n"

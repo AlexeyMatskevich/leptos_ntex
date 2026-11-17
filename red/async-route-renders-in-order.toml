@@ -1,0 +1,11 @@
+about = "the arm for async mode of the route of a listing builds the route with the in-order builder"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_renders_async::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "        SsrMode::Async => async_route(additional_context, app_fn, method, provided),\n"
+replace = "        SsrMode::Async => in_order_route(additional_context, app_fn, method, provided),\n"

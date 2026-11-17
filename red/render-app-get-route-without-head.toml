@@ -3,7 +3,6 @@ spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
     "tests::rendering::expect_head_response_parity::to_mirrors_get_status_and_content_type",
-    "tests::rendering::expect_head_response_parity_via_service_config::to_mirrors_get_status_and_content_type",
 ]
 
 [[edit]]

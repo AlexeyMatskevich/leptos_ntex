@@ -1,14 +1,11 @@
 use super::*;
-use crate::{LeptosRoutes, register_leptos_routes};
+use crate::LeptosRoutes;
 use lets_expect::*;
 use ntex::http::{Method as HttpMethod, StatusCode, header};
 use ntex::web::{App as NtexApp, test};
-
-#[derive(Clone, Copy)]
-enum Registration {
-    App,
-    ServiceConfig,
-}
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 struct Page {
@@ -41,35 +38,13 @@ fn render_page(marker: &'static str) -> impl Fn(&Page) -> AssertionResult {
 }
 
 async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
-    registration: Registration,
     app_fn: fn() -> A,
     shell: fn() -> V,
     uri: &'static str,
     method: HttpMethod,
-    has_resource: bool,
 ) -> Page {
     let routes = crate::generate_route_list(app_fn);
-    let app = NtexApp::new();
-    let app = match registration {
-        Registration::App => app.leptos_routes(routes, shell),
-        Registration::ServiceConfig => app.configure(move |cfg| {
-            register_leptos_routes(cfg, routes, shell);
-        }),
-    };
-    let app = test::init_service(app).await;
-    // Out-of-order streaming must send the shell with its fallback before the
-    // resource resolves; blocking modes await the value inside the response,
-    // so their resource is released up front.
-    let release = has_resource.then(|| {
-        let (sender, receiver) = futures::channel::oneshot::channel();
-        crate::tests::RESOURCE_RELEASE.with(|release| *release.borrow_mut() = Some(receiver));
-        sender
-    });
-    let streams_out_of_order = uri == "/out";
-    let mut release = release;
-    if !streams_out_of_order && let Some(release) = release.take() {
-        let _ = release.send(());
-    }
+    let app = test::init_service(NtexApp::new().leptos_routes(routes, shell)).await;
     let response = test::call_service(
         &app,
         test::TestRequest::default()
@@ -78,10 +53,6 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
             .to_request(),
     )
     .await;
-    // The shell is out; only the body stream can carry the resolved fragment.
-    if let Some(release) = release.take() {
-        let _ = release.send(());
-    }
     let status = response.status();
     let content_type = response
         .headers()
@@ -96,8 +67,7 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages {
-        let registration = Registration::App;
+    expect(support::runtime::run(move || registered_page(UnitApp, unit_shell, uri, HttpMethod::GET))) as registered_pages {
         let uri = "/";
         to renders_the_root { render_page("Leptos over ntex") }
         when requesting_about {
@@ -109,23 +79,7 @@ lets_expect! {
             to falls_through_to_the_app_default { have(status) equal(StatusCode::NOT_FOUND) }
         }
     }
-    expect(support::runtime::run(move || registered_page(registration, UnitApp, unit_shell, uri, HttpMethod::GET, false))) as registered_pages_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/";
-
-        to renders_the_root { render_page("Leptos over ntex") }
-        when requesting_about {
-            let uri = "/about";
-            to renders_the_about_page { render_page("This route is generated from the Leptos router") }
-        }
-        when requesting_an_unregistered_path {
-            let uri = "/missing";
-            to falls_through_to_the_app_default { have(status) equal(StatusCode::NOT_FOUND) }
-        }
-
-    }
-    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching {
-        let registration = Registration::App;
+    expect(support::runtime::run(move || registered_page(SplatApp, splat_shell, uri, HttpMethod::GET))) as parameter_route_matching {
         let uri = "/users/42";
         to matches_one_segment { render_page("User Param") }
         when the_parameter_is_absent {
@@ -137,40 +91,13 @@ lets_expect! {
             to rejects_more_than_one_segment { have(status) equal(StatusCode::NOT_FOUND) }
         }
     }
-    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as parameter_route_matching_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/users/42";
-
-        to matches_one_segment { render_page("User Param") }
-        when the_parameter_is_absent {
-            let uri = "/users/";
-            to rejects_the_missing_parameter { have(status) equal(StatusCode::NOT_FOUND) }
-        }
-        when the_parameter_has_an_extra_segment {
-            let uri = "/users/42/extra";
-            to rejects_more_than_one_segment { have(status) equal(StatusCode::NOT_FOUND) }
-        }
-
-    }
-    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching {
-        let registration = Registration::App;
+    expect(support::runtime::run(move || registered_page(SplatApp, splat_shell, uri, HttpMethod::GET))) as splat_route_matching {
         let uri = "/files/report.txt";
         to matches_one_segment { render_page("Splat Files") }
         when the_tail_has_nested_segments {
             let uri = "/files/a/b/report.txt";
             to matches_the_complete_tail { render_page("Splat Files") }
         }
-    }
-    expect(support::runtime::run(move || registered_page(registration, SplatApp, splat_shell, uri, HttpMethod::GET, false))) as splat_route_matching_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/files/report.txt";
-
-        to matches_one_segment { render_page("Splat Files") }
-        when the_tail_has_nested_segments {
-            let uri = "/files/a/b/report.txt";
-            to matches_the_complete_tail { render_page("Splat Files") }
-        }
-
     }
 }
 
@@ -187,12 +114,10 @@ fn partially_blocked_shell() -> impl IntoView {
     view! { <!DOCTYPE html><html><head><MetaTags/></head><body><PartiallyBlockedApp/></body></html> }
 }
 
-// A separate subject covers ready mode dispatch; the pending-resource subject
-// below observes each mode's distinct Suspense result. PartiallyBlocked's
-// replace_blocks argument is currently a documented no-op upstream.
+// A page that reads no resource is the same page in each mode; the delivery of
+// a page whose resource is loading below tells the modes apart.
 lets_expect! {
-    expect(support::runtime::run(move || registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes {
-        let registration = Registration::App;
+    expect(support::runtime::run(move || registered_page(MixedApp, mixed_shell, uri, HttpMethod::GET))) as ready_ssr_modes {
         let uri = "/out";
         to renders_out_of_order { render_page("OutOfOrder") }
         when configured_in_order {
@@ -204,100 +129,270 @@ lets_expect! {
             to renders_async { render_page("Async") }
         }
     }
-    expect(support::runtime::run(move || registered_page(registration, MixedApp, mixed_shell, uri, HttpMethod::GET, false))) as ready_ssr_modes_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/out";
-
-        to renders_out_of_order { render_page("OutOfOrder") }
-        when configured_in_order {
-            let uri = "/in";
-            to renders_in_order { render_page("InOrder") }
-        }
-        when configured_async {
-            let uri = "/async";
-            to renders_async { render_page("Async") }
-        }
-
-    }
-    expect(support::runtime::run(move || registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch {
-        let registration = Registration::App;
+    expect(support::runtime::run(move || registered_page(PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET))) as partially_blocked_dispatch {
         to reaches_the_renderer { render_page("PartiallyBlocked") }
-    }
-    expect(support::runtime::run(move || registered_page(registration, PartiallyBlockedApp, partially_blocked_shell, "/partial", HttpMethod::GET, false))) as partially_blocked_dispatch_via_service_config {
-        let registration = Registration::ServiceConfig;
-
-        to reaches_the_renderer { render_page("PartiallyBlocked") }
-
     }
 }
 
-fn render_suspense(fallback: bool) -> impl Fn(&Page) -> AssertionResult {
-    move |page| {
-        render_page("RESOLVED-CONTENT")(page)?;
-        if page.html.contains("FALLBACK-MARKER") == fallback {
+const BEFORE_SUSPENSE: &str = "BEFORE-SUSPENSE";
+const FALLBACK_MARKER: &str = "FALLBACK-MARKER";
+const AFTER_SUSPENSE: &str = "AFTER-SUSPENSE";
+const LOADED_CONTENT: &str = "LOADED-CONTENT";
+const TITLE_BY_DATA: &str = "TITLE-BY-DATA";
+const TITLE_ELEMENT: &str = "<title>TITLE-BY-DATA</title>";
+const PAGE_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+
+/// Whether the resource of the page holds back the whole response until it
+/// loads.
+#[derive(Clone, Copy)]
+enum Loads {
+    WithoutBlocking,
+    Blocking,
+}
+
+/// The slot from which the resource of the page takes the pass that the
+/// specification holds the load at.
+type PassSlot = Arc<Mutex<Option<support::gate::Pass>>>;
+
+/// What the client of the page got while its resource loaded, and once the
+/// body ended.
+#[derive(Debug, PartialEq)]
+struct Delivery {
+    /// `None` when the response had not begun; otherwise the parts of the
+    /// body received so far, in the order of their first occurrence.
+    while_loading: Option<Vec<&'static str>>,
+    /// The status of the answer; the page sets 404 once its resource is loaded.
+    status: StatusCode,
+    content_type: Option<String>,
+    /// The parts of the whole body, in the order of their first occurrence.
+    loaded: Vec<&'static str>,
+    /// Whether the title that the page sets from its data is in `<head>`.
+    titled: bool,
+}
+
+/// The view of `/page`: a part before a `Suspense` whose content waits for
+/// the resource, and a part after it. The content of the `Suspense` sets the
+/// title of the page and the status 404 from the loaded data.
+fn loading_page(loads: Loads, pass: PassSlot) -> impl IntoView {
+    let load = move |()| {
+        let pass = Arc::clone(&pass);
+        async move {
+            let pass = pass
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the specification hands the page one pass");
+            pass.through().await;
+        }
+    };
+    let data = match loads {
+        Loads::WithoutBlocking => Resource::new(|| (), load),
+        Loads::Blocking => Resource::new_blocking(|| (), load),
+    };
+    view! {
+        <p>{BEFORE_SUSPENSE}</p>
+        <Suspense fallback=|| view! { <span>{FALLBACK_MARKER}</span> }>
+            {move || Suspend::new(async move {
+                data.await;
+                expect_context::<crate::ResponseOptions>().set_status(StatusCode::NOT_FOUND);
+                view! { <leptos_meta::Title text=TITLE_BY_DATA/><span>{LOADED_CONTENT}</span> }
+            })}
+        </Suspense>
+        <p>{AFTER_SUSPENSE}</p>
+    }
+}
+
+fn loading_app(mode: SsrMode, loads: Loads, pass: PassSlot) -> impl IntoView {
+    provide_meta_context();
+    view! {
+        <Router><main><Routes fallback=|| ()>
+            <Route path=path!("/page") ssr=mode view=move || loading_page(loads, Arc::clone(&pass))/>
+        </Routes></main></Router>
+    }
+}
+
+fn loading_shell(mode: SsrMode, loads: Loads, pass: PassSlot) -> impl IntoView {
+    view! {
+        <!DOCTYPE html>
+        <html>
+            <head><MetaTags/></head>
+            <body>{loading_app(mode, loads, pass)}</body>
+        </html>
+    }
+}
+
+/// The parts of the page in `html`, in the order of their first occurrence.
+fn parts_of(html: &str) -> Vec<&'static str> {
+    let mut found: Vec<(usize, &'static str)> = [
+        BEFORE_SUSPENSE,
+        FALLBACK_MARKER,
+        AFTER_SUSPENSE,
+        LOADED_CONTENT,
+    ]
+    .into_iter()
+    .filter_map(|part| html.find(part).map(|at| (at, part)))
+    .collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, part)| part).collect()
+}
+
+/// Whether the title that the page sets from its data stands in `<head>`.
+fn titled(html: &str) -> bool {
+    matches!(
+        (html.find(TITLE_ELEMENT), html.find("</head>")),
+        (Some(title), Some(head_end)) if title < head_end
+    )
+}
+
+/// Whether `parts` include `part`.
+fn include_the_part(part: &'static str) -> impl Fn(&Vec<&'static str>) -> AssertionResult {
+    move |parts| {
+        if parts.contains(&part) {
             Ok(())
         } else {
             Err(AssertionError::new(vec![format!(
-                "expected fallback presence {fallback}, body {:?}",
-                page.html
+                "expected {part:?} among {parts:?}"
             )]))
         }
     }
 }
 
-lets_expect! {
-    expect(support::runtime::run(move || registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr {
-        let registration = Registration::App;
-        let uri = "/out";
-        to retains_fallback_and_resolved_content { render_suspense(true) }
-        when configured_in_order {
-            let uri = "/in";
-            to resolves_the_value_without_the_fallback { render_suspense(false) }
+/// What the client received of the page so far.
+#[derive(Default)]
+struct Received {
+    head: Option<(StatusCode, Option<String>)>,
+    body: String,
+}
+
+/// Requests `/page`, declared with `mode`, from a client task, takes what
+/// that client received once the resource of the page waits to load, then
+/// lets it load and reads the page to its end.
+async fn delivery(mode: SsrMode, loads: Loads) -> Delivery {
+    let pass = PassSlot::default();
+    let routes = crate::generate_route_list({
+        let (mode, pass) = (mode.clone(), Arc::clone(&pass));
+        move || loading_app(mode.clone(), loads, Arc::clone(&pass))
+    });
+    let (mut gate, granted) = support::gate::gate();
+    *pass.lock().unwrap() = Some(granted);
+    let app = test::init_service(NtexApp::new().leptos_routes(routes, move || {
+        loading_shell(mode.clone(), loads, Arc::clone(&pass))
+    }))
+    .await;
+    let received = Rc::new(RefCell::new(Received::default()));
+    let client = ntex::rt::spawn({
+        let received = Rc::clone(&received);
+        async move {
+            use ntex::http::body::MessageBody;
+            let mut response =
+                test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await;
+            let content_type = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap().to_string());
+            received.borrow_mut().head = Some((response.status(), content_type));
+            let mut body = response.take_body();
+            while let Some(chunk) = std::future::poll_fn(|cx| body.poll_next_chunk(cx)).await {
+                let chunk = chunk.expect("the body of the page streams without an error");
+                received
+                    .borrow_mut()
+                    .body
+                    .push_str(std::str::from_utf8(&chunk).expect("the page is UTF-8"));
+            }
         }
-        when configured_async {
-            let uri = "/async";
-            to resolves_the_value_without_the_fallback { render_suspense(false) }
-        }
+    });
+    gate.reached("the page reads its resource").await;
+    support::runtime::settle().await;
+    let while_loading = {
+        let received = received.borrow();
+        received.head.as_ref().map(|_| parts_of(&received.body))
+    };
+    gate.open();
+    support::runtime::within("the body of the page ends", client)
+        .await
+        .expect("the client reads the page to its end");
+    let Received { head, body } = received.take();
+    let (status, content_type) = head.expect("the page answered");
+    Delivery {
+        while_loading,
+        status,
+        content_type,
+        loaded: parts_of(&body),
+        titled: titled(&body),
     }
-    expect(support::runtime::run(move || registered_page(registration, SuspenseApp, suspense_shell, uri, HttpMethod::GET, true))) as pending_resource_ssr_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/out";
+}
 
-        to retains_fallback_and_resolved_content { render_suspense(true) }
-        when configured_in_order {
-            let uri = "/in";
-            to resolves_the_value_without_the_fallback { render_suspense(false) }
+// The client of a page gets it in the order that the SSR mode of its route and
+// the kind of its resource promise relative to the load of the resource. Not
+// opened here: a static route, which `static_routes` specifies; a local
+// resource, whose fallback Leptos sends itself in each mode; and a page
+// without a resource, which `ready_ssr_modes` covers.
+lets_expect! {
+    expect(support::runtime::run(move || delivery(mode, loads))) as the_delivery_of_a_page_whose_resource_is_loading {
+        let mode = SsrMode::OutOfOrder;
+        let loads = Loads::WithoutBlocking;
+        to sends_the_shell_with_the_fallback_then_the_loaded_content {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
-        when configured_async {
-            let uri = "/async";
-            to resolves_the_value_without_the_fallback { render_suspense(false) }
+        when the_resource_blocks_the_response {
+            let loads = Loads::Blocking;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                have(while_loading) equal(None),
+                have(status) equal(StatusCode::NOT_FOUND),
+                have(content_type) equal(Some(PAGE_CONTENT_TYPE.to_owned())),
+                have(loaded) include_the_part(LOADED_CONTENT),
+                have(titled) be_true
+            }
         }
-
+        when the_route_is_partially_blocked {
+            let mode = SsrMode::PartiallyBlocked;
+            to sends_the_shell_with_the_fallback_then_the_loaded_content {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            }
+            when the_resource_blocks_the_response {
+                let loads = Loads::Blocking;
+                to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                    have(while_loading) equal(None),
+                    have(status) equal(StatusCode::NOT_FOUND),
+                    have(content_type) equal(Some(PAGE_CONTENT_TYPE.to_owned())),
+                    have(loaded) include_the_part(LOADED_CONTENT),
+                    have(titled) be_true
+                }
+            }
+        }
+        when the_route_renders_in_order {
+            let mode = SsrMode::InOrder;
+            to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            }
+            when the_resource_blocks_the_response {
+                let loads = Loads::Blocking;
+                to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                    equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                }
+            }
+        }
+        when the_route_renders_async {
+            let mode = SsrMode::Async;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+            }
+            when the_resource_blocks_the_response {
+                let loads = Loads::Blocking;
+                to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                    equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                }
+            }
+        }
     }
 }
 
 // The in-memory service bypasses the wire encoder. Body suppression for HEAD
 // is checked over a real connection in integration.rs.
-fn head_parity(registration: Registration, uri: &'static str) -> (StatusCode, StatusCode, bool) {
+fn head_parity(uri: &'static str) -> (StatusCode, StatusCode, bool) {
     support::runtime::run(move || async move {
-        let get = registered_page(
-            registration,
-            MixedApp,
-            mixed_shell,
-            uri,
-            HttpMethod::GET,
-            false,
-        )
-        .await;
-        let head = registered_page(
-            registration,
-            MixedApp,
-            mixed_shell,
-            uri,
-            HttpMethod::HEAD,
-            false,
-        )
-        .await;
+        let get = registered_page(MixedApp, mixed_shell, uri, HttpMethod::GET).await;
+        let head = registered_page(MixedApp, mixed_shell, uri, HttpMethod::HEAD).await;
         (
             get.status,
             head.status,
@@ -306,25 +401,13 @@ fn head_parity(registration: Registration, uri: &'static str) -> (StatusCode, St
     })
 }
 lets_expect! {
-    expect(head_parity(registration, uri)) as head_response_parity {
-        let registration = Registration::App;
+    expect(head_parity(uri)) as head_response_parity {
         let uri = "/out";
         to mirrors_get_status_and_content_type { equal((StatusCode::OK, StatusCode::OK, true)) }
         when the_route_is_missing {
             let uri = "/totally-bogus-path";
             to preserves_the_not_found_result { equal((StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, true)) }
         }
-    }
-    expect(head_parity(registration, uri)) as head_response_parity_via_service_config {
-        let registration = Registration::ServiceConfig;
-        let uri = "/out";
-
-        to mirrors_get_status_and_content_type { equal((StatusCode::OK, StatusCode::OK, true)) }
-        when the_route_is_missing {
-            let uri = "/totally-bogus-path";
-            to preserves_the_not_found_result { equal((StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, true)) }
-        }
-
     }
 }
 

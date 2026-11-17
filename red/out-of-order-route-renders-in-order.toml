@@ -2,8 +2,7 @@ about = "the arm for out-of-order mode of the route of a listing builds the rout
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
-    "tests::rendering::expect_pending_resource_ssr::to_retains_fallback_and_resolved_content",
-    "tests::rendering::expect_pending_resource_ssr_via_service_config::to_retains_fallback_and_resolved_content",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
 ]
 
 [[edit]]

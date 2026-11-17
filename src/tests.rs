@@ -248,60 +248,6 @@ fn unit_shell() -> impl IntoView {
     }
 }
 
-// A view that reads an async `Resource` under `<Suspense>`. The whole point
-// is that the three streaming modes render its `<Suspense>` DIFFERENTLY:
-//   * OutOfOrder: emits the FALLBACK in the shell, then streams the resolved
-//     fragment out of order (so the body contains BOTH the fallback marker
-//     and an out-of-order replacement chunk).
-//   * InOrder / Async: block until the resource resolves, so the body has the
-//     RESOLVED content in place and NO fallback marker.
-// Deleting the InOrder/Async match arm falls back to the OutOfOrder renderer,
-// which a fallback-marker assertion then catches.
-thread_local! {
-    // A test that renders `SuspendedView` hands the pending resource a
-    // release here, so the test decides the moment at which it resolves.
-    pub(super) static RESOURCE_RELEASE: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[component]
-fn SuspendedView() -> impl IntoView {
-    let data = Resource::new(
-        || (),
-        |_| async move {
-            let release = RESOURCE_RELEASE
-                .with(|release| release.borrow_mut().take())
-                .expect("a test that renders SuspendedView hands it a release");
-            let _ = release.await;
-            String::from("RESOLVED-CONTENT")
-        },
-    );
-    view! {
-        <Suspense fallback=move || view! { <span>"FALLBACK-MARKER"</span> }>
-            {move || Suspend::new(async move {
-                let value = data.await;
-                view! { <span>{value}</span> }
-            })}
-        </Suspense>
-    }
-}
-
-#[component]
-fn SuspenseApp() -> impl IntoView {
-    provide_meta_context();
-    view! {
-        <Router>
-            <main>
-                <Routes fallback=|| view! { <p>"Not Found"</p> }>
-                    <Route path=path!("/out") ssr=SsrMode::OutOfOrder view=SuspendedView/>
-                    <Route path=path!("/in") ssr=SsrMode::InOrder view=SuspendedView/>
-                    <Route path=path!("/async") ssr=SsrMode::Async view=SuspendedView/>
-                </Routes>
-            </main>
-        </Router>
-    }
-}
-
 // Routes exercising the non-Static `PathSegment` kinds: a `:param` and a
 // terminal `*splat`. The splat view must win over the router fallback for
 // BOTH single-segment and nested URLs — the regression pinned here is the
@@ -398,21 +344,6 @@ fn NestedApp() -> impl IntoView {
 #[component]
 fn EmptyApp() -> impl IntoView {
     view! { <h1>"empty"</h1> }
-}
-
-fn suspense_shell() -> impl IntoView {
-    view! {
-        <!DOCTYPE html>
-        <html lang="en">
-            <head>
-                <meta charset="utf-8"/>
-                <MetaTags/>
-            </head>
-            <body>
-                <SuspenseApp/>
-            </body>
-        </html>
-    }
 }
 
 #[server(
