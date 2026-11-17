@@ -1,0 +1,31 @@
+about = "entry::answer drops the work of the handler and answers 400 once the connection of its request has read the end of the stream of the client or is no longer active"
+spec = "src/tests/waiting_work.rs"
+target = "lib"
+fails = [
+    "tests::waiting_work::expect_the_work_of_the_routes_whose_client_leaves_while_they_wait::to_goes_on_as_for_a_client_that_stays_for_a_request_without_a_body",
+    "tests::waiting_work::expect_the_work_of_the_routes_whose_client_leaves_while_they_wait::when_the_body_is_within_what_ntex_decodes_ahead::to_goes_on_as_for_a_client_that_stays",
+    "tests::waiting_work::expect_the_work_of_the_routes_whose_client_leaves_while_they_wait::when_the_body_runs_beyond_what_ntex_decodes_ahead::to_goes_on_as_for_a_client_that_stays",
+    "tests::waiting_work::expect_the_work_of_the_routes_whose_client_leaves_while_they_wait::when_its_declared_length_exceeds_the_limit::to_goes_on_as_for_a_client_that_stays",
+    "tests::waiting_work::expect_the_work_of_the_routes_whose_client_leaves_while_they_wait::when_it_exceeds_the_limit_once_read::to_goes_on_as_for_a_client_that_stays",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let answered = exit.while_unread(answer).await;
+"""
+replace = """
+        let answered = {
+            let io = request.io().cloned();
+            let mut work = std::pin::pin!(exit.while_unread(answer));
+            std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+                std::task::Poll::Pending
+                    if io.as_ref().is_some_and(|io| io.is_read_eof() || !io.is_active()) =>
+                {
+                    std::task::Poll::Ready(Err(BodyFailed::Errored))
+                }
+                polled => polled,
+            })
+            .await
+        };
+"""

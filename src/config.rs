@@ -98,6 +98,10 @@ pub struct LeptosServerFnConfig {
     /// and "Header fields" of the rustdoc of
     /// [`ResponseOptions`](crate::ResponseOptions) give what that answer
     /// takes of them.
+    /// The end or a reset of the connection before the end of the body is
+    /// such an error while the route reads the body; at any other point it
+    /// does not drop the work, as the rustdoc of
+    /// [`NtexExecutor`](crate::NtexExecutor) says.
     /// When it stops before the end of the body that the HTTP/1 service of
     /// ntex 4.8 handed to the route, that service closes the connection after
     /// the response unless it had already read the end of that body; a read

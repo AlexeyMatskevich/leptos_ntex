@@ -1,16 +1,27 @@
-//! What becomes of the work of a route of the adapter that waits before its
-//! answer, given a request body, when the client ends the connection: the
-//! entries of [`Waiting`] for the bodies of [`Body`], each on a System of
-//! its own over `support::wire::MemoryPeer`; and what the input of a server
-//! function whose middleware waits takes of a body that arrives after the
-//! head of its request.
+//! What the application observes of the work of a route of the adapter that
+//! waits before its answer, given a request body, when the connection of its
+//! client changes in a way of [`Leaving`]: the entries of [`Waiting`] for the
+//! bodies of [`Body`], each on a System of its own over
+//! `support::wire::MemoryPeer`; and what the input of a server function whose
+//! middleware waits takes of a body that arrives after the head of its
+//! request.
 //!
-//! Pruned: a body of which more bytes follow the point where the adapter
-//! drops it than the read buffer of the connection takes. Once nothing takes
-//! the body, ntex-io 3.13.1 stops reading the connection while its read
-//! buffer holds the high watermark of its configuration (`read_buf().high`,
-//! `16 * 1024 - 24` bytes by default), so the end of the connection behind
-//! those bytes is not read.
+//! Pruned:
+//!
+//! - a change while the body of a response waits for its next chunk, which
+//!   `a_disconnect_while_the_body_of_a_response_waits` and
+//!   `the_waiting_bodies_kept_until_their_next_chunk_after_the_client_left`
+//!   in `src/entry/reply_specs.rs` hold, and with them the pages of the
+//!   streamed modes after their first chunk, the HTTP version, the
+//!   half-close setting and unparsed bytes, which only that wait reads;
+//! - a body of which more bytes follow the point where the adapter drops it
+//!   than the read buffer of the connection takes: ntex then reads neither
+//!   the end of the connection nor a reset behind them;
+//! - a static route that declares regeneration: it differs from one without
+//!   only once a request leaves the generation of its page, which a change of
+//!   the connection does not make it do;
+//! - the read rate and the idle limit of a request body, which the specs of
+//!   `src/entry/request_body_specs.rs` hold.
 
 use super::*;
 use futures::channel::oneshot;
@@ -19,9 +30,12 @@ use lets_expect::*;
 use ntex::web::{App, HttpRequest, ServiceConfig};
 use server_fn::{ServerFn, error::ServerFnError};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use support::{
     gate::{Gate, Pass, gate},
@@ -329,13 +343,21 @@ fn sent(entry: Waiting, body: Body) -> Vec<u8> {
     }
 }
 
-/// Registers on `cfg` the route of `entry`.
-fn routes(entry: Waiting, pages: Vec<crate::NtexRouteListing>, cfg: &mut ServiceConfig) {
+/// Registers on `cfg` the route of `entry`, with `context` as its
+/// `additional_context` callback where its function takes one.
+fn routes<C>(
+    entry: Waiting,
+    pages: Vec<crate::NtexRouteListing>,
+    cfg: &mut ServiceConfig,
+    context: C,
+) where
+    C: Fn() + Clone + Send + 'static,
+{
     match entry {
         Waiting::Page => {
             cfg.route(
                 "/",
-                crate::render_app_async_with_context(|| {}, Waits, Method::Post),
+                crate::render_app_async_with_context(context, Waits, Method::Post),
             );
         }
         Waiting::ResponseInner => {
@@ -344,7 +366,7 @@ fn routes(entry: Waiting, pages: Vec<crate::NtexRouteListing>, cfg: &mut Service
                 ntex::web::post().to(
                     move |req: HttpRequest, payload: ntex::web::types::Payload| {
                         crate::handle_response_inner(
-                            || {},
+                            context.clone(),
                             Waits,
                             req,
                             payload.into_inner(),
@@ -360,17 +382,17 @@ fn routes(entry: Waiting, pages: Vec<crate::NtexRouteListing>, cfg: &mut Service
         Waiting::FallbackShell | Waiting::FallbackFile => {
             cfg.route(
                 "/{tail}*",
-                crate::file_and_error_handler_with_context(
-                    || {},
-                    |_: LeptosOptions| {
-                        view! { <Waits/> }
-                    },
-                ),
+                crate::file_and_error_handler_with_context(context, |_: LeptosOptions| {
+                    view! { <Waits/> }
+                }),
             );
         }
         Waiting::PackageFile => {}
         Waiting::FunctionReadingItsBody | Waiting::FunctionWithoutBodyInput => {
-            cfg.route("/api/{tail}*", crate::handle_server_fns_with_context(|| {}));
+            cfg.route(
+                "/api/{tail}*",
+                crate::handle_server_fns_with_context(context),
+            );
         }
     }
 }
@@ -420,10 +442,25 @@ fn waiting_place(entry: Waiting, site: &Site, pass: Pass) -> Option<crate::check
     Some(armed)
 }
 
-/// A middleware of the application that sends on its channel once the
-/// answer of the inner service to the first request it takes ends: it
-/// completes or is dropped.
-struct Ending(Rc<Cell<Option<oneshot::Sender<()>>>>);
+/// How the answer of the inner service of the application to a request
+/// ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// It returned a response with this status.
+    Answered(u16),
+    /// It returned an error.
+    Failed,
+    /// It was dropped before it returned.
+    Dropped,
+}
+
+/// A middleware of the application that keeps the connection of the first
+/// request it takes and sends on its channel how the answer of the inner
+/// service to that request ends.
+struct Ending {
+    ended: Rc<Cell<Option<oneshot::Sender<Outcome>>>>,
+    io: Rc<RefCell<Option<ntex::io::IoRef>>>,
+}
 
 impl<S, St> ntex::service::Middleware<S, St> for Ending {
     type Service = EndingService<S>;
@@ -431,7 +468,8 @@ impl<S, St> ntex::service::Middleware<S, St> for Ending {
     fn create(&self, _: &St, service: S) -> Self::Service {
         EndingService {
             service,
-            ended: Rc::clone(&self.0),
+            ended: Rc::clone(&self.ended),
+            io: Rc::clone(&self.io),
         }
     }
 }
@@ -439,16 +477,17 @@ impl<S, St> ntex::service::Middleware<S, St> for Ending {
 /// The service of [`Ending`].
 struct EndingService<S> {
     service: S,
-    ended: Rc<Cell<Option<oneshot::Sender<()>>>>,
+    ended: Rc<Cell<Option<oneshot::Sender<Outcome>>>>,
+    io: Rc<RefCell<Option<ntex::io::IoRef>>>,
 }
 
-/// Sends on its channel when it is dropped.
-struct OnEnd(Option<oneshot::Sender<()>>);
+/// Sends its outcome on its channel when it is dropped.
+struct OnEnd(Option<oneshot::Sender<Outcome>>, Outcome);
 
 impl Drop for OnEnd {
     fn drop(&mut self) {
         if let Some(sender) = self.0.take() {
-            let _ = sender.send(());
+            let _ = sender.send(self.1);
         }
     }
 }
@@ -467,20 +506,161 @@ where
         req: ntex::web::WebRequest<In>,
         ctx: ntex::service::Ctx<'_, Self, St>,
     ) -> Result<ntex::web::WebResponse, S::Error> {
-        let _on_end = OnEnd(self.ended.take());
-        ctx.call(&self.service, req).await
+        let mut on_end = OnEnd(self.ended.take(), Outcome::Dropped);
+        if on_end.0.is_some() {
+            *self.io.borrow_mut() = req.io().cloned();
+        }
+        let answer = ctx.call(&self.service, req).await;
+        on_end.1 = match &answer {
+            Ok(response) => Outcome::Answered(response.status().as_u16()),
+            Err(_) => Outcome::Failed,
+        };
+        answer
     }
 }
 
-/// Whether the answer of the route of `entry` to its request with `body`
-/// ends within the step deadline after the client ends the connection,
-/// once the work of the route waits at its place.
-fn ends_after_the_client_left(entry: Waiting, body: Body) -> bool {
+/// The number of times the reactive scope of the request of a row was
+/// cleaned up, as `on_cleanup` hooks that [`Cleaned::hook`] registers count
+/// them.
+#[derive(Clone, Default)]
+struct Cleaned(Arc<AtomicUsize>);
+
+thread_local! {
+    /// The [`Cleaned`] of the row whose System runs on this thread.
+    static CLEANED: std::cell::RefCell<Option<Cleaned>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Cleaned {
+    /// A new count, made the [`Cleaned`] of the row whose System runs on
+    /// this thread.
+    fn for_the_row() -> Self {
+        let cleaned = Self::default();
+        CLEANED.with(|row| *row.borrow_mut() = Some(cleaned.clone()));
+        cleaned
+    }
+
+    /// The `additional_context` callback of a row: it registers on the
+    /// current reactive Owner an `on_cleanup` hook that counts for the
+    /// [`Cleaned`] of the row whose System runs on this thread.
+    fn hook() {
+        let cleaned = CLEANED
+            .with(|row| row.borrow().clone())
+            .expect("the row sets its count on the thread of its System");
+        on_cleanup(move || {
+            cleaned.0.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A change of the connection of a row while the work of its route waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    /// The client drops its half of the transport: the server reads the end
+    /// of the stream, and nothing reads what it writes.
+    Closes,
+    /// The client ends its stream and still reads.
+    FinishesWriting,
+    /// The next read of the transport by the server fails with
+    /// `ConnectionReset`.
+    Resets,
+    /// The client ends its stream, then the next read of the transport by
+    /// the server fails with `ConnectionReset`.
+    FinishesWritingThenResets,
+    /// The timer of the connection fires, by `IoRef::notify_timeout`; the
+    /// client stays.
+    TimesOut,
+}
+
+impl Leaving {
+    const ALL: [Self; 5] = [
+        Self::Closes,
+        Self::FinishesWriting,
+        Self::Resets,
+        Self::FinishesWritingThenResets,
+        Self::TimesOut,
+    ];
+
+    /// The changes of [`Leaving::ALL`] that end the stream of the client.
+    const ENDING_THE_STREAM: [Self; 4] = [
+        Self::Closes,
+        Self::FinishesWriting,
+        Self::Resets,
+        Self::FinishesWritingThenResets,
+    ];
+
+    /// Makes this change to the connection of `peer`, whose server half is
+    /// `io`; the peer, unless the change drops it.
+    async fn on(self, peer: MemoryPeer, io: Option<ntex::io::IoRef>) -> Option<MemoryPeer> {
+        match self {
+            Self::Closes => {
+                drop(peer);
+                return None;
+            }
+            Self::FinishesWriting => peer.finish_writing().await,
+            Self::Resets => peer.reset(),
+            Self::FinishesWritingThenResets => {
+                peer.finish_writing().await;
+                peer.reset();
+            }
+            Self::TimesOut => io
+                .expect("the middleware keeps the connection of the request")
+                .notify_timeout(),
+        }
+        Some(peer)
+    }
+}
+
+/// When the answer of the inner service ended, relative to the opening of
+/// the gate at which the work of the route waits, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    BeforeTheGate(Outcome),
+    AfterTheGate(Outcome),
+}
+
+/// What the application observes of the request of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    ended: Ended,
+    /// The cleanups of the request scope after the change of the connection
+    /// and before the gate opened.
+    cleaned_before_the_gate: usize,
+    /// The cleanups of the request scope by the end of the row.
+    cleaned: usize,
+}
+
+/// Whether the server takes every byte handed to it: it waits while each
+/// [`support::runtime::settle`] lets the server take more.
+async fn taken_whole(peer: &MemoryPeer) -> bool {
+    loop {
+        let untaken = peer.untaken();
+        if untaken == 0 {
+            return true;
+        }
+        support::runtime::settle().await;
+        if peer.untaken() == untaken {
+            return false;
+        }
+    }
+}
+
+/// What the application observes of the request of `entry` with `body`
+/// when `leaving` changes its connection once the work of the route waits
+/// at its place and the server took the request, or, without `leaving`,
+/// when the client stays; `None` when the server does not take the request
+/// whole.
+fn seen(leaving: Option<Leaving>, entry: Waiting, body: Body) -> Option<Seen> {
     support::runtime::run(move || async move {
         let site = site(entry).await;
         let (mut gate, pass): (Gate, Pass) = gate();
         let armed = waiting_place(entry, &site, pass);
-        let (ended, end) = oneshot::channel();
+        let cleaned = Cleaned::for_the_row();
+        let (ended, mut end) = oneshot::channel();
+        let io = Rc::new(RefCell::new(None));
         let Site {
             root,
             options,
@@ -492,22 +672,49 @@ fn ends_after_the_client_left(entry: Waiting, body: Body) -> bool {
                     .set_value(options.clone())
                     .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT)),
             )
-            .middleware(Ending(Rc::new(Cell::new(Some(ended)))))
+            .middleware(Ending {
+                ended: Rc::new(Cell::new(Some(ended))),
+                io: Rc::clone(&io),
+            })
             .configure(move |cfg| {
                 cfg.service(crate::site_pkg_dir_service(&options));
-                routes(entry, pages, cfg);
+                routes(entry, pages, cfg, Cleaned::hook);
             });
         let peer = MemoryPeer::serve(app).await;
         peer.send(&sent(entry, body));
         gate.reached("the wait of the work of the route").await;
-        // The client half of the transport closes the connection for the
-        // server when it is dropped.
-        drop(peer);
-        let deadline = ntex::time::Millis::from(step_deadline());
-        let ended = ntex::time::timeout(deadline, end).await.is_ok();
-        drop(gate);
+        if !taken_whole(&peer).await {
+            return None;
+        }
+        let io = io.borrow().clone();
+        let peer = match leaving {
+            Some(leaving) => leaving.on(peer, io).await,
+            None => Some(peer),
+        };
+        support::runtime::settle().await;
+        let early = end
+            .try_recv()
+            .expect("the middleware sends how the answer ends");
+        let cleaned_before_the_gate = cleaned.count();
+        gate.open();
+        let ended = match early {
+            Some(outcome) => Ended::BeforeTheGate(outcome),
+            None => Ended::AfterTheGate(
+                support::runtime::within("the end of the answer", end)
+                    .await
+                    .expect("the middleware sends how the answer ends"),
+            ),
+        };
+        match peer {
+            Some(mut peer) => drop(peer.written_while_settling().await),
+            None => support::runtime::settle().await,
+        }
         drop((armed, root));
-        ended
+        Some(Seen {
+            ended,
+            cleaned_before_the_gate,
+            cleaned: cleaned.count(),
+        })
     })
 }
 
@@ -535,38 +742,111 @@ fn excluded(entry: Waiting, body: Body) -> bool {
     }
 }
 
-/// The number of rows of [`left_running`] that run at once.
+/// The number of rows that run at once.
 const ROWS_AT_ONCE: usize = 4;
 
-/// The rows of the entries of [`Waiting::ALL`] for each of `bodies`, except
-/// those that [`excluded`] leaves out, whose answer does not end by
-/// [`ends_after_the_client_left`], each run on a thread of its own,
-/// [`ROWS_AT_ONCE`] at a time.
-fn left_running(bodies: &[Body]) -> Vec<(Waiting, Body)> {
-    let rows = bodies
+/// The entries of [`Waiting::ALL`] for each of `bodies`, except those that
+/// [`excluded`] leaves out.
+fn pairs(bodies: &[Body]) -> Vec<(Waiting, Body)> {
+    bodies
         .iter()
         .flat_map(|&body| Waiting::ALL.map(|entry| (entry, body)))
         .filter(|&(entry, body)| !excluded(entry, body))
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// [`seen`] of each of `rows`, each run on a thread of its own,
+/// [`ROWS_AT_ONCE`] at a time.
+fn seen_in_rows(rows: &[(Option<Leaving>, Waiting, Body)]) -> Vec<Option<Seen>> {
     rows.chunks(ROWS_AT_ONCE)
         .flat_map(|chunk| {
             std::thread::scope(|scope| {
                 let runs = chunk
                     .iter()
-                    .map(|&(entry, body)| {
-                        let run = scope.spawn(move || ends_after_the_client_left(entry, body));
-                        (entry, body, run)
-                    })
+                    .map(|&(leaving, entry, body)| scope.spawn(move || seen(leaving, entry, body)))
                     .collect::<Vec<_>>();
                 runs.into_iter()
-                    .filter_map(|(entry, body, run)| {
-                        let ended = run
-                            .join()
-                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-                        (!ended).then_some((entry, body))
+                    .map(|run| {
+                        run.join()
+                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
                     })
                     .collect::<Vec<_>>()
             })
+        })
+        .collect()
+}
+
+/// A row whose request a change of its connection changed for the
+/// application: what it observes after the change, and what it observes
+/// when the client stays.
+#[derive(Debug, PartialEq, Eq)]
+struct Changed {
+    leaving: Leaving,
+    entry: Waiting,
+    body: Body,
+    left: Option<Seen>,
+    stayed: Option<Seen>,
+}
+
+/// The rows of each change of [`Leaving::ALL`] for each of [`pairs`] of
+/// `bodies` whose [`seen`] differs from that of the same pair when the
+/// client stays, or is `None`.
+fn changed_by_the_leave(bodies: &[Body]) -> Vec<Changed> {
+    let pairs = pairs(bodies);
+    let rows = pairs
+        .iter()
+        .flat_map(|&(entry, body)| {
+            std::iter::once(None)
+                .chain(Leaving::ALL.map(Some))
+                .map(move |leaving| (leaving, entry, body))
+        })
+        .collect::<Vec<_>>();
+    let seen = seen_in_rows(&rows);
+    rows.iter()
+        .zip(&seen)
+        .collect::<Vec<_>>()
+        .chunks(Leaving::ALL.len() + 1)
+        .flat_map(|runs| {
+            let stayed = *runs[0].1;
+            runs[1..]
+                .iter()
+                .filter_map(move |&(&(leaving, entry, body), &left)| {
+                    let leaving = leaving.expect("each run after the first changes the connection");
+                    (left.is_none() || left != stayed).then_some(Changed {
+                        leaving,
+                        entry,
+                        body,
+                        left,
+                        stayed,
+                    })
+                })
+        })
+        .collect()
+}
+
+/// The rows of each change of [`Leaving::ENDING_THE_STREAM`] for each of
+/// [`pairs`] of `bodies` in which the inner service did not answer `400`
+/// before the gate opened, each with its [`seen`].
+fn not_refused_before_the_gate(bodies: &[Body]) -> Vec<(Leaving, Waiting, Body, Option<Seen>)> {
+    let rows = pairs(bodies)
+        .into_iter()
+        .flat_map(|(entry, body)| {
+            Leaving::ENDING_THE_STREAM.map(|leaving| (Some(leaving), entry, body))
+        })
+        .collect::<Vec<_>>();
+    let seen = seen_in_rows(&rows);
+    rows.into_iter()
+        .zip(seen)
+        .filter(|(_, seen)| {
+            seen.is_none_or(|seen| seen.ended != Ended::BeforeTheGate(Outcome::Answered(400)))
+        })
+        .map(|((leaving, entry, body), seen)| {
+            (
+                leaving.expect("each row changes the connection"),
+                entry,
+                body,
+                seen,
+            )
         })
         .collect()
 }
@@ -813,7 +1093,7 @@ impl Builder {
             | Self::StaticHit
             | Self::FallbackShellWithContext
             | Self::PackageFile
-            | Self::HandleServerFnsWithContext => routes(self.entry(), pages, cfg),
+            | Self::HandleServerFnsWithContext => routes(self.entry(), pages, cfg, || {}),
             Self::AppLeptosRoutes | Self::AppLeptosRoutesWithContext => {
                 unreachable!("the routes of this builder are registered on the App")
             }
@@ -989,7 +1269,7 @@ fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(u16, bool)> {
             .middleware(FailingBody)
             .configure(move |cfg| {
                 cfg.service(crate::site_pkg_dir_service(&options));
-                routes(entry, pages, cfg);
+                routes(entry, pages, cfg, || {});
             });
         let mut peer = MemoryPeer::serve(app).await;
         let call = match route {
@@ -1153,29 +1433,30 @@ lets_expect! {
         }
     }
 
-    expect(left_running(&bodies)) as the_work_of_the_routes_when_the_client_leaves {
+    expect(changed_by_the_leave(&bodies)) as the_work_of_the_routes_whose_client_leaves_while_they_wait {
         let bodies = [Body::None];
 
-        to ends_for_a_request_without_a_body { equal(Vec::<(Waiting, Body)>::new()) }
+        to goes_on_as_for_a_client_that_stays_for_a_request_without_a_body { equal(Vec::<Changed>::new()) }
         when the_body_is_within_what_ntex_decodes_ahead {
             let bodies = [Body::Short(Framing::ContentLength), Body::Short(Framing::Chunked)];
-            to ends { equal(Vec::<(Waiting, Body)>::new()) }
+            to goes_on_as_for_a_client_that_stays { equal(Vec::<Changed>::new()) }
         }
         when the_body_runs_beyond_what_ntex_decodes_ahead {
             let bodies = [Body::Within(Framing::ContentLength), Body::Within(Framing::Chunked)];
-            to ends { equal(Vec::<(Waiting, Body)>::new()) }
-        }
-        when the_body_stops_before_its_end {
-            let bodies = [Body::Stalled(Framing::ContentLength), Body::Stalled(Framing::Chunked)];
-            to ends { equal(Vec::<(Waiting, Body)>::new()) }
+            to goes_on_as_for_a_client_that_stays { equal(Vec::<Changed>::new()) }
         }
         when its_declared_length_exceeds_the_limit {
             let bodies = [Body::DeclaredBeyond];
-            to ends { equal(Vec::<(Waiting, Body)>::new()) }
+            to goes_on_as_for_a_client_that_stays { equal(Vec::<Changed>::new()) }
         }
         when it_exceeds_the_limit_once_read {
             let bodies = [Body::ReadBeyond];
-            to ends { equal(Vec::<(Waiting, Body)>::new()) }
+            to goes_on_as_for_a_client_that_stays { equal(Vec::<Changed>::new()) }
         }
+    }
+    expect(not_refused_before_the_gate(&bodies)) as the_work_of_the_routes_whose_client_leaves_before_the_end_of_its_body {
+        let bodies = [Body::Stalled(Framing::ContentLength), Body::Stalled(Framing::Chunked)];
+
+        to is_dropped_for_the_400_of_a_failed_body { equal(Vec::<(Leaving, Waiting, Body, Option<Seen>)>::new()) }
     }
 }

@@ -83,6 +83,21 @@ pub use response::NtexServerResponse;
 /// - In each of these scopes, a task of the `Server::spawn` of
 ///   [`NtexServerFnBackend`] that keeps the scope, until the task ends.
 ///
+/// A client that ends or resets the connection of a request over HTTP/1
+/// whose head does not have the upgrade flag ends none of these scopes by
+/// itself: the adapter does not watch that connection. While the adapter
+/// builds the response, the HTTP/1 service of ntex 4.8 does not drop the
+/// future of the handler for it, so the work goes on to its answer, as for a
+/// client that stays. While the body of the response waits for its next
+/// chunk, that service drops the body once it finds the connection no longer
+/// active, or once it has read the end of the stream of the client, holds no
+/// undecoded byte of the connection and does not keep half-closed
+/// connections; while undecoded bytes hold the read backpressure, ntex reads
+/// neither that end nor a reset. The rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// says when the end or a reset of the connection before the end of the
+/// request body drops the work.
+///
 /// What holds the scope when it stops sees the stop:
 ///
 /// - While the adapter builds the response, the request is answered with

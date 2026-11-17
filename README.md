@@ -640,6 +640,9 @@ of a render, such as the fetches of its resources, in the application. When
 only requests wait for the render of a route without regeneration, the
 generation of its page drops the render once the last of them leaves; the
 render of a route that declares regeneration goes on when its callers leave.
+When the client of such a request over HTTP/1 ends or resets the connection,
+the request leaves only if that is an error of its body, as the documentation
+of `NtexExecutor` says.
 While a render goes on, the requests and the paths of `try_generate` that join
 the generation of its page wait for it (see above), and under the render limit
 of a policy it holds a render slot, so the generation of a path of
