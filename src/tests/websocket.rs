@@ -405,11 +405,39 @@ enum Layer {
     Replaces,
     /// Announces that it waits, and never returns.
     WaitsAfterTheFunction,
+    /// Polls the function only after one [`Suspension`] of its own.
+    CallsTheFunctionAfterASuspension,
+    /// After one [`Suspension`] of its own, announces that it waits, and
+    /// polls the function from its first poll after the latch of the fixture
+    /// is raised. Raising the latch wakes no task, so that poll is one that
+    /// another event, such as bytes of the client, caused. Before that, it
+    /// does with the ntex request and payload of its request what the
+    /// [`Pair`] names.
+    CallsTheFunctionOnceItsLatchIsRaised(Pair),
+    /// Drops the future of the function before it polls it, holds the probe,
+    /// announces that it waits, and never returns.
+    DropsTheFunctionAndWaits,
     /// Once the function announces that it waits, drops the future of the
     /// function and answers with a new response, `408`.
     AnswersOnceTheFunctionWaits,
     /// Panics once the function has returned.
     PanicsAfterTheFunction,
+}
+
+/// What [`Layer::CallsTheFunctionOnceItsLatchIsRaised`] does with the ntex
+/// request and payload of its request.
+#[derive(Clone, Copy, Debug)]
+enum Pair {
+    /// Hands the function the request that it got.
+    PassesTheRequest,
+    /// Takes them with `NtexRequest::take` and hands the function an
+    /// `NtexRequest` built from them again.
+    BuildsTheRequestAgain,
+    /// Takes them with `NtexRequest::take`, hands the function an
+    /// `NtexRequest` of the ntex request with `Payload::None`, keeps the
+    /// payload, and drops it in the poll in which it finds the latch raised,
+    /// before it polls the function.
+    KeepsThePayload,
 }
 
 /// Who runs the service of the function.
@@ -423,6 +451,13 @@ enum Runner {
     /// A handler of the application that runs the service of
     /// `get_server_fn_service` and returns its response.
     OwnHandler,
+    /// [`Runner::OwnHandler`] that drops the payload of the request and
+    /// hands the service `Payload::None`.
+    OwnHandlerWithoutThePayload,
+    /// [`Runner::OwnHandler`] that polls the future of the service in a task
+    /// that it spawns on its thread with `ntex::rt::spawn`, and returns the
+    /// response of that task.
+    SpawnedHandler,
 }
 
 /// One handshake to `shaped_websocket`.
@@ -462,14 +497,19 @@ fn case(
 
 /// What the route gives the function and its middleware through the
 /// context: the case, the gate of [`Body::SetsAFieldAfterItsGate`], the
-/// acknowledgment of the probe, and the announcement of a wait to the leaf
-/// and to [`Layer::AnswersOnceTheFunctionWaits`].
+/// latch of [`Layer::CallsTheFunctionOnceItsLatchIsRaised`], the
+/// acknowledgment of the probe, and the announcements of waits to the leaf
+/// and of the first one to [`Layer::AnswersOnceTheFunctionWaits`].
 #[derive(Clone)]
 struct Fixture {
     case: Case,
     pass: Arc<Mutex<Option<support::gate::Pass>>>,
+    latch: Arc<std::sync::atomic::AtomicBool>,
+    /// Told of each poll in which [`Layer::CallsTheFunctionOnceItsLatchIsRaised`]
+    /// finds the latch down.
+    latch_polls: futures::channel::mpsc::UnboundedSender<()>,
     dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<bool>>>>,
-    waits: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+    waits: futures::channel::mpsc::UnboundedSender<()>,
     tells_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
     heard_by_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
@@ -497,9 +537,7 @@ impl Fixture {
     }
 
     fn announce_the_wait(&self) {
-        if let Some(waits) = self.waits.lock().unwrap().take() {
-            let _ = waits.send(());
-        }
+        let _ = self.waits.unbounded_send(());
         if let Some(tells) = self.tells_the_layer.lock().unwrap().take() {
             let _ = tells.send(());
         }
@@ -575,9 +613,24 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
         req: NtexRequest,
         _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let fixture = use_context::<Fixture>().expect("the route provides the fixture");
+        let (req, kept) = match fixture.case.layer {
+            Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::BuildsTheRequestAgain) => {
+                (NtexRequest::from(req.take()), None)
+            }
+            Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::KeepsThePayload) => {
+                let (request, payload) = req.take();
+                let kept = crate::request::Affine::try_new(payload)
+                    .expect("the request scope of the thread holds the payload");
+                (
+                    NtexRequest::from((request, ntex::http::Payload::None)),
+                    Some(kept),
+                )
+            }
+            _ => (req, None),
+        };
         let answer = self.0.run(req);
         Box::pin(async move {
-            let fixture = use_context::<Fixture>().expect("the route provides the fixture");
             if let Layer::AnswersOnceTheFunctionWaits = fixture.case.layer {
                 let heard = fixture
                     .heard_by_the_layer
@@ -593,9 +646,36 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
                     }
                 };
             }
+            match fixture.case.layer {
+                Layer::CallsTheFunctionAfterASuspension => Suspension::default().await,
+                Layer::CallsTheFunctionOnceItsLatchIsRaised(_) => {
+                    Suspension::default().await;
+                    fixture.announce_the_wait();
+                    std::future::poll_fn(|_| {
+                        if fixture.latch.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::task::Poll::Ready(())
+                        } else {
+                            let _ = fixture.latch_polls.unbounded_send(());
+                            std::task::Poll::Pending
+                        }
+                    })
+                    .await;
+                    drop(kept);
+                }
+                Layer::DropsTheFunctionAndWaits => {
+                    drop(answer);
+                    let _probe = fixture.probe();
+                    fixture.announce_the_wait();
+                    return futures::future::pending().await;
+                }
+                _ => {}
+            }
             let mut response = answer.await;
             match fixture.case.layer {
-                Layer::Passes => {}
+                Layer::Passes
+                | Layer::CallsTheFunctionAfterASuspension
+                | Layer::CallsTheFunctionOnceItsLatchIsRaised(_)
+                | Layer::DropsTheFunctionAndWaits => {}
                 Layer::SetsAField => {
                     response.with_mut(|native| {
                         native.headers_mut().append(
@@ -709,34 +789,120 @@ async fn shaped_websocket(
 }
 
 /// The handler of an application that runs the service of a server function
-/// itself, with the fixture in the context of an Owner of its own.
+/// itself, as `runner` names it, with the fixture in the context of an Owner
+/// of its own.
 async fn own_handler(
+    runner: Runner,
     fixture: Fixture,
     req: ntex::web::HttpRequest,
     payload: ntex::web::types::Payload,
 ) -> ntex::web::HttpResponse {
     let mut service =
         crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    let payload = match runner {
+        Runner::OwnHandler | Runner::SpawnedHandler => payload.into_inner(),
+        Runner::OwnHandlerWithoutThePayload => {
+            drop(payload);
+            ntex::http::Payload::None
+        }
+        Runner::CatchAll | Runner::ByPath => {
+            unreachable!("the routes of the adapter run the service themselves")
+        }
+    };
     let owner = Owner::new();
     owner.with(|| provide_context(fixture));
     let answer = owner.with(|| {
         leptos::reactive::computed::ScopedFuture::new(
-            service.run(NtexRequest::from((req, payload.into_inner()))),
+            service.run(NtexRequest::from((req, payload))),
         )
     });
-    answer.await.take()
+    let response = match runner {
+        Runner::SpawnedHandler => ntex::rt::spawn(answer)
+            .await
+            .expect("the spawned task returns"),
+        _ => answer.await,
+    };
+    response.take()
+}
+
+/// A transport over which a stand serves its application.
+trait Serving {
+    type Peer;
+
+    /// Serves `app` with the HTTP/1 service of ntex, `HttpService::h1`, on
+    /// the current runtime, over a new connection whose client the peer is.
+    async fn serve<U, S>(app: U) -> Self::Peer
+    where
+        U: ntex::service::IntoServiceFactory<S, (), ntex::http::Request>,
+        S: ntex::service::ServiceFactory<(), ntex::http::Request> + 'static,
+        S::Error: ntex::http::ResponseError + 'static,
+        S::InitError: ntex::error::IntoFailure,
+        S::Res: Into<ntex::http::Response>;
+}
+
+/// The transport of `ntex::io::testing`, `support::wire::MemoryPeer`.
+struct InMemory;
+
+impl Serving for InMemory {
+    type Peer = support::wire::MemoryPeer;
+
+    async fn serve<U, S>(app: U) -> Self::Peer
+    where
+        U: ntex::service::IntoServiceFactory<S, (), ntex::http::Request>,
+        S: ntex::service::ServiceFactory<(), ntex::http::Request> + 'static,
+        S::Error: ntex::http::ResponseError + 'static,
+        S::InitError: ntex::error::IntoFailure,
+        S::Res: Into<ntex::http::Response>,
+    {
+        support::wire::MemoryPeer::serve(app).await
+    }
+}
+
+/// A TCP connection over the loopback interface, which the server accepts
+/// with `ntex::rt::from_tcp_stream`; `support::wire::TcpPeer` blocks the
+/// thread that drives it, here the thread of the server.
+struct OverTcp;
+
+impl Serving for OverTcp {
+    type Peer = support::wire::TcpPeer;
+
+    async fn serve<U, S>(app: U) -> Self::Peer
+    where
+        U: ntex::service::IntoServiceFactory<S, (), ntex::http::Request>,
+        S: ntex::service::ServiceFactory<(), ntex::http::Request> + 'static,
+        S::Error: ntex::http::ResponseError + 'static,
+        S::InitError: ntex::error::IntoFailure,
+        S::Res: Into<ntex::http::Response>,
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
+        let peer = support::wire::TcpPeer::connect(
+            listener
+                .local_addr()
+                .expect("a bound listener has an address"),
+        );
+        let (accepted, _) = listener.accept().expect("the listener accepts the peer");
+        let io = ntex::rt::from_tcp_stream(accepted, ntex::SharedCfg::default())
+            .expect("ntex takes the accepted stream");
+        let service = ntex::service::Pipeline::new(
+            (),
+            ntex::http::HttpService::<_, ntex::io::Io, S::Error>::h1(app),
+        );
+        ntex::rt::spawn(async move {
+            let _ = service.call(io).await;
+        });
+        peer
+    }
 }
 
 /// A peer of the application that serves `shaped_websocket` for `case`
-/// with `fixture`, whose context callback sends to `cleanups` when the
-/// context of its request is cleaned up.
-async fn shaped_peer(
+/// with `fixture` over the transport `T`, whose context callback sends to
+/// `cleanups` when the context of its request is cleaned up.
+async fn shaped_peer<T: Serving>(
     case: Case,
     fixture: Fixture,
     cleanups: futures::channel::mpsc::UnboundedSender<()>,
-) -> support::wire::MemoryPeer {
+) -> T::Peer {
     use crate::LeptosRoutes;
-    use support::wire::MemoryPeer;
     register_explicit::<ShapedWebsocket>();
     let context = {
         let fixture = fixture.clone();
@@ -763,21 +929,23 @@ async fn shaped_peer(
     let app = NtexApp::new().middleware(middleware);
     match case.runner {
         Runner::CatchAll => {
-            MemoryPeer::serve(app.route(
+            T::serve(app.route(
                 "/api/{tail}*",
                 crate::handle_server_fns_with_context(context),
             ))
             .await
         }
         Runner::ByPath => {
-            MemoryPeer::serve(app.leptos_routes_with_context(Vec::new(), context, || ())).await
+            T::serve(app.leptos_routes_with_context(Vec::new(), context, || ())).await
         }
-        Runner::OwnHandler => {
-            MemoryPeer::serve(app.route(
+        runner @ (Runner::OwnHandler
+        | Runner::OwnHandlerWithoutThePayload
+        | Runner::SpawnedHandler) => {
+            T::serve(app.route(
                 "/api/{tail}*",
                 ntex::web::get().to(
                     move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
-                        own_handler(fixture.clone(), req, payload)
+                        own_handler(runner, fixture.clone(), req, payload)
                     },
                 ),
             ))
@@ -813,18 +981,20 @@ fn handshake(case: Case) -> Seen {
         use support::wire::{self, Framing, Version};
         let (mut gate, pass) = support::gate::gate();
         let (dropped, dropped_rx) = futures::channel::oneshot::channel();
-        let (waits, _waits_rx) = futures::channel::oneshot::channel();
+        let (waits, _waits_rx) = futures::channel::mpsc::unbounded();
         let (tells_the_layer, heard_by_the_layer) = Fixture::told_to_the_layer();
         let (cleanups, _cleanups_rx) = futures::channel::mpsc::unbounded();
         let fixture = Fixture {
             case,
             pass: Arc::new(Mutex::new(Some(pass))),
+            latch: Arc::default(),
+            latch_polls: futures::channel::mpsc::unbounded().0,
             dropped: Arc::new(Mutex::new(Some(dropped))),
-            waits: Arc::new(Mutex::new(Some(waits))),
+            waits,
             tells_the_layer,
             heard_by_the_layer,
         };
-        let mut peer = shaped_peer(case, fixture, cleanups).await;
+        let mut peer = shaped_peer::<InMemory>(case, fixture, cleanups).await;
         let mut call = support::ws::handshake(ShapedWebsocket::PATH);
         if let Some(referer) = case.html_referer {
             call = call
@@ -893,13 +1063,26 @@ fn handshake(case: Case) -> Seen {
 struct Left {
     /// Whether the probe was dropped while the context of its request was
     /// readable, once the runtime settled after the client left; `None`
-    /// when the probe was not dropped by then.
+    /// when the probe was not dropped by then. Over TCP, the drop is awaited
+    /// up to the step deadline instead.
     dropped_in_its_context: Option<bool>,
     /// How many times the context of the request was cleaned up by then.
     cleanups: usize,
     /// Whether the client received bytes of an answer from the
-    /// announcement of the wait until the runtime settled after it left.
+    /// announcement of the wait until the runtime settled after it left;
+    /// over TCP, until the server ended the connection after the drop of
+    /// the probe, and `false` for a client that no longer reads or a probe
+    /// that was not dropped.
     answered: bool,
+}
+
+/// The transport of the connection of [`left`].
+#[derive(Clone, Copy, Debug)]
+enum Transport {
+    /// [`InMemory`].
+    Memory,
+    /// [`OverTcp`].
+    Tcp,
 }
 
 /// How the client of [`left`] leaves.
@@ -907,6 +1090,8 @@ struct Left {
 enum Leaving {
     /// It ends its stream and still reads.
     EndsItsStream,
+    /// It closes its socket: it ends its stream and reads no more.
+    ClosesItsSocket,
     /// It resets the connection.
     ResetsTheConnection,
 }
@@ -916,6 +1101,24 @@ impl Leaving {
         match self {
             Self::EndsItsStream => peer.finish_writing().await,
             Self::ResetsTheConnection => peer.reset(),
+            Self::ClosesItsSocket => {
+                unreachable!("the client of the memory transport has no socket to close")
+            }
+        }
+    }
+
+    /// Leaves over `peer`, and returns it while it still reads.
+    fn leave_over_tcp(self, mut peer: support::wire::TcpPeer) -> Option<support::wire::TcpPeer> {
+        match self {
+            Self::EndsItsStream => {
+                peer.finish_writing();
+                Some(peer)
+            }
+            Self::ClosesItsSocket => None,
+            Self::ResetsTheConnection => {
+                peer.reset();
+                None
+            }
         }
     }
 }
@@ -944,41 +1147,101 @@ impl Asks {
     }
 }
 
-/// The request of `case` that asks as `asks` names, whose client leaves as
-/// `leaving` names once the function or its middleware announces that it
-/// waits and the runtime has settled with the allowance of a read; what is
-/// left is read once the runtime settled again with that allowance, so
-/// that a probe that is never dropped is seen as not dropped.
-fn left(case: Case, leaving: Leaving, asks: Asks) -> Left {
+/// The byte that the client of [`left`] sends once it raised the latch of
+/// [`Layer::CallsTheFunctionOnceItsLatchIsRaised`].
+const LATCHED_BYTE: &[u8] = b"x";
+
+/// The request of `case` over `transport` that asks as `asks` names, whose
+/// client leaves as `leaving` names once the function or its middleware
+/// announces that it waits. For [`Layer::CallsTheFunctionOnceItsLatchIsRaised`],
+/// the leaf then raises the latch, the client sends [`LATCHED_BYTE`], and the
+/// client leaves once the function announces that it waits too.
+///
+/// Over memory, the client leaves once the runtime has settled with the
+/// allowance of a read, and what is left is read once the runtime settled
+/// again with that allowance, so that a probe that is never dropped is seen
+/// as not dropped. Over TCP, the drop of the probe is awaited up to the step
+/// deadline, the end of the connection for a client that still reads is then
+/// a named step, and what is left is read once the runtime settled after
+/// them.
+fn left(case: Case, transport: Transport, leaving: Leaving, asks: Asks) -> Left {
     support::runtime::run(move || async move {
+        use futures::StreamExt;
         use support::wire::{self, Framing, Version};
         let (_gate, pass) = support::gate::gate();
-        let (dropped, dropped_rx) = futures::channel::oneshot::channel();
-        let (waits, waits_rx) = futures::channel::oneshot::channel();
+        let (dropped, mut dropped_rx) = futures::channel::oneshot::channel();
+        let (waits, mut waits_rx) = futures::channel::mpsc::unbounded();
         let (tells_the_layer, heard_by_the_layer) = Fixture::told_to_the_layer();
         let (cleanups, mut cleaned) = futures::channel::mpsc::unbounded();
+        let latch = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fixture = Fixture {
             case,
             pass: Arc::new(Mutex::new(Some(pass))),
+            latch: Arc::clone(&latch),
+            latch_polls: futures::channel::mpsc::unbounded().0,
             dropped: Arc::new(Mutex::new(Some(dropped))),
-            waits: Arc::new(Mutex::new(Some(waits))),
+            waits,
             tells_the_layer,
             heard_by_the_layer,
         };
-        let mut peer = shaped_peer(case, fixture, cleanups).await;
-        peer.send(&wire::request(
-            &asks.call(),
-            Version::Http11,
-            Framing::ContentLength,
-        ));
-        support::runtime::within("the announcement of the wait", waits_rx)
-            .await
-            .expect("the function announces its wait");
-        let mut answered = !peer.written_while_settling().await.is_empty();
-        leaving.leave(&peer).await;
-        answered |= !peer.written_while_settling().await.is_empty();
-        let mut dropped_rx = dropped_rx;
-        let dropped_in_its_context = dropped_rx.try_recv().ok().flatten();
+        let latched = matches!(case.layer, Layer::CallsTheFunctionOnceItsLatchIsRaised(_));
+        let raise_the_latch = || latch.store(true, std::sync::atomic::Ordering::SeqCst);
+        let request = wire::request(&asks.call(), Version::Http11, Framing::ContentLength);
+        let announced = "the announcement of the wait";
+        let called = "the announcement of the wait of the function that the latch let call";
+        let (dropped_in_its_context, answered) = match transport {
+            Transport::Memory => {
+                let mut peer = shaped_peer::<InMemory>(case, fixture, cleanups).await;
+                peer.send(&request);
+                support::runtime::within(announced, waits_rx.next())
+                    .await
+                    .expect("the function announces its wait");
+                if latched {
+                    raise_the_latch();
+                    peer.send(LATCHED_BYTE);
+                    support::runtime::within(called, waits_rx.next())
+                        .await
+                        .expect("the function announces its wait");
+                }
+                let mut answered = !peer.written_while_settling().await.is_empty();
+                leaving.leave(&peer).await;
+                answered |= !peer.written_while_settling().await.is_empty();
+                (dropped_rx.try_recv().ok().flatten(), answered)
+            }
+            Transport::Tcp => {
+                let mut peer = shaped_peer::<OverTcp>(case, fixture, cleanups).await;
+                peer.send(&request).expect("the server takes the request");
+                support::runtime::within(announced, waits_rx.next())
+                    .await
+                    .expect("the function announces its wait");
+                if latched {
+                    raise_the_latch();
+                    peer.send(LATCHED_BYTE).expect("the server takes the byte");
+                    support::runtime::within(called, waits_rx.next())
+                        .await
+                        .expect("the function announces its wait");
+                }
+                let reading = leaving.leave_over_tcp(peer);
+                let dropped = ntex::time::timeout(super::step_deadline(), dropped_rx)
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                let answered = match reading.filter(|_| dropped.is_some()) {
+                    Some(mut peer) => {
+                        let (carried, carried_rx) = futures::channel::oneshot::channel();
+                        std::thread::spawn(move || {
+                            let _ = carried.send(peer.read_to_end(Ok(())).head.is_some());
+                        });
+                        support::runtime::within("the end of the connection", carried_rx)
+                            .await
+                            .expect("the reader of the client reports what it read")
+                    }
+                    None => false,
+                };
+                support::runtime::settle().await;
+                (dropped, answered)
+            }
+        };
         let mut cleanups = 0;
         while cleaned.try_recv().is_ok() {
             cleanups += 1;
@@ -1347,9 +1610,10 @@ lets_expect! {
             }
         }
     }
-    expect(left(case(body, layer, runner, None, false, None), leaving, asks)) as a_websocket_function_whose_client_leaves_before_the_answer {
+    expect(left(case(body, layer, runner, None, false, None), transport, leaving, asks)) as a_websocket_function_whose_client_leaves_before_the_answer {
         let layer = Layer::Passes;
         let runner = Runner::CatchAll;
+        let transport = Transport::Memory;
         let leaving = Leaving::EndsItsStream;
         let asks = Asks::AHandshake;
         when the_body_waits_at_its_first_suspension {
@@ -1362,6 +1626,136 @@ lets_expect! {
             when the_client_resets_the_connection {
                 let leaving = Leaving::ResetsTheConnection;
                 to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            }
+            when the_service_is_run_by_the_applications_own_handler {
+                let runner = Runner::OwnHandler;
+                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                when the_client_resets_the_connection {
+                    let leaving = Leaving::ResetsTheConnection;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+            }
+            when the_applications_handler_drops_the_payload_before_the_service_runs {
+                let runner = Runner::OwnHandlerWithoutThePayload;
+                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+            }
+            when the_service_is_polled_in_a_task_that_the_applications_handler_spawns {
+                let runner = Runner::SpawnedHandler;
+                // The end of the stream of the client alone wakes no task
+                // but the one of the connection.
+                to keeps_the_body_that_waits { equal(Left { dropped_in_its_context: None, cleanups: 0, answered: false }) }
+                when the_client_resets_the_connection {
+                    let leaving = Leaving::ResetsTheConnection;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+            }
+            // A client over memory has no socket to close.
+            when the_connection_is_a_tcp_connection {
+                let transport = Transport::Tcp;
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                when the_function_is_registered_by_its_path {
+                    let runner = Runner::ByPath;
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                }
+                when the_client_closes_its_socket {
+                    let leaving = Leaving::ClosesItsSocket;
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                }
+                when the_client_resets_the_connection {
+                    let leaving = Leaving::ResetsTheConnection;
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    when the_client_closes_its_socket {
+                        let leaving = Leaving::ClosesItsSocket;
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    }
+                    when the_client_resets_the_connection {
+                        let leaving = Leaving::ResetsTheConnection;
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    }
+                }
+                when the_applications_handler_drops_the_payload_before_the_service_runs {
+                    let runner = Runner::OwnHandlerWithoutThePayload;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+                // Only the reset is opened: a drop is awaited over TCP, and
+                // the leaf over memory holds that the end of the stream keeps
+                // the body.
+                when the_service_is_polled_in_a_task_that_the_applications_handler_spawns {
+                    let runner = Runner::SpawnedHandler;
+                    let leaving = Leaving::ResetsTheConnection;
+                    to drops_the_body_in_its_context_once_the_client_resets_the_connection { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+            }
+        }
+        when a_middleware_polls_the_function_after_a_suspension {
+            let body = Body::Waits { resumed: 0 };
+            let layer = Layer::CallsTheFunctionAfterASuspension;
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            when the_connection_is_a_tcp_connection {
+                let transport = Transport::Tcp;
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+            }
+        }
+        when a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused {
+            let body = Body::Waits { resumed: 0 };
+            let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::PassesTheRequest);
+            // Only TCP is opened: the memory transport wakes the task of the
+            // connection otherwise than a socket does.
+            when the_connection_is_a_tcp_connection {
+                let transport = Transport::Tcp;
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                when the_function_is_registered_by_its_path {
+                    let runner = Runner::ByPath;
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
+                when the_middleware_builds_the_request_again_from_its_parts {
+                    let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::BuildsTheRequestAgain);
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    when the_function_is_registered_by_its_path {
+                        let runner = Runner::ByPath;
+                        to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    }
+                    when the_service_is_run_by_the_applications_own_handler {
+                        let runner = Runner::OwnHandler;
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    }
+                }
+                // The route by the path of the function hands the middleware
+                // its request as the catch-all route does; it is opened for
+                // the request built again only.
+                when the_middleware_keeps_the_payload_and_drops_it_later {
+                    let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::KeepsThePayload);
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    when the_service_is_run_by_the_applications_own_handler {
+                        let runner = Runner::OwnHandler;
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    }
+                }
+            }
+        }
+        when a_middleware_drops_the_function_and_waits {
+            let body = Body::Waits { resumed: 0 };
+            let layer = Layer::DropsTheFunctionAndWaits;
+            to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            when the_connection_is_a_tcp_connection {
+                let transport = Transport::Tcp;
+                to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to drops_the_middleware_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                }
             }
         }
         when the_body_waits_after_it_resumed_once {
@@ -1382,6 +1776,134 @@ lets_expect! {
             when the_request_has_the_upgrade_flag_without_a_handshake {
                 let asks = Asks::AnUpgradeWithoutAHandshake;
                 to keeps_the_work_that_waits { equal(Left { dropped_in_its_context: None, cleanups: 0, answered: false }) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What the function gets of the messages that its client sends before the
+// `101`.
+// ---------------------------------------------------------------------------
+
+/// What the client of [`heard`] read after its handshake.
+#[derive(Debug, PartialEq)]
+struct Heard {
+    /// The status of the answer to the handshake.
+    status: u16,
+    /// After a `101`, the payloads of the frames of the server up to the
+    /// echo of the message `last`.
+    echoed: Vec<Vec<u8>>,
+}
+
+/// The handshake to the echo of `shaped_websocket` over TCP, with `layer`,
+/// a [`Layer::CallsTheFunctionOnceItsLatchIsRaised`], and `runner`. Once
+/// the middleware announces that it waits, the client sends the message
+/// `first`; once the middleware tells of the poll that it caused, the leaf
+/// raises the latch and the client sends the message `second`; after a
+/// `101`, the client sends the message `last`.
+fn heard(layer: Layer, runner: Runner) -> Heard {
+    support::runtime::run(move || async move {
+        use futures::StreamExt;
+        use support::wire::{self, Framing, Version};
+        let (_gate, pass) = support::gate::gate();
+        let (dropped, _dropped_rx) = futures::channel::oneshot::channel();
+        let (waits, mut waits_rx) = futures::channel::mpsc::unbounded();
+        let (latch_polls, mut latch_polls_rx) = futures::channel::mpsc::unbounded();
+        let (tells_the_layer, heard_by_the_layer) = Fixture::told_to_the_layer();
+        let (cleanups, _cleaned) = futures::channel::mpsc::unbounded();
+        let latch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let case = case(Body::ReturnsAfter(0), layer, runner, None, false, None);
+        let fixture = Fixture {
+            case,
+            pass: Arc::new(Mutex::new(Some(pass))),
+            latch: Arc::clone(&latch),
+            latch_polls,
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits,
+            tells_the_layer,
+            heard_by_the_layer,
+        };
+        let call = support::ws::handshake(ShapedWebsocket::PATH);
+        let mut peer = shaped_peer::<OverTcp>(case, fixture, cleanups).await;
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ))
+        .expect("the server takes the request");
+        support::runtime::within("the announcement of the wait", waits_rx.next())
+            .await
+            .expect("the middleware announces its wait");
+        while latch_polls_rx.try_recv().is_ok() {}
+        peer.send(&a_message("first"))
+            .expect("the server takes the message");
+        support::runtime::within("the poll that the message caused", latch_polls_rx.next())
+            .await
+            .expect("the middleware tells of its poll");
+        latch.store(true, std::sync::atomic::Ordering::SeqCst);
+        peer.send(&a_message("second"))
+            .expect("the server takes the message");
+        let (read, read_rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let status = peer.response(&call).head.status;
+            let mut echoed = Vec::new();
+            if status == 101 {
+                let last = encoded("last");
+                peer.send(&a_message("last"))
+                    .expect("the server takes the message");
+                while echoed.last() != Some(&last) {
+                    echoed.extend(peer.frames(1).into_iter().map(|frame| frame.payload));
+                }
+            }
+            let _ = read.send(Heard { status, echoed });
+        });
+        support::runtime::within("the echo of the message last", read_rx)
+            .await
+            .expect("the reader of the client reports what it read")
+    })
+}
+
+lets_expect! {
+    expect(heard(layer, runner)) as the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake {
+        let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::PassesTheRequest);
+        let runner = Runner::CatchAll;
+        // Only TCP is opened: the memory transport wakes the task of the
+        // connection otherwise than a socket does. The route by the path of
+        // the function hands the middleware its request as the catch-all
+        // route does. More bytes than the read buffer of ntex holds are not
+        // opened: ntex then stops reading the connection until the `101`.
+        to reach_the_function_in_their_order {
+            equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+        }
+        when the_service_is_run_by_the_applications_own_handler {
+            let runner = Runner::OwnHandler;
+            to reach_the_function_in_their_order {
+                equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+            }
+        }
+        when the_middleware_builds_the_request_again_from_its_parts {
+            let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::BuildsTheRequestAgain);
+            to reach_the_function_in_their_order {
+                equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+            }
+            when the_service_is_run_by_the_applications_own_handler {
+                let runner = Runner::OwnHandler;
+                to reach_the_function_in_their_order {
+                    equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+                }
+            }
+        }
+        when the_middleware_keeps_the_payload_and_drops_it_later {
+            let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::KeepsThePayload);
+            to reach_the_function_in_their_order {
+                equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+            }
+            when the_service_is_run_by_the_applications_own_handler {
+                let runner = Runner::OwnHandler;
+                to reach_the_function_in_their_order {
+                    equal(Heard { status: 101, echoed: vec![encoded("first"), encoded("second"), encoded("last")] })
+                }
             }
         }
     }

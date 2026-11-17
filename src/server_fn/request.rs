@@ -120,6 +120,12 @@ impl NtexRequest {
         self.native.with(|(request, _)| request.clone())
     }
 
+    /// Drops the payload of this request and leaves `Payload::None` in its
+    /// place.
+    pub(crate) fn drop_the_payload(&self) -> Result<(), RequestAccessError> {
+        self.native.with_mut(|(_, payload)| drop(payload.take()))
+    }
+
     /// Registers what `make` builds from the native request in the scope of
     /// this request.
     pub(crate) fn beside<U: 'static>(
@@ -366,17 +372,23 @@ where
     /// `101`. The connection is read only after the `101`, so the input stream
     /// yields no message before the function returns its output stream, and a
     /// function that waits for a message of its input stream before it returns
-    /// its output stream does not return. When, before the response that
-    /// decides whether the service switches the connection is returned, ntex
-    /// released the connection of a request that it flagged as an upgrade,
-    /// or, for a request that meets the requirements above, has read the end
-    /// of the stream of the client or no longer holds the connection active,
-    /// the future of the function and its middleware is dropped, unless the
-    /// future of that
-    /// service was polled, while the function waited, on another thread or
-    /// after the scope of the request closed. Called outside the service
-    /// of a server function, this method upgrades the connection before it
-    /// returns.
+    /// its output stream does not return. The service that is to switch the
+    /// connection drops the payload of a request that meets the requirements
+    /// above before its own server-function middleware runs, so that
+    /// middleware finds `Payload::None` in the request. When, before the
+    /// response that decides whether the service switches the connection is
+    /// returned, ntex released the connection of a request that it flagged as
+    /// an upgrade, or, for a request that meets the requirements above, has
+    /// read the end of the stream of the client or no longer holds the
+    /// connection active, the future of the function and its middleware is
+    /// dropped, unless the future of that service was polled, while the
+    /// function waited, on another thread, after the scope of the request
+    /// closed, or, when ntex only read the end of the stream of the client, in
+    /// a task other than the one in which ntex dispatches the connection or
+    /// while a handler of the application kept the payload of the request
+    /// from that service.
+    /// Called outside the service of a server function, this method upgrades
+    /// the connection before it returns.
     ///
     /// A call for a request, or a clone of it, whose connection this crate has
     /// taken for a WebSocket upgrade returns the error of a handshake whose

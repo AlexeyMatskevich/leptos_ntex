@@ -534,6 +534,19 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         if request.extensions().contains::<Deferred>() {
             return self.0.run(req);
         }
+        let Some(io) = carried_connection(&request).cloned() else {
+            return self.0.run(req);
+        };
+        let gone = if Requirement::first_unmet(&request).is_none() {
+            // The payload of a handshake is the connection itself, which only
+            // the exchange after the `101` reads.
+            if let Err(error) = req.drop_the_payload() {
+                return super::response::unreadable(error);
+            }
+            Gone::AtTheStop
+        } else {
+            Gone::AtTheRelease
+        };
         // ntex ends a connection after it answers a request that it flagged
         // as an upgrade, also after the handler dropped the payload of the
         // request, so no later request of the connection subscribes again.
@@ -541,16 +554,11 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
             clippy::disallowed_methods,
             reason = "the disconnect wakes the watch, and ends it for a request that is no handshake"
         )]
-        let Some(watch) = carried_connection(&request).map(|io| Watch {
-            io: io.clone(),
-            disconnect: io.on_disconnect(),
-            gone: if Requirement::first_unmet(&request).is_none() {
-                Gone::AtTheStop
-            } else {
-                Gone::AtTheRelease
-            },
-        }) else {
-            return self.0.run(req);
+        let disconnect = io.on_disconnect();
+        let watch = Watch {
+            io,
+            disconnect,
+            gone,
         };
         // The watch of the connection and the claim live in the request
         // scope beside the request.
@@ -561,9 +569,14 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         let run = self.0.run(req);
         Box::pin(async move {
             // The disconnect wakes this future once ntex released the
-            // transport; ntex polls it in the dispatch of the connection,
-            // which ntex IO wakes when it reads the end of the stream of the
-            // client.
+            // transport. The end of the stream of the client wakes only the
+            // task in which ntex dispatches the connection, and only once the
+            // HTTP/1 dispatcher of ntex 4.8 watched the connection in a poll.
+            // It does not in the poll in which it finds the payload of the
+            // request dropped, which for a handshake is the poll in which this
+            // service ran, and it does in each later poll. So the watch of a
+            // handshake asks that task for one more poll in its first poll.
+            let mut asked = false;
             let gone = poll_fn(|cx| {
                 claim.poll_mut(|(watch, _)| {
                     let released = watch.disconnect.poll_ready(cx).is_ready();
@@ -572,7 +585,14 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
                         Gone::AtTheStop => stopped(&watch.io),
                         Gone::AtTheRelease => released,
                     };
-                    if left { Poll::Ready(()) } else { Poll::Pending }
+                    if left {
+                        return Poll::Ready(());
+                    }
+                    if matches!(watch.gone, Gone::AtTheStop) && !asked {
+                        asked = true;
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
                 })
             });
             let response = match futures::future::select(run, gone).await {

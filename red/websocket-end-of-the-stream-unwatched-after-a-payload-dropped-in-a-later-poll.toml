@@ -1,0 +1,28 @@
+about = "the service of a WebSocket server function leaves the payload of a handshake in the request, so a middleware that holds it lets ntex read the messages that the client sends before the 101 into it, where they are lost, and a function called in a later poll drops it where the HTTP/1 dispatcher of ntex no longer watches the end of the stream of the client over TCP"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_function_is_registered_by_its_path::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_service_is_run_by_the_applications_own_handler::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_middleware_builds_the_request_again_from_its_parts::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_middleware_builds_the_request_again_from_its_parts::when_the_function_is_registered_by_its_path::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_middleware_builds_the_request_again_from_its_parts::when_the_service_is_run_by_the_applications_own_handler::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_middleware_keeps_the_payload_and_drops_it_later::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_calls_the_function_in_a_poll_that_bytes_of_the_client_caused::when_the_connection_is_a_tcp_connection::when_the_middleware_keeps_the_payload_and_drops_it_later::when_the_service_is_run_by_the_applications_own_handler::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::to_reach_the_function_in_their_order",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::when_the_service_is_run_by_the_applications_own_handler::to_reach_the_function_in_their_order",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::when_the_middleware_builds_the_request_again_from_its_parts::to_reach_the_function_in_their_order",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::when_the_middleware_builds_the_request_again_from_its_parts::when_the_service_is_run_by_the_applications_own_handler::to_reach_the_function_in_their_order",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::when_the_middleware_keeps_the_payload_and_drops_it_later::to_reach_the_function_in_their_order",
+    "tests::websocket::expect_the_messages_that_a_client_sends_while_a_middleware_holds_its_handshake::when_the_middleware_keeps_the_payload_and_drops_it_later::when_the_service_is_run_by_the_applications_own_handler::to_reach_the_function_in_their_order",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            if let Err(error) = req.drop_the_payload() {
+                return super::response::unreadable(error);
+            }
+"""
+replace = ""

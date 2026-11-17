@@ -1,0 +1,19 @@
+about = "the watch of a WebSocket handshake asks its task for no second poll, so in a handler of the application that nothing else polls again, the HTTP/1 dispatcher of ntex never watches the connection after it found the payload of the handshake dropped, and the end of the stream of the client over TCP drops nothing"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::when_the_connection_is_a_tcp_connection::when_the_service_is_run_by_the_applications_own_handler::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::when_the_connection_is_a_tcp_connection::when_the_service_is_run_by_the_applications_own_handler::when_the_client_closes_its_socket::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::when_the_connection_is_a_tcp_connection::when_the_applications_handler_drops_the_payload_before_the_service_runs::to_drops_the_body_in_its_context",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_drops_the_function_and_waits::when_the_connection_is_a_tcp_connection::when_the_service_is_run_by_the_applications_own_handler::to_drops_the_middleware_in_its_context",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                        asked = true;
+                        cx.waker().wake_by_ref();
+"""
+replace = """
+                        asked = true;
+"""

@@ -563,6 +563,14 @@ impl TcpPeer {
         }
     }
 
+    /// Resets the connection: closes the socket with a linger of zero, so
+    /// that it ends with RST instead of FIN.
+    pub fn reset(self) {
+        socket2::SockRef::from(&self.socket)
+            .set_linger(Some(Duration::ZERO))
+            .expect("a connected socket takes a linger of zero");
+    }
+
     /// Reads the response to `call`, which was sent, with [`framed`], as the
     /// named step `the response`. The bytes after it stay for the next read
     /// of the peer, such as the next response or [`TcpPeer::read_to_end`].

@@ -243,7 +243,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Since the connection is read only after the `101`, a function that waits for a
   message of its input stream before it returns its output stream now does not
   return; the rustdoc of `try_into_websocket` gives the response that decides
-  whether the service switches the connection. Tasks spawned through
+  whether the service switches the connection, and when the function is
+  dropped because its client left before the `101`. The end of the stream of
+  the client alone does not drop the function when the application polls the
+  service of `get_server_fn_service` in a task of its own, and need not when the
+  application keeps the payload of the request from that service. The service
+  that is to switch the connection now hands its server-function middleware
+  `Payload::None` with a request that meets the requirements of the handshake.
+  Tasks spawned through
   `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
   dispatch a WebSocket server function are now also cancelled when the
   connection that `try_into_websocket` prepared for the handshake is released
