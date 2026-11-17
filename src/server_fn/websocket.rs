@@ -10,7 +10,7 @@ use futures::{
 use ntex::{
     codec::{Decoder, Encoder},
     http::{self, Payload, StatusCode, header},
-    io::{IoBoxed, IoRef, RecvError},
+    io::{IoBoxed, IoRef, RecvError, Waiter},
     util::{BytePages, Bytes as NBytes, BytesMut as NBytesMut},
     web::{HttpRequest, HttpResponse},
     ws::{self, CloseCode, CloseReason, Frame, Item, Message, error::ProtocolError},
@@ -235,14 +235,14 @@ fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
 #[derive(Clone, Copy)]
 struct Taken;
 
-/// Marks a request whose connection ntex reported disconnected before the
-/// inner service of its [`Upgrading`] returned.
+/// Marks a request whose client was [`Gone`] before the inner service of
+/// its [`Upgrading`] returned, and which that [`Upgrading`] closed.
 #[derive(Clone, Copy)]
 struct Departed;
 
 /// Whether the connection of `request` is no longer answered through a
-/// response to it: an [`Upgrade`] took it ([`Taken`]), or ntex reported it
-/// disconnected while an [`Upgrading`] ran ([`Departed`]).
+/// response to it: an [`Upgrade`] took it ([`Taken`]), or its client was
+/// [`Gone`] while an [`Upgrading`] ran ([`Departed`]).
 pub(crate) fn detached(request: &HttpRequest) -> bool {
     let extensions = request.extensions();
     extensions.contains::<Taken>() || extensions.contains::<Departed>()
@@ -487,12 +487,30 @@ where
 /// the inner service as it is, so the [`Upgrade`] that its response may carry
 /// goes on to the services around it. Otherwise the request is marked
 /// [`Deferred`] while it runs, and its connection is watched until a poll
-/// cannot read the watch: when ntex reports the connection disconnected
-/// before the inner service returns and the watch is still read, the future
-/// of the inner service is dropped, with the [`Upgrade`] that its response
-/// may already carry. Otherwise the response of the inner service
-/// goes to [`settle`].
+/// cannot read the watch: when the client is [`Gone`] before the inner
+/// service returns and the watch is still read, the future of the inner
+/// service is dropped, with the [`Upgrade`] that its response may already
+/// carry, and the connection is closed. Otherwise the response of the inner
+/// service goes to [`settle`].
 pub(crate) struct Upgrading(BoxedService<NtexRequest, NtexServerResponse>);
+
+/// What an [`Upgrading`] watches of the connection of its request.
+struct Watch {
+    io: IoRef,
+    /// Ready once ntex released the transport.
+    disconnect: Waiter<'static>,
+    gone: Gone,
+}
+
+/// When an [`Upgrading`] takes the client of its request for gone.
+#[derive(Clone, Copy)]
+enum Gone {
+    /// Once the transport [`stopped`], for a request that satisfies every
+    /// [`Requirement`] of a handshake.
+    AtTheStop,
+    /// Once ntex released the transport, for any other request.
+    AtTheRelease,
+}
 
 impl Upgrading {
     /// `service` inside an [`Upgrading`].
@@ -519,18 +537,44 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         // ntex ends a connection after it answers a request that it flagged
         // as an upgrade, also after the handler dropped the payload of the
         // request, so no later request of the connection subscribes again.
-        let Some(gone) = carried_connection(&request).map(IoRef::on_disconnect) else {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the disconnect wakes the watch, and ends it for a request that is no handshake"
+        )]
+        let Some(watch) = carried_connection(&request).map(|io| Watch {
+            io: io.clone(),
+            disconnect: io.on_disconnect(),
+            gone: if Requirement::first_unmet(&request).is_none() {
+                Gone::AtTheStop
+            } else {
+                Gone::AtTheRelease
+            },
+        }) else {
             return self.0.run(req);
         };
         // The watch of the connection and the claim live in the request
         // scope beside the request.
-        let claim = match req.beside(move |_| (gone, Settlement::claim(request))) {
+        let claim = match req.beside(move |_| (watch, Settlement::claim(request))) {
             Ok(claim) => claim,
             Err(error) => return super::response::unreadable(error),
         };
         let run = self.0.run(req);
         Box::pin(async move {
-            let gone = poll_fn(|cx| claim.poll_mut(|(gone, _)| gone.poll_ready(cx)));
+            // The disconnect wakes this future once ntex released the
+            // transport; ntex polls it in the dispatch of the connection,
+            // which ntex IO wakes when it reads the end of the stream of the
+            // client.
+            let gone = poll_fn(|cx| {
+                claim.poll_mut(|(watch, _)| {
+                    let released = watch.disconnect.poll_ready(cx).is_ready();
+                    let left = match watch.gone {
+                        // A released transport is no longer active either.
+                        Gone::AtTheStop => stopped(&watch.io),
+                        Gone::AtTheRelease => released,
+                    };
+                    if left { Poll::Ready(()) } else { Poll::Pending }
+                })
+            });
             let response = match futures::future::select(run, gone).await {
                 futures::future::Either::Left((response, _)) => response,
                 // A watch that cannot be read stops watching, and the
@@ -542,7 +586,10 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
                     // context of the request.
                     drop(run);
                     return claim
-                        .with(|(_, settlement)| {
+                        .with(|(watch, settlement)| {
+                            // ntex would otherwise answer a connection whose
+                            // client only ended its stream.
+                            watch.io.close();
                             settlement.0.extensions_mut().insert(Departed);
                             NtexServerResponse::of(HttpResponse::new(StatusCode::OK))
                         })
@@ -894,6 +941,13 @@ impl Assembly {
     }
 }
 
+/// Whether the transport of `io` stopped, as the rustdoc of
+/// `NtexRequest::try_into_websocket` defines it: the stream of the client
+/// ended, or ntex no longer holds the connection active.
+fn stopped(io: &IoRef) -> bool {
+    io.is_read_eof() || !io.is_active()
+}
+
 /// What reading one item from a connection produced.
 enum Recv<T, E> {
     /// The item.
@@ -907,20 +961,32 @@ enum Recv<T, E> {
     Again,
 }
 
-/// Reads one item of `codec` from `io`. Each outcome of `poll_recv` has its
-/// own arm; `Pending` is returned only after a call that registered the
-/// waker of `cx`.
+/// Reads one item of `codec` from `io`: from the read buffer alone once the
+/// transport [`stopped`], and otherwise with `poll_recv`, whose outcomes
+/// each have their own arm; `Pending` is returned only after a call that
+/// registered the waker of `cx`.
 fn poll_frame<U: Decoder>(
     io: &IoBoxed,
     codec: &U,
     cx: &mut Context<'_>,
 ) -> Poll<Recv<U::Item, U::Error>> {
+    // `poll_recv` reports write backpressure before the items that the
+    // read buffer holds, and ntex IO keeps writes open after the end of the
+    // stream of the client.
+    if stopped(io) {
+        return Poll::Ready(match io.decode(codec) {
+            Ok(Some(item)) => Recv::Item(item),
+            Ok(None) => Recv::Gone,
+            Err(error) => Recv::Invalid(error),
+        });
+    }
     match io.poll_recv(codec, cx) {
         Poll::Ready(Ok(item)) => Poll::Ready(Recv::Item(item)),
         Poll::Ready(Err(RecvError::Decoder(error))) => Poll::Ready(Recv::Invalid(error)),
         Poll::Ready(Err(RecvError::PeerGone(_))) => Poll::Ready(Recv::Gone),
-        // The connection arms no timer on its transport, so the timeout is
-        // not its own; this read cleared the flag.
+        // The connection arms no timer on its transport and stops the timer
+        // of its transport before its task starts, so a timeout flagged later
+        // is not its own; this read cleared the flag.
         Poll::Ready(Err(RecvError::Timeout)) => Poll::Ready(Recv::Again),
         // `poll_recv` registers no waker when it reports backpressure;
         // waiting for the flush does.
@@ -933,21 +999,25 @@ fn poll_frame<U: Decoder>(
     }
 }
 
-/// What the transport of a connection does with writes, as `poll_flush`
-/// tells.
+/// The state of the transport of a connection for a pass of its exchange.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Write {
     /// `poll_flush` is ready: the transport takes writes.
     Open,
     /// `poll_flush` is pending: the transport presses back on writes.
     Full,
-    /// `poll_flush` returned an error.
+    /// The transport [`stopped`], or `poll_flush` returned an error.
     Dead,
 }
 
 impl Write {
-    fn of(flushed: Poll<std::io::Result<()>>) -> Self {
-        match flushed {
+    /// The state of the transport of `io`, flushed with `poll_flush` unless
+    /// it [`stopped`].
+    fn of(io: &IoBoxed, cx: &mut Context<'_>) -> Self {
+        if stopped(io) {
+            return Self::Dead;
+        }
+        match io.poll_flush(cx, false) {
             Poll::Ready(Ok(())) => Self::Open,
             Poll::Pending => Self::Full,
             Poll::Ready(Err(_)) => Self::Dead,
@@ -966,8 +1036,8 @@ enum Read {
     Advanced,
 }
 
-/// Whether a pass ends the exchange because its transport is dead: flushing
-/// it failed, and the pass read nothing from it.
+/// Whether a pass ends the exchange because its transport is
+/// [`Write::Dead`] and the pass read nothing from it.
 fn exhausted(write: Write, read: Read) -> bool {
     write == Write::Dead && read != Read::Advanced
 }
@@ -1101,15 +1171,14 @@ async fn pump(
     stop: &ScopeStop,
 ) -> (End, Remainder) {
     let mut assembly = Assembly::default();
-    let mut disconnected = io.on_disconnect();
     let mut input = Some(input);
     let mut held: Option<Bytes> = None;
     let end = poll_fn(|cx| {
-        // One task owns all IO polling: Io uses one dispatch waker for read/flush.
+        // One task owns all IO polling: Io uses one dispatch waker for
+        // read/flush, which ntex IO also wakes when it reads the end of the
+        // stream of the client and at a failure of the transport.
+        io.register_dispatch(cx);
         for _ in 0..32 {
-            // Polled only for its wake: the flush and the read of the pass
-            // tell whether the peer is gone.
-            let _ = Pin::new(&mut disconnected).poll(cx);
             let mut progress = false;
             if let Some(message) = held.take() {
                 held = offer(&mut input, message, cx);
@@ -1117,7 +1186,7 @@ async fn pump(
             }
             // A Pong also writes bytes, so no frame is read while the
             // transport presses back on writes.
-            let write = Write::of(io.poll_flush(cx, false));
+            let write = Write::of(io, cx);
             let read = if held.is_some() {
                 Read::Blocked
             } else if write == Write::Full {
@@ -1160,7 +1229,7 @@ async fn pump(
             if exhausted(write, read) {
                 return Poll::Ready(End::Gone);
             }
-            if write == Write::Open && Write::of(io.poll_flush(cx, false)) == Write::Open {
+            if write == Write::Open && Write::of(io, cx) == Write::Open {
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
@@ -1250,7 +1319,8 @@ async fn hand_over(
 
 /// Encodes `goodbye` for the peer over `io`, waits, for at most
 /// `closing_wait`, for what `wait` names, reading the peer as [`Wait`]
-/// says, and then closes the transport and awaits its disconnect. After
+/// says, and then closes the transport and awaits its disconnect, which
+/// ntex IO reports once it released the transport. After
 /// [`Goodbye::Silent`] it returns at once and leaves the transport as it
 /// is.
 async fn close(
@@ -1270,6 +1340,10 @@ async fn close(
     )
     .await;
     io.close();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the connection waits for ntex to release its transport"
+    )]
     io.on_disconnect().await;
 }
 

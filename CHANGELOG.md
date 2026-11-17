@@ -398,6 +398,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: bound in the application the work that must not outlive its
   client, such as with a timeout around the wait for a resource; the code
   after an `.await` of a handler now runs for a client that left.
+- Let ntex IO buffer more of a server-function WebSocket connection before
+  pressing back: with ntex-io 4.7.2 defaults, writes press back at the
+  capacity of a 64 KiB page of ntex-bytes and reads at that of a 32 KiB page.
+  An exchange that ends at the Close frame of a client now answers it also
+  when the client ended its stream right after it. With 0.8.0, on ntex-io
+  3.13.1, both watermarks were 16360 bytes, and that client received no
+  Close frame.
 
 ### Security
 
@@ -687,19 +694,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server-function WebSocket in a buffer of its own length. 0.8.0 delivered
   it in the buffer that had collected its fragments, at the capacity to
   which that buffer had grown.
-- Answer a Ping or a Close that the client of a server-function WebSocket
-  sends right after `ws_channel_buffer` + 1 messages that are its first
-  frames on the connection, while the server function retains its receiver
-  without reading it and keeps its output open without giving it a
-  message. 0.8.0 read no frame while the input channel was full.
-- Answer a Ping or a Close that is the only frame that the client of a
-  server-function WebSocket has sent on the connection, and that the
-  connection takes in full from the transport while the transport presses
-  back on the writes of a server function that retains its receiver
-  without reading it and keeps its output open and ready, before the
-  connection encodes another output message after taking that frame. In
-  0.8.0 a pass that read a frame of the client had first encoded the
-  output message that the server function had ready, if the transport took
+- Answer, while the transport has not stopped, a Ping or a Close that the
+  client of a server-function WebSocket sends right after
+  `ws_channel_buffer` + 1 messages that are its first frames on the
+  connection, while the function retains its receiver without reading it and
+  keeps its output open without giving it a message. 0.8.0 read no frame
+  while the input channel was full.
+- Answer, while the transport has not stopped, a Ping or a Close that is the
+  only frame that the client of a server-function WebSocket has sent on the
+  connection, and that the connection takes in full from the transport while
+  the transport presses back on the writes of a server function that retains
+  its receiver without reading it and keeps its output open and ready,
+  before the connection encodes another output message after taking that
+  frame. In 0.8.0 a pass that read a frame of the client had first encoded
+  the output message that the function had ready, if the transport took
   writes at the start of the pass, and a pass read a frame only if the
   transport still took writes after that. The rustdoc of
   `NtexRequest::try_into_websocket` gives the order in which a connection

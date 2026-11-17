@@ -366,10 +366,13 @@ where
     /// `101`. The connection is read only after the `101`, so the input stream
     /// yields no message before the function returns its output stream, and a
     /// function that waits for a message of its input stream before it returns
-    /// its output stream does not return. When ntex
-    /// reports the connection disconnected before the response that decides
-    /// whether the service switches the connection is returned, the future of
-    /// the function and its middleware is dropped, unless the future of that
+    /// its output stream does not return. When, before the response that
+    /// decides whether the service switches the connection is returned, ntex
+    /// released the connection of a request that it flagged as an upgrade,
+    /// or, for a request that meets the requirements above, has read the end
+    /// of the stream of the client or no longer holds the connection active,
+    /// the future of the function and its middleware is dropped, unless the
+    /// future of that
     /// service was polled, while the function waited, on another thread or
     /// after the scope of the request closed. Called outside the service
     /// of a server function, this method upgrades the connection before it
@@ -388,10 +391,11 @@ where
     /// gives the incoming stream the message of the client that the task holds,
     /// if the stream has room for it. It then reads the next frame of the
     /// client if the connection has taken it in full from the transport,
-    /// unless the task still holds a message or the transport presses back on
-    /// writes; while the incoming stream has its receiver, a message that the
-    /// frame completes is held for the next pass. Last, while the transport
-    /// takes writes and the outgoing stream is open, the pass encodes the next
+    /// unless the task still holds a message, or the transport has not
+    /// stopped and presses back on writes; while the incoming stream has its
+    /// receiver, a message that the frame completes is held for the next
+    /// pass. Last, while the transport has not stopped and takes writes, and
+    /// the outgoing stream is open, the pass encodes the next
     /// outgoing message, if the function has given one. The exchange ends in
     /// the first pass whose reading step decodes a Close frame of the
     /// client, which ends it at a Close frame of the client, or refuses a
@@ -409,21 +413,25 @@ where
     /// close of the request scope when, before that step, no such panic
     /// occurred and the close of a `RequestScope` ended that scope; and at
     /// the end of the outgoing stream otherwise. The
-    /// transport stops when the stream of the client ends, or when reading
-    /// or writing the transport fails.
+    /// transport stops when ntex reads the end of the stream of the client,
+    /// or when it no longer holds the connection active, as after a failed
+    /// read or write of the transport.
     ///
     /// While the function keeps the incoming stream without reading it, keeps
     /// the outgoing stream open and gives it no message, and the transport
     /// takes writes, the task therefore reads the buffer + 2 messages of a
     /// client whose first frames on the connection are more messages than
-    /// that. While the function keeps the incoming stream without reading it,
-    /// keeps the outgoing stream open and gives it no message, the connection
-    /// answers a Ping or a Close that the client sends right after the
-    /// buffer + 1 messages that are its first frames, and answers one that
-    /// the client sends right after the buffer + 2 messages that are its
-    /// first frames once a message of the incoming stream is read. ntex IO
-    /// adds its configured watermarks and at most one encoded outgoing
-    /// message; applications control outgoing sizes.
+    /// that. Under the same conditions on the function, while the transport
+    /// has not stopped, the connection answers a Ping or a Close that the
+    /// client sends right after the buffer + 1 messages that are its first
+    /// frames, and answers one that the client sends right after the
+    /// buffer + 2 messages that are its first frames once a message of the
+    /// incoming stream is read. ntex IO
+    /// stops reading the transport once a read has filled its read buffer to
+    /// the read backpressure watermark of the `IoConfig` of the server, so
+    /// that buffer holds up to that watermark and one read past it; for
+    /// writes, it adds the write backpressure watermark and at most one
+    /// encoded outgoing message; applications control outgoing sizes.
     ///
     /// The refusal of a frame by the reading step of a pass has the close
     /// code of the check that refused the frame: 1009 for a check of size,
@@ -481,9 +489,9 @@ where
     /// discards the bytes of the client, without decoding them, until the
     /// transport stops or one second passes, and then closes the transport.
     /// After one that ends at the stop of the transport, it sends nothing.
-    /// The client receives no Close frame of the task when the transport
-    /// stopped before the task sends it, as ntex IO then refuses the write,
-    /// or when writing it fails.
+    /// The client receives no Close frame of the task when reading or
+    /// writing the transport failed before the task sends it, as ntex IO
+    /// then refuses the write, or when writing it fails.
     ///
     /// Authentication and Origin checks can run in ntex middleware, in
     /// server-function middleware or in the function, which can refuse the

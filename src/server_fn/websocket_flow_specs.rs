@@ -308,8 +308,14 @@ lets_expect! {
 /// [`a_peer_that_stops_reading`] sends.
 const PRODUCED: u32 = 64;
 
-/// The size of each message of that producer.
+/// The size of each message of that producer, more than
+/// [`WRITE_WATERMARK`], so that one frame makes the transport press back.
 const MESSAGE_SIZE: usize = 16 * 1024;
+const _: () = assert!(MESSAGE_SIZE > WRITE_WATERMARK);
+
+/// The length of the frame of a server that carries a message of that
+/// producer: a header of four bytes and the payload.
+const PRODUCED_FRAME: usize = MESSAGE_SIZE + 4;
 
 /// A message of that producer: its index in the first four bytes,
 /// zeros after them.
@@ -375,9 +381,9 @@ struct StoppedPeer {
 }
 
 /// Produces [`PRODUCED`] messages of [`produced`] on a task of its own
-/// over a connection with `buffer` as `ws_channel_buffer`, whose client
-/// reads nothing until the transport presses back on writes while the
-/// producer is stopped, and then reads them all.
+/// over a [`pressing_flow`] with `buffer` as `ws_channel_buffer`, whose
+/// client reads nothing until the transport presses back on writes while
+/// the producer is stopped, and then reads them all.
 fn a_peer_that_stops_reading(buffer: usize) -> StoppedPeer {
     runtime::run(move || async move {
         let Flow {
@@ -387,7 +393,7 @@ fn a_peer_that_stops_reading(buffer: usize) -> StoppedPeer {
             mut output,
             ended: _ended,
             stop: _,
-        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        } = pressing_flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
         let producer = Rc::new(Producer::default());
         let reports = Rc::clone(&producer);
         ntex::rt::spawn(async move {
@@ -439,19 +445,21 @@ fn a_peer_that_stops_reading(buffer: usize) -> StoppedPeer {
     })
 }
 
+// The transport takes an output message only while it holds fewer than
+// `WRITE_WATERMARK` bytes, so it holds at most one frame more than that.
 lets_expect! {
     expect(a_peer_that_stops_reading(buffer)) as a_peer_that_stops_reading {
         let buffer = 1;
         to takes_the_buffer_and_one_reservation_before_the_producer_stops { have(sent) be_greater_or_equal_to(buffer + 1) }
         to stops_the_producer_within_the_buffer_and_two_messages { have(sent) be_less_or_equal_to(buffer + 2) }
-        to holds_at_most_32768_encoded_bytes { have(encoded) be_less_or_equal_to(32768) }
+        to holds_less_than_the_write_watermark_and_one_frame { have(encoded) be_less_or_equal_to(WRITE_WATERMARK - 1 + PRODUCED_FRAME) }
         to delivers_every_message_in_order_once_it_reads { have(received) equal((0..PRODUCED).collect::<Vec<_>>()) }
         to delivers_every_message_intact_once_it_reads { have(intact) be_true }
         when the_channel_buffer_is_eight {
             let buffer = 8;
             to takes_the_buffer_and_one_reservation_before_the_producer_stops { have(sent) be_greater_or_equal_to(buffer + 1) }
             to stops_the_producer_within_the_buffer_and_two_messages { have(sent) be_less_or_equal_to(buffer + 2) }
-            to holds_at_most_32768_encoded_bytes { have(encoded) be_less_or_equal_to(32768) }
+            to holds_less_than_the_write_watermark_and_one_frame { have(encoded) be_less_or_equal_to(WRITE_WATERMARK - 1 + PRODUCED_FRAME) }
             to delivers_every_message_in_order_once_it_reads { have(received) equal((0..PRODUCED).collect::<Vec<_>>()) }
             to delivers_every_message_intact_once_it_reads { have(intact) be_true }
         }
@@ -495,9 +503,21 @@ enum Sent {
     AMessageAndAnInvalidFrame,
     /// Messages that carry 0 to 4.
     FiveMessages,
+    /// Messages that carry 0 to 4 and, once the runtime settled, one that
+    /// carries 5.
+    FiveMessagesThenOneMore,
 }
 
 impl Sent {
+    /// The message that the client writes once the runtime settled after
+    /// [`Sent::bytes`].
+    fn later(self) -> Option<Vec<u8>> {
+        match self {
+            Self::FiveMessagesThenOneMore => Some(message(5)),
+            _ => None,
+        }
+    }
+
     fn bytes(self) -> Vec<u8> {
         let frames = match self {
             Self::OneMessage => vec![message(0)],
@@ -509,7 +529,7 @@ impl Sent {
             Self::AMessageAndAnInvalidFrame => {
                 vec![message(0), client::client_frame(0xc2, b"x")]
             }
-            Self::FiveMessages => (0..5).map(message).collect(),
+            Self::FiveMessages | Self::FiveMessagesThenOneMore => (0..5).map(message).collect(),
         };
         frames.concat()
     }
@@ -520,8 +540,8 @@ impl Sent {
 enum Application {
     /// Once the client has written, until the input ends.
     Reading,
-    /// Once the server half of the transport stopped and the runtime
-    /// settled, until the input ends.
+    /// Once the runtime settled after the end of the stream of the client,
+    /// until the input ends.
     ReadingAfterTheEnd,
     /// Never: it drops its input before the client writes.
     Dropped,
@@ -539,13 +559,19 @@ struct Delivery {
     /// For [`Application::ReadingAfterTheEnd`], whether that sender had
     /// been dropped before the function read its input.
     ended_before_reading: Option<bool>,
+    /// For [`Application::ReadingAfterTheEnd`], whether ntex had released
+    /// the server half of the transport, as `IoRef::is_closed` tells, before
+    /// the function read its input.
+    released_before_reading: Option<bool>,
 }
 
 /// Writes the bytes of `sent` on the client half of the transport of a
 /// connection with 1 as `ws_channel_buffer` and then drops that half,
 /// with no yield in between, so that the server half reads the end of
-/// the stream after those bytes. The input is read as `application`
-/// tells; the function keeps its output open without giving it a message.
+/// the stream after those bytes; a message that [`Sent::later`] gives is
+/// written once the runtime settled, and the half is dropped once the
+/// runtime settled again. The input is read as `application` tells; the
+/// function keeps its output open without giving it a message.
 fn before_the_end(sent: Sent, application: Application) -> Delivery {
     runtime::run(move || async move {
         let Flow {
@@ -567,15 +593,22 @@ fn before_the_end(sent: Sent, application: Application) -> Delivery {
                 delivered: Vec::new(),
                 ended,
                 ended_before_reading: None,
+                released_before_reading: None,
             };
         }
         peer.send(&sent.bytes());
+        if let Some(later) = sent.later() {
+            runtime::settle().await;
+            peer.send(&later);
+            runtime::settle().await;
+        }
         drop(peer);
         let mut ended_before_reading = None;
+        let mut released_before_reading = None;
         if let Application::ReadingAfterTheEnd = application {
-            reached("the stop of the transport", || io.is_closed()).await;
             runtime::settle().await;
             ended_before_reading = Some(!matches!(ended.try_recv(), Ok(None)));
+            released_before_reading = Some(io.is_closed());
         }
         let mut delivered = Vec::new();
         while let Some(message) = runtime::within("the next item of the input", input.next()).await
@@ -589,6 +622,7 @@ fn before_the_end(sent: Sent, application: Application) -> Delivery {
             delivered,
             ended,
             ended_before_reading,
+            released_before_reading,
         }
     })
 }
@@ -616,7 +650,16 @@ lets_expect! {
                 have(delivered) equal(vec![Seen::Message(0), Seen::Message(1), Seen::Message(2)])
             }
             to does_not_end_the_hand_over_before_the_input_is_read { have(ended_before_reading) equal(Some(false)) }
+            to releases_the_transport_before_the_input_is_read { have(released_before_reading) equal(Some(true)) }
             to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
+            when the_client_sends_another_message_while_the_connection_holds_one {
+                let sent = Sent::FiveMessagesThenOneMore;
+                to delivers_the_queue_and_the_held_message {
+                    have(delivered) equal(vec![Seen::Message(0), Seen::Message(1), Seen::Message(2)])
+                }
+                to releases_the_transport_before_the_input_is_read { have(released_before_reading) equal(Some(true)) }
+                to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
+            }
         }
         when the_application_dropped_its_input {
             let application = Application::Dropped;
@@ -804,14 +847,15 @@ struct PressedBack {
     woken: bool,
 }
 
-/// Fills the write buffer of the server half of a [`transport`] with
-/// 65536 bytes, calls `poll_flush` with a waker that wakes no task, calls
-/// [`poll_frame`] once with a [`NotedWake`], then lets the client take up
-/// to 1 MiB and reads the 65536 bytes.
+/// Fills the write buffer of the server half of a [`transport_with`]
+/// [`pressing`] with [`WRITE_WATERMARK`] bytes, calls `poll_flush` with a
+/// waker that wakes no task, calls [`poll_frame`] once with a
+/// [`NotedWake`], then lets the client take up to 1 MiB and reads those
+/// bytes.
 fn a_read_while_writes_are_pressed_back() -> PressedBack {
     runtime::run(|| async {
-        const WRITTEN: usize = 64 * 1024;
-        let (client, io) = transport();
+        const WRITTEN: usize = WRITE_WATERMARK;
+        let (client, io) = transport_with(pressing());
         let codec = codec();
         io.encode_slice(&[0; WRITTEN])
             .expect("the transport is open");
@@ -1107,8 +1151,8 @@ struct Closing {
     /// The number of bytes that the client wrote that the server half had
     /// not taken from the transport then.
     untaken: usize,
-    /// Whether `IoRef::is_closed` held for the server half then: it was
-    /// closing or closed.
+    /// Whether `IoRef::is_closed` held for the server half then: ntex had
+    /// released its transport.
     closing: bool,
     /// Whether the server half had been dropped then, as it is once ntex
     /// terminated the transport.
@@ -1436,6 +1480,14 @@ lets_expect! {
 /// The bytes of the Close frame without a code that a server writes.
 const CLOSE_WITHOUT_A_CODE: [u8; 2] = [0x88, 0x00];
 
+/// The bytes of a Close frame of a server with `code` and `description`,
+/// whose payload is shorter than 126 bytes.
+fn close_bytes(code: u16, description: &str) -> Vec<u8> {
+    let payload = [&code.to_be_bytes()[..], description.as_bytes()].concat();
+    let length = u8::try_from(payload.len()).expect("a payload shorter than 126 bytes");
+    [vec![0x88, length], payload].concat()
+}
+
 /// A payload limit above 125 bytes for [`a_close`].
 const A_LIMIT_ABOVE_125_BYTES: usize = 256;
 
@@ -1570,10 +1622,10 @@ impl Event {
     }
 }
 
-/// What stops the transport before [`close`] runs over its server half.
+/// What happens to the transport before [`close`] runs over its server half.
 #[derive(Clone, Copy, Debug)]
 enum Before {
-    /// Nothing: the transport has not stopped.
+    /// Nothing.
     Nothing,
     /// The client half of the transport is dropped.
     TheEndOfTheStream,
@@ -1600,13 +1652,15 @@ struct Closed {
     returned: bool,
     /// The bytes that the server half wrote to the client.
     written: Vec<u8>,
-    /// Whether `IoRef::is_closed` held for the server half: it was closing
-    /// or closed.
+    /// Whether `IoRef::is_closed` held for the server half: ntex had
+    /// released its transport.
     closing: bool,
 }
 
 /// Lets `before` happen to a transport of `ntex::io::testing` and, unless
-/// it is [`Before::Nothing`], waits until the server half stops; runs
+/// it is [`Before::Nothing`], waits until the server half read the end of
+/// the stream of the client after [`Before::TheEndOfTheStream`], and until
+/// it is closed otherwise; runs
 /// [`close`] with `goodbye`, `wait`, [`A_LONG_CLOSING_WAIT`] and the codec
 /// of a connection with `limit` as `payload_limit` over the server half, in
 /// a task of its own that keeps the server half once `close` returned; lets
@@ -1646,8 +1700,19 @@ fn a_close(
                     .expect("the transport is open");
             }
         }
-        if !matches!(before, Before::Nothing) {
-            reached("the transport stopping", || server_half.is_closed()).await;
+        match before {
+            Before::Nothing => {}
+            // ntex IO still takes writes after the end of the stream of the
+            // client.
+            Before::TheEndOfTheStream => {
+                reached("the end of the stream of the client", || {
+                    server_half.is_read_eof()
+                })
+                .await;
+            }
+            Before::AReadError | Before::AWriteError => {
+                reached("the transport stopping", || server_half.is_closed()).await;
+            }
         }
         let returned = Rc::new(Cell::new(false));
         let kept = Rc::new(RefCell::new(None));
@@ -1736,16 +1801,20 @@ lets_expect! {
                     to writes_nothing { have(written) equal(Vec::<u8>::new()) }
                     to closes_the_transport { have(closing) be_true }
                 }
+                when the_stream_of_the_client_ended_before_the_close {
+                    let goodbye = Goodbye::Close(Some(CloseReason {
+                        code: CloseCode::Normal,
+                        description: Some("bye".to_owned()),
+                    }));
+                    let before = Before::TheEndOfTheStream;
+                    to returns { have(returned) be_true }
+                    to writes_the_close { have(written) equal(vec![0x88, 0x05, 0x03, 0xe8, b'b', b'y', b'e']) }
+                }
                 when the_transport_stopped_before_the_close {
                     let goodbye = Goodbye::Close(Some(CloseReason {
                         code: CloseCode::Normal,
                         description: Some("bye".to_owned()),
                     }));
-                    when the_stream_of_the_client_ended {
-                        let before = Before::TheEndOfTheStream;
-                        to returns { have(returned) be_true }
-                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
-                    }
                     when reading_the_transport_failed {
                         let before = Before::AReadError;
                         to returns { have(returned) be_true }
@@ -2012,12 +2081,12 @@ lets_expect! {
                     to writes_nothing { have(written) equal(Vec::<u8>::new()) }
                     to closes_the_transport { have(closing) be_true }
                 }
+                when the_stream_of_the_client_ended_before_the_close {
+                    let before = Before::TheEndOfTheStream;
+                    to returns { have(returned) be_true }
+                    to writes_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                }
                 when the_transport_stopped_before_the_close {
-                    when the_stream_of_the_client_ended {
-                        let before = Before::TheEndOfTheStream;
-                        to returns { have(returned) be_true }
-                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
-                    }
                     when reading_the_transport_failed {
                         let before = Before::AReadError;
                         to returns { have(returned) be_true }
@@ -2076,16 +2145,22 @@ lets_expect! {
                     to writes_nothing { have(written) equal(Vec::<u8>::new()) }
                     to closes_the_transport { have(closing) be_true }
                 }
+                when the_stream_of_the_client_ended_before_the_close {
+                    let goodbye = Goodbye::Close(Some(CloseReason {
+                        code: CloseCode::Protocol,
+                        description: Some("reserved frame bits without an extension".to_owned()),
+                    }));
+                    let before = Before::TheEndOfTheStream;
+                    to returns { have(returned) be_true }
+                    to writes_the_close {
+                        have(written) equal(close_bytes(1002, "reserved frame bits without an extension"))
+                    }
+                }
                 when the_transport_stopped_before_the_close {
                     let goodbye = Goodbye::Close(Some(CloseReason {
                         code: CloseCode::Protocol,
                         description: Some("reserved frame bits without an extension".to_owned()),
                     }));
-                    when the_stream_of_the_client_ended {
-                        let before = Before::TheEndOfTheStream;
-                        to returns { have(returned) be_true }
-                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
-                    }
                     when reading_the_transport_failed {
                         let before = Before::AReadError;
                         to returns { have(returned) be_true }
@@ -2209,8 +2284,9 @@ struct Found {
     /// The end of the exchange, or `None` when [`pump`] had not returned
     /// once the runtime settled.
     end: Option<End>,
-    /// Whether `IoRef::is_closed` held for the server half when [`pump`]
-    /// returned: it was stopping or stopped.
+    /// Whether ntex had read the end of the stream of the client, as
+    /// `IoRef::is_read_eof` tells, when [`pump`] returned; `false` when it had
+    /// not returned.
     stopped: bool,
 }
 
@@ -2223,7 +2299,8 @@ struct Found {
 /// the client send what `pressed` names and waits until the server half
 /// took its bytes; marks the [`ScopeStop`] of the connection as `scope`
 /// names; drops the output; lets the client do what
-/// `released` names; and returns what [`pump`] returned. While the transport presses
+/// `released` names; and returns what [`pump`] returned once the runtime
+/// settled. While the transport presses
 /// back on writes, no pass reads a frame, so the output ended before the
 /// first pass that reads the bytes of the client.
 fn an_output_ended_while_writes_are_pressed_back(
@@ -2255,7 +2332,7 @@ fn an_output_ended_while_writes_are_pressed_back(
             async move {
                 let codec = connection_codec(limit);
                 let (end, _) = pump(&io, &codec, input, from_output, &stop).await;
-                *found.borrow_mut() = Some((end, io.is_closed()));
+                *found.borrow_mut() = Some((end, io.is_read_eof()));
             }
         });
         output
@@ -2279,19 +2356,13 @@ fn an_output_ended_while_writes_are_pressed_back(
         match released {
             Released::TakesWrites => client.remote_buffer_cap(1 << 20),
             Released::EndsItsStream => drop(client),
-            Released::TakesNoWrites => {
-                runtime::settle().await;
-                return Found {
-                    end: found.borrow_mut().take().map(|(end, _)| end),
-                    stopped: false,
-                };
-            }
+            Released::TakesNoWrites => {}
         }
-        reached("the end of the exchange", || found.borrow().is_some()).await;
-        let (end, stopped) = found.borrow_mut().take().expect("the exchange ended");
+        runtime::settle().await;
+        let (end, stopped) = found.borrow_mut().take().unzip();
         Found {
-            end: Some(end),
-            stopped,
+            end,
+            stopped: stopped.unwrap_or(false),
         }
     })
 }
@@ -2300,8 +2371,8 @@ fn an_output_ended_while_writes_are_pressed_back(
 // the first pass that reads its bytes, and with which cause, if any, the
 // `ScopeStop` of the connection was marked before the output ended. Apart
 // from them, `pump` returns only at a failed encoding of an output message,
-// and it encodes binary messages, for which the encoder of ntex 3.12.3
-// returns no error.
+// and it encodes binary messages, which `ws::Codec` of ntex 4.8 refuses
+// only after a Close frame or inside a fragmented message that it encodes.
 lets_expect! {
     expect(an_output_ended_while_writes_are_pressed_back(pressed, scope, released)) as the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back {
         let scope = Scope::Runs;
@@ -3556,8 +3627,23 @@ lets_expect! {
 /// The number of messages of [`a_flood_while_the_input_is_not_read`].
 const FLOODED: usize = 64;
 
-/// What a connection with the default configuration of `ntex::SharedCfg`
-/// took from a client that sent more than its input could hold.
+/// The length of the frame of a client that carries one of them: a header
+/// of eight bytes and 1024 bytes of payload.
+const FLOODED_FRAME: usize = 1032;
+
+/// The read watermark of [`reading`].
+const READ_WATERMARK: usize = 8 * 1024;
+
+/// The configuration of a server half whose ntex IO reads no more from the
+/// transport while its read buffer holds [`READ_WATERMARK`] bytes.
+fn reading() -> ntex::SharedCfg {
+    ntex::SharedCfg::new("reading-stand")
+        .add(ntex::io::IoConfig::new().set_read_backpressure(READ_WATERMARK))
+        .build()
+}
+
+/// What a connection whose server half has the configuration of
+/// [`reading`] took from a client that sent more than its input could hold.
 #[derive(Debug)]
 struct Flood {
     /// The number of bytes that the read buffer of the server half held
@@ -3573,15 +3659,17 @@ struct Flood {
     ended_after_reading: bool,
 }
 
-/// Sends [`FLOODED`] messages of 1024 bytes, each in a frame of 1032
-/// bytes, over a connection with 1 as `ws_channel_buffer` whose input
-/// nobody reads, one at a time with the runtime settled after each, then
-/// drops the client half and reads the input to its end. The read buffer
-/// of ntex-io 3.13.1 with that configuration has a high watermark of
-/// `16 * 1024 - 24` bytes, 16360; ntex-io reads no more from the transport
-/// once a read has filled the read buffer to it.
+/// Sends [`FLOODED`] messages of 1024 bytes, each in a frame of
+/// [`FLOODED_FRAME`] bytes, over a connection with 1 as `ws_channel_buffer`
+/// whose input nobody reads and whose server half has the configuration of
+/// [`reading`], one at a time with the runtime settled after each, then
+/// drops the client half and reads the input to its end. ntex IO reads no
+/// more from the transport once a read has filled the read buffer to
+/// [`READ_WATERMARK`]; a read takes at most the one frame that the
+/// transport holds then.
 fn a_flood_while_the_input_is_not_read() -> Flood {
     runtime::run(|| async {
+        let (client, server) = IoTest::create();
         let Flow {
             peer,
             io,
@@ -3589,7 +3677,13 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
             output: _output,
             mut ended,
             stop: _,
-        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
+        } = flow_over(
+            client,
+            server,
+            &LeptosServerFnConfig::new().with_ws_channel_buffer(1),
+            None,
+            reading(),
+        );
         for _ in 0..FLOODED {
             peer.send(&client::client_frame(FINAL_BINARY, &[0; 1024]));
             runtime::settle().await;
@@ -3617,8 +3711,8 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
 
 lets_expect! {
     expect(a_flood_while_the_input_is_not_read()) as a_flood_while_the_input_is_not_read {
-        to reads_up_to_the_read_watermark_of_ntex_io { have(read_buffer) be_greater_or_equal_to(16_360) }
-        to stops_reading_within_one_frame_past_that_watermark { have(read_buffer) be_less_than(16_360 + 1032) }
+        to reads_up_to_the_read_watermark_of_ntex_io { have(read_buffer) be_greater_or_equal_to(READ_WATERMARK) }
+        to stops_reading_within_one_frame_past_that_watermark { have(read_buffer) be_less_than(READ_WATERMARK + FLOODED_FRAME) }
         to leaves_the_rest_in_the_transport { have(untaken) be_greater_than(0) }
         to does_not_see_the_end_of_the_stream_before_the_input_is_read { have(ended_before_reading) be_false }
         to ends_once_the_input_is_read_to_its_end { have(ended_after_reading) be_true }

@@ -1,0 +1,15 @@
+about = "the watch of the connection of a server function takes the end of the stream of the client for its departure also for a request that ntex flagged as an upgrade without a WebSocket handshake, so the work that waits for it is dropped"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_waits_after_the_function_returned::when_the_request_has_the_upgrade_flag_without_a_handshake::to_keeps_the_work_that_waits",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                        Gone::AtTheRelease => released,
+"""
+replace = """
+                        Gone::AtTheRelease => released || stopped(&watch.io),
+"""

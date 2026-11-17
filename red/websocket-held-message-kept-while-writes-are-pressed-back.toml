@@ -13,7 +13,7 @@ find = """
                 held = offer(&mut input, message, cx);
 """
 replace = """
-                held = if Write::of(io.poll_flush(cx, false)) == Write::Open {
+                held = if Write::of(io, cx) == Write::Open {
                     offer(&mut input, message, cx)
                 } else {
                     Some(message)

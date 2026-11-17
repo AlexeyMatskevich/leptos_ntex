@@ -508,8 +508,9 @@ where
 ///
 /// The handler gives no response for a request whose connection switched
 /// protocols, or for a request that ntex flagged as an upgrade and whose
-/// connection ntex reported disconnected before the service of the function
-/// returned. For the other requests for which the service of the function
+/// function the adapter dropped before its service returned, as the rustdoc
+/// of `NtexRequest::try_into_websocket` says. For the other requests for
+/// which the service of the function
 /// returned a response in a dispatch of this handler, it answers by the first
 /// of these that holds:
 ///

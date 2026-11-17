@@ -258,7 +258,8 @@ frames of the client, with `payload_limit` as its message limit, the larger
 of `payload_limit` and 125 bytes as its frame limit, and its check of UTF-8
 on.
 
-One pump polls both directions and the connection-disconnect signal. It owns
+One pump polls both directions, and ntex IO wakes it when it reads the end
+of the stream of the client and at a failure of the transport. It owns
 one incoming sender and polls transport flushing before taking another outgoing
 message; the rustdoc of `NtexRequest::try_into_websocket` states when it reads
 the client. This avoids both per-frame pending tasks and an ever-growing encoded
@@ -278,8 +279,9 @@ long it waits for the function. A blocked input or transport can delay
 a control frame behind queued data; the adapter does not create another
 unbounded control queue to bypass backpressure.
 
-The rustdoc of `NtexRequest::try_into_websocket` states when a disconnect that
-ntex reports drops the future of the function and its middleware. The rustdoc of
+The rustdoc of `NtexRequest::try_into_websocket` states when the end of the
+stream of the client or a disconnect drops the future of the function and its
+middleware. The rustdoc of
 `NtexServerFnBackend` states when tasks spawned through `Server::spawn` in an
 adapter dispatch are cancelled, and that detecting a transport disconnect can be
 delayed while the input of the function stays full. The adapter currently has no

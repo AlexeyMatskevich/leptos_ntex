@@ -26,7 +26,7 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-            if write == Write::Open && Write::of(io.poll_flush(cx, false)) == Write::Open {
+            if write == Write::Open && Write::of(io, cx) == Write::Open {
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
@@ -54,10 +54,10 @@ file = "src/server_fn/websocket.rs"
 find = """
             // A Pong also writes bytes, so no frame is read while the
             // transport presses back on writes.
-            let write = Write::of(io.poll_flush(cx, false));
+            let write = Write::of(io, cx);
 """
 replace = """
-            if Write::of(io.poll_flush(cx, false)) == Write::Open {
+            if Write::of(io, cx) == Write::Open {
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
@@ -77,5 +77,5 @@ replace = """
                     Poll::Pending => {}
                 }
             }
-            let write = Write::of(io.poll_flush(cx, false));
+            let write = Write::of(io, cx);
 """

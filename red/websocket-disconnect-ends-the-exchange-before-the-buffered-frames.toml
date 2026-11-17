@@ -1,4 +1,4 @@
-about = "each pass of a WebSocket exchange first ends the exchange when the transport reports a disconnect, before it decodes the frames that the transport already read, so the frames that the peer sent right before its stream ended, a Close among them, are dropped"
+about = "a WebSocket exchange ends once its transport stopped, before it decodes the frames that the transport already read, so the frames that the peer sent right before its stream ended, a Close among them, are dropped"
 spec = "src/server_fn/websocket_flow_specs.rs"
 target = "lib"
 fails = [
@@ -12,10 +12,11 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-            let _ = Pin::new(&mut disconnected).poll(cx);
+        io.register_dispatch(cx);
 """
 replace = """
-            if Pin::new(&mut disconnected).poll(cx).is_ready() {
-                return Poll::Ready(End::Gone);
-            }
+        io.register_dispatch(cx);
+        if stopped(io) {
+            return Poll::Ready(End::Gone);
+        }
 """

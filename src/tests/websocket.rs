@@ -890,16 +890,59 @@ struct Left {
     dropped_in_its_context: Option<bool>,
     /// How many times the context of the request was cleaned up by then.
     cleanups: usize,
-    /// Whether the client received bytes of an answer between the
-    /// announcement of the wait and its leaving.
+    /// Whether the client received bytes of an answer from the
+    /// announcement of the wait until the runtime settled after it left.
     answered: bool,
 }
 
-/// The handshake of `case`, whose client leaves once the function or its
-/// middleware announces that it waits and the runtime has settled with the
-/// allowance of a read; what is left is read once the runtime settled
-/// again, so that a probe that is never dropped is seen as not dropped.
-fn left(case: Case) -> Left {
+/// How the client of [`left`] leaves.
+#[derive(Clone, Copy, Debug)]
+enum Leaving {
+    /// It ends its stream and still reads.
+    EndsItsStream,
+    /// It resets the connection.
+    ResetsTheConnection,
+}
+
+impl Leaving {
+    async fn leave(self, peer: &support::wire::MemoryPeer) {
+        match self {
+            Self::EndsItsStream => peer.finish_writing().await,
+            Self::ResetsTheConnection => peer.reset(),
+        }
+    }
+}
+
+/// What the request of [`left`] asks for.
+#[derive(Clone, Copy, Debug)]
+enum Asks {
+    /// A WebSocket handshake, `support::ws::handshake`.
+    AHandshake,
+    /// That request with the line `upgrade: h2c` in place of
+    /// `upgrade: websocket`, which ntex still flags as an upgrade.
+    AnUpgradeWithoutAHandshake,
+}
+
+impl Asks {
+    fn call(self) -> support::http::Call {
+        let mut call = support::ws::handshake(ShapedWebsocket::PATH);
+        if let Self::AnUpgradeWithoutAHandshake = self {
+            for (name, value) in &mut call.headers {
+                if name == "upgrade" {
+                    *value = b"h2c".to_vec();
+                }
+            }
+        }
+        call
+    }
+}
+
+/// The request of `case` that asks as `asks` names, whose client leaves as
+/// `leaving` names once the function or its middleware announces that it
+/// waits and the runtime has settled with the allowance of a read; what is
+/// left is read once the runtime settled again with that allowance, so
+/// that a probe that is never dropped is seen as not dropped.
+fn left(case: Case, leaving: Leaving, asks: Asks) -> Left {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, Version};
         let (_gate, pass) = support::gate::gate();
@@ -916,18 +959,17 @@ fn left(case: Case) -> Left {
             heard_by_the_layer,
         };
         let mut peer = shaped_peer(case, fixture, cleanups).await;
-        let call = support::ws::handshake(ShapedWebsocket::PATH);
         peer.send(&wire::request(
-            &call,
+            &asks.call(),
             Version::Http11,
             Framing::ContentLength,
         ));
         support::runtime::within("the announcement of the wait", waits_rx)
             .await
             .expect("the function announces its wait");
-        let answered = !peer.written_while_settling().await.is_empty();
-        drop(peer);
-        support::runtime::settle().await;
+        let mut answered = !peer.written_while_settling().await.is_empty();
+        leaving.leave(&peer).await;
+        answered |= !peer.written_while_settling().await.is_empty();
         let mut dropped_rx = dropped_rx;
         let dropped_in_its_context = dropped_rx.try_recv().ok().flatten();
         let mut cleanups = 0;
@@ -1298,14 +1340,20 @@ lets_expect! {
             }
         }
     }
-    expect(left(case(body, layer, runner, None, false, None))) as a_websocket_function_whose_client_leaves_before_the_answer {
+    expect(left(case(body, layer, runner, None, false, None), leaving, asks)) as a_websocket_function_whose_client_leaves_before_the_answer {
         let layer = Layer::Passes;
         let runner = Runner::CatchAll;
+        let leaving = Leaving::EndsItsStream;
+        let asks = Asks::AHandshake;
         when the_body_waits_at_its_first_suspension {
             let body = Body::Waits { resumed: 0 };
             to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
             when the_function_is_registered_by_its_path {
                 let runner = Runner::ByPath;
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            }
+            when the_client_resets_the_connection {
+                let leaving = Leaving::ResetsTheConnection;
                 to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
             }
         }
@@ -1321,6 +1369,13 @@ lets_expect! {
             let body = Body::ReturnsAProbedOutput;
             let layer = Layer::WaitsAfterTheFunction;
             to drops_the_output_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            // The function refuses the request, so only the middleware waits.
+            // A reset of the connection is not opened here: the work is
+            // dropped once ntex released the transport.
+            when the_request_has_the_upgrade_flag_without_a_handshake {
+                let asks = Asks::AnUpgradeWithoutAHandshake;
+                to keeps_the_work_that_waits { equal(Left { dropped_in_its_context: None, cleanups: 0, answered: false }) }
+            }
         }
     }
 }
@@ -1629,15 +1684,15 @@ struct NestedLeft {
     /// Whether the output of `nested_echo` was dropped once the runtime
     /// settled after the client left.
     output_dropped: bool,
-    /// Whether the client received bytes of an answer between the
-    /// announcement of the wait and its leaving.
+    /// Whether the client received bytes of an answer from the
+    /// announcement of the wait until the runtime settled after it left.
     answered: bool,
 }
 
 /// The handshake to the function at `depth`, answered by the route of
-/// `handle_server_fns_with_context`, whose client leaves once the outermost
-/// middleware announces that it waits after it got its response and the
-/// runtime has settled with the allowance of a read.
+/// `handle_server_fns_with_context`, whose client ends its stream once the
+/// outermost middleware announces that it waits after it got its response
+/// and the runtime has settled with the allowance of a read.
 fn nested_left(depth: Depth) -> NestedLeft {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
@@ -1667,9 +1722,9 @@ fn nested_left(depth: Depth) -> NestedLeft {
         support::runtime::within("the announcement of the wait", waits_rx)
             .await
             .expect("the outermost middleware announces its wait");
-        let answered = !peer.written_while_settling().await.is_empty();
-        drop(peer);
-        support::runtime::settle().await;
+        let mut answered = !peer.written_while_settling().await.is_empty();
+        peer.finish_writing().await;
+        answered |= !peer.written_while_settling().await.is_empty();
         let mut dropped_rx = dropped_rx;
         NestedLeft {
             output_dropped: matches!(dropped_rx.try_recv(), Ok(Some(()))),

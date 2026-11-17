@@ -1,0 +1,14 @@
+about = "an exchange of a WebSocket connection registers its waker with the transport only through its reads and flushes, so a pass that holds a message for the input and reads nothing is not woken by the end of the stream of the client"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::when_the_client_sends_another_message_while_the_connection_holds_one::to_delivers_the_queue_and_the_held_message",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::when_the_client_sends_another_message_while_the_connection_holds_one::to_releases_the_transport_before_the_input_is_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        io.register_dispatch(cx);
+"""
+replace = ""

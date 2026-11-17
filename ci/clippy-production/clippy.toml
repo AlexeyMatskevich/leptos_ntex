@@ -87,6 +87,8 @@ disallowed-methods = [
     { path = "ntex_rt::System::current", reason = "the library reads the System and the arbiter of a thread with request::current_system and request::current_arbiter in src/request.rs, which catch the panic of these reads" },
     { path = "ntex_rt::Arbiter::current", reason = "the library reads the System and the arbiter of a thread with request::current_system and request::current_arbiter in src/request.rs, which catch the panic of these reads" },
     { path = "ntex_http::header::HeaderValue::to_str", reason = "the library reads the text of a header field value with field::text in src/field.rs" },
+    { path = "ntex_io::IoRef::on_disconnect", reason = "the library decides whether the transport of a WebSocket connection stopped with server_fn::websocket::stopped in src/server_fn/websocket.rs; a wait for the release of the transport allows the call and names why" },
+    { path = "ntex_io::IoRef::is_closed", reason = "the library decides whether the transport of a WebSocket connection stopped with server_fn::websocket::stopped in src/server_fn/websocket.rs" },
 ]
 disallowed-macros = [
     { path = "std::eprintln", reason = "the library writes a diagnostic with diag::report or diag::ReportOnce in src/diag.rs" },

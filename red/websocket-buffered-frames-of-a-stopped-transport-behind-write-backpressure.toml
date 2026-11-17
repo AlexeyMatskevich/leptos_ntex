@@ -1,0 +1,27 @@
+about = "a read of a WebSocket connection whose transport stopped goes through poll_recv, which reports write backpressure first, so a Close frame or a refused frame that the client sent before its stream ended while writes were pressed back is dropped"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_stream_of_the_client_ends::when_the_client_sent_a_close::to_ends_with_the_close_of_the_client",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_stream_of_the_client_ends::when_the_client_sent_a_frame_that_the_codec_refuses::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_stream_of_the_client_ends::when_the_client_sent_a_message_over_the_limit::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_close::to_ends_with_the_close_of_the_client",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_frame_that_the_codec_refuses::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_message_over_the_limit::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_close::to_ends_with_the_close_of_the_client",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_frame_that_the_codec_refuses::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_stream_of_the_client_ends::when_the_client_sent_a_message_over_the_limit::to_ends_with_the_refusal",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    if stopped(io) {
+        return Poll::Ready(match io.decode(codec) {
+            Ok(Some(item)) => Recv::Item(item),
+            Ok(None) => Recv::Gone,
+            Err(error) => Recv::Invalid(error),
+        });
+    }
+"""
+replace = ""

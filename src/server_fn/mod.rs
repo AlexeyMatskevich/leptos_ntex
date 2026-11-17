@@ -96,7 +96,9 @@ pub use response::NtexServerResponse;
 /// neither that end nor a reset. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says when the end or a reset of the connection before the end of the
-/// request body drops the work.
+/// request body drops the work. For a request with the upgrade flag, the
+/// rustdoc of `try_into_websocket` of [`NtexRequest`] says when they drop the
+/// work of a WebSocket server function.
 ///
 /// What holds the scope when it stops sees the stop:
 ///
