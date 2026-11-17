@@ -20,6 +20,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
 };
 use support::{
+    gate::{Gate, gate},
     h2::{H2Peer, Streamed},
     http::{Call, Head},
     wire::{self, Framing, MemoryPeer, Version},
@@ -1872,34 +1873,41 @@ fn texts(values: &[&[u8]]) -> Vec<String> {
 const REPEATED: [&str; 3] = ["content-type", "etag", "vary"];
 
 /// What `head`, the head of the response to HEAD, does not repeat of `get`,
-/// the head of the response to GET of the same target, as text.
+/// the head of the response to GET of the same target: the name of each
+/// part, with what differs as text.
 ///
 /// HEAD repeats the status, the lines of [`REPEATED`] and the framing of
 /// GET.
-fn unrepeated(get: &Head, head: &Head) -> Vec<String> {
+fn unrepeated(get: &Head, head: &Head) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
     if head.status != get.status {
-        found.push(format!(
-            "status {} for HEAD, {} for GET",
-            head.status, get.status
+        found.push((
+            "status",
+            format!("status {} for HEAD, {} for GET", head.status, get.status),
         ));
     }
     for name in REPEATED {
         if head.values(name) != get.values(name) {
-            found.push(format!(
-                "{name} {:?} for HEAD, {:?} for GET",
-                texts(&head.values(name)),
-                texts(&get.values(name)),
+            found.push((
+                name,
+                format!(
+                    "{name} {:?} for HEAD, {:?} for GET",
+                    texts(&head.values(name)),
+                    texts(&get.values(name)),
+                ),
             ));
         }
     }
     match (delimited(get), delimited(head)) {
         (Ok(of_get), Ok(of_head)) => {
             if of_head != of_get {
-                found.push(format!("framing {of_head:?} for HEAD, {of_get:?} for GET"));
+                found.push((
+                    "framing",
+                    format!("framing {of_head:?} for HEAD, {of_get:?} for GET"),
+                ));
             }
         }
-        (Err(outside), _) | (_, Err(outside)) => found.push(outside),
+        (Err(outside), _) | (_, Err(outside)) => found.push(("framing", outside)),
     }
     found
 }
@@ -1912,16 +1920,22 @@ enum Pairing {
     /// state of the site as it was.
     OneConnection,
     /// HEAD and GET on two connections, as two cache misses of a static
-    /// page that wait for each other and then for one generation: the
-    /// answer to a cache miss publishes the page, so a second request on
-    /// one connection would read a published page.
-    TwoCacheMisses,
+    /// page that one generation serves: the render of the work that one of
+    /// them starts returns once the other joined that work. The answer to a
+    /// cache miss publishes the page, so a second request on one connection
+    /// would read a published page.
+    MissesOfOneGeneration,
+    /// HEAD and GET on two connections, as two cache misses of a static
+    /// page that two generations serve: HEAD, which missed the page before
+    /// GET published it, asks for its render once the response to GET was
+    /// read.
+    MissesOfTwoGenerations,
 }
 
 /// The [`Pairing`] of `entry`.
 fn pairing(entry: Entry) -> Pairing {
     match entry {
-        Entry::StaticMiss => Pairing::TwoCacheMisses,
+        Entry::StaticMiss => Pairing::MissesOfOneGeneration,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -2070,9 +2084,14 @@ struct Paired {
 }
 
 /// What a client observes of the responses to HEAD and to GET of the target
-/// of `entry`, sent over `protocol` as the [`Pairing`] of `entry` says to
-/// the application of `entry` behind `front`, as [`on_stand`] runs a future.
-fn paired(entry: Entry, protocol: Protocol, front: Front) -> Result<Paired, String> {
+/// of `entry`, sent over `protocol` as `pairing` says to the application of
+/// `entry` behind `front`, as [`on_stand`] runs a future.
+fn paired(
+    entry: Entry,
+    pairing: Pairing,
+    protocol: Protocol,
+    front: Front,
+) -> Result<Paired, String> {
     let (get, framing) = request(entry);
     let head = Call {
         method: "HEAD",
@@ -2081,17 +2100,13 @@ fn paired(entry: Entry, protocol: Protocol, front: Front) -> Result<Paired, Stri
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
-        let _misses = (pairing(entry) == Pairing::TwoCacheMisses).then(|| {
-            crate::checkpoint::arm_async(
-                crate::checkpoint::AsyncStep::CacheMissed,
-                crate::checkpoint::Key::path(std::path::Path::new(&*site.options.site_root)),
-                crate::checkpoint::AsyncAction::Meet(2),
-            )
-        });
+        let site_root =
+            crate::checkpoint::Key::path(std::path::Path::new(&*site.options.site_root));
         let polls = Polls::default();
         let pair = Pair {
             protocol,
-            pairing: pairing(entry),
+            pairing,
+            site_root,
             get: &get,
             head: &head,
             framing,
@@ -2137,6 +2152,9 @@ fn paired(entry: Entry, protocol: Protocol, front: Front) -> Result<Paired, Stri
 struct Pair<'a> {
     protocol: Protocol,
     pairing: Pairing,
+    /// The key of the places of the library that order the cache misses of
+    /// the site.
+    site_root: crate::checkpoint::Key,
     get: &'a Call,
     head: &'a Call,
     /// The framing of the requests over HTTP/1.1.
@@ -2144,6 +2162,52 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    /// Arms the order of [`Pairing::MissesOfOneGeneration`]: the two cache
+    /// misses meet, and the render of the work that the first admitted
+    /// caller started returns once the second caller was admitted.
+    fn one_generation(&self) -> [crate::checkpoint::Armed; 4] {
+        use crate::checkpoint::{AsyncAction, AsyncStep, arm_async};
+        let (joined, render) = gate();
+        [
+            arm_async(
+                AsyncStep::CacheMissed,
+                self.site_root.clone(),
+                AsyncAction::Meet(2),
+            ),
+            arm_async(
+                AsyncStep::RenderReturned,
+                self.site_root.clone(),
+                AsyncAction::Hold(render),
+            ),
+            arm_async(
+                AsyncStep::Admitted,
+                self.site_root.clone(),
+                AsyncAction::Run(Box::new(|| {})),
+            ),
+            arm_async(
+                AsyncStep::Admitted,
+                self.site_root.clone(),
+                AsyncAction::Run(Box::new(move || joined.open())),
+            ),
+        ]
+    }
+
+    /// Arms the order of [`Pairing::MissesOfTwoGenerations`]: the first and
+    /// the second cache miss each wait at the gate that comes with it.
+    fn two_generations(&self) -> ([crate::checkpoint::Armed; 2], Gate, Gate) {
+        use crate::checkpoint::{AsyncAction, AsyncStep, arm_async};
+        let (first, first_pass) = gate();
+        let (second, second_pass) = gate();
+        let armed = [first_pass, second_pass].map(|pass| {
+            arm_async(
+                AsyncStep::CacheMissed,
+                self.site_root.clone(),
+                AsyncAction::Hold(pass),
+            )
+        });
+        (armed, first, second)
+    }
+
     /// Serves `app` with the service of ntex for the protocol, sends HEAD and
     /// GET, and reads both responses.
     ///
@@ -2200,7 +2264,8 @@ impl Pair<'_> {
                 let of_get = peer.response(self.get).await;
                 (of_get.head, length(of_get.body), of_head, Vec::new())
             }
-            (Protocol::Http11, Pairing::TwoCacheMisses) => {
+            (Protocol::Http11, Pairing::MissesOfOneGeneration) => {
+                let _order = self.one_generation();
                 let connect = MemoryPeer::connector(ntex::SharedCfg::default(), app);
                 let (mut for_head, mut for_get) = (connect(), connect());
                 for_head.send(&wire::request(self.head, Version::Http11, self.framing));
@@ -2215,6 +2280,26 @@ impl Pair<'_> {
                     written(after_head),
                 )
             }
+            (Protocol::Http11, Pairing::MissesOfTwoGenerations) => {
+                let (_order, mut get_missed, mut head_missed) = self.two_generations();
+                let connect = MemoryPeer::connector(ntex::SharedCfg::default(), app);
+                let (mut for_head, mut for_get) = (connect(), connect());
+                for_get.send(&wire::request(self.get, Version::Http11, self.framing));
+                get_missed.reached("the cache miss of GET").await;
+                for_head.send(&wire::request(self.head, Version::Http11, self.framing));
+                head_missed.reached("the cache miss of HEAD").await;
+                get_missed.open();
+                let of_get = for_get.response(self.get).await;
+                head_missed.open();
+                let of_head = for_head.response(self.head).await.head;
+                let after_head = for_head.written_while_settling().await;
+                (
+                    of_get.head,
+                    length(of_get.body),
+                    of_head,
+                    written(after_head),
+                )
+            }
             (Protocol::Http2, Pairing::OneConnection) => {
                 let peer = H2Peer::connector(app)();
                 let of_head = peer.response(self.head).await;
@@ -2222,11 +2307,40 @@ impl Pair<'_> {
                 let after_head = streamed(&of_head);
                 (of_get.head, of_get.data.len(), of_head.head, after_head)
             }
-            (Protocol::Http2, Pairing::TwoCacheMisses) => {
+            (Protocol::Http2, Pairing::MissesOfOneGeneration) => {
+                let _order = self.one_generation();
                 let connect = H2Peer::connector(app);
                 let (for_head, for_get) = (connect(), connect());
                 let (of_head, of_get) =
                     futures::join!(for_head.response(self.head), for_get.response(self.get));
+                let after_head = streamed(&of_head);
+                (of_get.head, of_get.data.len(), of_head.head, after_head)
+            }
+            (Protocol::Http2, Pairing::MissesOfTwoGenerations) => {
+                use futures::channel::oneshot;
+                let (_order, mut get_missed, mut head_missed) = self.two_generations();
+                let connect = H2Peer::connector(app);
+                let (for_head, for_get) = (connect(), connect());
+                let (send_head, head_due) = oneshot::channel::<()>();
+                let (get_read, after_get) = oneshot::channel::<()>();
+                let order = async move {
+                    get_missed.reached("the cache miss of GET").await;
+                    let _ = send_head.send(());
+                    head_missed.reached("the cache miss of HEAD").await;
+                    get_missed.open();
+                    let _ = after_get.await;
+                    head_missed.open();
+                };
+                let get = async {
+                    let of_get = for_get.response(self.get).await;
+                    let _ = get_read.send(());
+                    of_get
+                };
+                let head = async {
+                    let _ = head_due.await;
+                    for_head.response(self.head).await
+                };
+                let ((), of_get, of_head) = futures::join!(order, get, head);
                 let after_head = streamed(&of_head);
                 (of_get.head, of_get.data.len(), of_head.head, after_head)
             }
@@ -2254,15 +2368,44 @@ fn heads_unlike_get(
     entries
         .iter()
         .filter(|&&entry| method(entry) == Methods::GetAndHead)
-        .filter_map(|&entry| match paired(entry, protocol, front) {
-            Ok(paired) => {
-                let mut found = unrepeated(&paired.of_get, &paired.of_head);
-                found.extend(paired.after_head);
-                (!found.is_empty()).then(|| (entry, found.join("; ")))
-            }
-            Err(failure) => Some((entry, failure)),
-        })
+        .filter_map(
+            |&entry| match paired(entry, pairing(entry), protocol, front) {
+                Ok(paired) => {
+                    let mut found = unrepeated(&paired.of_get, &paired.of_head)
+                        .into_iter()
+                        .map(|(_, text)| text)
+                        .collect::<Vec<_>>();
+                    found.extend(paired.after_head);
+                    (!found.is_empty()).then(|| (entry, found.join("; ")))
+                }
+                Err(failure) => Some((entry, failure)),
+            },
+        )
         .collect()
+}
+
+/// The names of what the response to HEAD of [`Entry::StaticMiss`] does
+/// not repeat of the response to GET, as [`unrepeated`] names them, and
+/// `"after the head"` for what followed its head, when the two cache misses
+/// are sent over `protocol` as [`Pairing::MissesOfTwoGenerations`] says,
+/// with the application behind a [`BodyLayer`] of `layer` when there is one.
+fn unrepeated_across_two_generations(
+    protocol: Protocol,
+    layer: Option<Layer>,
+) -> Result<Vec<&'static str>, String> {
+    let front = layer.map_or(Front::Bare, Front::Body);
+    let paired = paired(
+        Entry::StaticMiss,
+        Pairing::MissesOfTwoGenerations,
+        protocol,
+        front,
+    )?;
+    let mut found = unrepeated(&paired.of_get, &paired.of_head)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    found.extend(paired.after_head.iter().map(|_| "after the head"));
+    Ok(found)
 }
 
 /// The entries among `entries` whose method is [`Methods::GetAndHead`] and
@@ -2275,7 +2418,7 @@ fn head_bodies_polled(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, Stri
         .iter()
         .filter(|&&entry| method(entry) == Methods::GetAndHead)
         .filter_map(
-            |&entry| match paired(entry, protocol, Front::CountingPolls) {
+            |&entry| match paired(entry, pairing(entry), protocol, Front::CountingPolls) {
                 Ok(paired) => {
                     let of = |method: &str| -> Vec<usize> {
                         paired
@@ -4305,6 +4448,25 @@ lets_expect! {
             when a_middleware_of_the_application_reads_the_body {
                 let layer = Some(Layer::Buffering);
                 to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+            }
+        }
+    }
+    // Each render provides a new nonce, which the page of the stand carries:
+    // the second generation publishes other bytes, under another ETag.
+    expect(unrepeated_across_two_generations(protocol, layer)) as the_cache_misses_of_a_static_page_that_two_generations_serve {
+        let protocol = Protocol::Http11;
+        let layer = None;
+        to head_repeats_get_but_the_etag_of_the_nonce_of_its_generation { equal(Ok(vec!["etag"])) }
+        when a_middleware_of_the_application_reads_the_body {
+            let layer = Some(Layer::Buffering);
+            to head_repeats_get_but_the_etag_of_the_nonce_of_its_generation { equal(Ok(vec!["etag"])) }
+        }
+        when over_http_2 {
+            let protocol = Protocol::Http2;
+            to head_repeats_get_but_the_etag_of_the_nonce_of_its_generation { equal(Ok(vec!["etag"])) }
+            when a_middleware_of_the_application_reads_the_body {
+                let layer = Some(Layer::Buffering);
+                to head_repeats_get_but_the_etag_of_the_nonce_of_its_generation { equal(Ok(vec!["etag"])) }
             }
         }
     }

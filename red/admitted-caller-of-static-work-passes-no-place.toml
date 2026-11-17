@@ -1,0 +1,16 @@
+about = "a caller that started or joined the static work of its page passes no place after its admission, so the render of that work cannot wait until a second cache miss joined it"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get",
+    "tests::reply_contract::expect_the_entries_answering_get_and_head::when_a_middleware_of_the_application_reads_the_body::to_head_repeats_get",
+    "tests::reply_contract::expect_the_entries_answering_get_and_head::when_over_http_2::to_head_repeats_get",
+    "tests::reply_contract::expect_the_entries_answering_get_and_head::when_over_http_2::when_a_middleware_of_the_application_reads_the_body::to_head_repeats_get",
+    "tests::reply_contract::expect_the_bodies_of_the_responses_to_head_under_a_middleware_that_wraps_them::to_are_dropped_unpolled",
+    "tests::reply_contract::expect_the_bodies_of_the_responses_to_head_under_a_middleware_that_wraps_them::when_over_http_2::to_are_dropped_unpolled",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        crate::checkpoint::suspended(crate::checkpoint::AsyncStep::Admitted, admitted_at).await;\n"
+replace = "        drop(admitted_at);\n"

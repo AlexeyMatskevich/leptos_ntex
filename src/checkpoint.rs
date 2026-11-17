@@ -141,6 +141,9 @@ pub(crate) enum AsyncStep {
     /// A request found the stored page absent or damaged, and asks for
     /// its render next.
     CacheMissed,
+    /// A caller started or joined the static work of its page, and awaits
+    /// the outcome of the work next.
+    Admitted,
     /// A request is about to read the page that its render published.
     ArtifactReopening,
     /// The render of a generation returned a page, and its task publishes

@@ -336,7 +336,10 @@ const _: fn(BlockingStep) = listed_blocking_step;
 /// As [`listed_blocking_step`], for the await points.
 const fn listed_async_step(step: AsyncStep) {
     match step {
-        AsyncStep::CacheMissed | AsyncStep::ArtifactReopening | AsyncStep::RenderReturned => (),
+        AsyncStep::CacheMissed
+        | AsyncStep::Admitted
+        | AsyncStep::ArtifactReopening
+        | AsyncStep::RenderReturned => (),
     }
 }
 const _: fn(AsyncStep) = listed_async_step;

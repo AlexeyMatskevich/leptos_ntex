@@ -776,7 +776,9 @@ impl StaticRuntime {
         // Callbacks a work does not use, and the parts of a destination of a
         // work that this caller did not register, are destroyed here, after
         // `admit` returns and outside the locks of the work.
-        match self.admit(entry) {
+        #[cfg(test)]
+        let admitted_at = crate::checkpoint::Key::path(std::path::Path::new(&*options.site_root));
+        let caller = match self.admit(entry) {
             Admission::Started {
                 caller,
                 seat,
@@ -800,21 +802,24 @@ impl StaticRuntime {
                 // `crate::owner::spawn` says what becomes of a task that it
                 // refuses.
                 let _refused = crate::owner::spawn(Box::pin(task), None);
-                caller.await
+                caller
             }
             Admission::Joined { caller, unused } => {
                 drop((unused, root, policy, artifact, options));
-                caller.await
+                caller
             }
             Admission::Refused { refusal, unused } => {
                 drop((unused, root, policy, artifact, options));
-                Err(self.not_admitted(&path, refusal).into())
+                return Err(self.not_admitted(&path, refusal).into());
             }
             Admission::Unowned { error, unused } => {
                 drop((unused, root, policy, artifact, options));
-                Err(self.not_admitted(&path, NotAdmitted::NoScope(error)).into())
+                return Err(self.not_admitted(&path, NotAdmitted::NoScope(error)).into());
             }
-        }
+        };
+        #[cfg(test)]
+        crate::checkpoint::suspended(crate::checkpoint::AsyncStep::Admitted, admitted_at).await;
+        caller.await
     }
 }
 
