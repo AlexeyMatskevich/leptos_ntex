@@ -1,5 +1,12 @@
+// For the author of a WebSocket server function, the end of an upgraded
+// connection lets the function finish with its input, then drops its output
+// in the context of its request and cleans that context up once.
+
 use super::*;
-use futures::{StreamExt, channel::oneshot};
+use futures::{
+    Stream, StreamExt,
+    channel::{mpsc, oneshot},
+};
 use leptos::{
     context::{provide_context, use_context},
     reactive::{
@@ -10,19 +17,84 @@ use leptos::{
 use lets_expect::lets_expect;
 use ntex::web::{App, test};
 use server_fn::{ServerFn, error::ServerFnError};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
+
+/// The step deadline of the run, and the longest that the stand waits for
+/// an event whose absence it reports. It must be longer than the second
+/// that the task of a connection waits for a function that keeps its input.
+const STEP_MS: u32 = 10_000;
+
+/// When the function is done with its input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reader {
+    /// It drops its input in its body.
+    DroppedIt,
+    /// Its output reads its input until the input ends.
+    ReadsItToItsEnd,
+    /// Its output holds its input and never reads it.
+    KeepsItWithoutReadingIt,
+}
+
+/// Whether the output of the function ends by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Output {
+    /// It stays open after its message on the hint of the stand.
+    StaysOpen,
+    /// It ends after that message, once the input that it reads, if any,
+    /// ended.
+    EndsWithItsSources,
+}
+
+/// How the exchange of the connection ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ending {
+    /// The client sends a Close frame.
+    Close,
+    /// The client stops its transport.
+    TransportStop,
+    /// The client sends a frame with the RSV1 bit set, which the codec
+    /// refuses.
+    RefusedFrame,
+    /// The output of the function ends; the client does nothing.
+    OutputEnd,
+}
+
+/// What the function records, in order.
+#[derive(Debug, PartialEq)]
+enum Event {
+    /// Its body ran.
+    Started,
+    /// Its output gave its message on the hint of the stand.
+    Gave,
+    /// Its input gave an `Args` error.
+    Refused,
+    /// Its input ended.
+    InputEnded,
+    /// Its output was dropped.
+    Dropped,
+    /// Its input gave this item, which no leaf expects.
+    Other(String),
+}
+
+type Journal = Arc<Mutex<Vec<Event>>>;
 
 #[derive(Clone)]
 struct LifetimeFixture {
-    body_pending: bool,
-    started: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    reader: Reader,
+    output: Output,
+    journal: Journal,
+    hints: Arc<Mutex<Option<mpsc::UnboundedReceiver<()>>>>,
     dropped: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
 }
 
 struct DropProbe {
+    journal: Journal,
     sender: Option<oneshot::Sender<bool>>,
     value: StoredValue<usize>,
 }
@@ -30,10 +102,35 @@ struct DropProbe {
 impl Drop for DropProbe {
     fn drop(&mut self) {
         let readable = self.value.try_get_value() == Some(7);
+        self.journal.lock().unwrap().push(Event::Dropped);
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(readable);
         }
     }
+}
+
+type Items = Pin<Box<dyn Stream<Item = Result<String, ServerFnError>> + Send>>;
+
+/// A stream that reads `input` to its end, records what it reads in
+/// `journal` and gives nothing.
+fn reading_to_its_end(input: Items, journal: Journal) -> Items {
+    futures::stream::unfold(input, move |mut input| {
+        let journal = journal.clone();
+        async move {
+            let event = match input.next().await {
+                None => {
+                    journal.lock().unwrap().push(Event::InputEnded);
+                    return None;
+                }
+                Some(Err(ServerFnError::Args(_))) => Event::Refused,
+                Some(item) => Event::Other(format!("{item:?}")),
+            };
+            journal.lock().unwrap().push(event);
+            Some(((), input))
+        }
+    })
+    .filter_map(|()| futures::future::ready(None))
+    .boxed()
 }
 
 #[leptos::server(
@@ -44,23 +141,44 @@ impl Drop for DropProbe {
     server = crate::NtexServerFnBackend
 )]
 async fn pending_connection(
-    _input: server_fn::BoxedStream<String, ServerFnError>,
+    input: server_fn::BoxedStream<String, ServerFnError>,
 ) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
     let fixture = use_context::<LifetimeFixture>().expect("test fixture provided");
+    let journal = fixture.journal.clone();
     let probe = DropProbe {
+        journal: journal.clone(),
         sender: fixture.dropped.lock().unwrap().take(),
         value: StoredValue::new(7),
     };
-    let _ = fixture.started.lock().unwrap().take().unwrap().send(());
-    if fixture.body_pending {
-        let _probe = probe;
-        futures::future::pending::<()>().await;
-        return Ok(futures::stream::empty().into());
-    }
+    let input: Items = input.into();
+    let (read, kept): (Items, Option<Items>) = match fixture.reader {
+        Reader::DroppedIt => {
+            drop(input);
+            (futures::stream::empty().boxed(), None)
+        }
+        Reader::ReadsItToItsEnd => (reading_to_its_end(input, journal.clone()), None),
+        Reader::KeepsItWithoutReadingIt => (futures::stream::empty().boxed(), Some(input)),
+    };
+    let hints = fixture
+        .hints
+        .lock()
+        .unwrap()
+        .take()
+        .expect("one connection");
+    let gave_journal = journal.clone();
+    let gave = hints.map(move |()| {
+        gave_journal.lock().unwrap().push(Event::Gave);
+        Ok("given".to_owned())
+    });
+    let gave: Items = match fixture.output {
+        Output::StaysOpen => gave.chain(futures::stream::pending()).boxed(),
+        Output::EndsWithItsSources => gave.take(1).boxed(),
+    };
+    journal.lock().unwrap().push(Event::Started);
     Ok(futures::stream::once(async { Ok("ready".to_owned()) })
-        .chain(futures::stream::pending())
+        .chain(futures::stream::select(gave, read))
         .map(move |item| {
-            let _ = &probe;
+            let _ = (&probe, &kept);
             item
         })
         .into())
@@ -68,17 +186,40 @@ async fn pending_connection(
 
 #[derive(Debug, PartialEq)]
 struct LifetimeObservation {
+    /// What the function recorded once the stand stopped waiting.
+    journal: Vec<Event>,
+    /// Whether the output was dropped, within the step deadline, while the
+    /// context of its request was readable.
     resource_dropped_with_context: bool,
+    /// How many times that context was cleaned up by its first cleanup or,
+    /// without one, by the step deadline.
     cleanups: usize,
 }
 
-async fn lifetime(body_pending: bool, transport_disconnect: bool) -> LifetimeObservation {
+/// `event`, or `None` when it does not come within [`STEP_MS`].
+async fn awaited<T>(event: impl Future<Output = T>) -> Option<T> {
+    ntex::time::timeout(ntex::time::Millis(STEP_MS), event)
+        .await
+        .ok()
+}
+
+async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObservation {
+    if ending == Ending::OutputEnd {
+        assert_eq!(
+            (reader, output),
+            (Reader::DroppedIt, Output::EndsWithItsSources),
+            "only an output that ends by itself, with no input to read, ends the exchange"
+        );
+    }
     crate::register_explicit::<PendingConnection>();
-    let (started_tx, started_rx) = oneshot::channel();
+    let (hint_tx, hint_rx) = mpsc::unbounded();
     let (dropped_tx, dropped_rx) = oneshot::channel();
+    let journal = Journal::default();
     let fixture = LifetimeFixture {
-        body_pending,
-        started: Arc::new(Mutex::new(Some(started_tx))),
+        reader,
+        output,
+        journal: journal.clone(),
+        hints: Arc::new(Mutex::new(Some(hint_rx))),
         dropped: Arc::new(Mutex::new(Some(dropped_tx))),
     };
     let cleanups = Arc::new(AtomicUsize::new(0));
@@ -111,54 +252,201 @@ async fn lifetime(body_pending: bool, transport_disconnect: bool) -> LifetimeObs
         }
     });
     let connection = server.ws_at(PendingConnection::PATH).await.unwrap();
-    let sink = connection.sink();
-    let receiver = connection.receiver();
-    ntex::time::timeout(ntex::time::Millis(1000), started_rx)
+    let (io, codec, _) = connection.into_inner();
+    let ready = support::runtime::within("the first message of the function", io.recv(&codec))
         .await
-        .expect("function started")
-        .unwrap();
-    if !body_pending {
-        let ready = ntex::time::timeout(ntex::time::Millis(1000), receiver.recv())
-            .await
-            .unwrap();
+        .expect("a decodable frame");
+    assert!(
+        matches!(ready, Some(ntex::ws::Frame::Binary(_))),
+        "the first message of the function: {ready:?}"
+    );
+    // The hint goes after the first message, so an output that gives the
+    // second one is alive after the task of the connection began its
+    // exchange; one that does not, has no `Gave` in the journal.
+    let given = match hint_tx.unbounded_send(()) {
+        Ok(()) => awaited(io.recv(&codec)).await,
+        Err(_) => None,
+    };
+    if let Some(given) = given {
+        let given = given.expect("a decodable frame");
         assert!(
-            matches!(ready, Some(Ok(ntex::ws::Frame::Binary(_)))),
-            "forwarder ready: {ready:?}"
+            matches!(given, Some(ntex::ws::Frame::Binary(_))),
+            "the message on the hint: {given:?}"
         );
     }
-    if transport_disconnect {
-        sink.io().terminate();
-    } else {
-        sink.send(ntex::ws::Message::Close(None)).await.unwrap();
+    match ending {
+        Ending::Close => {
+            io.encode(ntex::ws::Message::Close(None), &codec).unwrap();
+            io.flush(true).await.unwrap();
+        }
+        Ending::TransportStop => io.terminate(),
+        Ending::RefusedFrame => {
+            io.encode_slice(&support::ws::client_frame(0xc2, b"x"))
+                .unwrap();
+            io.flush(true).await.unwrap();
+        }
+        Ending::OutputEnd => {}
     }
-    // The result is an acknowledgment from Drop, not inference from elapsed time.
-    let resource_dropped_with_context = ntex::time::timeout(ntex::time::Millis(1000), dropped_rx)
-        .await
-        .expect("connection future must be dropped")
-        .unwrap();
-    ntex::time::timeout(ntex::time::Millis(1000), cleanup_rx)
-        .await
-        .expect("owner must be cleaned")
-        .unwrap();
+    // Both are acknowledgments, not inference from elapsed time.
+    let (dropped, _) = futures::future::join(awaited(dropped_rx), awaited(cleanup_rx)).await;
+    let resource_dropped_with_context = dropped.and_then(Result::ok) == Some(true);
     let cleanups = cleanups.load(Ordering::SeqCst);
-    drop(retained);
+    let journal = std::mem::take(&mut *journal.lock().unwrap());
+    drop((retained, hint_tx, io));
     LifetimeObservation {
+        journal,
         resource_dropped_with_context,
         cleanups,
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || lifetime(body_pending, transport_disconnect))) as connection_lifetime {
-        let body_pending = false;
-        let transport_disconnect = false;
+    expect(support::runtime::run_with_deadline_ms(u64::from(STEP_MS), move || lifetime(reader, output, ending))) as connection_lifetime {
+        let reader = Reader::DroppedIt;
+        let output = Output::StaysOpen;
+        let ending = Ending::Close;
+        // An exchange that ends at a failure of the function or at the close of
+        // its request scope is not opened here. What the task and the client see
+        // of those ends is held by `the_end_of_an_exchange` in
+        // src/server_fn/websocket_flow_specs.rs and by
+        // `the_close_of_a_connection_at_the_end_of_its_output` in
+        // src/tests/websocket.rs.
         to drops_pending_output_before_cleaning_its_context {
-            equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
+            equal(LifetimeObservation {
+                journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                resource_dropped_with_context: true,
+                cleanups: 1,
+            })
         }
         when the_transport_disconnects {
-            let transport_disconnect = true;
+            let ending = Ending::TransportStop;
             to drops_pending_output_before_cleaning_its_context {
-                equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
+                equal(LifetimeObservation {
+                    journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                    resource_dropped_with_context: true,
+                    cleanups: 1,
+                })
+            }
+        }
+        when the_client_breaks_the_protocol {
+            let ending = Ending::RefusedFrame;
+            to drops_pending_output_before_cleaning_its_context {
+                equal(LifetimeObservation {
+                    journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                    resource_dropped_with_context: true,
+                    cleanups: 1,
+                })
+            }
+        }
+        // How the function is done with its input is not opened here: an
+        // input that its output holds goes with that output.
+        when the_function_ends_its_output {
+            let output = Output::EndsWithItsSources;
+            let ending = Ending::OutputEnd;
+            to drops_the_output_in_its_context_and_cleans_the_context_once {
+                equal(LifetimeObservation {
+                    journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                    resource_dropped_with_context: true,
+                    cleanups: 1,
+                })
+            }
+        }
+        // An output that ends by itself here is `its_output_ends_with_its_input`.
+        // A function that drops its input after the end of the exchange, before
+        // reading it to its end, is not opened here: `the_function_drops_its_input`
+        // of `the_wait_of_a_hand_over` in src/server_fn/websocket_flow_specs.rs
+        // holds it.
+        when the_function_reads_its_input_to_its_end {
+            let reader = Reader::ReadsItToItsEnd;
+            to ends_the_input_before_dropping_the_output_in_its_context {
+                equal(LifetimeObservation {
+                    journal: vec![Event::Started, Event::Gave, Event::InputEnded, Event::Dropped],
+                    resource_dropped_with_context: true,
+                    cleanups: 1,
+                })
+            }
+            when its_output_ends_with_its_input {
+                let output = Output::EndsWithItsSources;
+                to ends_the_input_before_dropping_the_output_in_its_context {
+                    equal(LifetimeObservation {
+                        journal: vec![Event::Started, Event::Gave, Event::InputEnded, Event::Dropped],
+                        resource_dropped_with_context: true,
+                        cleanups: 1,
+                    })
+                }
+            }
+            when the_transport_disconnects {
+                let ending = Ending::TransportStop;
+                to ends_the_input_before_dropping_the_output_in_its_context {
+                    equal(LifetimeObservation {
+                        journal: vec![Event::Started, Event::Gave, Event::InputEnded, Event::Dropped],
+                        resource_dropped_with_context: true,
+                        cleanups: 1,
+                    })
+                }
+                when its_output_ends_with_its_input {
+                    let output = Output::EndsWithItsSources;
+                    to ends_the_input_before_dropping_the_output_in_its_context {
+                        equal(LifetimeObservation {
+                            journal: vec![Event::Started, Event::Gave, Event::InputEnded, Event::Dropped],
+                            resource_dropped_with_context: true,
+                            cleanups: 1,
+                        })
+                    }
+                }
+            }
+            when the_client_breaks_the_protocol {
+                let ending = Ending::RefusedFrame;
+                to ends_the_input_before_dropping_the_output_in_its_context {
+                    equal(LifetimeObservation {
+                        journal: vec![Event::Started, Event::Gave, Event::Refused, Event::InputEnded, Event::Dropped],
+                        resource_dropped_with_context: true,
+                        cleanups: 1,
+                    })
+                }
+                when its_output_ends_with_its_input {
+                    let output = Output::EndsWithItsSources;
+                    to ends_the_input_before_dropping_the_output_in_its_context {
+                        equal(LifetimeObservation {
+                            journal: vec![Event::Started, Event::Gave, Event::Refused, Event::InputEnded, Event::Dropped],
+                            resource_dropped_with_context: true,
+                            cleanups: 1,
+                        })
+                    }
+                }
+            }
+        }
+        // Whether its output ends with its input is not opened here: the
+        // input is never read, and an output that ends by itself is
+        // `the_function_ends_its_output`.
+        when the_function_keeps_its_input_without_reading_it {
+            let reader = Reader::KeepsItWithoutReadingIt;
+            to drops_the_output_in_its_context_without_the_end_of_the_input {
+                equal(LifetimeObservation {
+                    journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                    resource_dropped_with_context: true,
+                    cleanups: 1,
+                })
+            }
+            when the_transport_disconnects {
+                let ending = Ending::TransportStop;
+                to drops_the_output_in_its_context_without_the_end_of_the_input {
+                    equal(LifetimeObservation {
+                        journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                        resource_dropped_with_context: true,
+                        cleanups: 1,
+                    })
+                }
+            }
+            when the_client_breaks_the_protocol {
+                let ending = Ending::RefusedFrame;
+                to drops_the_output_in_its_context_without_the_end_of_the_input {
+                    equal(LifetimeObservation {
+                        journal: vec![Event::Started, Event::Gave, Event::Dropped],
+                        resource_dropped_with_context: true,
+                        cleanups: 1,
+                    })
+                }
             }
         }
     }

@@ -1,0 +1,24 @@
+about = "the task of an upgraded WebSocket connection never releases the connection, so the tasks of the dispatch of its function are not cancelled after the exchange ended"
+spec = "src/tests/connection_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::connection_lifetime::expect_connection_lifetime::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_transport_disconnects::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_client_breaks_the_protocol::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_transport_disconnects::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_client_breaks_the_protocol::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_transport_disconnects::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_client_breaks_the_protocol::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            // Also dropped with the task when the task is dropped before this.
+            drop(cancel);
+"""
+replace = """
+            std::mem::forget(cancel);
+"""

@@ -1,0 +1,28 @@
+about = "a task of Server::spawn in the dispatch of a WebSocket server function whose future ended keeps the reactive scope of the request, and the connection never cancels it"
+spec = "src/tests/connection_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_ends_its_output::to_drops_the_output_in_its_context_and_cleans_the_context_once",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_transport_disconnects::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_client_breaks_the_protocol::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            // Also dropped with the task when the task is dropped before this.
+            drop(cancel);
+"""
+replace = """
+            std::mem::forget(cancel);
+"""
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = """
+                    _ = future.fuse() => {},
+"""
+replace = """
+                    _ = future.fuse() => std::future::pending::<()>().await,
+"""
