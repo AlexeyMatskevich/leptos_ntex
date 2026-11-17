@@ -755,6 +755,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stream of a WebSocket server function in a task of `Server::spawn`. A
   connection whose exchange ends at the end of the outgoing stream sends a
   Close frame without a code, so its client can tell the two ends apart.
+- Answer a Close frame with the code `1010` from the client of a
+  server-function WebSocket connection with a Close frame with the code
+  `1000` and no reason, as RFC 6455 leaves `1010` to clients. 0.8.0
+  answered with `1010` and the reason of the client.
 - Refuse the WebSocket upgrade of a request whose connection this crate has
   taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
   handlers of this crate. `NtexRequest::try_into_websocket` now returns the

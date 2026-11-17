@@ -1,0 +1,12 @@
+about = "the codec of a connection writes no Close frame for a reason that `ws::Codec` refuses to write for a server, such as the code 1010 of the Close of a client"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_echoes_each_reason_a_client_sends_but_answers_1010_with_1000_without_a_description",
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_is_one_close_frame_for_each_reason",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Message::Close(reason) => self.0.encode(Message::Close(reason), dst).or_else(|_| {\n                let normal = CloseReason {\n                    code: CloseCode::Normal,\n                    description: None,\n                };\n                self.0.encode(Message::Close(Some(normal)), dst)\n            }),\n"
+replace = "            Message::Close(reason) => self.0.encode(Message::Close(reason), dst),\n"

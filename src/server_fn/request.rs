@@ -472,10 +472,11 @@ where
     /// function.
     ///
     /// After an exchange that ends at a Close frame of the client, the task
-    /// sends a Close frame with the code and the reason of that frame and
-    /// closes the transport. After one that ends at the end of the outgoing
-    /// stream, at a failure of the function or at the close of the request
-    /// scope, it sends a Close frame and nothing more, without a code after
+    /// sends a Close frame with the code and the reason of that frame, or
+    /// with the code 1000 and no reason when that code is 1010, which
+    /// RFC 6455 leaves to clients, and closes the transport. After one that
+    /// ends at the end of the outgoing stream, at a failure of the function
+    /// or at the close of the request scope, it sends a Close frame and nothing more, without a code after
     /// the end of the outgoing stream, with the code 1011 and no reason after
     /// a failure of the function and with the code 1001 and no reason after
     /// the close of the request scope, and closes the transport once it

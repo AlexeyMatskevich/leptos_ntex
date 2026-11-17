@@ -65,12 +65,14 @@ fn observe(frame: ws::Frame) -> Observation {
 async fn receive<E: std::fmt::Debug>(
     rx: &ntex::channel::mpsc::Receiver<Result<ws::Frame, E>>,
 ) -> Observation {
-    let frame = ntex::time::timeout(ntex::time::Millis(1000), rx.recv())
+    let received = ntex::time::timeout(ntex::time::Millis(1000), rx.recv())
         .await
-        .expect("local peer makes progress")
-        .expect("local peer remains connected")
-        .expect("valid server frame");
-    observe(frame)
+        .expect("local peer makes progress");
+    match received {
+        Some(Ok(frame)) => observe(frame),
+        Some(Err(error)) => Observation::Other(format!("{error:?}")),
+        None => Observation::Other("the end of the connection".to_owned()),
+    }
 }
 async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
     register_explicit::<EchoWebsocket>();
@@ -225,8 +227,13 @@ lets_expect! {
     expect(support::runtime::run(move || exchange(vec![ws::Message::Ping(ntex::util::Bytes::from_static("ping-data".as_bytes()))], 1024))) as ping_response {
         to preserve_pong_payload { equal(Observation::Pong("ping-data".as_bytes().to_vec())) }
     }
-    expect(support::runtime::run(move || exchange(vec![ws::Message::Close(Some(ws::CloseReason { code: ws::CloseCode::Normal, description: Some("bye".into()) }))], 1024))) as client_close {
+    expect(support::runtime::run(move || exchange(frames, 1024))) as client_close {
+        let frames = one(ws::Message::Close(Some(ws::CloseReason { code: ws::CloseCode::Normal, description: Some("bye".into()) })));
         to echo_code_and_description { equal(Observation::Close(Some((1000,Some("bye".into()))))) }
+        when code_is_one_that_only_a_client_sends {
+            let frames = one(ws::Message::Close(Some(ws::CloseReason { code: ws::CloseCode::Extension, description: Some("bye".into()) })));
+            to answer_with_1000_without_description { equal(Observation::Close(Some((1000,None)))) }
+        }
     }
     expect(support::runtime::run(move || selected_protocol(configured, offers))) as subprotocol_selection {
         let configured = Some("graphql-ws");

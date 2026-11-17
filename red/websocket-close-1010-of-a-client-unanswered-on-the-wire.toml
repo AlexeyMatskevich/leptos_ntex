@@ -1,0 +1,11 @@
+about = "a connection whose client sends a Close frame with the code 1010 closes its transport without a Close frame of its own"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_client_close::when_code_is_one_that_only_a_client_sends::to_answer_with_1000_without_description",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Message::Close(reason) => self.0.encode(Message::Close(reason), dst).or_else(|_| {\n                let normal = CloseReason {\n                    code: CloseCode::Normal,\n                    description: None,\n                };\n                self.0.encode(Message::Close(Some(normal)), dst)\n            }),\n"
+replace = "            Message::Close(reason) => self.0.encode(Message::Close(reason), dst),\n"

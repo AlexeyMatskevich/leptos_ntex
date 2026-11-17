@@ -1609,6 +1609,156 @@ lets_expect! {
     }
 }
 
+/// The lengths of the description of a Close reason of a client: none, a
+/// short one, the longest that a Close frame holds, and one byte more.
+const DESCRIPTION_LENGTHS: [Option<usize>; 4] = [None, Some(3), Some(123), Some(124)];
+
+/// No reason, and a reason with each `u16` code and a description of each
+/// length of [`DESCRIPTION_LENGTHS`].
+fn every_close_reason() -> Vec<Option<CloseReason>> {
+    let mut reasons = vec![None];
+    for code in 0..=u16::MAX {
+        for length in DESCRIPTION_LENGTHS {
+            reasons.push(Some(CloseReason {
+                code: code.into(),
+                description: length.map(|length| "a".repeat(length)),
+            }));
+        }
+    }
+    reasons
+}
+
+/// What a connection writes in answer to the Close frame of a client.
+#[derive(Debug)]
+struct CloseAnswer {
+    /// Whether the codec of the connection decoded the Close frame of the
+    /// client with this reason.
+    sent: bool,
+    /// The frames that a client reads from what the connection wrote.
+    frames: Vec<Frame>,
+    /// The bytes left after those frames.
+    rest: usize,
+}
+
+type CloseAnswers = Vec<(Option<CloseReason>, CloseAnswer)>;
+
+/// Each of `reasons` with what a fresh connection codec writes for the
+/// farewell of [`End::PeerClosed`] with it, after it read the Close frame
+/// of a client with it.
+fn answers_to_closes(reasons: Vec<Option<CloseReason>>) -> CloseAnswers {
+    reasons
+        .into_iter()
+        .map(|reason| {
+            let answer = answer_to_close(&reason);
+            (reason, answer)
+        })
+        .collect()
+}
+
+/// What a fresh connection codec writes for the farewell of
+/// [`End::PeerClosed`] with `reason`, after it read the Close frame of a
+/// client with `reason`.
+fn answer_to_close(reason: &Option<CloseReason>) -> CloseAnswer {
+    let codec = connection_codec(FAREWELL_LIMIT);
+    let payload = reason.as_ref().map_or_else(Vec::new, |reason| {
+        let description = reason.description.as_deref().unwrap_or("");
+        [
+            &u16::from(reason.code).to_be_bytes()[..],
+            description.as_bytes(),
+        ]
+        .concat()
+    });
+    let mut input = NBytesMut::copy_from_slice(client::client_frame(0x88, &payload));
+    let decoded = codec.decode(&mut input);
+    let sent = matches!(decoded, Ok(Some(Frame::Close(decoded))) if decoded == *reason);
+    let farewell = match End::PeerClosed(reason.clone()).farewell(FAREWELL_LIMIT) {
+        (Goodbye::Close(farewell), _) => farewell,
+        (Goodbye::Silent, _) => panic!("the Close of a client is answered with a Close"),
+    };
+    let mut written = BytePages::default();
+    let _ = codec.encode(Message::Close(farewell), &mut written);
+    let mut output = NBytesMut::copy_from_slice(written.freeze());
+    let client = ws::Codec::new().set_client_mode();
+    let mut frames = Vec::new();
+    while let Ok(Some(frame)) = client.decode(&mut output) {
+        frames.push(frame);
+    }
+    CloseAnswer {
+        sent,
+        frames,
+        rest: output.len(),
+    }
+}
+
+/// Each answer is one Close frame and nothing after it; the failure counts
+/// the cells whose answer is not and writes out the first ten.
+fn each_be_one_close_frame(answers: &CloseAnswers) -> AssertionResult {
+    let cells: Vec<String> = answers
+        .iter()
+        .filter(|(_, answer)| {
+            !matches!(answer.frames.as_slice(), [Frame::Close(_)]) || answer.rest != 0
+        })
+        .map(|(reason, answer)| format!("{reason:?}: {answer:?}"))
+        .collect();
+    if cells.is_empty() {
+        return Ok(());
+    }
+    let mut lines = vec![format!("{} cells", cells.len())];
+    lines.extend(cells.into_iter().take(10));
+    Err(AssertionError::new(lines))
+}
+
+/// A reason that a client sent, the frames of the answer to it and the
+/// bytes left after them.
+type Unechoed = (Option<CloseReason>, Vec<Frame>, usize);
+
+/// Of the answers to the reasons that the client sent, those that are not
+/// one Close frame with that reason are `expected`, in order.
+fn answer_otherwise_only(expected: Vec<Unechoed>) -> impl Fn(&CloseAnswers) -> AssertionResult {
+    move |answers| {
+        let unechoed: Vec<Unechoed> = answers
+            .iter()
+            .filter(|(reason, answer)| {
+                answer.sent && (answer.frames != [Frame::Close(reason.clone())] || answer.rest != 0)
+            })
+            .map(|(reason, answer)| (reason.clone(), answer.frames.clone(), answer.rest))
+            .collect();
+        if unechoed == expected {
+            Ok(())
+        } else {
+            Err(AssertionError::new(vec![format!(
+                "expected {expected:?}, got {unechoed:?}"
+            )]))
+        }
+    }
+}
+
+/// The reason with the code 1010 and a description of `length` bytes, if
+/// any, with the answer of one Close frame with the code 1000 and no
+/// description.
+fn answered_with_1000(length: Option<usize>) -> Unechoed {
+    let reason = CloseReason {
+        code: CloseCode::Extension,
+        description: length.map(|length| "a".repeat(length)),
+    };
+    let answer = CloseReason {
+        code: CloseCode::Normal,
+        description: None,
+    };
+    (Some(reason), vec![Frame::Close(Some(answer))], 0)
+}
+
+// A cell is a reason of `every_close_reason`; the codec of the connection
+// decides which of them a client can send.
+lets_expect! {
+    expect(answers_to_closes(every_close_reason())) as the_answer_of_a_connection_to_the_close_of_a_client {
+        to is_one_close_frame_for_each_reason { each_be_one_close_frame }
+        to echoes_each_reason_a_client_sends_but_answers_1010_with_1000_without_a_description {
+            answer_otherwise_only(vec![answered_with_1000(None), answered_with_1000(Some(3)), answered_with_1000(Some(123))])
+        }
+    }
+}
+
 /// The cause of a [`ScopeStop`] that is marked with each cause of `marks`
 /// in turn.
 fn the_cause_after(marks: &[Stopped]) -> Option<Stopped> {

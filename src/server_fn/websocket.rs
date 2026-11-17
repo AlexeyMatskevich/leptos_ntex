@@ -814,8 +814,20 @@ impl Encoder for ConnectionCodec {
     type Item = Message;
     type Error = ProtocolError;
 
+    /// A Close reason that `ws::Codec` refuses to write for a server, as it
+    /// refuses the code 1010, is written as the code 1000 without a
+    /// description.
     fn encode(&self, item: Message, dst: &mut BytePages) -> Result<(), ProtocolError> {
-        self.0.encode(item, dst)
+        match item {
+            Message::Close(reason) => self.0.encode(Message::Close(reason), dst).or_else(|_| {
+                let normal = CloseReason {
+                    code: CloseCode::Normal,
+                    description: None,
+                };
+                self.0.encode(Message::Close(Some(normal)), dst)
+            }),
+            item => self.0.encode(item, dst),
+        }
     }
 }
 
@@ -1064,9 +1076,10 @@ enum End {
 enum Goodbye {
     /// Nothing; the task does not close the transport itself.
     Silent,
-    /// A Close frame with this reason, after which the task closes the
-    /// transport; the rustdoc of `NtexRequest::try_into_websocket` states
-    /// when the peer does not receive the frame.
+    /// A Close frame with this reason, as the encoder of [`ConnectionCodec`]
+    /// writes it, after which the task closes the transport; the rustdoc of
+    /// `NtexRequest::try_into_websocket` states when the peer does not
+    /// receive the frame.
     Close(Option<CloseReason>),
 }
 
@@ -1322,7 +1335,8 @@ async fn hand_over(
 /// says, and then closes the transport and awaits its disconnect, which
 /// ntex IO reports once it released the transport. After
 /// [`Goodbye::Silent`] it returns at once and leaves the transport as it
-/// is.
+/// is. The result of the encoding is dropped: the encoder of `codec`
+/// writes the first Close of any reason.
 async fn close(
     io: &IoBoxed,
     codec: &ConnectionCodec,

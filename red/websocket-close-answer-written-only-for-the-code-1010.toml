@@ -1,0 +1,11 @@
+about = "the codec of a connection writes a Close frame with the code 1000 in place of a refused Close only when `ws::Codec` refused the code 1010, and no Close frame for another refused reason"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_is_one_close_frame_for_each_reason",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "or_else(|_| {\n"
+replace = "or_else(|error| {\n                if !matches!(error, ProtocolError::InvalidCloseCode(1010)) {\n                    return Err(error);\n                }\n"
