@@ -29,13 +29,13 @@ fn read(pattern: impl ntex::router::IntoPattern + std::panic::UnwindSafe) -> boo
 ///
 /// Of the four characters left out, `{` opens a nested brace, `}` ends the
 /// parameter and `:` splits it into a name and a regex in the grammar of
-/// ntex-router (src/resource.rs of ntex-router 1.1.0, lines 267-291) rather
+/// ntex-router (`ResourceDef::parse_segment` of ntex-router 2.3.0) rather
 /// than standing in its name.
 ///
 /// A `>` after the first character of a name ends the name of the group of
 /// the regex that ntex-router builds for the parameter, so that pattern is
 /// read without a panic, as a parameter named by the characters before the
-/// `>` whose value begins with the characters after it.
+/// `>`.
 fn read_in_names(position: Position) -> String {
     characters()
         .into_iter()

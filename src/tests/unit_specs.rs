@@ -318,8 +318,8 @@ lets_expect! {
 }
 
 // ----- DEFAULT_PAYLOAD_LIMIT: pins the documented 2 MiB default ------
-// Matches ntex's own `PayloadConfig` default. A regression in the
-// constant expression (e.g. a dropped factor) changes the limit silently.
+// A regression in the constant expression (e.g. a dropped factor) changes
+// the limit silently.
 lets_expect! {
     expect(crate::DEFAULT_PAYLOAD_LIMIT) as the_default_payload_limit {
         to is_two_mebibytes { equal(2 * 1024 * 1024) }

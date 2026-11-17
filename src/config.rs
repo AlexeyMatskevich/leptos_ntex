@@ -11,9 +11,8 @@ use std::sync::Arc;
 /// and streaming HTTP request bodies, and each server-function WebSocket
 /// message (2 MiB).
 ///
-/// Matches ntex's own default [`PayloadConfig`](ntex::web::types::PayloadConfig)
-/// limit. Override per-app by registering a [`LeptosServerFnConfig`] as a
-/// value of the application's [`WebAppConfig`](ntex::web::WebAppConfig).
+/// Override per-app by registering a [`LeptosServerFnConfig`] as a value of
+/// the application's [`WebAppConfig`](ntex::web::WebAppConfig).
 pub const DEFAULT_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;
 
 /// Default channel buffer size for the incoming / outgoing WebSocket

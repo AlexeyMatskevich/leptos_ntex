@@ -2105,7 +2105,7 @@ mod methods {
                     // The router of ntex keeps the resources of one pattern
                     // together, in the place of the first of them: it tries
                     // this route with the page `/page`, before the fallback
-                    // (`Tree::insert_path` of ntex-router 1.1.0).
+                    // (`Tree::insert_path` of ntex-router 2.3.0).
                     let order = Order::AfterTheFallback;
                     to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal(OWN) }
                 }

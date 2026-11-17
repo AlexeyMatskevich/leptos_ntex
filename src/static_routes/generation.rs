@@ -219,7 +219,8 @@ impl Generation {
             }
         };
         use leptos::prelude::GetUntracked;
-        // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
+        // `RawParamsMap` of `leptos_router` 0.8.15 is a private alias of this
+        // public `ArcMemo` type.
         // Keep this integration lookup aligned with ResolvedStaticPath::build
         // when updating Leptos.
         let params = life.branch().enter(|| {

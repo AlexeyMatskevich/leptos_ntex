@@ -282,7 +282,7 @@ impl Life {
     /// The life of a render, over the root Owner that `build_response`
     /// creates, in `scope`, as the documentation of [`Life`] says; with it,
     /// the future of the render and the shared context of that Owner.
-    /// `build_response` of `leptos_integration_utils` 0.8.8 and 0.8.9 runs
+    /// `build_response` of `leptos_integration_utils` 0.8.8 runs
     /// `additional_context` and `app_fn` in the first poll of the future that
     /// it returns, not when it is called; the caller polls that future in
     /// [`Life::work`].
@@ -536,7 +536,7 @@ impl Life {
     /// life with the root Owner of the life as its scope, as [`InLife`]
     /// says. The body is asked for its size once, here, as `InLife::measure`
     /// says, and reports that size from then on: the HTTP/1 dispatcher of
-    /// ntex 3.12.3 asks for it after the handler returned the response.
+    /// ntex 4.8 asks for it after the handler returned the response.
     /// `Err` of the cause that `InLife::measure` returns.
     pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
         let (response, body) = response.into_parts();

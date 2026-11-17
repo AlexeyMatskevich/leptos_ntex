@@ -156,7 +156,7 @@ const PACKAGE_TAIL: &str = "tail";
 
 /// The percent-encoded part of the path of `req` that the tail match of a
 /// resource of [`site_pkg_dir_service`] took: the last parameter named
-/// [`PACKAGE_TAIL`] in the match of `req`. ntex-router 1.1.0 appends the
+/// [`PACKAGE_TAIL`] in the match of `req`. ntex-router 2.3.0 appends the
 /// parameters of each scope and resource of a match in the order in which
 /// they match, so a scope around the package scope with a parameter of that
 /// name puts its own before the one of the resource.
