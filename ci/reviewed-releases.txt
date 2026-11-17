@@ -1,2 +1,7 @@
 # Releases reported by tests/newer_releases.rs and the outcome of their
 # review. An entry and its outcome are described at `reviews_of` there.
+
+ntex =4.9 held to the locked release line; its review did not build the adapter with this line
+ntex-files =4.6 held to the locked release line; its review did not build the adapter with this line
+ntex-macros =4.8 held to the locked release line; its review did not build the adapter with this line
+ntex-rt =4.10 held to the locked release line; its review did not build the adapter with this line

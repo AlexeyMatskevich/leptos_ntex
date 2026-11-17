@@ -519,13 +519,15 @@ fn numbered_positions(root: &Path) -> Vec<String> {
 /// as a requirement ([`unconfirmed_versions`]). Declared rather than read
 /// from `Cargo.lock`, so that such a version is still compared after its
 /// crate leaves the lockfile.
-const CRATES: [&str; 30] = [
+const CRATES: [&str; 32] = [
+    "backoff",
     "bytes",
     "cap-primitives",
     "futures",
     "futures-channel",
     "http",
     "hydration_context",
+    "instant",
     "leptos",
     "leptos_config",
     "leptos_integration_utils",
@@ -962,6 +964,10 @@ fn scalar(value: &Yaml) -> bool {
 ///   `default` once, read as a set of comma-separated names, and no other set;
 /// - its `strategy.matrix.toolchain` holds `stable` and the `rust-version`
 ///   of the manifest with `.0` appended;
+/// - each other job of the workflows whose `strategy.matrix` names `runtime`
+///   at any depth has a matrix that is the product of its axes, and its axis
+///   `runtime` lists the values of that axis of job `test`, read as a set of
+///   strings;
 /// - exactly one job of the workflows has a step whose `run` holds the words
 ///   `--lib` and `--target <triple>` or `--target=<triple>` with a triple
 ///   that is not a Unix target ([`unix_target`]); a triple that rustc does not
@@ -1096,6 +1102,87 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
                     problems.push(format!(
                         "{TEST_WORKFLOW}: job `test` runs no toolchain {expected}"
                     ));
+                }
+            }
+        }
+    }
+
+    let strings = |axis: &Yaml| -> Option<BTreeSet<String>> {
+        (axis.as_vec()?.iter())
+            .map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    let runtimes = match test.map(|matrix| &matrix["runtime"]) {
+        None => None,
+        Some(Yaml::BadValue) => Some(BTreeSet::new()),
+        Some(axis) => {
+            let runtimes = strings(axis);
+            if runtimes.is_none() {
+                problems.push(format!(
+                    "{TEST_WORKFLOW}: job `test`: the rule reads the axis `runtime` as a list of \
+                     strings; revisit it for {axis:?}"
+                ));
+            }
+            runtimes
+        }
+    };
+    let runtime = Yaml::String("runtime".to_string());
+    if let Some(runtimes) = &runtimes {
+        for workflow in &workflows {
+            for (name, job) in workflow.document["jobs"].as_hash().into_iter().flatten() {
+                let name = key_name(name);
+                let matrix = &job["strategy"]["matrix"];
+                if workflow.path == TEST_WORKFLOW && name == "test" {
+                    continue;
+                }
+                let axes = match matrix {
+                    Yaml::BadValue => continue,
+                    Yaml::Hash(axes)
+                        if !axes.contains_key(&runtime)
+                            && values_under(matrix, "runtime", "").is_empty() =>
+                    {
+                        continue;
+                    }
+                    Yaml::Hash(axes) => axes,
+                    _ => {
+                        problems.push(format!(
+                            "{}: job `{name}`: `strategy.matrix` is {matrix:?}; the rule reads \
+                             the axis `runtime` of a mapping of axes",
+                            workflow.path
+                        ));
+                        continue;
+                    }
+                };
+                for (key, value) in axes {
+                    let axis = value
+                        .as_vec()
+                        .is_some_and(|items| !items.is_empty() && items.iter().all(scalar));
+                    if !axis {
+                        problems.push(format!(
+                            "{}: job `{name}`: matrix key `{}` is not a list of values; the rule \
+                             reads a matrix with an axis `runtime` that is the product of its axes",
+                            workflow.path,
+                            key_name(key)
+                        ));
+                    }
+                }
+                let Some(axis) = axes.get(&runtime) else {
+                    continue;
+                };
+                match strings(axis) {
+                    None => problems.push(format!(
+                        "{}: job `{name}`: the rule reads the axis `runtime` as a list of \
+                         strings; revisit it for {axis:?}",
+                        workflow.path
+                    )),
+                    Some(listed) if listed != *runtimes => problems.push(format!(
+                        "{}: job `{name}`: the axis `runtime` lists {:?}, and that of job `test` \
+                         of {TEST_WORKFLOW} lists {:?}",
+                        workflow.path,
+                        Vec::from_iter(&listed),
+                        Vec::from_iter(runtimes),
+                    )),
+                    Some(_) => {}
                 }
             }
         }

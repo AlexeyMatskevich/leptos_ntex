@@ -1,0 +1,9 @@
+about = "job `runner-latest` of the CI workflow leaves ntex/neon-uring out of its axis `runtime`"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        features: [\"--no-default-features\", \"--all-features\"]\n        runtime: [\"\", \"ntex/neon-polling\", \"ntex/neon-uring\", \"ntex/tokio\"]"
+replace = "        features: [\"--no-default-features\", \"--all-features\"]\n        runtime: [\"\", \"ntex/neon-polling\", \"ntex/tokio\"]"

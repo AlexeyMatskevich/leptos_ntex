@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: ["1.97.0", stable]
-        runtime: ["", "ntex/tokio", "ntex/neon-polling"]
+        runtime: ["", "ntex/neon-polling", "ntex/neon-uring", "ntex/tokio"]
         features: ["", "cookie", "tracing", "islands-router", "cookie,tracing", "cookie,islands-router", "tracing,islands-router", "cookie,tracing,islands-router"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -65,6 +65,18 @@ jobs:
           cargo test --locked --no-default-features --features "$features"
           # No test leaves an entry in the temporary directory.
           if [ -n "$(ls -A "$TMPDIR")" ]; then ls -A "$TMPDIR"; exit 1; fi
+      # Without a runtime feature ntex chooses the reactor of a System when
+      # the System starts: on Linux io-uring, and polling when it cannot
+      # construct io-uring. This step prints the lines in which ntex logs the
+      # reactors it constructs for one System; the last one names the reactor
+      # that runs. The step fails when there is no such line.
+      - name: Show the reactor that ntex chooses without a runtime feature
+        if: matrix.runtime == '' && matrix.features == ''
+        shell: bash
+        run: |
+          cargo test --locked --no-default-features --test request_runtime_absent served_under_ntex_test -- --exact --nocapture 2>&1 \
+            | grep -E 'New (io-uring|poll) driver' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check that Cargo.lock records the packages of each feature set with and without ${{ matrix.runtime }}
         if: matrix.runtime != '' && matrix.features == ''
         env:
@@ -117,7 +129,7 @@ jobs:
       fail-fast: false
       matrix:
         features: ["--no-default-features", "--all-features"]
-        runtime: ["", "ntex/tokio"]
+        runtime: ["", "ntex/neon-polling", "ntex/neon-uring", "ntex/tokio"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -249,6 +261,15 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ github.job }}-${{ matrix.lock }}-${{ hashFiles('Cargo.toml', 'ci/consumer/Cargo.toml', 'ci/consumer/Cargo.lock') }}
           restore-keys: cargo-${{ github.job }}-${{ matrix.lock }}-
+      # From the Cargo.lock of v0.7.1, Cargo updates server_fn_macro to a
+      # release built on syn 3 and keeps the server_fn_macro_default of that
+      # lockfile, built on syn 2, which then does not compile. An application
+      # that upgrades from that lockfile updates server_fn_macro_default, as
+      # this step does.
+      - name: Update server_fn_macro_default in the lockfile of the previous release tag
+        if: matrix.lock == 'previous-tag'
+        working-directory: ci/consumer
+        run: cargo update -p server_fn_macro_default
       - name: Build
         working-directory: ci/consumer
         run: cargo build

@@ -151,8 +151,13 @@ the commit message which guarantee is dropped.
    `Cargo.toml` declares, and on current stable.
 3. Execute every combination of `cookie`, `tracing` and `islands-router`, including
    no features. CI executes each combination with each value of the `runtime`
-   axis of the job `test` in `.github/workflows/rust.yml`, on Linux. Test the
-   same runtime axis locally; `--all-features`
+   axis of the job `test` in `.github/workflows/rust.yml`, on Linux. Its value
+   `""` leaves the reactor to ntex, which on Linux takes io-uring and falls back
+   to polling when it cannot construct io-uring; the leg of that value without
+   features prints the lines in which ntex logs the reactors it constructs.
+   With `ntex/neon-uring` as the only runtime feature, ntex does not build for
+   a Unix target other than Linux, such as macOS, and a System panics where it
+   cannot construct io-uring. Test the same runtime axis locally; `--all-features`
    alone enables only this adapter's features. Verify other intended platforms
    and runtimes separately and record any gaps.
 4. Build and run a separate consumer, such as `ci/consumer`, without this

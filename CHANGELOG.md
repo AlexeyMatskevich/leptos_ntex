@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the `default_service` of the `App`, as the rustdoc of `LeptosRoutes`
     says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
     scope `/app` went to the `default_service` of the `App`.
+  - From a `Cargo.lock` written with 0.7.1, run
+    `cargo update -p server_fn_macro_default` before building; from the
+    `Cargo.lock` of the `v0.7.1` tag, Cargo otherwise updated
+    `server_fn_macro` to a release built on `syn` 3 and kept a
+    `server_fn_macro_default` built on `syn` 2, which then did not compile.
 - Read a form redirect of a server function against the origin that ntex 4
   gives, as the section "Form redirect" of the rustdoc of
   `get_server_fn_service` says. With 0.8.0, `Forwarded` and `X-Forwarded-*`
