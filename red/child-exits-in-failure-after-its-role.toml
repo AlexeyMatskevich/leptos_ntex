@@ -1,0 +1,12 @@
+about = "a child that played its case exits with status 1"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::to_reports_what_the_case_observed",
+    "expect_a_case_played_in_a_fresh_process::when_the_role_reads_its_case_itself::to_reports_what_the_case_observed",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    std::process::exit(0)\n"
+replace = "    std::process::exit(1)\n"

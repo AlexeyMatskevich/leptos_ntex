@@ -1,0 +1,11 @@
+about = "the lines that a child wrote to stderr are reported from the last one"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_writes_lines_to_stderr::to_reports_the_lines_in_their_order",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "stderr.lines().map(str::to_owned).collect()"
+replace = "stderr.lines().rev().map(str::to_owned).collect()"

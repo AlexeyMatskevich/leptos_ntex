@@ -17,6 +17,7 @@ use std::{
     task::{Context, Poll},
     thread::{self, ThreadId},
 };
+use support::process;
 
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<ThreadId>>>);
@@ -1751,96 +1752,5 @@ mod server_fn_values {
         expect(take_unavailable()) as take_of_an_unavailable_response {
             to panic
         }
-    }
-}
-
-/// Child processes of this binary, one fresh process for each case.
-mod process {
-    use super::support::runtime::{DEADLINE_VARIABLE, limits_from};
-    use std::{
-        io::{Read, Write},
-        process::{Command, Stdio},
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-
-    /// The environment variable that carries the case to the child.
-    const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
-    /// The prefix of the line that carries the observation of the child.
-    const OBSERVED: &str = "OBSERVED ";
-
-    /// What a child process reported.
-    pub struct Report {
-        /// The value of the `OBSERVED` line that the child printed; empty when
-        /// it printed none.
-        pub observation: String,
-        /// The lines that the child wrote to stderr.
-        pub stderr_lines: Vec<String>,
-        /// Whether the child exited with status 0.
-        pub success: bool,
-    }
-
-    /// Re-executes this test binary as a child that plays `case` in the test
-    /// `role_test_path`, and kills it when its output is not closed within
-    /// the limit of a run of `support::runtime`.
-    pub fn fresh(role_test_path: &str, case: &str) -> Report {
-        let mut child = Command::new(std::env::current_exe().expect("the path of this binary"))
-            .args(["--exact", role_test_path, "--nocapture", "--test-threads=1"])
-            .env(CASE, case)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn a child process");
-        let (closed, closed_rx) = mpsc::channel();
-        let read = |mut pipe: Box<dyn Read + Send>| {
-            let closed = closed.clone();
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = pipe.read_to_string(&mut text);
-                let _ = closed.send(());
-                text
-            })
-        };
-        let stdout = read(Box::new(child.stdout.take().unwrap()));
-        let stderr = read(Box::new(child.stderr.take().unwrap()));
-        let limit = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()).run_ms;
-        let deadline = Instant::now() + Duration::from_millis(limit);
-        for _pipe in 0..2 {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if closed_rx.recv_timeout(left).is_err() {
-                let _ = child.kill();
-                break;
-            }
-        }
-        let status = child.wait().expect("wait for the child process");
-        let stdout = stdout.join().expect("read the stdout of the child");
-        let stderr = stderr.join().expect("read the stderr of the child");
-        Report {
-            observation: stdout
-                .lines()
-                .find_map(|line| line.strip_prefix(OBSERVED))
-                .unwrap_or_default()
-                .to_owned(),
-            stderr_lines: stderr.lines().map(str::to_owned).collect(),
-            success: status.success(),
-        }
-    }
-
-    /// In the child: runs `scenario` for the requested case and exits. A
-    /// no-op in the parent.
-    pub fn play(scenario: impl FnOnce(&str)) {
-        if let Ok(case) = std::env::var(CASE) {
-            scenario(&case);
-            let _ = std::io::stdout().flush();
-            std::process::exit(0);
-        }
-    }
-
-    /// Prints the `OBSERVED` line of the child.
-    pub fn observed(value: impl std::fmt::Debug) {
-        // libtest has already written the name of the role without a line
-        // break.
-        println!("\n{OBSERVED}{value:?}");
     }
 }

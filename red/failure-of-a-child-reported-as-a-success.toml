@@ -1,0 +1,12 @@
+about = "a child that exited with another status than 0 is reported as a success"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_ends_in_failure::to_reports_the_failure_and_its_stderr_lines",
+    "expect_a_case_played_in_a_fresh_process::when_it_ends_in_failure::when_it_observed_before_it_failed::to_reports_the_failure_with_that_observation",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        success: status.success(),\n"
+replace = "        success: true,\n"

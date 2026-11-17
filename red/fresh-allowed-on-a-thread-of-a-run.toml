@@ -1,0 +1,11 @@
+about = "fresh starts a child from a thread of a run of support::runtime"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_is_called_inside_a_run::to_is_refused_by_the_stand_without_starting_a_child",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    if on_a_thread_of_the_stand() {\n        fail(\"fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf\".to_owned());\n    }\n"
+replace = ""

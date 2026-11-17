@@ -1,0 +1,11 @@
+about = "a child that cannot be started fails the leaf without its role and its case"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_the_child_cannot_be_started::to_fails_the_leaf_with_the_role_and_the_case",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        Err(error) => fail(format!(\"{child} did not start: {error}\")),\n"
+replace = "        Err(error) => fail(format!(\"spawn a child process: {error}\")),\n"

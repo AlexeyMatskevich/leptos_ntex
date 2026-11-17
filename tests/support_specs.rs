@@ -2,8 +2,8 @@
 //! `support::runtime`, the gates of `support::gate`, the requests and
 //! snapshots of `support::http`, the assertion over unordered collections of
 //! `support::collection`, the peers of `support::wire`, the WebSocket
-//! frames of `support::ws`, and the bounded blocking work and attempts of
-//! `support::blocking`.
+//! frames of `support::ws`, the bounded blocking work and attempts of
+//! `support::blocking`, and the child processes of `support::process`.
 
 mod support;
 
@@ -25,9 +25,11 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     ffi::OsStr,
+    fs::File,
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
+    path::Path,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -40,6 +42,7 @@ use support::{
     blocking::{Attempt, Contention, attempt_while_held, bounded},
     gate::gate,
     http::{self, Call, Head, Snapshot},
+    process::{self, Report},
     root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
@@ -314,6 +317,138 @@ fn blocking_work(work: BlockingWork) -> Ended<u8> {
             BlockingWork::Panics => std::panic::resume_unwind(Box::new("the work fails")),
         })
     })
+}
+
+/// Whether the process of the leaf was marked, as a leaf marks its own
+/// process before it plays a case that observes the mark.
+static MARKED: AtomicBool = AtomicBool::new(false);
+
+/// A line that a case writes to stderr and whose bytes are not UTF-8.
+const NOT_UTF_8: &[u8] = b"caf\xff\n";
+
+/// The role of the children of `support::process` in these
+/// specifications: it plays the scenario that its case names.
+#[test]
+fn process_role() {
+    process::play(|case| match case {
+        "Observes its case" | "" => process::observed(case),
+        "Observes the mark of its process" => process::observed(MARKED.load(Ordering::SeqCst)),
+        "Writes two lines" => {
+            eprintln!("first");
+            eprintln!("second");
+            process::observed(7);
+        }
+        "Writes a line that is not UTF-8" => {
+            std::io::stderr()
+                .write_all(NOT_UTF_8)
+                .expect("write to stderr");
+            process::observed(7);
+        }
+        "Observes twice" => {
+            process::observed(1);
+            process::observed(2);
+        }
+        "Fails" => {
+            eprintln!("the case fails");
+            std::process::exit(3)
+        }
+        "Fails after it observed" => {
+            process::observed(7);
+            exit_in_failure()
+        }
+        "Fails after it observed twice" => {
+            process::observed(1);
+            process::observed(2);
+            exit_in_failure()
+        }
+        _ => play_with_a_path(case),
+    });
+}
+
+/// The scenarios of [`process_role`] whose case names a path.
+fn play_with_a_path(case: &str) {
+    if let Some(dir) = case.strip_prefix("Holds a lock in ") {
+        let dir = Path::new(dir);
+        let held = File::create(dir.join("held")).expect("create the held file");
+        held.lock().expect("lock the held file");
+        eprintln!("holding");
+        // Thirty times the limit of its leaf.
+        std::thread::sleep(Duration::from_secs(60));
+        std::fs::write(dir.join("outlived"), "").expect("write the trace of its end");
+    } else if let Some(path) = case.strip_prefix("Starts a child that marks ") {
+        process::observed(ended(|| {
+            process::fresh("process_role", &format!("Marks {path}"))
+        }));
+    } else if let Some(path) = case.strip_prefix("Marks ") {
+        std::fs::write(path, "").expect("write the marker");
+        process::observed(());
+    } else {
+        panic!("process_role has no scenario for the case {case:?}");
+    }
+}
+
+/// Ends the child with status 3 once its stdout is flushed.
+fn exit_in_failure() -> ! {
+    let _ = std::io::stdout().flush();
+    std::process::exit(3)
+}
+
+/// The role of a child of `support::process` that reads its case itself
+/// and observes it.
+#[test]
+fn process_role_reading_its_case() {
+    if let Some(case) = process::case() {
+        process::observed(&case);
+        process::exit();
+    }
+}
+
+/// The thread from which a leaf calls `support::process::fresh`.
+#[derive(Clone, Copy, Debug)]
+enum CalledOn {
+    TheThreadOfTheLeaf,
+    AThreadOfARun,
+}
+
+/// How a child that plays `case` in the test `role` ends for a leaf that
+/// starts it on `called_on`, within `limit` when it is named and within the
+/// run limit otherwise.
+fn a_case(
+    called_on: CalledOn,
+    limit: Option<Duration>,
+    role: &'static str,
+    case: &str,
+) -> Ended<Report> {
+    let case = case.to_owned();
+    let play = move || match limit {
+        Some(limit) => process::fresh_within(limit, role, &case),
+        None => process::fresh(role, &case),
+    };
+    match called_on {
+        CalledOn::TheThreadOfTheLeaf => ended(play),
+        CalledOn::AThreadOfARun => ended(|| run(move || async move { play() })),
+    }
+}
+
+/// Whether this process can lock the file at `path`, that is whether no
+/// other process holds its lock.
+fn lockable(path: &Path) -> bool {
+    File::open(path)
+        .expect("open the held file")
+        .try_lock()
+        .is_ok()
+}
+
+/// The call failed with a message that begins with `prefix`.
+fn fail_with_a_message_beginning_with(
+    prefix: &'static str,
+) -> impl Fn(&Ended<Report>) -> AssertionResult {
+    move |ended| match ended {
+        Ended::Failed(message) if message.starts_with(prefix) => Ok(()),
+        other => Err(AssertionError::new(vec![format!(
+            "expected a failure whose message begins with {prefix:?}, got {other:?}"
+        )])),
+    }
 }
 
 /// What an attempt does while its holder is alive.
@@ -894,6 +1029,126 @@ lets_expect! {
             let work = BlockingWork::Panics;
             to fails_with_its_own_message { equal(Ended::Failed("the work fails".to_owned())) }
         }
+    }
+
+    expect(a_case(called_on, limit, role, &case)) as a_case_played_in_a_fresh_process {
+        let called_on = CalledOn::TheThreadOfTheLeaf;
+        let limit: Option<Duration> = None;
+        let role = "process_role";
+        let case = "Observes its case".to_owned();
+        to reports_what_the_case_observed {
+            equal(Ended::Returned(Report { observation: "\"Observes its case\"".to_owned(), stderr_lines: vec![], success: true }))
+        }
+        when the_leaf_changed_the_state_of_its_own_process {
+            let case = "Observes the mark of its process".to_owned();
+            before {
+                MARKED.store(true, Ordering::SeqCst);
+            }
+            to starts_from_the_state_of_a_new_process {
+                equal(Ended::Returned(Report { observation: "false".to_owned(), stderr_lines: vec![], success: true }))
+            }
+        }
+        when the_case_is_empty {
+            let case = String::new();
+            to reports_what_the_case_observed {
+                equal(Ended::Returned(Report { observation: "\"\"".to_owned(), stderr_lines: vec![], success: true }))
+            }
+        }
+        when the_role_reads_its_case_itself {
+            let role = "process_role_reading_its_case";
+            let case = "Reads its case itself".to_owned();
+            to reports_what_the_case_observed {
+                equal(Ended::Returned(Report { observation: "\"Reads its case itself\"".to_owned(), stderr_lines: vec![], success: true }))
+            }
+        }
+        when it_writes_lines_to_stderr {
+            let case = "Writes two lines".to_owned();
+            to reports_the_lines_in_their_order {
+                equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["first".to_owned(), "second".to_owned()], success: true }))
+            }
+            when a_line_is_not_utf_8 {
+                let case = "Writes a line that is not UTF-8".to_owned();
+                to reports_the_line_with_the_replacement_character {
+                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["caf\u{fffd}".to_owned()], success: true }))
+                }
+            }
+        }
+        when it_ends_without_an_observation {
+            let role = "no_such_role";
+            to fails_the_leaf_with_the_role_the_case_and_its_stderr {
+                equal(Ended::Failed("the child that plays \"Observes its case\" in no_such_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+            }
+        }
+        when it_observes_twice {
+            let case = "Observes twice".to_owned();
+            to fails_the_leaf_with_the_number_of_its_observations {
+                equal(Ended::Failed("the child that plays \"Observes twice\" in process_role reported 2 observations; a case reports one".to_owned()))
+            }
+        }
+        when it_ends_in_failure {
+            let case = "Fails".to_owned();
+            to reports_the_failure_and_its_stderr_lines {
+                equal(Ended::Returned(Report { observation: String::new(), stderr_lines: vec!["the case fails".to_owned()], success: false }))
+            }
+            when it_observed_before_it_failed {
+                let case = "Fails after it observed".to_owned();
+                to reports_the_failure_with_that_observation {
+                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec![], success: false }))
+                }
+            }
+            when it_observed_twice_before_it_failed {
+                let case = "Fails after it observed twice".to_owned();
+                to fails_the_leaf_with_the_number_of_its_observations {
+                    equal(Ended::Failed("the child that plays \"Fails after it observed twice\" in process_role reported 2 observations; a case reports one".to_owned()))
+                }
+            }
+        }
+        when it_does_not_end_within_the_limit {
+            let limit = Some(Duration::from_secs(2));
+            let root = TempRoot::new("process");
+            let held = root.path().join("held");
+            let outlived = root.path().join("outlived");
+            let case = format!("Holds a lock in {}", root.path().display());
+            to is_killed_and_fails_the_leaf_with_its_stderr {
+                equal(Ended::Failed(format!("the child that plays {:?} in process_role closes its output: no progress within 2s; its stderr: [\"holding\"]", case))),
+                make(lockable(&held)) be_true,
+                make(outlived.exists()) be_false
+            }
+            // The observations of a killed child are not opened: its stdout
+            // is not complete.
+        }
+        when the_child_cannot_be_started {
+            let case = "a\0b".to_owned();
+            to fails_the_leaf_with_the_role_and_the_case {
+                fail_with_a_message_beginning_with("the child that plays \"a\\0b\" in process_role did not start: ")
+            }
+            // Its end, its observations and its stderr are not opened: no
+            // child runs.
+        }
+        when it_is_started_by_a_child {
+            let root = TempRoot::new("process");
+            let marker = root.path().join("marker");
+            let case = format!("Starts a child that marks {}", marker.display());
+            let refusal = format!("fresh is called in the child that plays {:?}; a child starts no children", case);
+            let failed_in_the_child: Ended<Report> = Ended::Failed(refusal.clone());
+            let observation = format!("{:?}", failed_in_the_child);
+            to fails_in_that_child_without_starting_a_child {
+                equal(Ended::Returned(Report { observation: observation.clone(), stderr_lines: vec![refusal.clone()], success: true })),
+                make(marker.exists()) be_false
+            }
+        }
+        when it_is_called_inside_a_run {
+            let called_on = CalledOn::AThreadOfARun;
+            let root = TempRoot::new("process");
+            let marker = root.path().join("marker");
+            let case = format!("Marks {}", marker.display());
+            to is_refused_by_the_stand_without_starting_a_child {
+                equal(Ended::Failed("fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf".to_owned())),
+                make(marker.exists()) be_false
+            }
+        }
+        // Under the two refusals of the place of the call no child starts,
+        // so the other levels are not opened there.
     }
 
     expect(an_attempt(while_held, after_the_release)) as an_attempt_made_while_a_holder_is_alive {

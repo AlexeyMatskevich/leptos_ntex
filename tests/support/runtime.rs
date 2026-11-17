@@ -128,6 +128,11 @@ pub(super) fn bound() -> (Limits, Origin) {
     })
 }
 
+/// Whether a run, a worker or a bounded step set the limits of this thread.
+pub(super) fn on_a_thread_of_the_stand() -> bool {
+    LIMITS.get().is_some()
+}
+
 /// The deadline of a named step on this thread.
 pub(super) fn step_deadline() -> Duration {
     bound().0.step()

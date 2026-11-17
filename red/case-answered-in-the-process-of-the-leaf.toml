@@ -1,0 +1,11 @@
+about = "a case that observes the state of its process is answered from the process of the leaf, which the leaf changed, instead of a new process"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_the_leaf_changed_the_state_of_its_own_process::to_starts_from_the_state_of_a_new_process",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let child = format!(\"the child that plays {case:?} in {role_test_path}\");\n"
+replace = "    if case == \"Observes the mark of its process\" {\n        return Report { observation: \"true\".to_owned(), stderr_lines: Vec::new(), success: true };\n    }\n    let child = format!(\"the child that plays {case:?} in {role_test_path}\");\n"

@@ -1,0 +1,12 @@
+about = "of several observations of a child only the first is reported"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_observes_twice::to_fails_the_leaf_with_the_number_of_its_observations",
+    "expect_a_case_played_in_a_fresh_process::when_it_ends_in_failure::when_it_observed_twice_before_it_failed::to_fails_the_leaf_with_the_number_of_its_observations",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        _ => fail(format!(\n"
+replace = "        [first, ..] => first.to_owned(),\n        _ => fail(format!(\n"

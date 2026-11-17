@@ -1,0 +1,11 @@
+about = "a child whose case is empty takes itself for the parent and does not play it"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_the_case_is_empty::to_reports_what_the_case_observed",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    std::env::var(CASE).ok()\n"
+replace = "    std::env::var(CASE).ok().filter(|case| !case.is_empty())\n"

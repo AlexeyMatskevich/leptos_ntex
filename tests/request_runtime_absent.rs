@@ -41,6 +41,7 @@ use leptos_router::{
 use lets_expect::*;
 use ntex::web::{self, App, HttpRequest, ServiceConfig, test};
 use std::{collections::HashMap, path::Path};
+use support::process;
 use support::surface::{Runs, SURFACE};
 
 /// The message of the panic of a registration without a System and without
@@ -359,13 +360,22 @@ struct Served {
     reports: usize,
 }
 
+/// The lines on the stderr of `report` that report a missing scope.
+fn missing_scope_reports(report: &process::Report) -> usize {
+    report
+        .stderr_lines
+        .iter()
+        .filter(|line| line.contains(MISSING_SCOPE))
+        .count()
+}
+
 fn served(form: Form) -> Served {
     let report = match form {
         Form::NtexTest => process::fresh("served_under_ntex_test", "NtexTest"),
         other => process::fresh("process_role", &format!("{other:?}")),
     };
     Served {
-        reports: report.reports(),
+        reports: missing_scope_reports(&report),
         unserved: report.observation,
     }
 }
@@ -686,7 +696,7 @@ fn answered_without_a_system() -> Refused {
     let report = process::fresh("process_role", "WithoutASystem");
     Refused {
         statuses: report.observation.clone(),
-        reports: report.reports(),
+        reports: missing_scope_reports(&report),
     }
 }
 
@@ -806,7 +816,7 @@ fn answers_after_the_scope_closed(expected: &[(Ask, (u16, usize))]) -> Vec<Strin
                 .filter(|(ask, _)| asks.contains(ask))
                 .filter_map(|(ask, (status, reports))| {
                     let report = process::fresh("process_role", &format!("Closed {name} {ask:?}"));
-                    let answered = (report.observation.clone(), report.reports());
+                    let answered = (report.observation.clone(), missing_scope_reports(&report));
                     (answered != (status.to_string(), *reports))
                         .then(|| format!("{name} {ask:?}: {answered:?}"))
                 })
@@ -960,7 +970,7 @@ fn prebuild(generation: Generation, routes: StaticRoutes) -> Prebuild {
     let report = process::fresh("process_role", &format!("{generation:?} {routes:?}"));
     Prebuild {
         outcome: report.observation.clone(),
-        reports: report.reports(),
+        reports: missing_scope_reports(&report),
     }
 }
 
@@ -1261,114 +1271,5 @@ lets_expect! {
                 }
             }
         }
-    }
-}
-
-/// Child processes of this binary, one fresh process for each case.
-mod process {
-    use super::support::runtime::{DEADLINE_VARIABLE, limits_from};
-    use std::{
-        io::{Read, Write},
-        process::{Command, Stdio},
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-
-    /// The environment variable that carries the case to the child.
-    const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
-    /// The prefix of the line that carries the observation of the child.
-    const OBSERVED: &str = "OBSERVED ";
-
-    /// What a child process reported.
-    #[derive(Debug)]
-    pub struct Report {
-        /// The value of the `OBSERVED` line that the child printed; empty when
-        /// it printed none.
-        pub observation: String,
-        /// The lines that the child wrote to stderr.
-        pub stderr_lines: Vec<String>,
-    }
-
-    impl Report {
-        /// The lines of [`Report::stderr_lines`] that report a missing scope.
-        pub fn reports(&self) -> usize {
-            self.stderr_lines
-                .iter()
-                .filter(|line| line.contains(super::MISSING_SCOPE))
-                .count()
-        }
-    }
-
-    /// Re-executes this test binary as a child that plays `case` in the test
-    /// `role_test_path`, and kills it when its output is not closed within
-    /// the limit of a run of `support::runtime`.
-    pub fn fresh(role_test_path: &str, case: &str) -> Report {
-        let mut child = Command::new(std::env::current_exe().expect("the path of this binary"))
-            .args(["--exact", role_test_path, "--nocapture", "--test-threads=1"])
-            .env(CASE, case)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn a child process");
-        let (closed, closed_rx) = mpsc::channel();
-        let read = |mut pipe: Box<dyn Read + Send>| {
-            let closed = closed.clone();
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = pipe.read_to_string(&mut text);
-                let _ = closed.send(());
-                text
-            })
-        };
-        let stdout = read(Box::new(child.stdout.take().unwrap()));
-        let stderr = read(Box::new(child.stderr.take().unwrap()));
-        let limit = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()).run_ms;
-        let deadline = Instant::now() + Duration::from_millis(limit);
-        for _pipe in 0..2 {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if closed_rx.recv_timeout(left).is_err() {
-                let _ = child.kill();
-                break;
-            }
-        }
-        let _ = child.wait().expect("wait for the child process");
-        let stdout = stdout.join().expect("read the stdout of the child");
-        let stderr = stderr.join().expect("read the stderr of the child");
-        Report {
-            observation: stdout
-                .lines()
-                .find_map(|line| line.strip_prefix(OBSERVED))
-                .unwrap_or_default()
-                .to_owned(),
-            stderr_lines: stderr.lines().map(str::to_owned).collect(),
-        }
-    }
-
-    /// The case of this process when it is a child.
-    pub fn case() -> Option<String> {
-        std::env::var(CASE).ok()
-    }
-
-    /// In the child: runs `scenario` for the requested case and exits. A
-    /// no-op in the parent.
-    pub fn play(scenario: impl FnOnce(&str)) {
-        if let Some(case) = case() {
-            scenario(&case);
-            exit();
-        }
-    }
-
-    /// Ends the child.
-    pub fn exit() -> ! {
-        let _ = std::io::stdout().flush();
-        std::process::exit(0)
-    }
-
-    /// Prints the `OBSERVED` line of the child.
-    pub fn observed(value: impl std::fmt::Debug) {
-        // libtest has already written the name of the role without a line
-        // break.
-        println!("\n{OBSERVED}{value:?}");
     }
 }

@@ -17,6 +17,7 @@ pub mod h2;
 pub mod http;
 pub mod ntex_family;
 pub mod panics;
+pub mod process;
 pub mod root;
 pub mod runtime;
 pub mod surface;
