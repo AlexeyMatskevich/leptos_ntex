@@ -165,14 +165,14 @@ fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
         };
         if !on_it().any(|dependency| dependency.kind.is_none()) {
             unheld.push(format!(
-                "{name} {version}: no normal dependency on it; {write}"
+                "{name} ={version}: no normal dependency on it; {write}"
             ));
         }
         for dependency in on_it() {
             if !holds_the_locked_line(&dependency.req, &parsed) {
                 let kind = dependency.kind.as_deref().unwrap_or("normal");
                 unheld.push(format!(
-                    "{name} {version}: the {kind} requirement \"{}\" does not hold this line; \
+                    "{name} ={version}: the {kind} requirement \"{}\" does not hold this line; \
                      {write}",
                     dependency.req
                 ));
@@ -383,7 +383,7 @@ lets_expect! {
         when it_has_no_requirement_on_it {
             to names_the_requirement_to_write {
                 equal(vec![
-                    "ntex-bytes 1.9.0: no normal dependency on it; write ntex-bytes = \"~1.9.0\"".to_string(),
+                    "ntex-bytes =1.9.0: no normal dependency on it; write ntex-bytes = \"~1.9.0\"".to_string(),
                 ])
             }
         }
@@ -391,7 +391,7 @@ lets_expect! {
             let tables = "[dev-dependencies]\nntex-bytes = \"~1.9.0\"\n";
             to names_the_requirement_to_write {
                 equal(vec![
-                    "ntex-bytes 1.9.0: no normal dependency on it; write ntex-bytes = \"~1.9.0\"".to_string(),
+                    "ntex-bytes =1.9.0: no normal dependency on it; write ntex-bytes = \"~1.9.0\"".to_string(),
                 ])
             }
         }
@@ -399,7 +399,7 @@ lets_expect! {
             let tables = "[dependencies]\nntex-bytes = \"1.9.0\"\n";
             to names_the_requirement_to_write {
                 equal(vec![
-                    "ntex-bytes 1.9.0: the normal requirement \"^1.9.0\" does not hold this line; write ntex-bytes = \"~1.9.0\"".to_string(),
+                    "ntex-bytes =1.9.0: the normal requirement \"^1.9.0\" does not hold this line; write ntex-bytes = \"~1.9.0\"".to_string(),
                 ])
             }
         }
@@ -407,7 +407,7 @@ lets_expect! {
             let tables = "[dependencies]\nntex-bytes = \"~1.9.0\"\n\n[dev-dependencies]\nntex-bytes = \"1.9.0\"\n";
             to names_the_requirement_to_write {
                 equal(vec![
-                    "ntex-bytes 1.9.0: the dev requirement \"^1.9.0\" does not hold this line; write ntex-bytes = \"~1.9.0\"".to_string(),
+                    "ntex-bytes =1.9.0: the dev requirement \"^1.9.0\" does not hold this line; write ntex-bytes = \"~1.9.0\"".to_string(),
                 ])
             }
         }
@@ -419,7 +419,7 @@ lets_expect! {
             )];
             to names_the_requirement_to_write {
                 equal(vec![
-                    "ntex 3.12.3: the normal requirement \"^3.12.3\" does not hold this line; write ntex = \"~3.12.3\"".to_string(),
+                    "ntex =3.12.3: the normal requirement \"^3.12.3\" does not hold this line; write ntex = \"~3.12.3\"".to_string(),
                 ])
             }
         }

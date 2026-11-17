@@ -1,12 +1,15 @@
 //! Statements in the text of this repository that the repository can check
-//! itself, in three forms, and the requirement of the README quick start
+//! itself, in four forms, and the requirement of the README quick start
 //! ([`quick_start_problems`]). The forms are read in the Markdown of the `.md`
 //! files and in the rustdoc of the `.rs` files ([`unknown_paths`]), except
-//! the third, which is read in every walked line:
+//! the third, which is read in every walked line, and the fourth, which is
+//! read in every walked line outside `Cargo.lock`:
 //!
 //! - the target of a link ([`link_problem`]);
 //! - a code span that is a repository path ([`unknown_paths`]);
-//! - a file position written with a line number ([`numbered_positions`]).
+//! - a file position written with a line number ([`numbered_positions`]);
+//! - a version written after the name of a crate
+//!   ([`unconfirmed_dependency_versions`]).
 //!
 //! The workflows under `.github/workflows/` are compared with the manifest
 //! ([`unexecuted_declarations`], which runs `rustc`) and checked for bounded
@@ -510,6 +513,247 @@ fn numbered_positions(root: &Path) -> Vec<String> {
         .filter(|line| names_a_position(&line.text))
         .map(|line| format!("{}:{}", line.path, line.number))
         .collect()
+}
+
+/// The crates that the walked text names with a version that is not written
+/// as a requirement ([`unconfirmed_versions`]). Declared rather than read
+/// from `Cargo.lock`, so that such a version is still compared after its
+/// crate leaves the lockfile.
+const CRATES: [&str; 30] = [
+    "bytes",
+    "cap-primitives",
+    "futures",
+    "futures-channel",
+    "http",
+    "hydration_context",
+    "leptos",
+    "leptos_config",
+    "leptos_integration_utils",
+    "leptos_meta",
+    "leptos_router",
+    "leptos_server",
+    "mime",
+    "ntex",
+    "ntex-files",
+    "ntex-h2",
+    "ntex-io",
+    "ntex-router",
+    "ntex-rt",
+    "ntex-util",
+    "paste",
+    "percent-encoding",
+    "proc-macro-error2",
+    "serde_json",
+    "server_fn",
+    "server_fn_macro",
+    "tachys",
+    "tracing",
+    "url",
+    "urly",
+];
+
+/// The part of `Cargo.lock` that [`unconfirmed_dependency_versions`] reads.
+#[derive(serde::Deserialize)]
+struct Lockfile {
+    package: Vec<LockedPackage>,
+}
+
+#[derive(serde::Deserialize)]
+struct LockedPackage {
+    name: String,
+    version: String,
+}
+
+/// A version written after the name of a crate ([`mentions`]).
+#[derive(Debug)]
+struct Mention {
+    /// Where the name begins in the line.
+    start: usize,
+    /// The name as the dictionary spells it.
+    name: String,
+    /// The numbers of the version as the line writes them.
+    version: String,
+    /// The value of each number, `None` past `u64`.
+    numbers: Vec<Option<u64>>,
+    /// Whether an operator of a requirement precedes the version.
+    requirement: bool,
+}
+
+/// The name of a crate as [`mentions`] compares it: in ASCII lower case,
+/// with `-` for `_`.
+fn crate_key(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// The versions that `text` writes after a name of `dictionary` (pairs of
+/// [`crate_key`] and spelling). A version is read where the name, in any
+/// ASCII case and with `-` and `_` taken as one, follows no letter, digit,
+/// `_` or `-`, and is followed by an optional backtick, then one or more
+/// spaces, a `-` or an `@`, then an optional operator `<=`, `>=`, `<`, `>`,
+/// `=`, `^` or `~`, an optional `v`, and two or three numbers joined by `.`
+/// that no letter, digit or `_` follows.
+fn mentions(text: &str, dictionary: &[(String, String)]) -> Vec<Mention> {
+    let keyed = crate_key(text);
+    let mut found = Vec::new();
+    for (key, name) in dictionary {
+        for (start, _) in keyed.match_indices(key.as_str()) {
+            let before = text[..start].chars().next_back();
+            if before.is_some_and(|character| {
+                character.is_alphanumeric() || character == '_' || character == '-'
+            }) {
+                continue;
+            }
+            let rest = &text[start + key.len()..];
+            let rest = rest.strip_prefix('`').unwrap_or(rest);
+            let rest = if rest.starts_with(' ') {
+                rest.trim_start_matches(' ')
+            } else if let Some(rest) = rest.strip_prefix(['-', '@']) {
+                rest
+            } else {
+                continue;
+            };
+            let operator = ["<=", ">=", "<", ">", "=", "^", "~"]
+                .into_iter()
+                .find(|operator| rest.starts_with(operator));
+            let rest = &rest[operator.map_or(0, str::len)..];
+            let rest = rest.strip_prefix('v').unwrap_or(rest);
+            let mut length = 0;
+            let mut numbers = Vec::new();
+            while numbers.len() < 3 {
+                let from = if numbers.is_empty() {
+                    length
+                } else if rest[length..].starts_with('.') {
+                    length + 1
+                } else {
+                    break;
+                };
+                let digits = rest[from..]
+                    .find(|character: char| !character.is_ascii_digit())
+                    .unwrap_or(rest.len() - from);
+                if digits == 0 {
+                    break;
+                }
+                numbers.push(rest[from..from + digits].parse::<u64>().ok());
+                length = from + digits;
+            }
+            let ends = !rest[length..]
+                .starts_with(|character: char| character.is_alphanumeric() || character == '_');
+            if numbers.len() >= 2 && ends {
+                found.push(Mention {
+                    start,
+                    name: name.clone(),
+                    version: rest[..length].to_string(),
+                    numbers,
+                    requirement: operator.is_some(),
+                });
+            }
+        }
+    }
+    found.sort_by_key(|mention| mention.start);
+    found
+}
+
+/// `<path>:<line>: <crate> <version> (Cargo.lock: <versions>)` for each
+/// version in `lines` ([`mentions`]) that is not written as a requirement and
+/// whose numbers, compared as numbers, are not the first of the major, minor
+/// and patch numbers of a version that `locked` (pairs of name and version,
+/// as `Cargo.lock` records them) holds for its crate; `<versions>` lists
+/// those versions, or is `not locked`. The end of a line reads as a space
+/// followed by the next line of the same file without its indentation and
+/// one comment marker `//!`, `///`, `//` or `#` with the spaces after it, and
+/// each block quote marker `>` that a space follows, and `<line>` is the line
+/// where the name begins. The names read are those of
+/// `locked` and `declared`; a version written as a requirement, such as
+/// `=3.12.3` or `>=4.9`, is not compared.
+///
+/// Written for the crates in `declared`; when such a version names another
+/// crate, the result is the one line that names those crates instead.
+/// Panics when a version of `locked` is not a semver version.
+fn unconfirmed_versions(lines: &[Line], locked: &[(&str, &str)], declared: &[&str]) -> Vec<String> {
+    let mut dictionary = std::collections::BTreeMap::new();
+    for name in declared.iter().chain(locked.iter().map(|(name, _)| name)) {
+        dictionary.insert(crate_key(name), name.to_string());
+    }
+    let dictionary: Vec<(String, String)> = dictionary.into_iter().collect();
+    let declared: BTreeSet<String> = declared.iter().map(|name| crate_key(name)).collect();
+    let mut undeclared = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let next = (lines.get(index + 1))
+            .filter(|next| next.path == line.path && next.number == line.number + 1)
+            .map_or("", |next| {
+                let text = next.text.trim_start_matches([' ', '\t']);
+                let text = ["//!", "///", "//", "#"]
+                    .into_iter()
+                    .find_map(|marker| text.strip_prefix(marker))
+                    .unwrap_or(text);
+                let mut text = text.trim_start_matches([' ', '\t']);
+                while let Some(quoted) = text
+                    .strip_prefix('>')
+                    .filter(|quoted| quoted.starts_with([' ', '\t']))
+                {
+                    text = quoted.trim_start_matches([' ', '\t']);
+                }
+                text
+            });
+        let text = format!("{} {next}", line.text);
+        for mention in mentions(&text, &dictionary) {
+            if mention.requirement || mention.start >= line.text.len() {
+                continue;
+            }
+            let key = crate_key(&mention.name);
+            if !declared.contains(&key) {
+                undeclared.insert(mention.name.clone());
+            }
+            let held: Vec<&str> = locked
+                .iter()
+                .filter(|(name, _)| crate_key(name) == key)
+                .map(|(_, version)| *version)
+                .collect();
+            let confirmed = held.iter().any(|version| {
+                let version = Version::parse(version)
+                    .unwrap_or_else(|error| panic!("Cargo.lock records {version}: {error}"));
+                (mention.numbers.iter())
+                    .zip([version.major, version.minor, version.patch])
+                    .all(|(written, locked)| *written == Some(locked))
+            });
+            if !confirmed {
+                let versions = if held.is_empty() {
+                    "not locked".to_string()
+                } else {
+                    held.join(", ")
+                };
+                problems.push(format!(
+                    "{}:{}: {} {} (Cargo.lock: {versions})",
+                    line.path, line.number, mention.name, mention.version
+                ));
+            }
+        }
+    }
+    let undeclared: BTreeSet<&str> = undeclared.iter().map(String::as_str).collect();
+    match assumption("crates in `CRATES`", &undeclared) {
+        Some(assumption) => vec![assumption],
+        None => problems,
+    }
+}
+
+/// [`unconfirmed_versions`] of the walked lines under `root`
+/// ([`tracked_lines`]) outside `Cargo.lock`, for the packages of the
+/// `Cargo.lock` under `root` and [`CRATES`]. Panics when that `Cargo.lock`
+/// is not read or is not read as a lockfile.
+fn unconfirmed_dependency_versions(root: &Path) -> Vec<String> {
+    let lock = std::fs::read_to_string(root.join("Cargo.lock"))
+        .unwrap_or_else(|error| panic!("Cargo.lock is not read: {}", error.kind()));
+    let lock: Lockfile = toml::from_str(&lock)
+        .unwrap_or_else(|error| panic!("Cargo.lock is not read as a lockfile: {error}"));
+    let locked: Vec<(&str, &str)> = (lock.package.iter())
+        .map(|package| (package.name.as_str(), package.version.as_str()))
+        .collect();
+    let lines: Vec<Line> = tracked_lines(root)
+        .into_iter()
+        .filter(|line| line.path != "Cargo.lock")
+        .collect();
+    unconfirmed_versions(&lines, &locked, &CRATES)
 }
 
 /// One line for each way the requirement on this package in `readme` falls
@@ -1399,6 +1643,34 @@ fn walk_after(after: AfterStaging) -> Result<Vec<(String, String)>, String> {
 
 const CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n- see src/new.rs\n\n## [0.8.0] - 2026-09-13\n\n- see src/old.rs\n";
 
+/// [`unconfirmed_versions`] of a `README.md` whose text is `text`.
+fn versions_in(text: &str, locked: &[(&str, &str)], declared: &[&str]) -> Vec<String> {
+    unconfirmed_versions(&lines("README.md", text), locked, declared)
+}
+
+/// [`unconfirmed_versions`] of the lines of a `README.md` whose text is
+/// `readme` followed by those of a `NOTES.md` whose text is `notes`, for the
+/// lock of `ntex` 4.8.0.
+fn versions_across(readme: &str, notes: &str) -> Vec<String> {
+    let mut walked = lines("README.md", readme);
+    walked.extend(lines("NOTES.md", notes));
+    unconfirmed_versions(&walked, &[("ntex", "4.8.0")], &["ntex"])
+}
+
+/// A lockfile that holds `ntex` 4.8.0 and, in a line of its text, names
+/// another release of `ntex-rt`.
+const LOCKFILE: &str = "version = 4\n\n[[package]]\nname = \"ntex\"\nversion = \"4.8.0\"\ndependencies = [\n \"ntex-rt 3.17.2\",\n]\n\n[[package]]\nname = \"ntex-rt\"\nversion = \"4.9.0\"\n";
+
+/// How [`unconfirmed_dependency_versions`] ends for a repository whose
+/// tracked files are a `README.md` with the text `readme` and, unless `lock`
+/// is `None`, a `Cargo.lock` with the text `lock`.
+fn versions_in_a_repository(readme: &str, lock: Option<&str>) -> Result<Vec<String>, String> {
+    let mut tracked = vec![("README.md", readme)];
+    tracked.extend(lock.map(|lock| ("Cargo.lock", lock)));
+    let repository = repository_with(&tracked, &[]);
+    outcome(|| unconfirmed_dependency_versions(&repository))
+}
+
 lets_expect! {
     expect(untracked_paths(root())) as repository_paths {
         to are_not_reported { equal(Vec::<String>::new()) }
@@ -1406,6 +1678,218 @@ lets_expect! {
 
     expect(numbered_positions(root())) as source_positions {
         to are_not_named_by_line_number { equal(Vec::<String>::new()) }
+    }
+
+    expect(unconfirmed_dependency_versions(root())) as dependency_versions {
+        to are_the_locked_ones { equal(Vec::<String>::new()) }
+    }
+
+    expect(versions_in(text, locked, declared)) as a_version_after_the_name_of_a_crate {
+        let locked: &[(&str, &str)] = &[("ntex", "4.8.0"), ("ntex-rt", "4.9.0")];
+        let declared: &[&str] = &["ntex", "ntex-rt"];
+        let text = "built on ntex 4.8.0";
+
+        to is_confirmed_by_the_locked_release { equal(Vec::<String>::new()) }
+
+        when it_names_another_patch_of_the_locked_line {
+            let text = "built on ntex 4.8.1";
+            to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 4.8.1 (Cargo.lock: 4.8.0)"])) }
+        }
+        when it_names_the_locked_line {
+            let text = "built on ntex 4.8";
+            to is_confirmed_by_the_locked_release { equal(Vec::<String>::new()) }
+        }
+        when it_names_another_line {
+            let text = "built on ntex 4.7";
+            to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 4.7 (Cargo.lock: 4.8.0)"])) }
+        }
+        when its_minor_number_begins_the_locked_minor_number {
+            let locked: &[(&str, &str)] = &[("ntex", "4.10.0"), ("ntex-rt", "4.9.0")];
+            let text = "built on ntex 4.1";
+            to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 4.1 (Cargo.lock: 4.10.0)"])) }
+        }
+        when it_has_one_number {
+            let text = "built on ntex 3";
+            to is_not_read { equal(Vec::<String>::new()) }
+        }
+        when a_letter_follows_it {
+            let text = "built on ntex 3.12rc";
+            to is_not_read { equal(Vec::<String>::new()) }
+        }
+        when it_is_written_as_a_requirement {
+            let text = "ntex <3.12.3, ntex <=3.12.3, ntex >3.12.3, ntex >=3.12.3, ntex =3.12.3, ntex ^3.12.3, ntex ~3.12.3";
+            to is_not_compared_after_any_operator { equal(Vec::<String>::new()) }
+
+            when its_crate_is_not_declared {
+                let declared: &[&str] = &[];
+                to needs_no_declaration { equal(Vec::<String>::new()) }
+            }
+        }
+        when it_is_written_in_a_line_of_a_manifest {
+            let text = "ntex = \"~3.12.3\"";
+            to is_not_read { equal(Vec::<String>::new()) }
+        }
+        when the_name_is_followed_by_another_separator {
+            when it_is_a_v_after_a_space {
+                let text = "built on ntex v3.12.3";
+                to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+            when it_is_a_hyphen {
+                let text = "see ntex-3.12.3/src/lib.rs";
+                to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+            when it_is_an_at_sign {
+                let text = "cargo add ntex@3.12.3";
+                to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+            when it_is_the_backtick_that_closes_a_code_span {
+                let text = "built on `ntex` 3.12.3";
+                to is_reported_with_the_locked_version { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+        }
+        when the_name_is_spelled_otherwise {
+            when it_is_capitalised {
+                let text = "built on Ntex 3.12.3";
+                to is_reported_under_the_locked_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+            when it_has_an_underscore_for_a_hyphen {
+                let text = "built on ntex_rt 3.17.2";
+                to is_reported_under_the_locked_name { equal(strings(&["README.md:1: ntex-rt 3.17.2 (Cargo.lock: 4.9.0)"])) }
+            }
+        }
+        when the_name_ends_a_longer_name {
+            let text = "leptos_ntex 3.12, my-ntex 3.12, xntex 3.12";
+            to is_not_read { equal(Vec::<String>::new()) }
+        }
+        when a_longer_name_begins_with_the_name {
+            let text = "built on ntex-rt 3.17";
+            to is_reported_only_under_the_longer_name { equal(strings(&["README.md:1: ntex-rt 3.17 (Cargo.lock: 4.9.0)"])) }
+        }
+        when the_line_names_two_versions {
+            let text = "ntex-rt 3.17 beside ntex 3.12";
+            to reports_them_in_the_order_of_the_line {
+                equal(strings(&["README.md:1: ntex-rt 3.17 (Cargo.lock: 4.9.0)", "README.md:1: ntex 3.12 (Cargo.lock: 4.8.0)"]))
+            }
+        }
+        when the_lockfile_holds_two_versions_of_the_crate {
+            let locked: &[(&str, &str)] = &[("syn", "1.0.109"), ("syn", "2.0.119")];
+            let declared: &[&str] = &["syn"];
+            let text = "syn 1.0 and syn 2.0.119";
+            to is_confirmed_by_either { equal(Vec::<String>::new()) }
+
+            when it_names_neither {
+                let text = "syn 3.0";
+                to is_reported_with_both { equal(strings(&["README.md:1: syn 3.0 (Cargo.lock: 1.0.109, 2.0.119)"])) }
+            }
+        }
+        when the_locked_version_has_build_metadata {
+            let locked: &[(&str, &str)] = &[("wasi", "0.11.1+wasi-snapshot-preview1")];
+            let declared: &[&str] = &["wasi"];
+            let text = "wasi 0.11.1";
+            to is_confirmed_by_its_numbers { equal(Vec::<String>::new()) }
+
+            when it_names_another_patch {
+                let text = "wasi 0.11.2";
+                to is_reported_with_the_locked_version { equal(strings(&["README.md:1: wasi 0.11.2 (Cargo.lock: 0.11.1+wasi-snapshot-preview1)"])) }
+            }
+        }
+        when the_crate_is_declared_and_not_locked {
+            let declared: &[&str] = &["ntex", "ntex-rt", "ntex-gone"];
+            let text = "built on ntex-gone 1.0";
+            to is_reported_as_not_locked { equal(strings(&["README.md:1: ntex-gone 1.0 (Cargo.lock: not locked)"])) }
+        }
+        when the_crate_is_locked_and_not_declared {
+            let declared: &[&str] = &["ntex"];
+            let text = "ntex 3.12.3 on ntex-rt 4.9.0";
+            to names_the_crate_to_declare_in_place_of_the_report {
+                equal(strings(&["the rule is written for the crates in `CRATES`; add `ntex-rt` to it"]))
+            }
+        }
+        when the_crate_is_neither_locked_nor_declared {
+            let text = "built on tokio 1.0";
+            to is_not_read { equal(Vec::<String>::new()) }
+        }
+        when the_version_begins_the_next_line {
+            let text = "built on ntex\n3.12.3 and later";
+            to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+
+            when it_is_the_locked_release {
+                let text = "built on ntex\n4.8.0 and later";
+                to is_confirmed_by_the_locked_release { equal(Vec::<String>::new()) }
+            }
+            when the_next_line_is_an_indented_comment {
+                when it_is_an_inner_doc_comment {
+                    let text = "//! built on ntex\n    //! 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+                when it_is_an_outer_doc_comment {
+                    let text = "/// built on ntex\n    /// 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+                when it_is_a_line_comment {
+                    let text = "// built on ntex\n    // 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+                when it_is_a_hash_comment {
+                    let text = "# built on ntex\n    # 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+            }
+            when the_next_line_is_in_a_block_quote {
+                let text = "> built on ntex\n> 3.12.3 and later";
+                to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+
+                when the_quote_is_in_a_doc_comment {
+                    let text = "/// > built on ntex\n    /// > 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+                when the_quote_is_nested {
+                    let text = "> > built on ntex\n> > 3.12.3";
+                    to is_reported_on_the_line_of_the_name { equal(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+                }
+                when it_is_written_as_a_requirement {
+                    let text = "> built on ntex\n> =3.12.3";
+                    to is_not_compared { equal(Vec::<String>::new()) }
+                }
+            }
+            when it_is_written_as_a_requirement {
+                let text = "built on ntex\n  =3.12.3";
+                to is_not_compared { equal(Vec::<String>::new()) }
+            }
+            when an_operator_that_begins_with_the_quote_marker_begins_the_next_line {
+                let text = "built on ntex\n>=3.12.3, and ntex\n>3.12.3";
+                to is_not_compared { equal(Vec::<String>::new()) }
+            }
+            when a_blank_line_comes_between {
+                let text = "built on ntex\n\n3.12.3";
+                to is_not_read { equal(Vec::<String>::new()) }
+            }
+            when the_next_line_names_the_crate_and_the_version {
+                let text = "built on ntex\nntex 3.12.3";
+                to is_reported_once_on_the_next_line { equal(strings(&["README.md:2: ntex 3.12.3 (Cargo.lock: 4.8.0)"])) }
+            }
+        }
+    }
+
+    expect(versions_across(readme, notes)) as a_version_that_begins_the_next_file {
+        let readme = "built on ntex";
+        let notes = "3.12.3 and later";
+        to is_not_read_after_the_name_that_ends_a_file { equal(Vec::<String>::new()) }
+    }
+
+    expect(versions_in_a_repository(readme, lock)) as the_versions_in_a_repository {
+        let readme = "built on ntex 4.8.0\n";
+        let lock = Some(LOCKFILE);
+        to are_compared_with_its_lockfile_and_not_read_in_it { equal(Ok(Vec::<String>::new())) }
+
+        when its_readme_names_another_release {
+            let readme = "built on ntex 3.12.3\n";
+            to are_reported { equal(Ok(strings(&["README.md:1: ntex 3.12.3 (Cargo.lock: 4.8.0)"]))) }
+        }
+        when it_has_no_lockfile {
+            let lock: Option<&str> = None;
+            to fail_naming_the_lockfile { equal(Err("Cargo.lock is not read: entity not found".to_string())) }
+        }
     }
 
     expect(quick_start_problems(&read("README.md"), &read("CHANGELOG.md"))) as the_quick_start_requirement {

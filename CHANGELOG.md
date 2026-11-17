@@ -205,8 +205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendering (`to_html_with_buf`), which `leptos` 0.8.20 uses for the fallback of
   a pending `<Suspense>` in an out-of-order stream and for the fallback of an
   `<ErrorBoundary>`. In these fallbacks and with `tachys/islands`, `tachys`
-  0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as text
-  before the item, so `0.2.19` is required. 0.8.0 enabled only
+  =0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as
+  text before the item, so `0.2.19` is required. 0.8.0 enabled only
   `leptos/islands-router`, and its streamed rendering wrote these markers with
   an empty key, `<!--bo-item--->`. `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8
   enable `tachys/islands` under their `islands-router` feature. `<For>` of
@@ -330,7 +330,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `NtexRouteListing::path` gives, and register the route of such
   a listing, for a route that ends with a wildcard, also at the path that
   the rustdoc of `LeptosRoutes` gives. With 0.8.0,
-  `ResourceDef::new` of ntex-router 1.1.0 panicked on the path of the
+  `ResourceDef::new` of ntex-router =1.1.0 panicked on the path of the
   listing of a route whose parameter or wildcard name held `-` or `.`, began
   with a digit or was empty, which `LeptosRoutes` registered; the listings
   of the route `/files/*rest` did not serve `/files`; and the listing of the
@@ -406,7 +406,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capacity of a 64 KiB page of ntex-bytes and reads at that of a 32 KiB page.
   An exchange that ends at the Close frame of a client now answers it also
   when the client ended its stream right after it. With 0.8.0, on ntex-io
-  3.13.1, both watermarks were 16360 bytes, and that client received no
+  =3.13.1, both watermarks were 16360 bytes, and that client received no
   Close frame.
 
 ### Security
@@ -417,8 +417,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deployment of [README.md](README.md) names these routes, gives the
   canonical spelling, and gives their answer to such a request. 0.8.0 handed
   the Leptos router of these routes the path as the request spelled it.
-  `leptos_router` 0.8.15 reads that URL with the `url` crate 2.5.8, which
-  removes a `.` segment and a `..` segment with the segment before it, with
+  `leptos_router` 0.8.15 reads that URL with `url` 2.5.8, which removes a `.`
+  segment and a `..` segment with the segment before it, with
   their dots spelled `.`, `%2e` or `%2E`, and reads `\` as `/`: for a request
   for `/<prefix>/../admin`, `/<prefix>/%2e%2E/admin`, `/<prefix>/.%2e/admin`
   or `/<prefix>/..\admin` to one of these routes mounted at
@@ -525,7 +525,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
   panicked during the render; they are now read with `try_read_value`, as in
-  `ExtendResponse::from_app` of `leptos_integration_utils` 0.8.9.
+  `ExtendResponse::from_app` of `leptos_integration_utils` =0.8.9.
 - Write `crossorigin="anonymous"` on the prefetch links that a page registers
   for its lazy routes: the `preload` link of each module and the
   `modulepreload` link of the script that the split manifest names. 0.8.0
@@ -631,7 +631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its renders, whose `on_cleanup` callbacks run then. A scope that the
   adapter opens leaves them instead where the rustdoc of `RequestScope` says
   that it leaves what its static generations hold. With ntex's default
-  Neon backend on ntex-rt 3.17.2, 0.8.0 kept them, with the task of the
+  Neon backend on ntex-rt =3.17.2, 0.8.0 kept them, with the task of the
   generation, after the worker that ran the generation stopped or panicked
   while that task waited: that runtime does not destroy a waiting task when
   it stops.
@@ -760,7 +760,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by a server-function middleware that runs the function a second time; the
   rustdoc of `handle_server_fns_with_context` gives how its handler answers the
   handshake then. 0.8.0 took the connection of the request again, and with
-  `ntex` 3.12.3 and `ntex-io` 3.13.1, taking it a second time panicked inside
+  `ntex` =3.12.3 and `ntex-io` =3.13.1, taking it a second time panicked inside
   `ntex-io`.
 - Install the executor of the adapter on `any_spawner` in
   `StaticRouteGenerator::try_generate` and in `get_server_fn_service`, as the
@@ -781,7 +781,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds no `LeptosOptions`, and write an error
   about the missing options to stderr once per process. 0.8.0 took the
   options with the `State` extractor of ntex, so the error renderer of the
-  application answered: with `DefaultError` of `ntex` 3.12.3, `500` with the
+  application answered: with `DefaultError` of `ntex` =3.12.3, `500` with the
   body `App state is not configured, to configure use App::state()`, and the
   adapter reported nothing; `file_and_error_handler`,
   `file_and_error_handler_with_context`, `register_leptos_routes` and
@@ -789,8 +789,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
-  macOS with Rust 1.92.0-beta.4: Cargo kept `ntex` 3.9.6 and updated
-  `ntex-bytes` to 1.10.0, and `ntex` 3.9.6 did not compile (no method named
+  macOS with Rust 1.92.0-beta.4: Cargo kept `ntex` =3.9.6 and updated
+  `ntex-bytes` to 1.10.0, and `ntex` =3.9.6 did not compile (no method named
   `writer` found for `BytesMut`). The changed requirements are listed under
   Changed. With them, the same application, started from the `Cargo.lock` of
   the `v0.7.1` tag or of the `v0.8.0` tag, built and answered a page, a
@@ -888,7 +888,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
-  for a path without a file. 0.8.0 handed this body to `ntex` 3.12.3, whose
+  for a path without a file. 0.8.0 handed this body to `ntex` =3.12.3, whose
   HTTP/1 dispatcher polls a sized or streamed body to its end for HEAD
   although it writes none of it; the HTTP/1 and HTTP/2 services of `ntex` 4.8
   do not poll the body of a response to HEAD.
@@ -1060,7 +1060,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it had rendered the page, left that task.
 - Answer in the route of `site_pkg_dir_service` a request whose method is
   neither `GET` nor `HEAD`. In 0.8.0 the route took `GET` and `HEAD` alone,
-  and with ntex 3.12.3 its scope, registered with `App::service`, handed such
+  and with ntex =3.12.3 its scope, registered with `App::service`, handed such
   a request to the `default_service` of the `App`. The section "Methods
   other than `GET` and `HEAD`" of the rustdoc of `site_pkg_dir_service`
   gives the paths that the route takes and how it answers such a request,
@@ -1070,7 +1070,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the served directory without a trailing `/`: `/pkg` or `/pkg?x=1` with the
   `site_pkg_dir` `pkg`, `/pkg`, `pkg/` or `/pkg/`, and `/a/pkg` or
   `/a/pkg?x=1` with `a/pkg`. In 0.8.0 no route of the scope answered such a
-  request, which ntex 3.12.3 then sent on to the `default_service` of the
+  request, which ntex =3.12.3 then sent on to the `default_service` of the
   `App`. The section "Methods other than `GET` and
   `HEAD`" of the rustdoc of `site_pkg_dir_service` gives the routes of the
   scope and how they answer.
@@ -1251,7 +1251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Connection` field is `keep-alive, Upgrade` and whose `Content-Length: 0`
   line follows its `Upgrade` line by the rules for any other handshake, which
   the rustdoc of `NtexRequest::try_into_websocket` gives; ntex 4.8 flags such
-  a request of HTTP/1.1 as an upgrade. With 0.8.0, on ntex 3.12.3, which did
+  a request of HTTP/1.1 as an upgrade. With 0.8.0, on ntex =3.12.3, which did
   not, such a handshake that met the other requirements was refused with the
   reason phrase `No WebSocket UPGRADE header found`.
 - Generate at startup the pages of a static route with optional parameters,
@@ -1264,7 +1264,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send the part of a file that the `Range` of a request selects with the
   `Content-Length` of that part, as `NamedFile` of ntex-files 4.4 builds it:
   to `GET` of a file of six bytes with `Range: bytes=1-2`, the `206` carries
-  `Content-Length: 2` and no `Transfer-Encoding`. 0.8.0, on ntex-files 3.2,
+  `Content-Length: 2` and no `Transfer-Encoding`. 0.8.0, on ntex-files =3.2,
   sent a part shorter than the file as a stream without a `Content-Length`.
 - Hand out the body of a response to HEAD as the body of any other response,
   so a middleware of the application that reads it reads what the handler
@@ -1387,9 +1387,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `serde_json` 1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
   `tracing` feature, `tracing` 0.1.44. On the manifest of 0.8.0,
   `cargo update -Z direct-minimal-versions` found no resolution: the
-  requirement `2.3` on `percent-encoding` selected 2.3.0, while `url` 2.5.0,
-  which `leptos_router` 0.8.13 required as `2.5`, required `percent-encoding`
-  2.3.1 or later.
+  requirement `2.3` on `percent-encoding` selected 2.3.0, while `url` =2.5.0,
+  which `leptos_router` =0.8.13 required as `2.5`, required
+  `percent-encoding` >=2.3.1.
 - Hold every ntex crate in `Cargo.lock` to its minor release line there. The
   requirements on `ntex` and `ntex-files` are now tilde requirements, and the
   manifest states a tilde requirement for each other ntex crate in
@@ -1532,7 +1532,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopped`, where the step is the lookup of the generation of a path,
   `static work key lookup`, or the publication of a page,
   `static page publication`. 0.8.0 failed both with `All threads are busy`,
-  the message of `BlockingError` of `ntex-rt`, which ntex-rt 3.17.2 also
+  the message of `BlockingError` of `ntex-rt`, which ntex-rt =3.17.2 also
   returns for a blocking task that panicked.
 - Return a panic that unwinds out of the installation that
   `StaticRoutePolicy::open` runs as `StaticPolicyError::Blocking` with a
@@ -1540,7 +1540,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaticRoutePolicy::open`, inside a running ntex System and where none
   runs. Where no ntex System was running, 0.8.0 ran the
   installation on the thread that polled the future, and its panic unwound
-  into the caller. Inside a System, 0.8.0 with `ntex-rt` 3.17.2, the version
+  into the caller. Inside a System, 0.8.0 with `ntex-rt` =3.17.2, the version
   in its `Cargo.lock`, returned `StaticPolicyError::Render` with
   `All threads are busy`, the message of `BlockingError` of that release.
 - Report a failed read of a stored static page for a request as `static
@@ -1854,12 +1854,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_generate` rendered and counted the page once for each such path.
 - Send the `filename*` of the `Content-Disposition` of a stored file whose
   name is not ASCII as ntex-files 4.4 encodes it: for `é-=@.txt`,
-  `UTF-8''%C3%A9-%3D%40.txt`. With 0.8.0 and ntex-files 3.2, it was
+  `UTF-8''%C3%A9-%3D%40.txt`. With 0.8.0 and ntex-files =3.2, it was
   `UTF-8''%C3%A9%2D=@.txt`.
 - Split a UTF-8 line of `If-Match` or `If-None-Match` of a request for a
   stored file at each comma that an even number of the double quotes of
   the line precedes, as ntex-files 4.4 reads it: `"a,b", "e"` is the tags
-  `a,b` and `e`, and `"x, "e"` no tag. With 0.8.0 and ntex-files 3.2, both
+  `a,b` and `e`, and `"x, "e"` no tag. With 0.8.0 and ntex-files =3.2, both
   were the tag `e`.
 
 ### Removed
@@ -1873,7 +1873,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the build script that selected the `ntex-rt::Runner` signature of
   `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
   unit-returning implementation it chose for releases such as `ntex-rt`
-  3.15.7, which declared `Runner::block_on` without a return value.
+  =3.15.7, which declared `Runner::block_on` without a return value.
   `RequestRuntime` implements `block_on` as `ntex-rt` 4.9.0 declares it,
   returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
   `~4.9.0`.

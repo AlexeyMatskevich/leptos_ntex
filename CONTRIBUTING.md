@@ -44,6 +44,13 @@ separate from behavior changes when practical.
   Integration workarounds must name the affected dependency version and carry
   a regression test for the observable HTTP contract. Remove them only when
   that test passes with the corrected dependency.
+- In the text that `tests/source_claims.rs` walks, it compares with
+  `Cargo.lock` a version written after the name of a crate of `Cargo.lock` or
+  of its list `CRATES`, in the forms that `mentions` there reads, so a change
+  of `Cargo.lock` also revises each sentence whose version it no longer
+  holds. Write the version of another release, such as a past one or a
+  bound, as a requirement, `ntex =3.12.3` or `ntex-rt >=4.9`, which is not
+  compared. A crate whose version is compared is declared in `CRATES`.
 - Server-function payload limits and WebSocket knobs belong in
   `LeptosServerFnConfig`, registered as a value of the `WebAppConfig` of the
   application, as its rustdoc says.

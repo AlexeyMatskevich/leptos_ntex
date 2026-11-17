@@ -183,7 +183,7 @@ fn reviews_of(reviewed: &str, reported: &[(&str, Version)]) -> Result<Vec<Option
         outcomes.push(match (covering.next(), covering.next()) {
             (Some(_), Some(_)) => {
                 return Err(format!(
-                    "ci/reviewed-releases.txt: two entries cover {name} {version}; revise them"
+                    "ci/reviewed-releases.txt: two entries cover {name} ={version}; revise them"
                 ));
             }
             (Some((index, entry)), None) => {
@@ -540,7 +540,7 @@ lets_expect! {
             let reviewed = "ntex-http =1.3 held to the locked release line\nntex-http =1.3.0 compared\n";
             let releases = vec![("ntex-http", "1.3.0")];
             to fails_naming_the_release {
-                equal(Err("ci/reviewed-releases.txt: two entries cover ntex-http 1.3.0; revise them".to_string()))
+                equal(Err("ci/reviewed-releases.txt: two entries cover ntex-http =1.3.0; revise them".to_string()))
             }
         }
         when an_entry_after_the_matching_one_is_of_another_form {
@@ -553,9 +553,9 @@ lets_expect! {
                 }
             }
             when its_requirement_is_a_caret_one {
-                let reviewed = "ntex-http =1.3 held to the locked release line\nntex-bytes 1.10 held\n";
+                let reviewed = "ntex-http =1.3 held to the locked release line\nntex-bytes ^1.10 held\n";
                 to fails_naming_it {
-                    equal(Err("ci/reviewed-releases.txt: `ntex-bytes 1.10 held` is not `<crate> =<version> <outcome>` with a minor number in the version; revise the entry".to_string()))
+                    equal(Err("ci/reviewed-releases.txt: `ntex-bytes ^1.10 held` is not `<crate> =<version> <outcome>` with a minor number in the version; revise the entry".to_string()))
                 }
             }
             when its_requirement_has_no_minor_number {

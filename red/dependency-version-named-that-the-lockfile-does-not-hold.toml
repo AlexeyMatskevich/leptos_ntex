@@ -1,0 +1,9 @@
+about = "the module documentation of src/config.rs names ntex 3.12.3, a release that Cargo.lock does not hold"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_dependency_versions::to_are_the_locked_ones"]
+
+[[edit]]
+file = "src/config.rs"
+find = "//! Configuration knobs for the server-function dispatcher and helpers\n"
+replace = "//! Configuration knobs for the server-function dispatcher of ntex 3.12.3 and helpers\n"

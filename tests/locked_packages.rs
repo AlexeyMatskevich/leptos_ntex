@@ -92,7 +92,7 @@ fn unlocked_packages_in(root: &Path, features: &[&str]) -> Vec<String> {
 /// as none, for a path, or as `registry+<url>`, which `Cargo.lock` records
 /// in the same form. For a resolved package with any other source, one line
 /// names the assumption: `the check is written for packages from paths and
-/// registries; revise it for <name> <version> from <source>`.
+/// registries; revise it for <name> =<version> from <source>`.
 fn unlocked_packages(metadata: Metadata, lock: &Lockfile) -> Vec<String> {
     let mut unlocked = Vec::new();
     let resolve = metadata
@@ -109,7 +109,7 @@ fn unlocked_packages(metadata: Metadata, lock: &Lockfile) -> Vec<String> {
         {
             unlocked.push(format!(
                 "the check is written for packages from paths and registries; revise it for \
-                 {} {} from {source}",
+                 {} ={} from {source}",
                 package.name, package.version
             ));
             continue;
@@ -127,8 +127,8 @@ fn unlocked_packages(metadata: Metadata, lock: &Lockfile) -> Vec<String> {
                 ..
             } = package;
             unlocked.push(match source {
-                Some(source) => format!("{name} {version} from {source} is not in Cargo.lock"),
-                None => format!("{name} {version} is not in Cargo.lock"),
+                Some(source) => format!("{name} ={version} from {source} is not in Cargo.lock"),
+                None => format!("{name} ={version} is not in Cargo.lock"),
             });
         }
     }
@@ -282,19 +282,19 @@ lets_expect! {
         when the_lock_records_another_version_of_it {
             let locked_version = "0.11.0";
             to is_reported_as_missing {
-                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+                equal(vec![format!("wasi =0.11.1 from {CRATES_IO} is not in Cargo.lock")])
             }
         }
         when the_lock_records_it_from_another_registry {
             let locked_source = Some("registry+https://example.com/index");
             to is_reported_as_missing {
-                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+                equal(vec![format!("wasi =0.11.1 from {CRATES_IO} is not in Cargo.lock")])
             }
         }
         when the_lock_records_no_package_of_its_name {
             let locked_name = "wasip2";
             to is_reported_as_missing {
-                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+                equal(vec![format!("wasi =0.11.1 from {CRATES_IO} is not in Cargo.lock")])
             }
         }
 
@@ -305,7 +305,7 @@ lets_expect! {
 
             when the_lock_records_another_version_of_it {
                 let locked_version = "0.11.0";
-                to is_reported_as_missing { equal(vec!["wasi 0.11.1 is not in Cargo.lock".to_string()]) }
+                to is_reported_as_missing { equal(vec!["wasi =0.11.1 is not in Cargo.lock".to_string()]) }
             }
         }
         when it_comes_from_a_git_repository_instead {
@@ -313,7 +313,7 @@ lets_expect! {
             to names_the_assumption_of_the_check_also_when_the_lock_records_it {
                 equal(vec![
                     "the check is written for packages from paths and registries; revise it for \
-                     wasi 0.11.1 from git+https://github.com/example/wasi?branch=main#0123456789abcdef0123456789abcdef01234567"
+                     wasi =0.11.1 from git+https://github.com/example/wasi?branch=main#0123456789abcdef0123456789abcdef01234567"
                         .to_string(),
                 ])
             }
@@ -338,7 +338,7 @@ lets_expect! {
 
             when no_table_of_the_manifest_enables_that_feature {
                 to names_the_added_package {
-                    equal(vec!["extra 0.2.0 is not in Cargo.lock".to_string()])
+                    equal(vec!["extra =0.2.0 is not in Cargo.lock".to_string()])
                 }
             }
             when a_dev_dependency_for_a_target_that_never_matches_enables_it {

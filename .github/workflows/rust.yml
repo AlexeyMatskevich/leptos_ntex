@@ -108,7 +108,8 @@ jobs:
   # Runs `cargo update` on the committed Cargo.lock before the test step
   # below. It also runs on the `schedule` trigger, because a dependency
   # release can change what `cargo update` writes without a commit to this
-  # repository.
+  # repository. The test step skips `dependency_versions`, which compares the
+  # text of the repository with the committed Cargo.lock.
   runner-latest:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -138,7 +139,7 @@ jobs:
         env:
           FEATURE_SET: ${{ matrix.features }}
           RUNTIME_FEATURE: ${{ matrix.runtime }}
-        run: cargo test --locked "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
+        run: cargo test --locked "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"} -- --skip dependency_versions
 
   # Resolves each direct dependency to the lower bound of its requirement in
   # Cargo.toml, checks that each one resolved there, and runs the tests on
@@ -147,7 +148,9 @@ jobs:
   # makes the job fail. `RUSTC_BOOTSTRAP=1` lets the cargo of that release
   # accept the unstable `-Z direct-minimal-versions`. With that cargo the
   # update can also move other dependencies to newer releases, so the job runs
-  # on the `schedule` trigger as well.
+  # on the `schedule` trigger as well. The last step skips
+  # `dependency_versions`, which compares the text of the repository with the
+  # committed Cargo.lock.
   floors:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -181,7 +184,7 @@ jobs:
       - name: Test
         env:
           FEATURE_SET: ${{ matrix.features }}
-        run: cargo test --locked "$FEATURE_SET"
+        run: cargo test --locked "$FEATURE_SET" -- --skip dependency_versions
 
   # Builds and runs the application in ci/consumer, which depends on the
   # adapter in this repository by path. Each leg starts the application with
