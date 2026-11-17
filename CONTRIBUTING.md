@@ -35,8 +35,9 @@ separate from behavior changes when practical.
 
 - `examples/basic.rs` is the smoke-test app for manual SSR checks:
   `cargo run --example basic`.
-- Prefer `register_leptos_routes` for examples and docs. It hides the verbose
-  ntex `App<..., Err>` bounds and is the path most users should copy.
+- Prefer `register_leptos_routes` inside `App::configure` for examples and
+  docs, and `leptos_routes_service` after the first service of an `App` and
+  in a scope.
 - Keep MIME detection and file streaming delegated to `ntex-files`; the
   evaluation of conditional and range requests and the validators of a file
   belong to `src/representation.rs`.
@@ -44,7 +45,8 @@ separate from behavior changes when practical.
   a regression test for the observable HTTP contract. Remove them only when
   that test passes with the corrected dependency.
 - Server-function payload limits and WebSocket knobs belong in
-  `LeptosServerFnConfig`, registered with `App::state`.
+  `LeptosServerFnConfig`, registered as a value of the `WebAppConfig` of the
+  application, as its rustdoc says.
 - Before changing a requirement in `Cargo.toml`, read the comment above it, if
   it has one, and the module documentation of `tests/dependency_requirements.rs`,
   `tests/dependency_floors.rs` and `tests/locked_packages.rs`.
@@ -138,10 +140,12 @@ the commit message which guarantee is dropped.
 ## Release Checklist
 
 1. Update `CHANGELOG.md` for the actual public changes and known limitations.
-2. Run the local checks above on the declared Rust 1.88 MSRV and current stable.
+2. Run the local checks above on the MSRV, Rust 1.97, that `rust-version` in
+   `Cargo.toml` declares, and on current stable.
 3. Execute every combination of `cookie`, `tracing` and `islands-router`, including
-   no features. CI executes each combination with both default Neon and
-   `ntex/tokio` on Linux. Test the same runtime axis locally; `--all-features`
+   no features. CI executes each combination with each value of the `runtime`
+   axis of the job `test` in `.github/workflows/rust.yml`, on Linux. Test the
+   same runtime axis locally; `--all-features`
    alone enables only this adapter's features. Verify other intended platforms
    and runtimes separately and record any gaps.
 4. Build and run a separate consumer, such as `ci/consumer`, without this

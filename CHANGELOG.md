@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Replace `App::state(value)` with
     `App::with_config(WebAppConfig::new().set_value(value))`, with every
     value in one `WebAppConfig`.
+  - In a server function, read such a value with `app_value::<T>()` of the
+    request that `extract::<HttpRequest>()` returns, in place of
+    `extract::<ntex::web::types::State<T>>()`.
   - `LeptosRoutes` gains the associated type `Routed`; on `App` it is
     `AppServices`.
   - `site_pkg_dir_service` returns
@@ -729,10 +732,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Give close code `1009` to the refusal, by the reading step of the
   exchange of a server-function WebSocket connection, of the frame after the
   first fragment of a fragmented message when that frame is a complete text
-  or binary frame or the first fragment of another message, and is larger
-  than the larger of `LeptosServerFnConfig::payload_limit` and 125 bytes.
-  0.8.0 closed the connection with `1002` in these cases: it refused a text
-  or binary frame inside a fragmented message from the header of the frame,
+  or binary frame or the first fragment of another message, is larger
+  than the larger of `LeptosServerFnConfig::payload_limit` and 125 bytes,
+  and the check that refuses it is the check of its size. 0.8.0 closed the
+  connection with `1002` in these cases: it refused a text or binary frame inside a fragmented message from the header of the frame,
   before any check of its size. The refusal, by that reading step, of such a
   frame that is larger than `payload_limit` and at most 125 bytes long still
   has close code `1002`. The rustdoc of
@@ -773,16 +776,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter, at most once per process.
 - Answer a request to `file_and_error_handler`, to
   `file_and_error_handler_with_context` or to a static route that
-  `leptos_routes*` or `register_leptos_routes` registered with an empty `500`
-  when the application state holds no `LeptosOptions`, and write an error
+  `leptos_routes_service*`, `LeptosRoutes` or `register_leptos_routes`
+  registered with an empty `500` when the `WebAppConfig` of the application
+  holds no `LeptosOptions`, and write an error
   about the missing options to stderr once per process. 0.8.0 took the
   options with the `State` extractor of ntex, so the error renderer of the
   application answered: with `DefaultError` of `ntex` 3.12.3, `500` with the
   body `App state is not configured, to configure use App::state()`, and the
-  adapter reported nothing. These functions and `LeptosRoutes` no longer
-  require `Err::Container: From<StateExtractorError>`, so an application
-  whose error renderer has a container without that conversion can mount
-  them.
+  adapter reported nothing; `file_and_error_handler`,
+  `file_and_error_handler_with_context`, `register_leptos_routes` and
+  `LeptosRoutes` required `Err::Container: From<StateExtractorError>`.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -1075,7 +1078,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestHead::upgrade` reads without reading its body first, in the route
   of `handle_server_fns_with_context` when no server function at its path
   takes its method; the rustdoc of `handle_server_fns_with_context` gives
-  the answer. ntex 3.12.3 sets that flag for a WebSocket handshake, which
+  the answer. ntex 4.8 sets that flag for a WebSocket handshake, which
   declares no body, and gives the rest of the connection to the handler as
   its body. 0.8.0 read that body before the route answered a handshake to a
   path without a server function, or to a path whose functions do not take

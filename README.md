@@ -27,7 +27,9 @@ ntex = "4"
 ```
 
 The manifest of this crate requires `ntex` and each other ntex crate in its
-`Cargo.lock` within one release line; see its `Cargo.toml`.
+`Cargo.lock` within one release line; see its `Cargo.toml`. `ntex = "4"` and
+the examples on this page are for the releases of this crate after 0.8.0,
+which depended on an earlier major release of `ntex`.
 
 Define an `App`, a `shell`, and wire them up through `register_leptos_routes`:
 
@@ -221,7 +223,8 @@ no user input, such as numeric ids.
 
 ## Configuring server-fn limits
 
-`LeptosServerFnConfig` is read out of ntex application state at request time:
+`LeptosServerFnConfig` is read at request time from the values of the
+`WebAppConfig` of the application:
 
 ```rust,no_run
 use leptos_ntex_unofficial::{handle_server_fns, LeptosServerFnConfig};
@@ -578,13 +581,13 @@ generation, what a generation keeps, and what a render whose status is 4xx or
 
 The adapter reads the page of a static route for a request, and publishes a
 page, through `ntex::rt::spawn_blocking`; the work limits of a policy
-(`StaticWorkLimits`) do not bound the reads of cache hits. In ntex-rt 3.17.2
-and 3.17.3, `spawn_blocking` runs a task in the blocking thread pool of the
+(`StaticWorkLimits`) do not bound the reads of cache hits. In ntex-rt 4.9.0,
+`spawn_blocking` runs a task in the blocking thread pool of the
 current ntex System of the calling thread, and on the calling thread itself
 when that thread has no current System. When no idle thread of that pool takes
 a task and the number of its threads that have started and not exited is at
-least `thread_pool_limit` of the System builder (256 unless it is set), the
-task waits in a queue without a bound.
+least `thread_pool_limit` of the System builder (256 unless it is set, and one
+when it is set to zero), the task waits in a queue without a bound.
 
 The default has no automatic disk quota or eviction. To opt into admission
 limits, open one `StaticRoutePolicy` per process and bind it to the route

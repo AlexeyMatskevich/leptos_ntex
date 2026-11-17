@@ -20,8 +20,8 @@ actix app is close to a crate-rename:
   `render_app_to_stream_with_context_and_replace_blocks`
 - `generate_route_list*` family (5 variants)
 - `StaticRouteGenerator` and its constructor `new`
-- the `LeptosRoutes` trait with impls for `App<M, T, Err>` and for
-  `&mut ServiceConfig<Err>`
+- the `LeptosRoutes` trait with impls for `App<St, In, Out, M, F>` and for
+  `&mut ServiceConfig<St, In>`
 - `extract()` helper (for ntex extractors that operate on the request
   head)
 
@@ -54,6 +54,10 @@ does; all of them adapted to ntex types:
   header fields and gives `ETag` and `Last-Modified`.
 - **`PinnedHtmlStream`.** Public type alias
   `Pin<Box<dyn Stream<Item = io::Result<NBytes>> + Send>>`.
+- **`extract_with_state(&state)`.** Runs an ntex extractor with an
+  application state that the application passes, as the helper of the same
+  name in `leptos_axum` does; `extract` runs its extractor with the state
+  `()`.
 - **`generate_request_and_parts(req, payload) -> Result<(NtexRequest,
   HttpRequest), RequestAccessError>`.** Symmetric to the axum helper for decomposing a
   request into its server-fn form plus a cloned head.
@@ -81,18 +85,18 @@ does; all of them adapted to ntex types:
 The public API of this crate that has no counterpart in either `leptos_actix` or
 `leptos_axum` includes:
 
-- **`extract_with_err<T, Err>()`.**  Like `extract()` but
-  parameterised over the ntex error renderer. Needed because ntex
-  parametrises routes on `Err: ErrorRenderer`, unlike actix/axum.
 - **`register_leptos_routes(cfg, ...)`.**  Free-function shortcut for
-  `LeptosRoutes` that avoids repeating the verbose
-  `App<M, T, Err>` bounds at every call site.
+  `LeptosRoutes` that avoids repeating the bounds of
+  `LeptosRoutes for App<St, In, Out, M, F>` at every call site.
+- **`leptos_routes_service` and `leptos_routes_service_with_context`.**  The
+  routes that `LeptosRoutes` registers, as one service for the `service`
+  method of an `App`, a `ServiceConfig` or a scope.
 - **`LeptosServerFnConfig`.**  Per-app tunables (`payload_limit`,
-  `ws_channel_buffer`, `ws_subprotocol`) registered via
-  `App::state`.
+  `ws_channel_buffer`, `ws_subprotocol`) registered as a value of the
+  `WebAppConfig` of the application (`App::with_config`).
 - **`PanicResponse`.**  The response to a request whose application code
-  panicked before the adapter returned its response, registered via
-  `App::state`.
+  panicked before the adapter returned its response, registered as a value
+  of the `WebAppConfig` of the application (`App::with_config`).
 - **`register_explicit::<T>()`.**  Manual server-function registration
   for platforms where `inventory` auto-collection doesn't work
   (wasm, edge runtimes) and for test binaries.
@@ -125,15 +129,14 @@ not stylistic:
   HttpResponse}` → the `ntex::web` family.
   `HttpServer::new(...).run().await` → `ntex::web::server(...)` with
   an async factory.
-- **Verbose bounds on `LeptosRoutes for App<...>`.** Actix has a
-  tighter `App<T>` type; ntex parametrises it on
-  `App<M, T: ServiceFactory<..., ntex::service::cfg::SharedCfg>,
-  Err: ErrorRenderer>`. The
+- **Application state and verbose bounds on `LeptosRoutes for App<...>`.**
+  Actix has a tighter `App<T>` type; ntex 4.8 parametrises it as
+  `App<St: State, In, Out, M, F>`, where `St` is the one state type of the
+  application and its `State::Error` selects the error domain of the
+  application. The functions of the adapter that build a route take the
+  type parameters `St: State` and `In` and return `Route<St, In>`. The
   `register_leptos_routes(cfg, ...)` shortcut exists precisely
-  because repeating those bounds at every call site is noisy.
-- **Generic error renderer.** ntex parametrises routes on
-  `Err: ErrorRenderer`, so the route builders of the adapter take `Err`
-  as a type parameter and build each route with `Route::<Err>::new()`.
+  because repeating the bounds of `App` at every call site is noisy.
 - **`HeaderMap` is not `IntoIterator`.** ntex's `http::HeaderMap`
   doesn't implement an owned `IntoIterator`, so the adapter merges the
   fields of `ResponseParts` into a response by their names, with cloned
@@ -168,13 +171,25 @@ not stylistic:
 
 ## State threading
 
-ntex handles state differently from axum (which attaches a single
-type parameter `S` to the whole `Router`). In ntex, app state is
-typed per value via `.state::<T>(value)` and multiple types can
-coexist. The adapter surfaces this with two idioms:
+Like axum, which attaches a single type parameter `S` to the whole
+`Router`, ntex 4.8 gives an `App` one application state type `St: State`,
+which handlers registered with `Route::to_with_state` receive, and filters,
+middleware and services through their service context. Typed values are
+kept apart from `St`: `WebAppConfig::set_value` stores one value per type,
+and `HttpRequest::app_value` reads it. `ntex::web::types` has no `State`
+extractor. The adapter reads `LeptosOptions`, `LeptosServerFnConfig` and
+`PanicResponse` from the values of the `WebAppConfig` of the application,
+and does not pass `St` to a server function. The adapter surfaces this with
+three idioms:
 
-- **Reading state from a server fn:**
-  `extract::<ntex::web::types::State<T>>().await?`.
+- **Reading a value of the `WebAppConfig` from a server fn:**
+  `extract::<HttpRequest>().await?`, then `app_value::<T>()` of that
+  request, as the extractor in `examples/auth_extractor.rs` reads its
+  `AuthState`.
+- **Running an extractor that needs an application state:**
+  `extract_with_state(&state)`, with a state that the application passes
+  itself, for example through `additional_context` and `use_context`;
+  `extract` runs its extractor with the state `()`.
 - **Propagating state into SSR components:** via
   `leptos_routes_with_context`, the user supplies an
   `additional_context` closure that calls
@@ -183,16 +198,17 @@ coexist. The adapter surfaces this with two idioms:
 ## HEAD routing (RFC 9110 §9.3.2)
 
 Dynamic and statically pre-rendered routes for GET also take HEAD and
-answer it with the GET handler. ntex's h1 encoder then strips the body at
-the wire when the request method is HEAD. The response describes the selected representation without sending its
+answer it with the GET handler. The section "Streaming and connection
+lifetime" of [README.md](README.md) says what becomes of the body of that
+response. The response describes the selected representation without sending its
 body. File responses ignore `Range` on HEAD, as required by RFC 9110 §14.2:
 a HEAD can therefore return the full representation's `200` and metadata where
 the corresponding ranged GET returns `206` and `Content-Range`. This is not a
 promise of byte-for-byte identical GET and HEAD headers.
 
-A HEAD on a path that isn't registered falls through to the app's
-configured 404 instead of returning a synthetic 200 — that keeps
-monitoring honest.
+A HEAD to a path that no service takes goes where any request that no
+service takes goes, as the section "Recommended ntex wiring" of
+[README.md](README.md) says.
 
 ## Server-fn dispatch
 
@@ -221,8 +237,8 @@ crate do not.
 translating overflow into a proper `413 Payload Too Large` needs a
 crate-specific path:
 
-- Tunables live in `LeptosServerFnConfig` (register via
-  `App::state`). Defaults: `payload_limit = 2 MiB`,
+- Tunables live in `LeptosServerFnConfig` (register it as a value of the
+  `WebAppConfig` of the application). Defaults: `payload_limit = 2 MiB`,
   `ws_channel_buffer = 2048`, `ws_subprotocol = None`.
 - **Preflight.** If the request declares `Content-Length` and it
   exceeds the limit, the handler returns 413 without reading any of
@@ -301,8 +317,6 @@ Origin policy, authentication and CSRF checks can run in middleware or in the
 function: the WebSocket server-function body executes before the 101 response.
 The rustdoc of `NtexRequest::try_into_websocket` states when the service of the
 function switches the connection and which header fields go with the 101.
-Headers that an ntex middleware adds to the returned response are not part of
-the 101: ntex discards that response once the connection is taken.
 
 ## File serving and static publication
 
@@ -378,9 +392,6 @@ Response-body I/O errors preserve their original error and terminate an HTTP/1
 connection, so the client sees a reset and not the orderly close with which
 ntex 4.8 also ends a whole body that the close of the connection delimits.
 HTTP/2 retains ntex's native stream-error handling.
-Remove this containment and extra WS checks
-only after supported dependency versions satisfy the corresponding wire and
-lifecycle regressions.
 
 ## Feature flags
 
