@@ -1,0 +1,12 @@
+about = "render_app_to_stream_with_context_and_replace_blocks builds its route with the in-order builder"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading::when_the_builder_takes_additional_context::when_it_also_takes_replace_blocks::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+    "tests::rendering::expect_the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading::when_the_builder_takes_additional_context::when_it_also_takes_replace_blocks::when_replace_blocks_is_set::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    stream_route_replacing_blocks(\n        AppContext::new(additional_context),\n        app_fn,\n        method,\n        replace_blocks,\n        RouteMethod::BUILDER,\n    )\n"
+replace = "    _ = replace_blocks;\n    in_order_route(\n        AppContext::new(additional_context),\n        app_fn,\n        method,\n        RouteMethod::BUILDER,\n    )\n"

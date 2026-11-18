@@ -1,0 +1,11 @@
+about = "handle_response_inner renders the page with the async builder of the crate in place of the stream builder of the application"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_that_handle_response_inner_renders_while_its_resource_is_loading::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "            AppContext::new(additional_context),\n            stream_builder,\n            PageMethod::UNROUTED,\n"
+replace = "            AppContext::new(additional_context),\n            {\n                let _ = stream_builder;\n                async_stream_builder\n            },\n            PageMethod::UNROUTED,\n"

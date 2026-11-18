@@ -1,0 +1,11 @@
+about = "a route of the out-of-order builder that is told to replace blocks streams its page in order"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading::when_the_builder_takes_additional_context::when_it_also_takes_replace_blocks::when_replace_blocks_is_set::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    _ = replace_blocks;\n    handle_response(\n        method,\n        provided,\n        additional_context,\n        app_fn,\n        out_of_order_stream_builder,\n    )\n"
+replace = "    if replace_blocks {\n        handle_response(method, provided, additional_context, app_fn, in_order_stream_builder)\n    } else {\n        handle_response(method, provided, additional_context, app_fn, out_of_order_stream_builder)\n    }\n"

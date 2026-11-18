@@ -1,0 +1,11 @@
+about = "render_app_to_stream_in_order builds its route with the out-of-order builder"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading::when_the_builder_renders_in_order::to_sends_the_page_up_to_the_suspense_then_the_rest_in_place",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    render_app_to_stream_in_order_with_context(|| {}, app_fn, method)\n"
+replace = "    render_app_to_stream_with_context(|| {}, app_fn, method)\n"

@@ -1,0 +1,12 @@
+about = "render_page awaits the blocking resources of a page before it reads the head of the page, but not before it sends each later chunk"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_page_creates_a_blocking_resource_once_another_is_loaded::to_sends_the_shell_then_holds_what_follows_until_the_late_resource_is_loaded",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_renders_in_order::when_the_page_creates_a_blocking_resource_once_another_is_loaded::to_sends_the_page_up_to_the_suspense_then_holds_what_follows_until_the_late_resource_is_loaded",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "                        while let Some(pending) = sc.await_deferred() {\n                            pending.await;\n                        }\n"
+replace = ""

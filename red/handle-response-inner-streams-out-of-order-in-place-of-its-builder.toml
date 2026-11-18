@@ -1,0 +1,11 @@
+about = "handle_response_inner renders the page with the out-of-order builder of the crate in place of the stream builder of the application"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_that_handle_response_inner_renders_while_its_resource_is_loading::when_the_stream_builder_collects_the_page_before_it_answers::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "            AppContext::new(additional_context),\n            stream_builder,\n            PageMethod::UNROUTED,\n"
+replace = "            AppContext::new(additional_context),\n            {\n                let _ = stream_builder;\n                out_of_order_stream_builder\n            },\n            PageMethod::UNROUTED,\n"

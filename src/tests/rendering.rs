@@ -138,6 +138,7 @@ const BEFORE_SUSPENSE: &str = "BEFORE-SUSPENSE";
 const FALLBACK_MARKER: &str = "FALLBACK-MARKER";
 const AFTER_SUSPENSE: &str = "AFTER-SUSPENSE";
 const LOADED_CONTENT: &str = "LOADED-CONTENT";
+const LATE_CONTENT: &str = "LATE-CONTENT";
 const TITLE_BY_DATA: &str = "TITLE-BY-DATA";
 const TITLE_ELEMENT: &str = "<title>TITLE-BY-DATA</title>";
 const PAGE_CONTENT_TYPE: &str = "text/html; charset=utf-8";
@@ -148,11 +149,63 @@ const PAGE_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 enum Loads {
     WithoutBlocking,
     Blocking,
+    /// A resource that does not block, whose loaded content creates a
+    /// blocking resource that a nested `Suspense` waits for.
+    BlockingOnceAnotherIsLoaded,
 }
 
-/// The slot from which the resource of the page takes the pass that the
-/// specification holds the load at.
+/// The slot from which a resource of the page takes the pass that the
+/// specification holds its load at.
 type PassSlot = Arc<Mutex<Option<support::gate::Pass>>>;
+
+/// The slots of the passes of the first resource of the page and of the
+/// resource that its loaded content creates.
+#[derive(Clone, Default)]
+struct Passes {
+    first: PassSlot,
+    late: PassSlot,
+}
+
+/// The gates at which the specification holds the loads of the resources
+/// of the page.
+struct Gates {
+    first: support::gate::Gate,
+    late: Option<support::gate::Gate>,
+}
+
+impl Passes {
+    /// Hands a pass to each resource that a page of `loads` reads, and
+    /// returns the gates of those passes.
+    fn hand(&self, loads: Loads) -> Gates {
+        let (first, pass) = support::gate::gate();
+        *self.first.lock().unwrap() = Some(pass);
+        let late = match loads {
+            Loads::WithoutBlocking | Loads::Blocking => None,
+            Loads::BlockingOnceAnotherIsLoaded => {
+                let (late, pass) = support::gate::gate();
+                *self.late.lock().unwrap() = Some(pass);
+                Some(late)
+            }
+        };
+        Gates { first, late }
+    }
+}
+
+/// The loader of a resource that takes its pass from `slot` and waits at
+/// the gate of that pass.
+fn load_through(slot: PassSlot) -> impl Fn(()) -> futures::future::BoxFuture<'static, ()> {
+    move |()| {
+        let slot = Arc::clone(&slot);
+        Box::pin(async move {
+            let pass = slot
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the specification hands each resource of the page one pass");
+            pass.through().await;
+        })
+    }
+}
 
 /// What the client of the page got while its resource loaded, and once the
 /// body ended.
@@ -173,21 +226,11 @@ struct Delivery {
 /// The view of `/page`: a part before a `Suspense` whose content waits for
 /// the resource, and a part after it. The content of the `Suspense` sets the
 /// title of the page and the status 404 from the loaded data.
-fn loading_page(loads: Loads, pass: PassSlot) -> impl IntoView {
-    let load = move |()| {
-        let pass = Arc::clone(&pass);
-        async move {
-            let pass = pass
-                .lock()
-                .unwrap()
-                .take()
-                .expect("the specification hands the page one pass");
-            pass.through().await;
-        }
-    };
+fn loading_page(loads: Loads, passes: Passes) -> AnyView {
     let data = match loads {
-        Loads::WithoutBlocking => Resource::new(|| (), load),
-        Loads::Blocking => Resource::new_blocking(|| (), load),
+        Loads::WithoutBlocking => Resource::new(|| (), load_through(passes.first)),
+        Loads::Blocking => Resource::new_blocking(|| (), load_through(passes.first)),
+        Loads::BlockingOnceAnotherIsLoaded => return page_with_a_late_resource(passes),
     };
     view! {
         <p>{BEFORE_SUSPENSE}</p>
@@ -200,23 +243,54 @@ fn loading_page(loads: Loads, pass: PassSlot) -> impl IntoView {
         </Suspense>
         <p>{AFTER_SUSPENSE}</p>
     }
+    .into_any()
 }
 
-fn loading_app(mode: SsrMode, loads: Loads, pass: PassSlot) -> impl IntoView {
+/// The view of `/page` whose `Suspense` waits for a resource that does not
+/// block; its loaded content creates a blocking resource, which a nested
+/// `Suspense` waits for. The page sets neither the status nor the title.
+fn page_with_a_late_resource(passes: Passes) -> AnyView {
+    let Passes { first, late } = passes;
+    let data = Resource::new(|| (), load_through(first));
+    view! {
+        <p>{BEFORE_SUSPENSE}</p>
+        <Suspense fallback=|| view! { <span>{FALLBACK_MARKER}</span> }>
+            // A value rather than a closure, so that the content runs, and
+            // creates the late resource, once.
+            {Suspend::new(async move {
+                data.await;
+                let late = Resource::new_blocking(|| (), load_through(late));
+                view! {
+                    <span>{LOADED_CONTENT}</span>
+                    <Suspense>
+                        {Suspend::new(async move {
+                            late.await;
+                            view! { <span>{LATE_CONTENT}</span> }
+                        })}
+                    </Suspense>
+                }
+            })}
+        </Suspense>
+        <p>{AFTER_SUSPENSE}</p>
+    }
+    .into_any()
+}
+
+fn loading_app(mode: SsrMode, loads: Loads, passes: Passes) -> impl IntoView {
     provide_meta_context();
     view! {
         <Router><main><Routes fallback=|| ()>
-            <Route path=path!("/page") ssr=mode view=move || loading_page(loads, Arc::clone(&pass))/>
+            <Route path=path!("/page") ssr=mode view=move || loading_page(loads, passes.clone())/>
         </Routes></main></Router>
     }
 }
 
-fn loading_shell(mode: SsrMode, loads: Loads, pass: PassSlot) -> impl IntoView {
+fn loading_shell(mode: SsrMode, loads: Loads, passes: Passes) -> impl IntoView {
     view! {
         <!DOCTYPE html>
         <html>
             <head><MetaTags/></head>
-            <body>{loading_app(mode, loads, pass)}</body>
+            <body>{loading_app(mode, loads, passes)}</body>
         </html>
     }
 }
@@ -228,6 +302,7 @@ fn parts_of(html: &str) -> Vec<&'static str> {
         FALLBACK_MARKER,
         AFTER_SUSPENSE,
         LOADED_CONTENT,
+        LATE_CONTENT,
     ]
     .into_iter()
     .filter_map(|part| html.find(part).map(|at| (at, part)))
@@ -264,28 +339,144 @@ struct Received {
     body: String,
 }
 
-/// Requests `/page`, declared with `mode`, from a client task, takes what
-/// that client received once the resource of the page waits to load, then
-/// lets it load and reads the page to its end.
+/// Requests `/page`, declared with `mode`, as [`delivered`] does.
 async fn delivery(mode: SsrMode, loads: Loads) -> Delivery {
-    let pass = PassSlot::default();
+    let passes = Passes::default();
     let routes = crate::generate_route_list({
-        let (mode, pass) = (mode.clone(), Arc::clone(&pass));
-        move || loading_app(mode.clone(), loads, Arc::clone(&pass))
+        let (mode, passes) = (mode.clone(), passes.clone());
+        move || loading_app(mode.clone(), loads, passes.clone())
     });
-    let (mut gate, granted) = support::gate::gate();
-    *pass.lock().unwrap() = Some(granted);
+    let gates = passes.hand(loads);
     let app = test::init_service(NtexApp::new().leptos_routes(routes, move || {
-        loading_shell(mode.clone(), loads, Arc::clone(&pass))
+        loading_shell(mode.clone(), loads, passes.clone())
     }))
     .await;
+    delivered(
+        async move {
+            test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await
+        },
+        gates,
+    )
+    .await
+}
+
+/// How the application mounts `/page` by hand.
+#[derive(Clone, Copy)]
+enum Mount {
+    Stream,
+    StreamWithContext,
+    StreamWithContextAndReplaceBlocks {
+        replace_blocks: bool,
+    },
+    InOrder,
+    InOrderWithContext,
+    Async,
+    AsyncWithContext,
+    /// `handle_response_inner` with [`app_streams_out_of_order`].
+    InnerStreamingOutOfOrder,
+    /// `handle_response_inner` with [`app_collects_the_page`].
+    InnerCollectingThePage,
+}
+
+/// A stream builder of an application that sends the out-of-order stream
+/// of the page.
+fn app_streams_out_of_order<IV: IntoView + 'static>(
+    app: IV,
+    chunks: leptos_integration_utils::BoxedFnOnce<leptos_integration_utils::PinnedStream<String>>,
+    _supports_ooo: bool,
+) -> leptos_integration_utils::PinnedFuture<leptos_integration_utils::PinnedStream<String>> {
+    use futures::StreamExt;
+    Box::pin(async move {
+        Box::pin(app.to_html_stream_out_of_order().chain(chunks()))
+            as leptos_integration_utils::PinnedStream<String>
+    })
+}
+
+/// The stream builder of the example of `handle_response_inner`, which
+/// collects the page before it answers.
+fn app_collects_the_page<IV: IntoView + 'static>(
+    app: IV,
+    chunks: leptos_integration_utils::BoxedFnOnce<leptos_integration_utils::PinnedStream<String>>,
+    _supports_ooo: bool,
+) -> leptos_integration_utils::PinnedFuture<leptos_integration_utils::PinnedStream<String>> {
+    use futures::StreamExt;
+    Box::pin(async move {
+        let app = app.to_html_stream_in_order().collect::<String>().await;
+        Box::pin(futures::stream::once(async move { app }).chain(chunks()))
+            as leptos_integration_utils::PinnedStream<String>
+    })
+}
+
+/// Requests `/page`, which the application mounts by `mount` with the page
+/// of a resource that does not block, as [`delivered`] does.
+async fn mounted_delivery(mount: Mount) -> Delivery {
+    let passes = Passes::default();
+    let gates = passes.hand(Loads::WithoutBlocking);
+    let app_fn = move || loading_shell(SsrMode::default(), Loads::WithoutBlocking, passes.clone());
+    let method = leptos_router::Method::Get;
+    let route = match mount {
+        Mount::Stream => crate::render_app_to_stream(app_fn, method),
+        Mount::StreamWithContext => crate::render_app_to_stream_with_context(|| {}, app_fn, method),
+        Mount::StreamWithContextAndReplaceBlocks { replace_blocks } => {
+            crate::render_app_to_stream_with_context_and_replace_blocks(
+                || {},
+                app_fn,
+                method,
+                replace_blocks,
+            )
+        }
+        Mount::InOrder => crate::render_app_to_stream_in_order(app_fn, method),
+        Mount::InOrderWithContext => {
+            crate::render_app_to_stream_in_order_with_context(|| {}, app_fn, method)
+        }
+        Mount::Async => crate::render_app_async(app_fn, method),
+        Mount::AsyncWithContext => crate::render_app_async_with_context(|| {}, app_fn, method),
+        Mount::InnerStreamingOutOfOrder => {
+            ntex::web::get().to(move |req: ntex::web::HttpRequest| {
+                crate::handle_response_inner(
+                    || {},
+                    app_fn.clone(),
+                    req,
+                    ntex::http::Payload::None,
+                    app_streams_out_of_order,
+                )
+            })
+        }
+        Mount::InnerCollectingThePage => ntex::web::get().to(move |req: ntex::web::HttpRequest| {
+            crate::handle_response_inner(
+                || {},
+                app_fn.clone(),
+                req,
+                ntex::http::Payload::None,
+                app_collects_the_page,
+            )
+        }),
+    };
+    let app = test::init_service(NtexApp::new().route("/page", route)).await;
+    delivered(
+        async move {
+            test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await
+        },
+        gates,
+    )
+    .await
+}
+
+/// Takes the answer of `response` from a client task, takes what that
+/// client received once the resources of the page that `gates` hold wait to
+/// load, then lets them load and reads the page to its end. When the page
+/// creates a late resource, the first resource loads once the response has
+/// begun, before that snapshot.
+async fn delivered(
+    response: impl std::future::Future<Output = ntex::http::Response> + 'static,
+    gates: Gates,
+) -> Delivery {
     let received = Rc::new(RefCell::new(Received::default()));
     let client = ntex::rt::spawn({
         let received = Rc::clone(&received);
         async move {
             use ntex::http::body::MessageBody;
-            let mut response =
-                test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await;
+            let mut response = response.await;
             let content_type = response
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -301,13 +492,23 @@ async fn delivery(mode: SsrMode, loads: Loads) -> Delivery {
             }
         }
     });
-    gate.reached("the page reads its resource").await;
+    let Gates { mut first, late } = gates;
+    first.reached("the page reads its resource").await;
+    let held = match late {
+        None => first,
+        Some(mut late) => {
+            support::runtime::settle().await;
+            first.open();
+            late.reached("the page reads its late resource").await;
+            late
+        }
+    };
     support::runtime::settle().await;
     let while_loading = {
         let received = received.borrow();
         received.head.as_ref().map(|_| parts_of(&received.body))
     };
-    gate.open();
+    held.open();
     support::runtime::within("the body of the page ends", client)
         .await
         .expect("the client reads the page to its end");
@@ -344,6 +545,17 @@ lets_expect! {
                 have(titled) be_true
             }
         }
+        when the_page_creates_a_blocking_resource_once_another_is_loaded {
+            let loads = Loads::BlockingOnceAnotherIsLoaded;
+            to sends_the_shell_then_holds_what_follows_until_the_late_resource_is_loaded {
+                have(while_loading) equal(Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])),
+                have(status) equal(StatusCode::OK),
+                have(loaded.clone()) include_the_part(LOADED_CONTENT),
+                have(loaded) include_the_part(LATE_CONTENT)
+            }
+        }
+        // A late blocking resource is not opened for a partially blocked
+        // route, which streams as an out-of-order one.
         when the_route_is_partially_blocked {
             let mode = SsrMode::PartiallyBlocked;
             to sends_the_shell_with_the_fallback_then_the_loaded_content {
@@ -371,7 +583,15 @@ lets_expect! {
                     equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
                 }
             }
+            when the_page_creates_a_blocking_resource_once_another_is_loaded {
+                let loads = Loads::BlockingOnceAnotherIsLoaded;
+                to sends_the_page_up_to_the_suspense_then_holds_what_follows_until_the_late_resource_is_loaded {
+                    equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, LATE_CONTENT, AFTER_SUSPENSE], titled: false })
+                }
+            }
         }
+        // A late blocking resource does not apply to an async route, which
+        // renders the whole page before it answers.
         when the_route_renders_async {
             let mode = SsrMode::Async;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
@@ -382,6 +602,83 @@ lets_expect! {
                 to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
                     equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
                 }
+            }
+        }
+    }
+}
+
+// The client of a page that the application mounts by hand with a public
+// render builder gets it in the order that the builder promises relative to
+// the load of its resource. Not opened here: a blocking resource, which holds
+// back the page of each builder alike, as the delivery above specifies; a
+// page without a resource, which `public_render_helpers` covers; and a
+// navigation of the islands router.
+lets_expect! {
+    expect(support::runtime::run(move || mounted_delivery(mount))) as the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading {
+        let mount = Mount::Stream;
+        to sends_the_shell_with_the_fallback_then_the_loaded_content {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+        }
+        when the_builder_takes_additional_context {
+            let mount = Mount::StreamWithContext;
+            to sends_the_shell_with_the_fallback_then_the_loaded_content {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            }
+            when it_also_takes_replace_blocks {
+                let mount = Mount::StreamWithContextAndReplaceBlocks { replace_blocks: false };
+                to sends_the_shell_with_the_fallback_then_the_loaded_content {
+                    equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                }
+                when replace_blocks_is_set {
+                    let mount = Mount::StreamWithContextAndReplaceBlocks { replace_blocks: true };
+                    to sends_the_shell_with_the_fallback_then_the_loaded_content {
+                        equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                    }
+                }
+            }
+        }
+        // The in-order and async builders have no form with `replace_blocks`.
+        when the_builder_renders_in_order {
+            let mount = Mount::InOrder;
+            to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            }
+            when the_builder_takes_additional_context {
+                let mount = Mount::InOrderWithContext;
+                to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+                    equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                }
+            }
+        }
+        when the_builder_renders_async {
+            let mount = Mount::Async;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+            }
+            when the_builder_takes_additional_context {
+                let mount = Mount::AsyncWithContext;
+                to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                    equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                }
+            }
+        }
+    }
+}
+
+// The client of a page that a handler of the application renders through
+// `handle_response_inner` gets each part once the stream builder of the
+// application yields it. Not opened here: a navigation of the islands router,
+// which `islands_navigation_streaming` covers.
+lets_expect! {
+    expect(support::runtime::run(move || mounted_delivery(mount))) as the_delivery_of_a_page_that_handle_response_inner_renders_while_its_resource_is_loading {
+        let mount = Mount::InnerStreamingOutOfOrder;
+        to sends_the_shell_with_the_fallback_then_the_loaded_content {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+        }
+        when the_stream_builder_collects_the_page_before_it_answers {
+            let mount = Mount::InnerCollectingThePage;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
         }
     }
