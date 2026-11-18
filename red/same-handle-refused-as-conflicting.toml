@@ -1,0 +1,14 @@
+about = "PolicyState::check refuses a binding of the handle that the runtime already holds for its site root as conflicting"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_same_handle_is_repeated::to_keeps_the_binding",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_same_handle_is_repeated::when_it_goes_through_the_generator::to_keeps_the_binding",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::to_keeps_the_binding",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_it_goes_through_the_generator::to_keeps_the_binding",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Some(RootState::Bound(current)) if Arc::ptr_eq(&current.0, &policy.0) => Ok(()),\n"
+replace = ""

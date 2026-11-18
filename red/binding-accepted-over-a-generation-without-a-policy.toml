@@ -1,0 +1,12 @@
+about = "PolicyState::check accepts a binding of a handle for a site root into which the runtime started generating without a policy"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::to_refuses_late_configuration_and_binds_nothing",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::when_it_goes_through_the_generator::to_refuses_late_configuration_and_binds_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Some(RootState::Unmanaged(_)) => Err(StaticPolicyError::AlreadyStarted),\n"
+replace = "            Some(RootState::Unmanaged(_)) => Ok(()),\n"

@@ -1,0 +1,16 @@
+about = "the initial generation takes a route that is not static as a static route"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::when_a_listing_is_not_static::to_skips_it_without_failure",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            if route.static_route().is_none() {\n                                continue;\n                            }\n"
+replace = ""
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let static_route = match self.route.static_route()?.to_prerendered_params().await {\n"
+replace = "        let prerendered = match self.route.static_route() {\n            Some(route) => route.to_prerendered_params().await,\n            None => None,\n        };\n        let static_route = match prerendered {\n"

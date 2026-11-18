@@ -286,7 +286,9 @@ enum StartupCase {
     Partial,
     Nonstatic,
 }
-async fn startup(case: StartupCase) -> (usize, usize, bool) {
+/// The completed pages, each failure as its path and the message of its
+/// error, and the page files below the site root.
+async fn startup(case: StartupCase) -> (usize, Vec<(String, String)>, Vec<String>) {
     let root = crate::tests::support::root::TempRoot::new("static_policy_startup");
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
@@ -314,28 +316,48 @@ async fn startup(case: StartupCase) -> (usize, usize, bool) {
     policy.configure_generator(&generator).unwrap();
     let result = generator.try_generate(&options(&root)).await;
     let (completed, failures) = match result {
-        Ok(report) => (report.completed, 0),
-        Err(error) => {
-            assert!(error.failures().iter().all(|(_, error)| matches!(
-                error,
-                StaticPolicyError::WorkCapacity {
-                    resource: "subscriptions",
-                    ..
-                }
-            )));
-            (error.completed(), error.failures().len())
-        }
+        Ok(report) => (report.completed, Vec::new()),
+        Err(error) => (
+            error.completed(),
+            error
+                .failures()
+                .iter()
+                .map(|(path, error)| (path.clone(), error.to_string()))
+                .collect(),
+        ),
     };
-    let retained = root.join("one.html").is_file()
-        && (matches!(case, StartupCase::Partial) || root.join("two.html").is_file())
-        && (!matches!(case, StartupCase::Nonstatic) || !root.join("dynamic.html").exists());
+    let pages = page_files(&root);
     if signals.active.load(Ordering::SeqCst) != 0 {
         let (sender, receiver) = oneshot::channel();
         *signals.dropped.lock().unwrap() = Some(sender);
         drop(close);
         receiver.await.unwrap();
     }
-    (completed, failures, retained)
+    (completed, failures, pages)
+}
+
+/// One of the two paths that declare a stream is refused for the stream
+/// capacity, and the page of the other path is the only page.
+fn refuse_one_of_the_two_paths_that_declare_a_stream(
+    seen: &(usize, Vec<(String, String)>, Vec<String>),
+) -> AssertionResult {
+    let either = [("/two", "one.html"), ("/one", "two.html")].map(|(refused, page)| {
+        (
+            1,
+            vec![(
+                refused.to_owned(),
+                "static subscriptions capacity exhausted (limit 1)".to_owned(),
+            )],
+            vec![page.to_owned()],
+        )
+    });
+    if either.contains(seen) {
+        Ok(())
+    } else {
+        Err(AssertionError::new(vec![format!(
+            "expected one of {either:?}, got {seen:?}"
+        )]))
+    }
 }
 
 /// Holds the render of `/one` that follows the installation of its
@@ -606,14 +628,28 @@ lets_expect! {
     }
     expect(run(move || startup(case))) as managed_static_startup {
         let case = StartupCase::Admitted;
-        to reports_completed_paths { equal((3, 0, true)) }
+        to reports_completed_paths {
+            equal((
+                3,
+                Vec::<(String, String)>::new(),
+                vec!["dynamic.html".to_owned(), "one.html".to_owned(), "two.html".to_owned()],
+            ))
+        }
         when a_later_path_exhausts_subscription_capacity {
             let case = StartupCase::Partial;
-            to reports_typed_partial_failure_and_retains_completed_artifacts { equal((1, 1, true)) }
+            to reports_typed_partial_failure_and_retains_completed_artifacts {
+                refuse_one_of_the_two_paths_that_declare_a_stream
+            }
         }
         when a_listing_is_not_static {
             let case = StartupCase::Nonstatic;
-            to skips_it_without_failure { equal((2, 0, true)) }
+            to skips_it_without_failure {
+                equal((
+                    2,
+                    Vec::<(String, String)>::new(),
+                    vec!["one.html".to_owned(), "two.html".to_owned()],
+                ))
+            }
         }
     }
     expect(support::runtime::run(move || startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {

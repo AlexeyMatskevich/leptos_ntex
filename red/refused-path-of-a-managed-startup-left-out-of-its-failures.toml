@@ -1,0 +1,11 @@
+about = "a managed initial generation leaves a path whose render it refused out of the failures that it returns"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::when_a_later_path_exhausts_subscription_capacity::to_reports_typed_partial_failure_and_retains_completed_artifacts",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        Err(failure) => failures.push((path, failure.error)),\n                                    }\n                                } else {\n"
+replace = "                                        Err(_) => {}\n                                    }\n                                } else {\n"

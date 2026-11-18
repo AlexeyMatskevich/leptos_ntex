@@ -1,0 +1,12 @@
+about = "PolicyState::bind clears what the runtime holds for every site root before it binds the handle of one root"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_runtime_already_serves_another_managed_root::to_binds_this_root_independently",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_runtime_already_serves_another_managed_root::when_it_goes_through_the_generator::to_binds_this_root_independently",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        self.roots\n            .insert(policy.key(), RootState::Bound(policy.clone()));\n"
+replace = "        self.roots.clear();\n        self.roots\n            .insert(policy.key(), RootState::Bound(policy.clone()));\n"

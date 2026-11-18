@@ -1,0 +1,15 @@
+about = "PolicyState::check accepts a binding of a handle of a site root for which the runtime holds another handle, so the binding replaces that handle"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::when_it_goes_through_the_generator::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::when_it_was_opened_through_a_symlink_to_the_root::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::when_it_goes_through_the_generator::to_refuses_and_preserves_the_original",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Some(RootState::Bound(_)) => Err(StaticPolicyError::ConflictingPolicy),\n"
+replace = "            Some(RootState::Bound(_)) => Ok(()),\n"

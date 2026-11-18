@@ -259,6 +259,9 @@ enum Binding {
     Initial,
     Repeated,
     Conflict,
+    /// The handle is bound, and another handle, opened through a symlink to
+    /// the root, is supplied.
+    ConflictThroughASymlink,
     /// The handle is bound, generation into the root started, and the same
     /// handle is supplied.
     Started,
@@ -267,7 +270,10 @@ enum Binding {
     StartedWithAnotherHandle,
     /// Generation into the root started without a policy.
     StartedWithoutAPolicy,
+    /// The runtime generates into another root under a policy of that root.
     OtherRoot,
+    /// The runtime generates into another root without a policy.
+    OtherRootWithoutAPolicy,
 }
 /// The side of a route list call that a binding goes through.
 #[cfg(all(test, unix))]
@@ -278,45 +284,76 @@ enum Through {
     /// `configure_generator` with the generator.
     Generator,
 }
+/// The handle that a runtime holds for a site root after a binding.
 #[cfg(all(test, unix))]
-fn binding(mode: Binding, through: Through) -> (bool, bool) {
+#[derive(Debug)]
+enum Held {
+    /// The handle of the root that the fixture opens first: the handle bound
+    /// before the call where one is, and the handle supplied wherever
+    /// another handle is not.
+    This,
+    /// A handle of the root that the fixture opens after it.
+    Another,
+    /// No handle.
+    Nothing,
+}
+/// The outcome of a binding in `mode` through `through`, what the runtime
+/// then holds for the root, and what it holds for the other root of `mode`,
+/// where `mode` has one.
+#[cfg(all(test, unix))]
+fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, Held, Option<Held>) {
     crate::tests::support::runtime::run(move || async move {
         let root = crate::tests::support::root::TempRoot::new("static_policy_binding");
         let policy =
             StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
                 .await
                 .unwrap();
-        let other =
-            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
-                .await
-                .unwrap();
+        let links = crate::tests::support::root::TempRoot::new("static_policy_binding_links");
+        let other_path = if matches!(mode, Binding::ConflictThroughASymlink) {
+            std::os::unix::fs::symlink(&*root, links.join("alias")).unwrap();
+            links.join("alias")
+        } else {
+            root.to_path_buf()
+        };
+        let other = StaticRoutePolicy::open(
+            &other_path,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new(),
+        )
+        .await
+        .unwrap();
         // A private runtime keeps this spec independent of the process runtime.
         let listing = crate::routes::NtexRouteListing {
             runtime: Arc::new(StaticRuntime::default()),
             ..Default::default()
         };
-        if matches!(mode, Binding::OtherRoot) {
-            // The same runtime already serves a different managed root.
-            let elsewhere =
-                crate::tests::support::root::TempRoot::new("static_policy_binding_other");
-            let foreign = StaticRoutePolicy::open(
-                &*elsewhere,
-                StaticStorageLimits::new(),
-                StaticWorkLimits::new(),
-            )
-            .await
-            .unwrap();
-            foreign
-                .configure_routes(std::slice::from_ref(&listing))
+        let key = |root: &std::path::Path| {
+            RootKey::of_root(&crate::fs_boundary::SiteRoot::existing(root).unwrap())
+        };
+        // The same runtime already generates into a different root.
+        let elsewhere = matches!(mode, Binding::OtherRoot | Binding::OtherRootWithoutAPolicy)
+            .then(|| crate::tests::support::root::TempRoot::new("static_policy_binding_other"));
+        let mut foreign = None;
+        if let Some(elsewhere) = &elsewhere {
+            if matches!(mode, Binding::OtherRoot) {
+                let policy = StaticRoutePolicy::open(
+                    &**elsewhere,
+                    StaticStorageLimits::new(),
+                    StaticWorkLimits::new(),
+                )
+                .await
                 .unwrap();
+                policy
+                    .configure_routes(std::slice::from_ref(&listing))
+                    .unwrap();
+                foreign = Some(policy);
+            }
             listing
                 .runtime
                 .policy
                 .lock()
                 .unwrap()
-                .start(&RootKey::of_root(
-                    &crate::fs_boundary::SiteRoot::existing(&elsewhere).unwrap(),
-                ))
+                .start(&key(elsewhere))
                 .unwrap();
         } else if !matches!(mode, Binding::Initial | Binding::StartedWithoutAPolicy) {
             policy
@@ -332,12 +369,15 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
                 .policy
                 .lock()
                 .unwrap()
-                .start(&RootKey::of_root(
-                    &crate::fs_boundary::SiteRoot::existing(&root).unwrap(),
-                ))
+                .start(&key(&root))
                 .unwrap();
         }
-        let supplied = if matches!(mode, Binding::Conflict | Binding::StartedWithAnotherHandle) {
+        let supplied = if matches!(
+            mode,
+            Binding::Conflict
+                | Binding::ConflictThroughASymlink
+                | Binding::StartedWithAnotherHandle
+        ) {
             &other
         } else {
             &policy
@@ -353,27 +393,21 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
                 ))
             }
         };
-        let bound = listing
-            .runtime
-            .policy
-            .lock()
-            .unwrap()
-            .bound(&RootKey::of_root(
-                &crate::fs_boundary::SiteRoot::existing(&root).unwrap(),
-            ));
-        let preserved = bound.is_some_and(|bound| Arc::ptr_eq(&bound.0, &policy.0));
-        let expected = match mode {
-            Binding::Initial | Binding::Repeated | Binding::Started | Binding::OtherRoot => {
-                result.is_ok()
-            }
-            Binding::Conflict | Binding::StartedWithAnotherHandle => {
-                matches!(result, Err(StaticPolicyError::ConflictingPolicy))
-            }
-            Binding::StartedWithoutAPolicy => {
-                matches!(result, Err(StaticPolicyError::AlreadyStarted))
+        let held = |root: &std::path::Path, first: Option<&StaticRoutePolicy>| {
+            let bound = listing.runtime.policy.lock().unwrap().bound(&key(root));
+            match bound {
+                None => Held::Nothing,
+                Some(bound) if first.is_some_and(|first| Arc::ptr_eq(&bound.0, &first.0)) => {
+                    Held::This
+                }
+                Some(_) => Held::Another,
             }
         };
-        (expected, preserved)
+        (
+            result,
+            held(&root, Some(&policy)),
+            elsewhere.map(|elsewhere| held(&elsewhere, foreign.as_ref())),
+        )
     })
 }
 
@@ -587,62 +621,97 @@ lets_expect! {
     }
 }
 
+// An application binds a policy handle for its site root through a listing
+// or the generator: the outcome of the call, and what the runtime then holds
+// for the root and for another root it serves.
 #[cfg(all(test, unix))]
 lets_expect! {
     expect(binding(mode, through)) as static_policy_binding {
         let mode = Binding::Initial;
         let through = Through::Listing;
-        to binds_the_shared_runtime { equal((true, true)) }
+        // Every leaf passes one listing of one runtime.
+        to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
         when it_goes_through_the_generator {
             let through = Through::Generator;
-            to binds_the_shared_runtime { equal((true, true)) }
+            to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
         }
         when the_same_handle_is_repeated {
             let mode = Binding::Repeated;
-            to keeps_the_binding { equal((true, true)) }
+            to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to keeps_the_binding { equal((true, true)) }
+                to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             }
         }
         when another_handle_is_supplied {
             let mode = Binding::Conflict;
-            to refuses_and_preserves_the_original { equal((true, true)) }
+            to refuses_and_preserves_the_original {
+                match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+            }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to refuses_and_preserves_the_original { equal((true, true)) }
+                to refuses_and_preserves_the_original {
+                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                }
+            }
+            // Through the listing only: this is another handle of the root, a
+            // state that the leaves above meet on both sides.
+            when it_was_opened_through_a_symlink_to_the_root {
+                let mode = Binding::ConflictThroughASymlink;
+                to refuses_and_preserves_the_original {
+                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                }
             }
         }
         when the_root_has_started_generating_under_the_handle {
             let mode = Binding::Started;
-            to keeps_the_binding { equal((true, true)) }
+            to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to keeps_the_binding { equal((true, true)) }
+                to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             }
             when another_handle_is_supplied {
                 let mode = Binding::StartedWithAnotherHandle;
-                to refuses_and_preserves_the_original { equal((true, true)) }
+                to refuses_and_preserves_the_original {
+                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                }
                 when it_goes_through_the_generator {
                     let through = Through::Generator;
-                    to refuses_and_preserves_the_original { equal((true, true)) }
+                    to refuses_and_preserves_the_original {
+                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                    }
                 }
             }
         }
         when the_root_has_started_generating_without_a_policy {
             let mode = Binding::StartedWithoutAPolicy;
-            to refuses_late_configuration_and_binds_nothing { equal((true, false)) }
+            to refuses_late_configuration_and_binds_nothing {
+                match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::Nothing, None))
+            }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to refuses_late_configuration_and_binds_nothing { equal((true, false)) }
+                to refuses_late_configuration_and_binds_nothing {
+                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::Nothing, None))
+                }
             }
         }
         when the_runtime_already_serves_another_managed_root {
             let mode = Binding::OtherRoot;
-            to binds_this_root_independently { equal((true, true)) }
+            to binds_this_root_independently {
+                match_pattern!((Ok(()), Held::This, Some(Held::This)))
+            }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to binds_this_root_independently { equal((true, true)) }
+                to binds_this_root_independently {
+                    match_pattern!((Ok(()), Held::This, Some(Held::This)))
+                }
+            }
+        }
+        // One side, as for the symlink above.
+        when the_runtime_generates_into_another_root_without_a_policy {
+            let mode = Binding::OtherRootWithoutAPolicy;
+            to binds_this_root_independently {
+                match_pattern!((Ok(()), Held::This, Some(Held::Nothing)))
             }
         }
     }
