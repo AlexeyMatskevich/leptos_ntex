@@ -1,0 +1,45 @@
+about = "the body of a page gives its first chunk once the stream of the page wakes it again, not at its first poll"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_page_creates_a_blocking_resource_once_another_is_loaded::to_sends_the_shell_then_holds_what_follows_until_the_late_resource_is_loaded",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_route_renders_in_order::when_the_page_creates_a_blocking_resource_once_another_is_loaded::to_sends_the_page_up_to_the_suspense_then_holds_what_follows_until_the_late_resource_is_loaded",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = """
+            PageBody {
+                stream: Box::pin(
+                    once(async move { first_chunk })
+                        .chain(stream)
+                        .map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))),
+                ),
+                selection,
+            }
+"""
+replace = """
+            let _ = once::<std::future::Ready<()>>;
+            let mut held = Some(first_chunk);
+            let mut waited = false;
+            let mut rest = stream.fuse();
+            let lagging = futures::stream::poll_fn(move |cx| {
+                if !waited {
+                    waited = true;
+                    return match rest.poll_next_unpin(cx) {
+                        std::task::Poll::Pending => std::task::Poll::Pending,
+                        std::task::Poll::Ready(next) => std::task::Poll::Ready(Some(
+                            held.take().unwrap_or_default() + &next.unwrap_or_default(),
+                        )),
+                    };
+                }
+                match held.take() {
+                    Some(chunk) => std::task::Poll::Ready(Some(chunk)),
+                    None => rest.poll_next_unpin(cx),
+                }
+            });
+            PageBody {
+                stream: Box::pin(lagging.map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk)))),
+                selection,
+            }
+"""

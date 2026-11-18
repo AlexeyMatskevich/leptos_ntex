@@ -73,7 +73,7 @@ enum Ending {
     OutputEnd,
 }
 
-/// What the function records, in order.
+/// What the function and the stand record, in order.
 #[derive(Debug, PartialEq)]
 enum Event {
     /// Its body ran.
@@ -87,6 +87,10 @@ enum Event {
     Refused,
     /// Its input ended.
     InputEnded,
+    /// The stand began the ending of the exchange; the stand records it
+    /// right before that step. What stands before it happened while the
+    /// exchange was open.
+    EndingBegan,
     /// Its output was dropped.
     Dropped,
     /// Its input gave this item, which no leaf expects.
@@ -211,7 +215,8 @@ async fn pending_connection(
 
 #[derive(Debug, PartialEq)]
 struct LifetimeObservation {
-    /// What the function recorded once the stand stopped waiting.
+    /// What the function and the stand recorded once the stand stopped
+    /// waiting.
     journal: Vec<Event>,
     /// Whether the output was dropped, within the step deadline, while the
     /// context of its request was readable.
@@ -303,17 +308,19 @@ async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObs
         );
     }
     // The output is polled on this hint after the client got its last
-    // message, and gives no frame for it: `Acknowledged` in the journal
-    // says that the function was not cancelled before the end below.
+    // message, and gives no frame for it. `EndingBegan` before `Dropped` in
+    // the journal says that the output was not dropped before the stand
+    // began the ending below.
     let open = gave
         && hint_tx.unbounded_send(Hint::Acknowledge).is_ok()
         && awaited(acknowledged_rx)
             .await
             .and_then(Result::ok)
             .is_some();
-    // An output that ends with its sources has only its input left.
-    drop(hint_tx);
     if open {
+        journal.lock().unwrap().push(Event::EndingBegan);
+        // An output that ends with its sources has only its input left.
+        drop(hint_tx);
         match ending {
             Ending::Close => {
                 io.encode(ntex::ws::Message::Close(None), &codec).unwrap();
@@ -330,6 +337,7 @@ async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObs
     } else {
         // Without the acknowledgment the leaf fails by its journal; the
         // stand only lets the function end.
+        drop(hint_tx);
         io.terminate();
     }
     // Both are acknowledgments, not inference from elapsed time.
@@ -358,7 +366,7 @@ lets_expect! {
         // src/tests/websocket.rs.
         to drops_pending_output_before_cleaning_its_context {
             equal(LifetimeObservation {
-                journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                 resource_dropped_with_context: true,
                 cleanups: 1,
             })
@@ -367,7 +375,7 @@ lets_expect! {
             let ending = Ending::TransportStop;
             to drops_pending_output_before_cleaning_its_context {
                 equal(LifetimeObservation {
-                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                     resource_dropped_with_context: true,
                     cleanups: 1,
                 })
@@ -377,7 +385,7 @@ lets_expect! {
             let ending = Ending::RefusedFrame;
             to drops_pending_output_before_cleaning_its_context {
                 equal(LifetimeObservation {
-                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                     resource_dropped_with_context: true,
                     cleanups: 1,
                 })
@@ -390,7 +398,7 @@ lets_expect! {
             let ending = Ending::OutputEnd;
             to drops_the_output_in_its_context_and_cleans_the_context_once {
                 equal(LifetimeObservation {
-                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                     resource_dropped_with_context: true,
                     cleanups: 1,
                 })
@@ -405,7 +413,7 @@ lets_expect! {
             let reader = Reader::ReadsItToItsEnd;
             to ends_the_input_before_dropping_the_output_in_its_context {
                 equal(LifetimeObservation {
-                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::InputEnded, Event::Dropped],
+                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
                     resource_dropped_with_context: true,
                     cleanups: 1,
                 })
@@ -414,7 +422,7 @@ lets_expect! {
                 let output = Output::EndsWithItsSources;
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
-                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::InputEnded, Event::Dropped],
+                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
                         resource_dropped_with_context: true,
                         cleanups: 1,
                     })
@@ -424,7 +432,7 @@ lets_expect! {
                 let ending = Ending::TransportStop;
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
-                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::InputEnded, Event::Dropped],
+                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
                         resource_dropped_with_context: true,
                         cleanups: 1,
                     })
@@ -433,7 +441,7 @@ lets_expect! {
                     let output = Output::EndsWithItsSources;
                     to ends_the_input_before_dropping_the_output_in_its_context {
                         equal(LifetimeObservation {
-                            journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::InputEnded, Event::Dropped],
+                            journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
                             resource_dropped_with_context: true,
                             cleanups: 1,
                         })
@@ -444,7 +452,7 @@ lets_expect! {
                 let ending = Ending::RefusedFrame;
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
-                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Refused, Event::InputEnded, Event::Dropped],
+                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Refused, Event::InputEnded, Event::Dropped],
                         resource_dropped_with_context: true,
                         cleanups: 1,
                     })
@@ -453,7 +461,7 @@ lets_expect! {
                     let output = Output::EndsWithItsSources;
                     to ends_the_input_before_dropping_the_output_in_its_context {
                         equal(LifetimeObservation {
-                            journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Refused, Event::InputEnded, Event::Dropped],
+                            journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Refused, Event::InputEnded, Event::Dropped],
                             resource_dropped_with_context: true,
                             cleanups: 1,
                         })
@@ -468,7 +476,7 @@ lets_expect! {
             let reader = Reader::KeepsItWithoutReadingIt;
             to drops_the_output_in_its_context_without_the_end_of_the_input {
                 equal(LifetimeObservation {
-                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                    journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                     resource_dropped_with_context: true,
                     cleanups: 1,
                 })
@@ -477,7 +485,7 @@ lets_expect! {
                 let ending = Ending::TransportStop;
                 to drops_the_output_in_its_context_without_the_end_of_the_input {
                     equal(LifetimeObservation {
-                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                         resource_dropped_with_context: true,
                         cleanups: 1,
                     })
@@ -487,7 +495,7 @@ lets_expect! {
                 let ending = Ending::RefusedFrame;
                 to drops_the_output_in_its_context_without_the_end_of_the_input {
                     equal(LifetimeObservation {
-                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::Dropped],
+                        journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
                         resource_dropped_with_context: true,
                         cleanups: 1,
                     })
