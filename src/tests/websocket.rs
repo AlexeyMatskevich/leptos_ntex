@@ -65,9 +65,7 @@ fn observe(frame: ws::Frame) -> Observation {
 async fn receive<E: std::fmt::Debug>(
     rx: &ntex::channel::mpsc::Receiver<Result<ws::Frame, E>>,
 ) -> Observation {
-    let received = ntex::time::timeout(ntex::time::Millis(1000), rx.recv())
-        .await
-        .expect("local peer makes progress");
+    let received = support::runtime::within("the next frame of the server", rx.recv()).await;
     match received {
         Some(Ok(frame)) => observe(frame),
         Some(Err(error)) => Observation::Other(format!("{error:?}")),
@@ -127,7 +125,7 @@ async fn selected_protocol(
     });
     let mut config = ntex::ws::WsClientConfig::new()
         .set_address(server.addr())
-        .set_handshake_timeout(ntex::time::Seconds(2));
+        .set_handshake_timeout(0);
     if !offers.is_empty() {
         config = config.set_protocols(offers).unwrap();
     }
@@ -135,7 +133,9 @@ async fn selected_protocol(
         server.url(EchoWebsocket::PATH),
         ntex::SharedCfg::new("protocol-spec").add(config),
     );
-    let connection = client.connect().await.unwrap();
+    let connection = support::runtime::within("the handshake of the client", client.connect())
+        .await
+        .unwrap();
     let selected = connection
         .response()
         .headers()
@@ -249,27 +249,33 @@ lets_expect! {
         }
     }
 }
+/// The permits of `paced_echo_websocket`, one for each message it gives.
+#[derive(Clone)]
+struct Permits(Arc<Mutex<Option<futures::channel::mpsc::UnboundedReceiver<()>>>>);
+
 #[server(
-    name = SlowEchoWebsocket,
+    name = PacedEchoWebsocket,
     prefix = "/api",
-    endpoint = "slow_echo_websocket",
+    endpoint = "paced_echo_websocket",
     protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
     server = crate::NtexServerFnBackend
 )]
-async fn slow_echo_websocket(
+async fn paced_echo_websocket(
     input: server_fn::BoxedStream<String, ServerFnError>,
 ) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
     use futures::StreamExt;
 
+    let permits = use_context::<Permits>()
+        .expect("permits provided")
+        .0
+        .lock()
+        .unwrap()
+        .take()
+        .expect("one connection");
     let input: std::pin::Pin<
         Box<dyn futures::Stream<Item = Result<String, ServerFnError>> + Send>,
     > = input.into();
-    Ok(input
-        .then(|item| async move {
-            let _ = crate::tests::sent_sleep(ntex::time::Millis(200)).await;
-            item
-        })
-        .into())
+    Ok(input.zip(permits).map(|(item, ())| item).into())
 }
 
 #[server(
@@ -298,17 +304,27 @@ fn expected_sequence(count: usize) -> Vec<Observation> {
 }
 async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     register_explicit::<EchoWebsocket>();
-    register_explicit::<SlowEchoWebsocket>();
-    let server = test::server(async |_: &()| {
-        NtexApp::new()
-            .with_config(
-                ntex::web::WebAppConfig::new()
-                    .set_value(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1)),
-            )
-            .route("/api/{tail}*", handle_server_fns())
+    register_explicit::<PacedEchoWebsocket>();
+    let (permits, permitted) = futures::channel::mpsc::unbounded();
+    let permitted = Permits(Arc::new(Mutex::new(Some(permitted))));
+    let server = test::server(move |_: &()| {
+        let permitted = permitted.clone();
+        async move {
+            NtexApp::new()
+                .with_config(
+                    ntex::web::WebAppConfig::new()
+                        .set_value(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1)),
+                )
+                .route(
+                    "/api/{tail}*",
+                    crate::handle_server_fns_with_context(move || {
+                        provide_context(permitted.clone());
+                    }),
+                )
+        }
     });
     let path = if paced {
-        SlowEchoWebsocket::PATH
+        PacedEchoWebsocket::PATH
     } else {
         EchoWebsocket::PATH
     };
@@ -321,8 +337,13 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
             .await
             .unwrap();
     }
+    // A paced function gives each message only after every message was sent
+    // and the client read the one before it.
     let mut received = Vec::new();
     for _ in 0..count {
+        if paced {
+            let _ = permits.unbounded_send(());
+        }
         received.push(receive(&receiver).await);
     }
     sink.send(ws::Message::Close(None)).await.unwrap();

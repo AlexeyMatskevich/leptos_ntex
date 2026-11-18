@@ -560,18 +560,6 @@ async fn multi_location() -> Result<(), ServerFnError> {
 // Shared helper for the test submodules below.
 // ---------------------------------------------------------------------------
 
-/// A wait of `duration` that a `Send` future can hold: a task of the current
-/// runtime sleeps, since the timers of ntex are not `Send`, and the receiver
-/// completes once that task ends.
-pub(crate) fn sent_sleep(duration: ntex::time::Millis) -> futures::channel::oneshot::Receiver<()> {
-    let (slept, wait) = futures::channel::oneshot::channel();
-    drop(ntex::rt::spawn(async move {
-        ntex::time::sleep(duration).await;
-        let _ = slept.send(());
-    }));
-    wait
-}
-
 /// What runs the ntex System of [`SystemRuns::run`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SystemRuns {

@@ -805,8 +805,8 @@ async fn terminated_regeneration_inner(
         test::call_service(&app, test::TestRequest::with_uri("/terminal").to_request()).await;
     assert_eq!(response.status(), StatusCode::OK);
     stop.send(()).unwrap();
-    ntex::time::timeout(
-        ntex::time::Millis(1000),
+    support::runtime::within(
+        "the cleanup sequence of the regeneration",
         futures::future::poll_fn(|cx| {
             if events.lock().unwrap().len() == 2 {
                 std::task::Poll::Ready(())
@@ -816,8 +816,7 @@ async fn terminated_regeneration_inner(
             }
         }),
     )
-    .await
-    .expect("regeneration EOF did not finish its cleanup sequence");
+    .await;
     drop(runtime);
     events.lock().unwrap().clone()
 }
@@ -1110,15 +1109,15 @@ async fn regeneration_scope_inner(
             );
             let _ = test::read_body(response).await;
         }
-        first_pending
+        support::runtime::within("the subscription reaches its first Pending", first_pending)
             .await
             .expect("subscription reaches initial Pending");
         commands.send(RegenerationCommand::Trigger).await.unwrap();
-        next_pending
+        support::runtime::within("the subscription is polled after its trigger", next_pending)
             .await
             .expect("regeneration completes before next Pending");
         commands.send(RegenerationCommand::Finish).await.unwrap();
-        cleanup_done
+        support::runtime::within("the cleanup of the owner of the subscription", cleanup_done)
             .await
             .expect("subscription owner cleanup completes");
     };
@@ -1137,12 +1136,7 @@ fn regeneration_scope(startup: bool, end: RegenerationEnd) -> Vec<RegenerationSc
     let kept = keep_sender.clone();
     let panics = usize::from(end == RegenerationEnd::Panic);
     crate::tests::support::runtime::run_expecting_panics(panics, move || async move {
-        ntex::time::timeout(
-            ntex::time::Millis(2000),
-            regeneration_scope_inner(startup, end, panic_witness, observed, kept),
-        )
-        .await
-        .expect("controlled subscription lifecycle completes");
+        regeneration_scope_inner(startup, end, panic_witness, observed, kept).await;
     });
     assert_eq!(
         unwound.load(std::sync::atomic::Ordering::SeqCst),

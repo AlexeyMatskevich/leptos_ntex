@@ -1190,15 +1190,12 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
     outgoing.encode(small_message(), &mut frames).unwrap();
     client.write(frames.freeze());
     let receive = || {
-        ntex::time::timeout(
-            ntex::time::Millis(1000),
+        crate::tests::support::runtime::within(
+            "the next frame of the client",
             poll_fn(|cx| io.poll_recv(&codec, cx)),
         )
     };
-    let large = receive()
-        .await
-        .expect("large message arrives")
-        .expect("large message decodes");
+    let large = receive().await.expect("large message decodes");
     assert!(matches!(&large, Frame::Binary(bytes) if bytes.len() == 128 * 1024));
     assert!(codec.capacities.borrow()[0] >= 128 * 1024);
     drop(large);
@@ -1212,10 +1209,7 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
             outgoing.encode(small_message(), &mut frame).unwrap();
             client.write(frame.freeze());
         }
-        let frame = receive()
-            .await
-            .expect("small message arrives")
-            .expect("small message decodes");
+        let frame = receive().await.expect("small message decodes");
         let lease = match &frame {
             Frame::Binary(bytes) | Frame::Text(bytes) => bytes.clone(),
             frame => panic!("expected a data frame, got {frame:?}"),

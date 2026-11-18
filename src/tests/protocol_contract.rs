@@ -1097,10 +1097,10 @@ async fn exchange_with(server: test::TestServer, frames: Vec<u8>) -> FrameObserv
     let (io, codec, _) = connection.into_inner();
     io.encode_slice(&frames).unwrap();
     io.flush(true).await.unwrap();
-    let received = ntex::time::timeout(ntex::time::Millis(1000), io.recv(&codec))
-        .await
-        .expect("local protocol response")
-        .expect("decoded response");
+    let received =
+        support::runtime::within("the answer of the server to the frames", io.recv(&codec))
+            .await
+            .expect("decoded response");
     io.terminate();
     received.map(observe).unwrap_or(FrameObservation::Eof)
 }
@@ -1287,9 +1287,8 @@ async fn large_message(size: usize) -> FrameObservation {
     sink.send(ws::Message::Binary(vec![65; size].into()))
         .await
         .unwrap();
-    let response = ntex::time::timeout(ntex::time::Millis(1000), receiver.recv())
-        .await
-        .expect("local size response");
+    let response =
+        support::runtime::within("the answer of the server to the message", receiver.recv()).await;
     sink.io().terminate();
     match response {
         Some(Ok(frame)) => observe(frame),
