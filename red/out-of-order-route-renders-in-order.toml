@@ -3,6 +3,7 @@ spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
     "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
+    "tests::rendering::expect_the_delivery_of_a_page_whose_resource_is_loading::when_the_client_takes_the_answer_late::to_sends_the_shell_with_the_fallback_then_the_loaded_content",
 ]
 
 [[edit]]

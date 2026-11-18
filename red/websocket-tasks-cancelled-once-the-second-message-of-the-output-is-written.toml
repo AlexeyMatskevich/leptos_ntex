@@ -1,0 +1,67 @@
+about = "the task of an upgraded WebSocket connection releases the connection, and so cancels the tasks of the dispatch of its function, once it wrote the second message of the output"
+spec = "src/tests/connection_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::connection_lifetime::expect_connection_lifetime::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_transport_disconnects::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_client_breaks_the_protocol::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_ends_its_output::to_drops_the_output_in_its_context_and_cleans_the_context_once",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_transport_disconnects::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_transport_disconnects::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_client_breaks_the_protocol::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_client_breaks_the_protocol::when_its_output_ends_with_its_input::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_transport_disconnects::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_client_breaks_the_protocol::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+/// Spawns the task of `connection` over `io`.
+fn serve(io: IoBoxed, connection: Connection) {
+"""
+replace = """
+thread_local! {
+    static SECOND: std::cell::RefCell<(usize, Option<oneshot::Sender<()>>)> =
+        const { std::cell::RefCell::new((0, None)) };
+}
+
+/// Spawns the task of `connection` over `io`.
+fn serve(io: IoBoxed, connection: Connection) {
+"""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    ntex::rt::spawn(async move {
+        let codec = connection_codec(limit);
+"""
+replace = """
+    SECOND.with(|second| *second.borrow_mut() = (0, cancel));
+    let cancel: Option<oneshot::Sender<()>> = None;
+    ntex::rt::spawn(async move {
+        let codec = connection_codec(limit);
+"""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                            return Poll::Ready(End::Gone);
+                        }
+                        progress = true;
+"""
+replace = """
+                            return Poll::Ready(End::Gone);
+                        }
+                        progress = true;
+                        SECOND.with(|second| {
+                            let mut second = second.borrow_mut();
+                            second.0 += 1;
+                            if second.0 == 2 {
+                                second.1 = None;
+                            }
+                        });
+"""
