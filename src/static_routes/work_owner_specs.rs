@@ -26,12 +26,7 @@ use std::{
     rc::Rc,
     sync::{Weak, atomic::AtomicUsize},
     task::{Context, Poll},
-    time::Duration,
 };
-
-/// A technical limit on waiting for an answer, not a synchronization point:
-/// an answer that does not come within it is observed as absent.
-const DEADLINE: Duration = Duration::from_secs(10);
 
 const PAGE: &str = "/pages/held";
 
@@ -125,7 +120,7 @@ struct Aftermath {
     /// System returned or panicked.
     held: Held,
     /// The status of the cache miss on another worker that joined the
-    /// render; `None` when it did not come within [`DEADLINE`].
+    /// render; `None` when it did not come within the step deadline.
     joiner: Option<StatusCode>,
     /// The status of the next cache miss of the page on that worker, made
     /// once the joiner was answered.
@@ -134,7 +129,7 @@ struct Aftermath {
     /// fate of the worker played out, when the standing is not
     /// [`Standing::RenderingForACaller`] and the holders are [`Holders::Kept`];
     /// `None` when that request was not made, or its answer did not come within
-    /// [`DEADLINE`].
+    /// the step deadline.
     next_request: Option<StatusCode>,
     /// Calls of the regeneration stream factory of the page once that request
     /// was answered; `0` when it was not made.
@@ -615,11 +610,11 @@ fn miss(
     })
 }
 
-/// `future`, or `None` once [`DEADLINE`] has passed.
+/// `future`, or `None` once [`crate::tests::step_deadline`] has passed.
 async fn within_deadline<T>(future: impl Future<Output = T>) -> Option<T> {
     match futures::future::select(
         std::pin::pin!(future),
-        std::pin::pin!(ntex::time::sleep(DEADLINE)),
+        std::pin::pin!(ntex::time::sleep(crate::tests::step_deadline())),
     )
     .await
     {
@@ -1605,12 +1600,12 @@ fn remains_holding(
     thread_end::on_a_thread(Box::new(move || {
         thread_end::ending_under(opener, end, bind);
     }));
-    let _ = closed_rx.recv_timeout(DEADLINE);
+    let _ = closed_rx.recv_timeout(crate::tests::step_deadline());
     let other = other.lock().unwrap().take().and_then(joined);
     let _ = resume.send(());
     if step.is_some() {
         if stage == Stage::AwaitingTheWrite {
-            let _ = committed_rx.recv_timeout(DEADLINE);
+            let _ = committed_rx.recv_timeout(crate::tests::step_deadline());
         }
         let policy = site.policy.clone();
         crate::tests::support::runtime::run(move || async move {

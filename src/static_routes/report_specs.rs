@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::LeptosRoutes;
+use crate::tests::support::runtime::run;
 use futures::channel::{mpsc, oneshot};
 use leptos::prelude::*;
 use leptos_router::{
@@ -15,7 +16,6 @@ use leptos_router::{
 use lets_expect::*;
 use ntex::web::{App, test};
 use std::{
-    future::Future,
     sync::atomic::{AtomicBool, AtomicUsize},
     task::{Context, Poll},
 };
@@ -69,26 +69,6 @@ const PAGE_STAGING_NAME_TAKEN: &str = "static generation of /pages/live failed: 
 const METADATA_STAGING_NAME_TAKEN: &str = "static generation of /pages/live failed: cannot stage .leptos-static-metadata/live.html: the staging entry .leptos-10572cb465b42e81514dbab9ec153bfe12dcf83b22dfe0d019b613c467cb6556.tmp beside live.html is not a regular file";
 /// The line of a resolved path that cannot name the file of a static page.
 const NEVER_ADMITTED: &str = "static generation of /docs/index failed: invalid static route path";
-
-fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
-where
-    F: Future<Output = T> + 'static,
-    T: Send + 'static,
-{
-    crate::tests::support::runtime::run(move || async move {
-        match futures::future::select(
-            Box::pin(make()),
-            Box::pin(ntex::time::sleep(std::time::Duration::from_secs(10))),
-        )
-        .await
-        {
-            futures::future::Either::Left((value, _)) => value,
-            futures::future::Either::Right(_) => {
-                panic!("TECHNICAL DEADLINE: static report fixture did not finish")
-            }
-        }
-    })
-}
 
 fn options(root: &Path) -> LeptosOptions {
     LeptosOptions::builder()

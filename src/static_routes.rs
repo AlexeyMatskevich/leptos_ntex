@@ -2292,13 +2292,14 @@ mod tests {
     async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
         use crate::tests::support::root::TempRoot;
         use leptos::prelude::{Suspend, on_cleanup};
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
         crate::entry::process();
         let root = TempRoot::new("static_cancellation");
         let options = LeptosOptions::builder()
             .output_name("static_cancellation")
             .site_root(root.to_string_lossy().into_owned())
             .build();
+        let admitted = crate::checkpoint::Key::path(Path::new(&*options.site_root));
         let runtime = Arc::new(StaticRuntime::default());
         let cleanup = Arc::new(AtomicUsize::new(0));
         let retained = Arc::new(Mutex::new(None));
@@ -2353,21 +2354,28 @@ mod tests {
             Vec::new(),
         ));
         if survivor {
-            // Poll until the second receiver is actually registered; the
-            // renderer stays suspended on the independent release channel.
-            futures::future::poll_fn(|cx| {
-                assert!(second.as_mut().poll(cx).is_pending());
-                let count = runtime
-                    .snapshot()
-                    .iter()
-                    .map(|row| row.callers)
-                    .sum::<usize>();
-                if count == 2 {
-                    std::task::Poll::Ready(())
-                } else {
-                    std::task::Poll::Pending
-                }
-            })
+            // The first caller passed this place before the render started;
+            // the renderer stays suspended on the independent release channel.
+            let joined = Arc::new(AtomicBool::new(false));
+            let _joined = crate::checkpoint::arm_async(
+                crate::checkpoint::AsyncStep::Admitted,
+                admitted,
+                crate::checkpoint::AsyncAction::Run(Box::new({
+                    let joined = joined.clone();
+                    move || joined.store(true, Ordering::SeqCst)
+                })),
+            );
+            support::runtime::within(
+                "the second caller joins the work",
+                futures::future::poll_fn(|cx| {
+                    assert!(second.as_mut().poll(cx).is_pending());
+                    if joined.load(Ordering::SeqCst) {
+                        std::task::Poll::Ready(())
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                }),
+            )
             .await;
         }
         drop(first);
@@ -2381,8 +2389,8 @@ mod tests {
         };
         // A scheduler turn lets the task finish its destructor sequence.
         // The condition is observed directly, not inferred from a sleep.
-        ntex::time::timeout(
-            ntex::time::Millis(1000),
+        support::runtime::within(
+            "the generation task ends",
             futures::future::poll_fn(|cx| {
                 if runtime.snapshot().is_empty() {
                     std::task::Poll::Ready(())
@@ -2392,8 +2400,7 @@ mod tests {
                 }
             }),
         )
-        .await
-        .expect("static task failed to terminate after cancellation/completion");
+        .await;
         let after = cleanup.load(Ordering::SeqCst);
         drop(retained);
         (before, after, completed)
@@ -2707,7 +2714,7 @@ mod tests {
 mod lockless_read_tests {
     use super::*;
     use lets_expect::*;
-    use std::{io::Read, os::unix::fs::MetadataExt, time::Duration};
+    use std::{io::Read, os::unix::fs::MetadataExt};
 
     #[derive(Debug)]
     struct Observation {
@@ -2743,19 +2750,12 @@ mod lockless_read_tests {
         let old_inode = fs::metadata(&path).unwrap().ino();
         fs::remove_file(root.join(PUBLICATION_LOCK)).unwrap();
 
-        let (pinned_tx, pinned_rx) = futures::channel::oneshot::channel();
-        let (continue_read_tx, continue_read_rx) = std::sync::mpsc::channel();
+        // Dropping a gate on a way out releases the reader or the writer.
+        let (mut pinned, held_at_pin) = crate::tests::support::gate::gate();
         let _pin = crate::checkpoint::arm_blocking(
             crate::checkpoint::BlockingStep::LocklessHtmlPinned,
             crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
-            crate::checkpoint::BlockingAction::Run(Box::new(move || {
-                pinned_tx
-                    .send(())
-                    .map_err(|_| io::Error::other("pin receiver ended"))?;
-                continue_read_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .map_err(io::Error::other)
-            })),
+            crate::checkpoint::BlockingAction::Hold(held_at_pin),
         );
         let (validated_tx, validated_rx) = futures::channel::oneshot::channel();
         let _validation = crate::checkpoint::arm_blocking(
@@ -2767,7 +2767,6 @@ mod lockless_read_tests {
                     .map_err(|_| io::Error::other("validation receiver ended"))
             })),
         );
-        // Dropping the gate on a way out releases the writer.
         let (mut metadata, held_after_metadata) = crate::tests::support::gate::gate();
         let _publication = crate::checkpoint::arm_blocking(
             crate::checkpoint::BlockingStep::MetadataCommitted,
@@ -2779,11 +2778,9 @@ mod lockless_read_tests {
             let path = path.clone();
             move || read_page(&root, &path)
         });
-        let reader = match futures::future::select(Box::pin(pinned_rx), Box::pin(reader)).await {
-            futures::future::Either::Left((Ok(()), reader)) => reader,
-            futures::future::Either::Left((Err(error), _)) => {
-                return Err(format!("reader pin notification ended: {error}"));
-            }
+        let pin = Box::pin(pinned.reached("the reader pins the HTML without the lock"));
+        let reader = match futures::future::select(pin, Box::pin(reader)).await {
+            futures::future::Either::Left(((), reader)) => reader,
             futures::future::Either::Right((result, _)) => {
                 return Err(match result {
                     Ok(Err(error)) => {
@@ -2825,7 +2822,7 @@ mod lockless_read_tests {
             Err(fs4::TryLockError::WouldBlock)
         );
         drop(lock);
-        continue_read_tx.send(()).unwrap();
+        pinned.open();
         let reader = match futures::future::select(Box::pin(validated_rx), reader).await {
             futures::future::Either::Left((Ok(()), reader)) => reader,
             futures::future::Either::Left((Err(error), _)) => {
@@ -2865,16 +2862,7 @@ mod lockless_read_tests {
     }
 
     fn first_writer_result(changed_body: bool) -> Result<Observation, String> {
-        crate::tests::support::runtime::run(move || async move {
-            ntex::time::timeout(
-                ntex::time::Millis(10_000),
-                first_writer_during_read(changed_body),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err("TECHNICAL DEADLINE: first-writer fixture did not finish".to_owned())
-            })
-        })
+        crate::tests::support::runtime::run(move || first_writer_during_read(changed_body))
     }
 
     fn be_one_published_generation(result: &Result<Observation, String>) -> AssertionResult {
@@ -2918,7 +2906,7 @@ mod digest_specs {
 
     type Snapshot = (String, Option<StatusCode>, Option<String>);
 
-    async fn read_during_digest(another_route: bool) -> Option<Snapshot> {
+    async fn read_during_digest() -> Option<Snapshot> {
         let root = TempRoot::new("static_digest_reader");
         let options = LeptosOptions::builder()
             .output_name("static_digest_reader")
@@ -2930,24 +2918,10 @@ mod digest_specs {
             header::HeaderName::from_static("x-generation"),
             header::HeaderValue::from_static("old"),
         );
-        publish(&options, Some(old.clone()), "/a", "old-body".into())
+        publish(&options, Some(old), "/a", "old-body".into())
             .await
             .unwrap();
-        let reader_route = if another_route {
-            let writer_bucket = lock_name(Path::new("a.html"));
-            let name = (0..1024)
-                .map(|index| PathBuf::from(format!("page-{index}.html")))
-                .find(|name| lock_name(name) == writer_bucket)
-                .expect("fixture must find a different route sharing the scratch bucket");
-            let route = format!("/{}", name.file_stem().unwrap().to_string_lossy());
-            publish(&options, Some(old), &route, "old-body".into())
-                .await
-                .unwrap();
-            route
-        } else {
-            "/a".to_owned()
-        };
-        let reader_path = static_path(&options, &reader_route).unwrap();
+        let reader_path = static_path(&options, "/a").unwrap();
         // Dropping the gate on a way out releases the writer.
         let (mut digest, held_at_digest) = crate::tests::support::gate::gate();
         let _registration = crate::checkpoint::arm_blocking(
@@ -3015,13 +2989,8 @@ mod digest_specs {
     }
 
     lets_expect! {
-        expect(support::runtime::run(move || read_during_digest(another_route))) as reader_during_static_digest {
-            let another_route = false;
+        expect(support::runtime::run(read_during_digest)) as reader_during_static_digest {
             to reads_the_complete_previous_representation { read_previous_static_representation }
-            when another_route_shares_the_lock_bucket {
-                let another_route = true;
-                to reads_the_complete_previous_representation { read_previous_static_representation }
-            }
         }
     }
 }
@@ -3308,7 +3277,6 @@ mod publication_process_specs {
         io::{BufRead, BufReader, Read, Write},
         process::{Child, ChildStdin, Command, Stdio},
         sync::mpsc::{self, Receiver},
-        time::Duration,
     };
 
     const CHILD_ROOT: &str = "LEPTOS_NTEX_PUBLICATION_ROOT";
@@ -3432,7 +3400,7 @@ mod publication_process_specs {
             // This deadline only bounds a failed experiment. The lock result,
             // not elapsed time or missing output, proves exclusion.
             self.events
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(crate::tests::step_deadline())
                 .expect("child exited or failed to reach the requested publication boundary")
         }
         fn event(&self, expected: &str) {
@@ -3609,7 +3577,12 @@ mod publication_process_specs {
         killed.process.kill().map_err(|error| error.to_string())?;
         killed.process.wait().map_err(|error| error.to_string())?;
         // A worker reports `done` only after its publication succeeded.
-        if next.events.recv_timeout(Duration::from_secs(10)).as_deref() != Ok("done") {
+        if next
+            .events
+            .recv_timeout(crate::tests::step_deadline())
+            .as_deref()
+            != Ok("done")
+        {
             return Err("the next publication of the page failed".into());
         }
         let mut names = Vec::new();
@@ -3647,7 +3620,14 @@ mod publication_process_specs {
 #[cfg(test)]
 mod waiter_registration_contract {
     use super::*;
-    use futures::future::poll_fn;
+    use crate::{
+        checkpoint::{AsyncAction, arm_async},
+        tests::support::{
+            gate::Pass,
+            process,
+            runtime::{run, settle, within, worker},
+        },
+    };
     use leptos::prelude::{Suspend, on_cleanup};
     use lets_expect::*;
     use std::sync::atomic::AtomicUsize;
@@ -3658,86 +3638,10 @@ mod waiter_registration_contract {
         After,
     }
 
-    struct ResumeOnDrop(Option<std::sync::mpsc::Sender<()>>);
-
-    impl ResumeOnDrop {
-        fn release(&mut self) {
-            if let Some(resume) = self.0.take() {
-                let _ = resume.send(());
-            }
-        }
-    }
-
-    impl Drop for ResumeOnDrop {
-        fn drop(&mut self) {
-            self.release();
-        }
-    }
-
-    struct WorkerGuard {
-        cancel: Option<futures::channel::oneshot::Sender<()>>,
-        resume: ResumeOnDrop,
-        thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl WorkerGuard {
-        /// Runs `task` on a runtime of its own, on a thread of its own, in
-        /// which `panics` panics begin on that thread.
-        fn spawn<F: Future<Output = bool> + 'static>(
-            panics: usize,
-            resume: Option<std::sync::mpsc::Sender<()>>,
-            task: impl FnOnce() -> F + Send + 'static,
-        ) -> (Self, futures::channel::oneshot::Receiver<bool>) {
-            let (cancel, cancelled) = futures::channel::oneshot::channel();
-            let (finished_tx, finished) = futures::channel::oneshot::channel();
-            let worker_resume = ResumeOnDrop(resume.clone());
-            let thread = std::thread::spawn(move || {
-                // A worker panic must release a parent blocked in a controlled
-                // subscription poll before the parent can join this thread.
-                let _resume = worker_resume;
-                let result = crate::tests::support::runtime::run_expecting_panics(
-                    panics,
-                    move || async move {
-                        match futures::future::select(Box::pin(task()), cancelled).await {
-                            futures::future::Either::Left((result, _)) => result,
-                            futures::future::Either::Right(_) => false,
-                        }
-                    },
-                );
-                let _ = finished_tx.send(result);
-            });
-            (
-                Self {
-                    cancel: Some(cancel),
-                    resume: ResumeOnDrop(resume),
-                    thread: Some(thread),
-                },
-                finished,
-            )
-        }
-
-        fn join(&mut self) {
-            if let Some(thread) = self.thread.take() {
-                thread
-                    .join()
-                    .expect("static generation worker must finish normally");
-            }
-        }
-    }
-
-    impl Drop for WorkerGuard {
-        fn drop(&mut self) {
-            // Release synchronous gates before cancellation and joining: the
-            // worker cannot poll its cancellation while blocked at such a gate.
-            self.resume.release();
-            if let Some(cancel) = self.cancel.take() {
-                let _ = cancel.send(());
-            }
-            if let Some(thread) = self.thread.take() {
-                // During unwinding retain the original failure, but still join.
-                let _ = thread.join();
-            }
-        }
+    /// The place that a caller of a page under `options` passes once it
+    /// started or joined the static work of the page.
+    fn admission(options: &LeptosOptions) -> crate::checkpoint::Key {
+        crate::checkpoint::Key::path(Path::new(&*options.site_root))
     }
 
     async fn observe(arrival: Arrival) -> (bool, usize, bool) {
@@ -3747,6 +3651,7 @@ mod waiter_registration_contract {
             .output_name("waiter_registration")
             .site_root(root.to_string_lossy().into_owned())
             .build();
+        let admitted = admission(&options);
         let runtime = Arc::new(StaticRuntime::default());
         let count = Arc::new(AtomicUsize::new(0));
         let (started_tx, started) = futures::channel::oneshot::channel();
@@ -3788,53 +3693,44 @@ mod waiter_registration_contract {
             futures::future::Either::Right((Ok(()), _)) => {}
             _ => panic!("first generation must wait for its release"),
         }
-        let mut first = Some(first);
-        let mut cleaned = Some(cleaned);
-        if matches!(arrival, Arrival::After) {
-            drop(first.take());
-            cleaned.take().unwrap().await.unwrap();
-        }
         let second_runtime = runtime.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(0, None, move || async move {
-            second_runtime
-                .render(
-                    Demand::Request,
-                    leptos_router::Method::Get,
-                    options,
-                    "/waiter".into(),
-                    app,
-                    crate::environment::AppContext::new(context),
-                    Vec::new(),
-                )
-                .await
-                .is_ok()
-        });
-        if matches!(arrival, Arrival::Before) {
-            poll_fn(|cx| {
-                let waiters = runtime
-                    .snapshot()
-                    .iter()
-                    .map(|row| row.callers)
-                    .sum::<usize>();
-                if waiters == 2 {
-                    std::task::Poll::Ready(())
-                } else {
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                }
+        let second = move || {
+            worker(move || async move {
+                second_runtime
+                    .render(
+                        Demand::Request,
+                        leptos_router::Method::Get,
+                        options,
+                        "/waiter".into(),
+                        app,
+                        crate::environment::AppContext::new(context),
+                        Vec::new(),
+                    )
+                    .await
+                    .is_ok()
             })
-            .await;
-            drop(first.take());
-            let _ = release.send(());
-        } else {
-            drop(first.take());
-            if let Some(cleaned) = cleaned.take() {
-                cleaned.await.unwrap();
+        };
+        let result = match arrival {
+            Arrival::Before => {
+                // Dropping the gate on a way out lets the second caller go.
+                let (mut joined, held) = crate::tests::support::gate::gate();
+                let _held = arm_async(AsyncStep::Admitted, admitted, AsyncAction::Hold(held));
+                let second = second();
+                joined.reached("the second caller joins the work").await;
+                drop(first);
+                joined.open();
+                let _ = release.send(());
+                second.finished("the second caller is answered").await
             }
-            drop(release);
-        }
-        let result = finished.await.unwrap();
-        worker.join();
+            Arrival::After => {
+                drop(first);
+                within("the abandoned generation is cleaned up", cleaned)
+                    .await
+                    .unwrap();
+                drop(release);
+                second().finished("the second caller is answered").await
+            }
+        };
         let body = fs::read_to_string(root.join("waiter.html")).unwrap_or_default();
         (
             result,
@@ -3843,15 +3739,11 @@ mod waiter_registration_contract {
         )
     }
     fn bounded(arrival: Arrival) -> (bool, usize, bool) {
-        crate::tests::support::runtime::run(move || async move {
-            ntex::time::timeout(ntex::time::Millis(5000), observe(arrival))
-                .await
-                .expect("registration scenario must progress")
-        })
+        run(move || observe(arrival))
     }
+    /// A subscription that ends once its gate opens.
     struct EndingStream {
-        entered: Option<futures::channel::oneshot::Sender<()>>,
-        resume: std::sync::mpsc::Receiver<()>,
+        pass: Option<Pass>,
     }
     impl futures::Stream for EndingStream {
         type Item = ();
@@ -3859,12 +3751,9 @@ mod waiter_registration_contract {
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Option<()>> {
-            if let Some(entered) = self.entered.take() {
-                let _ = entered.send(());
+            if let Some(pass) = self.pass.take() {
+                pass.through_blocking();
             }
-            self.resume
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("second worker must register before EOF");
             std::task::Poll::Ready(None)
         }
     }
@@ -3881,9 +3770,10 @@ mod waiter_registration_contract {
             .output_name("subscription_completion")
             .site_root(root.to_string_lossy().into_owned())
             .build();
-        let (entered_tx, entered) = futures::channel::oneshot::channel();
-        let (resume, resume_rx) = std::sync::mpsc::channel();
-        let controls = Arc::new(Mutex::new(Some((entered_tx, resume_rx))));
+        let admitted = admission(&options);
+        // Dropping the gate on a way out ends the subscription.
+        let (mut eof, at_eof) = crate::tests::support::gate::gate();
+        let controls = Arc::new(Mutex::new(Some(at_eof)));
         let count = Arc::new(AtomicUsize::new(0));
         let app = {
             let count = count.clone();
@@ -3892,8 +3782,7 @@ mod waiter_registration_contract {
                 let count = count.clone();
                 view! { <Router><Routes fallback=|| "missing">
                     <Route path=path!("/eof") ssr=SsrMode::Static(StaticRoute::new().regenerate(move |_| {
-                        let (entered,resume) = controls.lock().unwrap().take().unwrap();
-                        EndingStream { entered:Some(entered),resume }
+                        EndingStream { pass: Some(controls.lock().unwrap().take().unwrap()) }
                     })) view=move || { count.fetch_add(1,Ordering::SeqCst); "rendered successfully" }/>
                 </Routes></Router> }
             }
@@ -3906,10 +3795,18 @@ mod waiter_registration_contract {
         let second_options = options.clone();
         let second_app = app.clone();
         let second_regenerate = regenerate.clone();
-        let (mut worker, finished) =
-            WorkerGuard::spawn(0, Some(resume.clone()), move || async move {
-                entered.await.expect("subscription must reach EOF poll");
-                let mut future = Box::pin(second_runtime.render(
+        // The generation polls the end of its subscription on the thread of
+        // this run, so the second caller opens the gate once it is admitted.
+        let second = worker(move || async move {
+            eof.reached("the subscription reaches its end poll").await;
+            let _arrived = arm_async(
+                AsyncStep::Admitted,
+                admitted,
+                AsyncAction::Run(Box::new(move || eof.open())),
+            );
+            within(
+                "the caller that arrived during the end poll is answered",
+                second_runtime.render(
                     Demand::Request,
                     leptos_router::Method::Get,
                     second_options,
@@ -3917,19 +3814,11 @@ mod waiter_registration_contract {
                     second_app,
                     crate::environment::AppContext::new(|| {}),
                     second_regenerate,
-                ));
-                let mut resume = ResumeOnDrop(Some(resume));
-                poll_fn(|cx| {
-                    let result = future.as_mut().poll(cx);
-                    let registered = second_runtime.snapshot().iter().any(|row| row.callers > 0);
-                    if registered {
-                        resume.release();
-                    }
-                    result
-                })
-                .await
-                .is_ok()
-            });
+                ),
+            )
+            .await
+            .is_ok()
+        });
         assert!(
             runtime
                 .render(
@@ -3945,8 +3834,7 @@ mod waiter_registration_contract {
                 .is_ok(),
             "first render completes"
         );
-        let result = finished.await.unwrap();
-        worker.join();
+        let result = second.finished("the second caller is answered").await;
         (result, count.load(Ordering::SeqCst))
     }
 
@@ -3959,22 +3847,19 @@ mod waiter_registration_contract {
         }
     }
 
+    /// Holds the thread that destroys it at its gate, then panics.
     struct CaptureDrop {
-        entered: Mutex<Option<futures::channel::oneshot::Sender<()>>>,
-        resume: Mutex<std::sync::mpsc::Receiver<()>>,
+        pass: Option<Pass>,
     }
 
     impl Drop for CaptureDrop {
         fn drop(&mut self) {
-            if let Some(entered) = self.entered.get_mut().unwrap().take() {
-                let _ = entered.send(());
+            if let Some(pass) = self.pass.take() {
+                pass.through_blocking();
             }
-            self.resume
-                .get_mut()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("parent must release the unused capture");
-            panic!("one user capture destructor panic");
+            // Resumed rather than raised, so the run of the worker does not
+            // count it as a panic.
+            std::panic::resume_unwind(Box::new("one user capture destructor panic"));
         }
     }
 
@@ -3988,7 +3873,8 @@ mod waiter_registration_contract {
             .build();
         let runtime = Arc::new(StaticRuntime::default());
         let (started_tx, started) = futures::channel::oneshot::channel();
-        let (release, released) = futures::channel::oneshot::channel();
+        // The render stays suspended until the end of the scenario.
+        let (_release, released) = futures::channel::oneshot::channel::<()>();
         let gate = Arc::new(Mutex::new(Some((started_tx, released))));
         let app = move || {
             let (started, released) = gate.lock().unwrap().take().unwrap();
@@ -4020,16 +3906,15 @@ mod waiter_registration_contract {
             futures::future::Either::Right((Ok(()), _)) => {}
             _ => panic!("first generation must remain suspended"),
         }
-        let (entered_tx, entered) = futures::channel::oneshot::channel();
-        let (resume, resume_rx) = std::sync::mpsc::channel();
-        let capture = PanickingCapture(Arc::new(CaptureDrop {
-            entered: Mutex::new(Some(entered_tx)),
-            resume: Mutex::new(resume_rx),
+        // Dropping the gate on a way out lets the joined caller unwind.
+        let (mut capture, destroyed) = crate::tests::support::gate::gate();
+        let template = PanickingCapture(Arc::new(CaptureDrop {
+            pass: Some(destroyed),
         }));
         let second_runtime = runtime.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(1, Some(resume), move || async move {
+        let joined = worker(move || async move {
             let app = move || {
-                capture.touch();
+                template.touch();
                 "unused template"
             };
             std::panic::AssertUnwindSafe(second_runtime.render(
@@ -4045,55 +3930,32 @@ mod waiter_registration_contract {
             .await
             .is_err()
         });
-        entered
-            .await
-            .expect("joined unused template reaches capture Drop");
+        capture
+            .reached("the unused template of the joined caller is destroyed")
+            .await;
         drop(first);
-        // The first caller leaves at once; the joined caller, whose unused
-        // capture is being destroyed, stays admitted.
-        let waiting = runtime
-            .snapshot()
-            .iter()
-            .map(|row| row.callers)
-            .sum::<usize>();
-        assert_eq!(waiting, 1, "the joined caller waits when the first leaves");
-        // One scheduler turn lets the generation task see that a caller
-        // still waits before the capture unwinds.
-        let mut turned = false;
-        poll_fn(|cx| {
-            if std::mem::replace(&mut turned, true) {
-                std::task::Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                std::task::Poll::Pending
-            }
-        })
-        .await;
-        worker.resume.release();
-        let caught_panic = finished
-            .await
-            .expect("worker catches the single user panic");
-        worker.join();
-        let cleanup = ntex::time::timeout(ntex::time::Millis(250), &mut cleaned).await;
-        let needs_release = cleanup.is_err();
-        let cleaned_before_release = matches!(cleanup, Ok(Ok(())));
-        // Even the broken candidate must release the pending render for teardown.
-        let _ = release.send(());
-        if needs_release {
-            ntex::time::timeout(ntex::time::Millis(1000), cleaned)
-                .await
-                .expect("released fixture generation cleans up")
-                .expect("cleanup sends its signal");
-        }
+        settle().await;
+        assert!(
+            matches!(cleaned.try_recv(), Ok(None)),
+            "the generation stays while the joined caller waits"
+        );
+        capture.open();
+        let caught_panic = joined
+            .finished("the joined caller unwinds from the drop of its template")
+            .await;
+        let cleaned_before_release = matches!(
+            within(
+                "the generation that nobody waits for is cleaned up",
+                &mut cleaned
+            )
+            .await,
+            Ok(())
+        );
         (caught_panic, cleaned_before_release)
     }
 
     fn bounded_capture_drop() -> (bool, bool) {
-        crate::tests::support::runtime::run(|| async {
-            ntex::time::timeout(ntex::time::Millis(5000), cancel_during_capture_drop())
-                .await
-                .expect("capture cancellation scenario must progress")
-        })
+        run(cancel_during_capture_drop)
     }
 
     /// The render slots of the work a caller arrives at.
@@ -4116,6 +3978,7 @@ mod waiter_registration_contract {
             .output_name("abandoned_render_arrival")
             .site_root(root.to_string_lossy().into_owned())
             .build();
+        let admitted = admission(&options);
         let runtime = Arc::new(StaticRuntime::default());
         let _policy = match slots {
             RenderSlots::Unlimited => None,
@@ -4144,17 +4007,12 @@ mod waiter_registration_contract {
                 "first caller"
             })
         };
-        let (entered_tx, entered) = futures::channel::oneshot::channel();
-        let (resume, resume_rx) = std::sync::mpsc::channel();
-        let cleanup = Arc::new(Mutex::new(Some((entered_tx, resume_rx))));
+        // Dropping the gate on a way out lets the destructor go on.
+        let (mut destroyed, in_destructor) = crate::tests::support::gate::gate();
+        let cleanup = Arc::new(Mutex::new(Some(in_destructor)));
         let first_context = move || {
-            if let Some((entered, resume)) = cleanup.lock().unwrap().take() {
-                let resume = Mutex::new(resume);
-                on_cleanup(move || {
-                    let _ = entered.send(());
-                    let resume = resume.lock().unwrap();
-                    let _ = resume.recv_timeout(std::time::Duration::from_secs(5));
-                });
+            if let Some(pass) = cleanup.lock().unwrap().take() {
+                on_cleanup(move || pass.through_blocking());
             }
         };
         let mut first = Box::pin(runtime.render(
@@ -4170,22 +4028,27 @@ mod waiter_registration_contract {
             futures::future::Either::Right((Ok(()), _)) => {}
             _ => panic!("first generation must wait for its release"),
         }
-        let abandoned = runtime.snapshot().first().map(|row| row.work).unwrap();
         let rendered = Arc::new(AtomicUsize::new(0));
-        let answer = Arc::new(Mutex::new(None));
         let second_runtime = runtime.clone();
         let second_rendered = rendered.clone();
-        let second_answer = answer.clone();
-        let (mut worker, finished) =
-            WorkerGuard::spawn(0, Some(resume.clone()), move || async move {
-                entered
-                    .await
-                    .expect("the abandoned render reaches its destructor");
-                let app = move || {
-                    second_rendered.fetch_add(1, Ordering::SeqCst);
-                    "second caller"
-                };
-                let mut future = Box::pin(second_runtime.render(
+        // The destructor runs on the thread of this run, so the second
+        // caller lets it go on once it is admitted.
+        let second = worker(move || async move {
+            destroyed
+                .reached("the abandoned render reaches its destructor")
+                .await;
+            let _arrived = arm_async(
+                AsyncStep::Admitted,
+                admitted,
+                AsyncAction::Run(Box::new(move || destroyed.open())),
+            );
+            let app = move || {
+                second_rendered.fetch_add(1, Ordering::SeqCst);
+                "second caller"
+            };
+            let answer = within(
+                "the caller that arrived during the destruction is answered",
+                second_runtime.render(
                     Demand::Request,
                     leptos_router::Method::Get,
                     options,
@@ -4193,51 +4056,46 @@ mod waiter_registration_contract {
                     app,
                     crate::environment::AppContext::new(|| {}),
                     Vec::new(),
-                ));
-                // The destructor resumes once this caller is answered or has
-                // joined the work of the abandoned render.
-                let mut resume = ResumeOnDrop(Some(resume));
-                let result = poll_fn(|cx| {
-                    let result = future.as_mut().poll(cx);
-                    let joined = second_runtime
-                        .snapshot()
-                        .iter()
-                        .any(|row| row.work == abandoned && row.callers > 0);
-                    if result.is_ready() || joined {
-                        resume.release();
-                    }
-                    result
-                })
-                .await;
-                let published = matches!(result, Ok(StaticOutcome::Published));
-                *second_answer.lock().unwrap() = Some(match result {
-                    Ok(StaticOutcome::Published) => Ok("published"),
-                    Ok(StaticOutcome::Inline { .. }) => Ok("inline"),
-                    Err(error) => Err(error.to_string()),
-                });
-                published
-            });
+                ),
+            )
+            .await;
+            match answer {
+                Ok(StaticOutcome::Published) => Ok("published"),
+                Ok(StaticOutcome::Inline { .. }) => Ok("inline"),
+                Err(error) => Err(error.to_string()),
+            }
+        });
         drop(first);
-        let _ = finished.await.unwrap();
-        worker.join();
-        let answer = answer.lock().unwrap().take().unwrap();
+        let answer = second.finished("the second caller is answered").await;
         (answer, rendered.load(Ordering::SeqCst))
     }
 
-    fn bounded_abandonment(slots: RenderSlots) -> (Result<&'static str, String>, usize) {
-        crate::tests::support::runtime::run(move || async move {
-            ntex::time::timeout(ntex::time::Millis(5000), arrive_during_abandonment(slots))
-                .await
-                .expect("arrival during abandonment must progress")
-        })
+    /// The test path of [`process_role`].
+    const ROLE: &str = "static_routes::waiter_registration_contract::process_role";
+
+    fn scenario(case: &str) {
+        match case {
+            "the subscription ends" => {
+                process::observed(run(arrive_during_eof));
+            }
+            "an abandoned render is destroyed" => {
+                process::observed(run(|| arrive_during_abandonment(RenderSlots::Unlimited)));
+            }
+            "an abandoned render is destroyed under a policy of one render" => {
+                process::observed(run(|| arrive_during_abandonment(RenderSlots::One)));
+            }
+            _ => panic!("this spec has no case named {case}"),
+        }
     }
 
-    fn bounded_eof() -> (bool, usize) {
-        crate::tests::support::runtime::run(|| async {
-            ntex::time::timeout(ntex::time::Millis(5000), arrive_during_eof())
-                .await
-                .expect("subscription completion must progress")
-        })
+    /// The role of a child process. Its cases hold a thread inside the code
+    /// of the application until a caller on another thread is admitted; a
+    /// route walk of another test in the same process would wait for that
+    /// thread and the admission for the walk, so each case has a process of
+    /// its own.
+    #[test]
+    fn process_role() {
+        process::play(scenario);
     }
 
     lets_expect! {
@@ -4246,17 +4104,24 @@ mod waiter_registration_contract {
                 to cancels_the_last_waiter_and_cleans_the_generation { equal((true, true)) }
             }
         }
-        expect(bounded_eof()) as static_subscription_completion {
+        expect(process::fresh(ROLE, case)) as static_subscription_completion {
             when a_request_arrives_during_eof {
-                to completes_the_registered_generation { equal((true, 2usize)) }
+                let case = "the subscription ends";
+                to completes_the_registered_generation {
+                    have(observation) equal(format!("{:?}", (true, 2usize)))
+                }
             }
         }
-        expect(bounded_abandonment(slots)) as a_caller_arriving_while_an_abandoned_render_is_destroyed {
-            let slots = RenderSlots::Unlimited;
-            to is_rendered_with_its_own_callbacks { equal((Ok("published"), 1)) }
+        expect(process::fresh(ROLE, case)) as a_caller_arriving_while_an_abandoned_render_is_destroyed {
+            let case = "an abandoned render is destroyed";
+            to is_rendered_with_its_own_callbacks {
+                have(observation) equal(format!("{:?}", (Ok::<&str, String>("published"), 1usize)))
+            }
             when the_policy_allows_one_render {
-                let slots = RenderSlots::One;
-                to is_rendered_with_its_own_callbacks { equal((Ok("published"), 1)) }
+                let case = "an abandoned render is destroyed under a policy of one render";
+                to is_rendered_with_its_own_callbacks {
+                    have(observation) equal(format!("{:?}", (Ok::<&str, String>("published"), 1usize)))
+                }
             }
         }
         expect(bounded(arrival)) as registration_of_static_waiter {

@@ -19,26 +19,7 @@ use std::{
     sync::atomic::AtomicUsize,
     task::{Context, Poll},
 };
-
-fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
-where
-    F: Future<Output = T> + 'static,
-    T: Send + 'static,
-{
-    crate::tests::support::runtime::run(move || async move {
-        match futures::future::select(
-            Box::pin(make()),
-            Box::pin(ntex::time::sleep(std::time::Duration::from_secs(10))),
-        )
-        .await
-        {
-            futures::future::Either::Left((value, _)) => value,
-            futures::future::Either::Right(_) => {
-                panic!("TECHNICAL DEADLINE: static work fixture did not finish")
-            }
-        }
-    })
-}
+use support::runtime::run;
 
 fn options(root: &Path) -> LeptosOptions {
     LeptosOptions::builder()
