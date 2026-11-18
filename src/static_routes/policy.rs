@@ -344,7 +344,14 @@ impl StaticRoutePolicy {
         runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));
         let mut guards = runtimes
             .iter()
-            .map(|runtime| runtime.policy.lock().or_poisoned())
+            .map(|runtime| {
+                #[cfg(test)]
+                let _ = crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::PolicyRuntimeLocking,
+                    crate::checkpoint::Key::address(&***runtime),
+                );
+                runtime.policy.lock().or_poisoned()
+            })
             .collect::<Vec<_>>();
         for guard in &guards {
             guard.check(self)?;

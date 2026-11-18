@@ -7,6 +7,12 @@ fails = [
     "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::when_it_was_opened_through_a_symlink_to_the_root::to_refuses_and_preserves_the_original",
     "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::to_refuses_and_preserves_the_original",
     "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::when_it_goes_through_the_generator::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_holds_another_handle_for_the_root::to_binds_neither_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_has_started_generating_into_the_root_without_a_policy::to_binds_neither_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_holds_another_handle_for_the_root::when_the_other_runtime_is_already_bound_to_the_handle::to_leaves_the_other_runtime_bound_to_it",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_has_started_generating_into_the_root_without_a_policy::when_the_other_runtime_is_already_bound_to_the_handle::to_leaves_the_other_runtime_bound_to_it",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_two_runtimes_for_different_reasons::to_refuses_with_one_of_the_reasons_and_binds_neither",
+    "static_routes::policy::specs::route_list::expect_a_binding_that_another_handle_overlaps_across_two_runtimes::to_binds_both_runtimes_and_the_other_handle_is_refused",
     "static_routes::policy::specs::start::expect_the_generation_after_another_handle_is_refused::to_is_governed_by_the_handle_bound_before",
     "static_routes::policy::specs::start::expect_the_generation_after_another_handle_is_refused::when_it_is_refused_through_the_listings::to_is_governed_by_the_handle_bound_before",
 ]

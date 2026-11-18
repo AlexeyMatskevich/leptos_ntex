@@ -1,0 +1,12 @@
+about = "a runtime without an entry for the site root refuses a binding with AlreadyStarted while another runtime of the process generates into that root without a policy"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_has_started_generating_into_the_root_without_a_policy::to_binds_neither_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_while_another_runtime_of_the_process_uses_the_root::when_it_generates_into_the_root_without_a_policy::to_binds_the_runtime_of_the_call_and_leaves_the_other",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            None => Ok(()),\n"
+replace = "            None if root_uses()\n                .get(&policy.key())\n                .is_some_and(|uses| uses.unmanaged != 0) =>\n            {\n                Err(StaticPolicyError::AlreadyStarted)\n            }\n            None => Ok(()),\n"

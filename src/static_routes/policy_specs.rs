@@ -795,10 +795,11 @@ mod route_list {
     }
 
     /// The outcome of a binding.
-    #[derive(Debug, PartialEq)]
+    #[derive(Clone, Debug, PartialEq)]
     enum Outcome {
         Bound,
         Conflicting,
+        Started,
         Refused(String),
     }
 
@@ -806,6 +807,7 @@ mod route_list {
         match result {
             Ok(_) => Outcome::Bound,
             Err(StaticPolicyError::ConflictingPolicy) => Outcome::Conflicting,
+            Err(StaticPolicyError::AlreadyStarted) => Outcome::Started,
             Err(error) => Outcome::Refused(error.to_string()),
         }
     }
@@ -923,6 +925,402 @@ mod route_list {
                     let order = Order::GeneratorFirst;
                     to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
                 }
+            }
+        }
+    }
+
+    /// Two handles of the policy of `root`, a site root into which no
+    /// generation has started, or the error of an open.
+    async fn two_handles(root: &Path) -> Result<(StaticRoutePolicy, StaticRoutePolicy), String> {
+        let open =
+            || StaticRoutePolicy::open(root, StaticStorageLimits::new(), StaticWorkLimits::new());
+        let first = open().await.map_err(|error| error.to_string())?;
+        let other = open().await.map_err(|error| error.to_string())?;
+        Ok((first, other))
+    }
+
+    /// The listings and the generator of a `generate_route_list*` call for
+    /// the app of `shape`, which share a runtime of their own.
+    fn call(
+        shape: Shape,
+    ) -> (
+        Vec<crate::routes::NtexRouteListing>,
+        crate::StaticRouteGenerator,
+    ) {
+        crate::generate_route_list_with_exclusions_and_ssg(shape.app(), shape.excluded())
+    }
+
+    /// A binding that prepares a leaf, or its error.
+    fn prepared(result: Result<(), StaticPolicyError>) -> Result<(), String> {
+        result.map_err(|error| format!("a binding before the call: {error}"))
+    }
+
+    /// What a runtime holds for a site root, besides nothing and the handle
+    /// that a leaf supplies.
+    #[derive(Clone, Copy, Debug)]
+    enum Holds {
+        /// Another handle of the root.
+        AnotherHandle,
+        /// The generation into the root that it started without a policy.
+        AGenerationWithoutAPolicy,
+    }
+
+    /// Makes the runtime of `listings` and `generator` hold what `holds`
+    /// says for `root`: binds `another` through `listings`, or starts
+    /// generating into `root` through `generator`.
+    async fn hold(
+        holds: Holds,
+        another: &StaticRoutePolicy,
+        listings: &[crate::routes::NtexRouteListing],
+        generator: crate::StaticRouteGenerator,
+        root: &Path,
+    ) -> Result<(), String> {
+        match holds {
+            Holds::AnotherHandle => prepared(another.configure_routes(listings)),
+            Holds::AGenerationWithoutAPolicy => {
+                let options = leptos::config::LeptosOptions::builder()
+                    .output_name("route_list_runtime")
+                    .site_root(root.to_string_lossy().into_owned())
+                    .build();
+                // The app has no static route; the start of the generation
+                // is what matters, not its report.
+                let _ = generator.try_generate(&options).await;
+                Ok(())
+            }
+        }
+    }
+
+    /// What the slice of listings of a binding holds.
+    #[derive(Clone, Copy, Debug)]
+    enum Span {
+        /// The two listings of one call, one of them of an excluded path.
+        OneCall,
+        /// The listings of two calls, those of one call apart: the first
+        /// listing of the first call, the listing of the second, then the
+        /// second listing of the first.
+        TwoCalls,
+        /// As `TwoCalls`, after the handle was bound through the generator
+        /// of the first call.
+        TwoCallsOneBound,
+    }
+
+    /// Binds a handle of a fresh site root through the listings of `span`,
+    /// then another handle through the generator of each call: the outcome
+    /// of the first binding and of each later one in the order of the
+    /// calls, or what is missing, such as a first binding that has not
+    /// returned.
+    fn spanning(span: Span) -> Result<(Outcome, Vec<Outcome>), String> {
+        crate::tests::support::runtime::run(move || async move {
+            let root = crate::tests::support::root::TempRoot::new("route_list_span");
+            let (first, other) = two_handles(&root).await?;
+            let (listings, generators) = match span {
+                Span::OneCall => {
+                    let (listings, generator) = call(Shape::OneRouteExcluded);
+                    (listings, vec![generator])
+                }
+                Span::TwoCalls | Span::TwoCallsOneBound => {
+                    let (a, generator_a) = call(Shape::OneRouteExcluded);
+                    let (b, generator_b) = call(Shape::Routes);
+                    if let Span::TwoCallsOneBound = span {
+                        prepared(first.configure_generator(&generator_a))?;
+                    }
+                    let listings = vec![a[0].clone(), b[0].clone(), a[1].clone()];
+                    (listings, vec![generator_a, generator_b])
+                }
+            };
+            // A binding that locks a runtime twice waits without end.
+            let bound =
+                crate::tests::returned_in_time(move || outcome(first.configure_routes(&listings)))
+                    .ok_or_else(|| {
+                        "the binding through the listings has not returned".to_owned()
+                    })?;
+            let later = generators
+                .iter()
+                .map(|generator| outcome(other.configure_generator(generator)))
+                .collect();
+            Ok((bound, later))
+        })
+    }
+
+    /// What the runtime that does not refuse the supplied handle holds for
+    /// the root.
+    #[derive(Clone, Copy, Debug)]
+    enum Accepting {
+        /// Nothing.
+        Free,
+        /// The supplied handle.
+        BoundToTheHandle,
+    }
+
+    /// Two calls A and B, and two fresh site roots P and Q, each with a
+    /// supplied handle and another one. For P, the runtime of A holds what
+    /// `refusal` says and that of B what `accepting` says; for Q, the other
+    /// way round. For each root, in the order P, Q: the outcome of binding
+    /// the supplied handle through the listings of A and B, then of binding
+    /// the other handle through the listings of the runtime that does not
+    /// refuse, then of binding the supplied handle through those of the
+    /// runtime that refuses; or what is missing.
+    fn refused_by_one_of_two(
+        refusal: Holds,
+        accepting: Accepting,
+    ) -> Result<Vec<(Outcome, Outcome, Outcome)>, String> {
+        crate::tests::support::runtime::run(move || async move {
+            let roots = [
+                crate::tests::support::root::TempRoot::new("route_list_refused_p"),
+                crate::tests::support::root::TempRoot::new("route_list_refused_q"),
+            ];
+            let handles = [two_handles(&roots[0]).await?, two_handles(&roots[1]).await?];
+            let (a, generator_a) = call(Shape::Routes);
+            let (b, generator_b) = call(Shape::Routes);
+            // Whatever the order of the runtimes in the binding, for one
+            // of the roots the runtime that does not refuse comes first.
+            let roles = [
+                (&roots[0], &handles[0], (&a, generator_a), &b),
+                (&roots[1], &handles[1], (&b, generator_b), &a),
+            ];
+            let mut cells = Vec::new();
+            for (root, (supplied, another), (refusing, generator), accepted) in roles {
+                if let Accepting::BoundToTheHandle = accepting {
+                    prepared(supplied.configure_routes(accepted))?;
+                }
+                hold(refusal, another, refusing, generator, root).await?;
+                cells.push((supplied, another, refusing, accepted));
+            }
+            let both = a.iter().chain(&b).cloned().collect::<Vec<_>>();
+            Ok(cells
+                .into_iter()
+                .map(|(supplied, another, refusing, accepted)| {
+                    (
+                        outcome(supplied.configure_routes(&both)),
+                        outcome(another.configure_routes(accepted)),
+                        outcome(supplied.configure_routes(refusing)),
+                    )
+                })
+                .collect())
+        })
+    }
+
+    /// Two calls A and B, and a fresh site root for which A holds another
+    /// handle and B generates without a policy: the outcome of binding the
+    /// supplied handle through the listings of A and B, then through those
+    /// of A, then through those of B; or what is missing.
+    fn refused_by_both() -> Result<(Outcome, Outcome, Outcome), String> {
+        crate::tests::support::runtime::run(|| async {
+            let root = crate::tests::support::root::TempRoot::new("route_list_refused_twice");
+            let (supplied, another) = two_handles(&root).await?;
+            let (a, generator_a) = call(Shape::Routes);
+            let (b, generator_b) = call(Shape::Routes);
+            hold(Holds::AnotherHandle, &another, &a, generator_a, &root).await?;
+            hold(
+                Holds::AGenerationWithoutAPolicy,
+                &another,
+                &b,
+                generator_b,
+                &root,
+            )
+            .await?;
+            let both = a.iter().chain(&b).cloned().collect::<Vec<_>>();
+            Ok((
+                outcome(supplied.configure_routes(&both)),
+                outcome(supplied.configure_routes(&a)),
+                outcome(supplied.configure_routes(&b)),
+            ))
+        })
+    }
+
+    /// Two calls A and B, and a fresh site root for which A holds what
+    /// `elsewhere` says: the outcome of binding a handle through the
+    /// listings of B, then of binding another handle through the generator
+    /// of B, then of binding the first handle through the listings of A;
+    /// or what is missing.
+    fn beside(elsewhere: Holds) -> Result<(Outcome, Outcome, Outcome), String> {
+        crate::tests::support::runtime::run(move || async move {
+            let root = crate::tests::support::root::TempRoot::new("route_list_beside");
+            let (first, other) = two_handles(&root).await?;
+            let (a, generator_a) = call(Shape::Routes);
+            let (b, generator_b) = call(Shape::Routes);
+            hold(elsewhere, &other, &a, generator_a, &root).await?;
+            Ok((
+                outcome(first.configure_routes(&b)),
+                outcome(other.configure_generator(&generator_b)),
+                outcome(first.configure_routes(&a)),
+            ))
+        })
+    }
+
+    /// The outcome of binding `handle` through `listings` on a thread of
+    /// its own, once the binding returns.
+    fn binding_aside(
+        handle: StaticRoutePolicy,
+        listings: Vec<crate::routes::NtexRouteListing>,
+    ) -> std::sync::mpsc::Receiver<Outcome> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(outcome(handle.configure_routes(&listings)));
+        });
+        receiver
+    }
+
+    /// Two calls A and B, and two handles of a fresh site root. The first
+    /// handle is bound through the listings of A and B on a thread of its
+    /// own and held after it locked one runtime and before it locks the
+    /// other; the other handle is bound through the same listings, the
+    /// runtime that is not locked first, on another thread, and the first
+    /// binding goes on once the other reaches the runtime that the first
+    /// has locked. Then the other handle is bound through the generator of
+    /// each call. The outcome of the first binding and of the other, then
+    /// of each later binding in the order of the calls; or what is missing,
+    /// such as a binding that has not returned.
+    fn overlapping() -> Result<((Outcome, Outcome), Vec<Outcome>), String> {
+        use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+        crate::tests::support::runtime::run(|| async {
+            let root = crate::tests::support::root::TempRoot::new("route_list_overlap");
+            let (first, other) = two_handles(&root).await?;
+            let (a, generator_a) = call(Shape::Routes);
+            let (b, generator_b) = call(Shape::Routes);
+            let calls = [a[0].clone(), b[0].clone()];
+            let locking = |index: usize| Key::address(&*calls[index].runtime);
+            // The runtime that the first binding locks first, by its index
+            // in `calls`; the binding is held before it locks the other.
+            let locked = Arc::new(Mutex::new(None));
+            let (mut held, pass) = crate::tests::support::gate::gate();
+            let pass = Arc::new(Mutex::new(Some(pass)));
+            let _held = [0, 1].map(|index| {
+                let (locked, pass) = (locked.clone(), pass.clone());
+                arm_blocking(
+                    BlockingStep::PolicyRuntimeLocking,
+                    locking(index),
+                    BlockingAction::Run(Box::new(move || {
+                        let mut locked = locked.lock().unwrap();
+                        if locked.is_none() {
+                            *locked = Some(index);
+                            return Ok(());
+                        }
+                        drop(locked);
+                        if let Some(pass) = pass.lock().unwrap().take() {
+                            pass.through_blocking();
+                        }
+                        Ok(())
+                    })),
+                )
+            });
+            let first_returned = binding_aside(first, calls.to_vec());
+            held.reached("the first binding has locked one runtime")
+                .await;
+            let locked_first = locked
+                .lock()
+                .unwrap()
+                .expect("the first binding passed the place of a runtime");
+            let (arrived, arrival) = futures::channel::oneshot::channel();
+            let _arrival = arm_blocking(
+                BlockingStep::PolicyRuntimeLocking,
+                locking(locked_first),
+                BlockingAction::Run(Box::new(move || {
+                    let _ = arrived.send(());
+                    Ok(())
+                })),
+            );
+            let other_returned = binding_aside(
+                other.clone(),
+                vec![calls[1 - locked_first].clone(), calls[locked_first].clone()],
+            );
+            let _ = crate::tests::support::runtime::within(
+                "the other binding reaches the runtime that the first has locked",
+                arrival,
+            )
+            .await;
+            held.open();
+            // Bindings that wait for each other's lock never return.
+            let deadline = crate::tests::step_deadline();
+            let first_outcome = first_returned
+                .recv_timeout(deadline)
+                .map_err(|_| "the first binding has not returned".to_owned())?;
+            let other_outcome = other_returned
+                .recv_timeout(deadline)
+                .map_err(|_| "the other binding has not returned".to_owned())?;
+            let later = [generator_a, generator_b]
+                .iter()
+                .map(|generator| outcome(other.configure_generator(generator)))
+                .collect();
+            Ok(((first_outcome, other_outcome), later))
+        })
+    }
+
+    // An application binds a policy handle for its site root on every
+    // runtime behind a route list call, or on none of them: the outcome of
+    // the call, and what each runtime of the process then holds for the
+    // root, by the outcome of a later binding through it.
+    lets_expect! {
+        expect(spanning(span)) as a_policy_bound_through_the_listings_of_a_call {
+            when they_are_the_listings_of_one_route_list_call {
+                let span = Span::OneCall;
+                to binds_the_runtime_of_the_call { equal(Ok((Outcome::Bound, vec![Outcome::Conflicting]))) }
+            }
+            when they_are_the_listings_of_two_route_list_calls {
+                let span = Span::TwoCalls;
+                to binds_the_runtime_of_each_call {
+                    equal(Ok((Outcome::Bound, vec![Outcome::Conflicting, Outcome::Conflicting])))
+                }
+                when one_of_the_calls_is_already_bound_to_the_handle {
+                    let span = Span::TwoCallsOneBound;
+                    to binds_the_runtime_of_the_other_call_too {
+                        equal(Ok((Outcome::Bound, vec![Outcome::Conflicting, Outcome::Conflicting])))
+                    }
+                }
+            }
+            // Not opened: whether a binding through no listing succeeds is
+            // not decided, and a generator is of one call.
+        }
+        expect(refused_by_one_of_two(refusal, accepting)) as a_policy_refused_by_one_of_two_runtimes {
+            let accepting = Accepting::Free;
+            when it_holds_another_handle_for_the_root {
+                let refusal = Holds::AnotherHandle;
+                to binds_neither_runtime {
+                    equal(Ok(vec![(Outcome::Conflicting, Outcome::Bound, Outcome::Conflicting); 2]))
+                }
+                when the_other_runtime_is_already_bound_to_the_handle {
+                    let accepting = Accepting::BoundToTheHandle;
+                    to leaves_the_other_runtime_bound_to_it {
+                        equal(Ok(vec![(Outcome::Conflicting, Outcome::Conflicting, Outcome::Conflicting); 2]))
+                    }
+                }
+            }
+            when it_has_started_generating_into_the_root_without_a_policy {
+                let refusal = Holds::AGenerationWithoutAPolicy;
+                to binds_neither_runtime {
+                    equal(Ok(vec![(Outcome::Started, Outcome::Bound, Outcome::Started); 2]))
+                }
+                when the_other_runtime_is_already_bound_to_the_handle {
+                    let accepting = Accepting::BoundToTheHandle;
+                    to leaves_the_other_runtime_bound_to_it {
+                        equal(Ok(vec![(Outcome::Started, Outcome::Conflicting, Outcome::Started); 2]))
+                    }
+                }
+            }
+        }
+        expect(refused_by_both()) as a_policy_refused_by_two_runtimes_for_different_reasons {
+            // Which of the two refusals the call returns is not decided.
+            to refuses_with_one_of_the_reasons_and_binds_neither {
+                match_pattern!(Ok((Outcome::Conflicting | Outcome::Started, Outcome::Conflicting, Outcome::Started)))
+            }
+        }
+        expect(beside(elsewhere)) as a_policy_bound_while_another_runtime_of_the_process_uses_the_root {
+            when it_holds_another_handle_for_the_root {
+                let elsewhere = Holds::AnotherHandle;
+                to binds_the_runtime_of_the_call_and_leaves_the_other {
+                    equal(Ok((Outcome::Bound, Outcome::Conflicting, Outcome::Conflicting)))
+                }
+            }
+            when it_generates_into_the_root_without_a_policy {
+                let elsewhere = Holds::AGenerationWithoutAPolicy;
+                to binds_the_runtime_of_the_call_and_leaves_the_other {
+                    equal(Ok((Outcome::Bound, Outcome::Conflicting, Outcome::Started)))
+                }
+            }
+        }
+        expect(overlapping()) as a_binding_that_another_handle_overlaps_across_two_runtimes {
+            to binds_both_runtimes_and_the_other_handle_is_refused {
+                equal(Ok(((Outcome::Bound, Outcome::Conflicting), vec![Outcome::Conflicting, Outcome::Conflicting])))
             }
         }
     }

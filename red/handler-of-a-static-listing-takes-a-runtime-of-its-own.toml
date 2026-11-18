@@ -1,0 +1,12 @@
+about = "the handler that leptos_routes registers for a static listing takes a new runtime instead of the runtime of the listing, so a policy bound through the listings does not govern it"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_render_capacity_is_zero::to_refuses_without_invoking_the_factory",
+    "static_routes::work_specs::expect_managed_static_request::when_render_capacity_is_zero::when_the_policy_is_bound_after_the_handlers_are_registered::to_refuses_without_invoking_the_factory",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "            listing.runtime.clone(),\n"
+replace = "            std::sync::Arc::new(crate::static_routes::StaticRuntime::default()),\n"

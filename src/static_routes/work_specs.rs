@@ -131,6 +131,9 @@ fn shell(
 enum RequestCase {
     Admitted,
     RenderFull,
+    /// As `RenderFull`, with the policy bound after the handlers of the
+    /// listings are registered and before the first request.
+    RenderFullBoundAfterTheRegistration,
     WaiterFull,
     SubscriptionFull,
     Cached,
@@ -149,7 +152,9 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
         fs::write(root.join("pages/two.html"), "cached two").unwrap();
     }
     let work = match case {
-        RequestCase::RenderFull => StaticWorkLimits::new().with_renders(0),
+        RequestCase::RenderFull | RequestCase::RenderFullBoundAfterTheRegistration => {
+            StaticWorkLimits::new().with_renders(0)
+        }
         RequestCase::WaiterFull => StaticWorkLimits::new().with_waiters(0),
         RequestCase::SubscriptionFull => StaticWorkLimits::new().with_subscriptions(1),
         RequestCase::Cached => StaticWorkLimits::new()
@@ -183,16 +188,21 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
         let regeneration = routes[0].regenerate[0].clone();
         routes[0].regenerate.push(regeneration);
     }
-    if !matches!(case, RequestCase::Unbound) {
+    let late = matches!(case, RequestCase::RenderFullBoundAfterTheRegistration);
+    if !late && !matches!(case, RequestCase::Unbound) {
         policy.configure_routes(&routes).unwrap();
     }
     renders.store(0, Ordering::SeqCst);
+    let listed = routes.clone();
     let app = test::init_service(
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
+    if late {
+        policy.configure_routes(&listed).unwrap();
+    }
     let mut statuses = Vec::new();
     for path in ["/pages/one", "/pages/two"] {
         let response =
@@ -601,6 +611,10 @@ lets_expect! {
         when render_capacity_is_zero {
             let case = RequestCase::RenderFull;
             to refuses_without_invoking_the_factory { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+            when the_policy_is_bound_after_the_handlers_are_registered {
+                let case = RequestCase::RenderFullBoundAfterTheRegistration;
+                to refuses_without_invoking_the_factory { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+            }
         }
         when waiter_capacity_is_zero {
             let case = RequestCase::WaiterFull;

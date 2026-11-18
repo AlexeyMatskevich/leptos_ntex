@@ -1,0 +1,12 @@
+about = "a binding of a policy binds each runtime as soon as that runtime accepts it, so the runtimes checked before a refusing one stay bound"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_holds_another_handle_for_the_root::to_binds_neither_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_refused_by_one_of_two_runtimes::when_it_has_started_generating_into_the_root_without_a_policy::to_binds_neither_runtime",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        for guard in &guards {\n            guard.check(self)?;\n        }\n        for guard in &mut guards {\n            guard.bind(self);\n        }\n"
+replace = "        for guard in &mut guards {\n            guard.check(self)?;\n            guard.bind(self);\n        }\n"

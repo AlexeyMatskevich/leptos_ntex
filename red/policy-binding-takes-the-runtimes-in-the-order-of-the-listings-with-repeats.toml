@@ -1,0 +1,13 @@
+about = "a binding of a policy takes the locks of the runtimes in the order of its listings and drops only the repeats of a runtime that are next to each other"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_the_listings_of_a_call::when_they_are_the_listings_of_two_route_list_calls::to_binds_the_runtime_of_each_call",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_the_listings_of_a_call::when_they_are_the_listings_of_two_route_list_calls::when_one_of_the_calls_is_already_bound_to_the_handle::to_binds_the_runtime_of_the_other_call_too",
+    "static_routes::policy::specs::route_list::expect_a_binding_that_another_handle_overlaps_across_two_runtimes::to_binds_both_runtimes_and_the_other_handle_is_refused",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        runtimes.sort_unstable_by_key(|runtime| Arc::as_ptr(runtime));\n"
+replace = ""

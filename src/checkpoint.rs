@@ -94,6 +94,9 @@ pub(crate) enum BlockingStep {
     /// The installation of a static policy took its site root and its
     /// installation lease, and opens the storage of the policy next.
     PolicyStorageOpening,
+    /// A binding of a static policy takes the lock of the policy state of a
+    /// runtime next; the key is the [`Key::address`] of the runtime.
+    PolicyRuntimeLocking,
     /// `SiteRoot::of_with` found no root for its path and the directory of
     /// the path exists, or `Place::make` made the directory of its place;
     /// the directory is opened next.

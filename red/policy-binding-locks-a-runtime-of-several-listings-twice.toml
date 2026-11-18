@@ -1,0 +1,13 @@
+about = "a binding of a policy takes the lock of a runtime once for each of its listings, so a binding through two listings of one runtime never returns"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_the_listings_of_a_call::when_they_are_the_listings_of_one_route_list_call::to_binds_the_runtime_of_the_call",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_the_listings_of_a_call::when_they_are_the_listings_of_two_route_list_calls::to_binds_the_runtime_of_each_call",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_the_listings_of_a_call::when_they_are_the_listings_of_two_route_list_calls::when_one_of_the_calls_is_already_bound_to_the_handle::to_binds_the_runtime_of_the_other_call_too",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));\n"
+replace = ""

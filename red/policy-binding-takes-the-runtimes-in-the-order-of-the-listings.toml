@@ -1,0 +1,11 @@
+about = "a binding of a policy takes the locks of the runtimes in the order of its listings, so two bindings that list the same runtimes in other orders wait for each other"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_binding_that_another_handle_overlaps_across_two_runtimes::to_binds_both_runtimes_and_the_other_handle_is_refused",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        runtimes.sort_unstable_by_key(|runtime| Arc::as_ptr(runtime));\n        runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));\n"
+replace = "        let mut seen = std::collections::HashSet::new();\n        runtimes.retain(|runtime| seen.insert(Arc::as_ptr(*runtime)));\n"

@@ -1,0 +1,11 @@
+about = "each generate_route_list* call gives its listings and its generator the runtime that listings composed by hand share instead of a runtime of their own"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_while_another_runtime_of_the_process_uses_the_root::when_it_holds_another_handle_for_the_root::to_binds_the_runtime_of_the_call_and_leaves_the_other",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let runtime = Arc::new(crate::static_routes::StaticRuntime::default());\n"
+replace = "        let runtime = crate::static_routes::StaticRuntime::shared();\n"

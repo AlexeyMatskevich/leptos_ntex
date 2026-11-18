@@ -325,6 +325,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::AssetOpening
         | BlockingStep::AssetChosen
         | BlockingStep::PolicyStorageOpening
+        | BlockingStep::PolicyRuntimeLocking
         | BlockingStep::SiteRootOpening
         | BlockingStep::LockEntryClassified
         | BlockingStep::EntryLookedUp
