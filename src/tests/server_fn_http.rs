@@ -364,6 +364,9 @@ struct RequestSpec {
     hosts: Vec<&'static str>,
     limit: usize,
     declared: Option<&'static str>,
+    /// The lengths of the chunks of the body, in order; none: the body is
+    /// one chunk.
+    pieces: &'static [usize],
 }
 impl Default for RequestSpec {
     fn default() -> Self {
@@ -376,25 +379,21 @@ impl Default for RequestSpec {
             hosts: vec!["example.test:8080"],
             limit: crate::DEFAULT_PAYLOAD_LIMIT,
             declared: None,
+            pieces: &[],
         }
     }
 }
 
 impl RequestSpec {
-    /// The call that this specification describes, whose body is one chunk,
-    /// or none when the body is empty.
+    /// The call that this specification describes, whose body arrives in
+    /// the chunks of [`Self::pieces`], or has no chunk when it is empty.
     fn call(self) -> Call {
-        let content_type = if self.uri == DrainStreamingInput::PATH {
-            "application/octet-stream"
-        } else {
-            "application/x-www-form-urlencoded"
-        };
         let mut call = Call {
             method: self.method,
-            target: self.uri,
+            target: self.uri.clone(),
             ..Call::default()
         }
-        .header("content-type", content_type);
+        .header("content-type", content_type(&self.uri));
         for value in self.hosts {
             call = call.header("host", value);
         }
@@ -410,9 +409,40 @@ impl RequestSpec {
         if self.body.is_empty() {
             call
         } else {
-            call.body([self.body])
+            call.body(chunked(self.body.as_bytes(), self.pieces))
         }
     }
+}
+
+/// The `Content-Type` of a call of the function at `uri`.
+fn content_type(uri: &str) -> &'static str {
+    if uri == DrainStreamingInput::PATH || uri == CountReadBytes::PATH {
+        "application/octet-stream"
+    } else {
+        "application/x-www-form-urlencoded"
+    }
+}
+
+/// `body` cut into chunks of the lengths `pieces`, in order; one chunk when
+/// `pieces` is empty.
+fn chunked(body: &[u8], pieces: &[usize]) -> Vec<Vec<u8>> {
+    if pieces.is_empty() {
+        return vec![body.to_vec()];
+    }
+    assert_eq!(
+        pieces.iter().sum::<usize>(),
+        body.len(),
+        "the lengths of the chunks add up to the length of the body"
+    );
+    let mut rest = body;
+    pieces
+        .iter()
+        .map(|length| {
+            let (chunk, tail) = rest.split_at(*length);
+            rest = tail;
+            chunk.to_vec()
+        })
+        .collect()
 }
 
 /// How the adapter is mounted to serve the server functions of a
@@ -518,9 +548,16 @@ async fn response(spec: RequestSpec, mount: Mount) -> Snapshot {
 }
 
 async fn served(spec: RequestSpec, registration: Registration) -> Snapshot {
+    let limit = spec.limit;
+    served_call(spec.call(), limit, registration).await
+}
+
+/// The response to `call` from an application with the payload limit
+/// `limit` whose server functions `registration` serves.
+async fn served_call(call: Call, limit: usize, registration: Registration) -> Snapshot {
     let app = NtexApp::new().with_config(
         ntex::web::WebAppConfig::new()
-            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit)),
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
     );
     let app = match registration {
         Registration::Mounted(mount) => mount.on(app),
@@ -530,7 +567,62 @@ async fn served(spec: RequestSpec, registration: Registration) -> Snapshot {
         ),
     };
     let app = test::init_service(app).await;
-    support::http::call(&app, spec.call()).await
+    support::http::call(&app, call).await
+}
+
+/// `{"name": "Alice"}` in CBOR (RFC 8949): `A1` a map of one pair,
+/// `64 6E 61 6D 65` the text "name", `65 41 6C 69 63 65` the text "Alice".
+const ALICE_IN_CBOR: [u8; 12] = [
+    0xA1, 0x64, 0x6E, 0x61, 0x6D, 0x65, 0x65, 0x41, 0x6C, 0x69, 0x63, 0x65,
+];
+
+/// The responses on each mount of [`Mount::ALL`] to a call of
+/// [`EchoNameCbor`] with [`ALICE_IN_CBOR`] in the chunks of `pieces`, under
+/// the payload limit `limit`.
+async fn cbor_answers(pieces: &'static [usize], limit: usize) -> Vec<(Mount, Snapshot)> {
+    let call = Call::post(EchoNameCbor::PATH)
+        .header("host", "example.test:8080")
+        .header("content-type", "application/cbor")
+        .header("accept", "application/json")
+        .body(chunked(&ALICE_IN_CBOR, pieces));
+    let mut answers = Vec::new();
+    for mount in Mount::ALL {
+        let answer = served_call(call.clone(), limit, Registration::Mounted(mount)).await;
+        answers.push((mount, answer));
+    }
+    answers
+}
+
+/// The responses on each mount of [`Mount::ALL`] to a call of the function
+/// at `uri` under a payload limit of 16 bytes, whose body is `first` and
+/// then fails with `PayloadError::Incomplete`.
+async fn answers_to_a_body_failing_after(
+    uri: &'static str,
+    first: &'static str,
+) -> Vec<(Mount, Snapshot)> {
+    let mut answers = Vec::new();
+    for mount in Mount::ALL {
+        let app = test::init_service(
+            mount.on(NtexApp::new().with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(16)),
+            )),
+        )
+        .await;
+        let body = futures::stream::iter([
+            Ok(ntex::util::Bytes::from_static(first.as_bytes())),
+            Err(ntex::http::error::PayloadError::Incomplete(None)),
+        ]);
+        let mut request = test::TestRequest::with_uri(uri)
+            .method(Method::POST)
+            .header(header::HOST, "example.test:8080")
+            .header(header::CONTENT_TYPE, content_type(uri))
+            .header(header::ACCEPT, "application/json")
+            .to_request();
+        request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
+        answers.push((mount, support::http::answer(&app, request).await));
+    }
+    answers
 }
 fn have_client_redirect(response: &Snapshot) -> AssertionResult {
     equal(true)(&!response.head.values(REDIRECT_HEADER).is_empty())
@@ -579,7 +671,12 @@ fn form_spec_with_two_host_lines(referer: Option<&'static str>, error: bool) -> 
         ..form_spec("text/html", referer, error)
     }
 }
-fn payload_spec(streaming: bool, length: usize, limit: usize) -> RequestSpec {
+fn payload_spec(
+    streaming: bool,
+    length: usize,
+    limit: usize,
+    pieces: &'static [usize],
+) -> RequestSpec {
     RequestSpec {
         uri: if streaming {
             DrainStreamingInput::PATH
@@ -593,6 +690,7 @@ fn payload_spec(streaming: bool, length: usize, limit: usize) -> RequestSpec {
             format!("name={}", "A".repeat(length - 5))
         },
         limit,
+        pieces,
         ..Default::default()
     }
 }
@@ -1009,8 +1107,8 @@ const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route 
 
 // A call of a server function over HTTP, for the HTTP client of the
 // function: the tree goes by the mount, the methods of the path and of the
-// request, the length and the reading of the body, the answer of the chain
-// and the form redirect. The blocks `redirect_options`,
+// request, the length, the chunks, the reading and a failure of the body,
+// the answer of the chain and the form redirect. The blocks `redirect_options`,
 // `explicit_registration`, `registered_service_lookup`,
 // `server_function_listing` and `a_middleware_factory` describe other
 // subjects.
@@ -1211,29 +1309,106 @@ lets_expect! {
             }
         }
     }
-    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(false, length, limit)))) as buffered_payload {
+    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(false, length, limit, pieces)))) as buffered_payload {
         let length = 8usize;
         let limit = 32usize;
+        let pieces: &'static [usize] = &[];
         to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAA\"")) }
         when size_equals_limit {
             let length = 32usize;
             to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAAAAAAAAAAAAAAAAAAAAAAAAAA\"")) }
+            // The first chunk is `name=`, so only the chunks joined in order give the name.
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[5, 20, 7];
+                to accept_the_joined_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAAAAAAAAAAAAAAAAAAAAAAAAAA\"")) }
+            }
         }
         when size_is_one_above_limit {
             let length = 33usize;
             to reject_body { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
+            // Each chunk is within the limit; the last, one byte long, takes the sum past it.
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[16, 16, 1];
+                to reject_the_accumulated_body { on_every_mount(have_status(413)) }
+            }
         }
         when size_is_far_above_limit {
             let length = 105usize;
             to report_configured_limit { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
     }
-    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(true, length, 16)))) as drained_stream_payload {
+    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(true, length, 16, pieces)))) as drained_stream_payload {
         let length = 8usize;
+        let pieces: &'static [usize] = &[];
         to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("8")) }
-        when size_equals_limit { let length = 16usize; to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("16")) } }
-        when size_is_one_above_limit { let length = 17usize; to reject_before_response { on_every_mount(have_status(413)) } }
+        when size_equals_limit {
+            let length = 16usize;
+            to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[6, 7, 3];
+                to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+            }
+        }
+        when size_is_one_above_limit {
+            let length = 17usize;
+            to reject_before_response { on_every_mount(have_status(413)) }
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[6, 6, 5];
+                to reject_before_response { on_every_mount(have_status(413)) }
+            }
+        }
         when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(413)) } }
+    }
+    // The body is the 12 bytes of `ALICE_IN_CBOR`; the limit varies around them.
+    expect(support::runtime::run(move || cbor_answers(pieces, limit))) as bytes_payload {
+        let limit = 32usize;
+        let pieces: &'static [usize] = &[];
+        to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+        when size_equals_limit {
+            let limit = 12usize;
+            to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+            // The chunks follow the items of the map: its head, the key, the value.
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[1, 5, 6];
+                to accept_the_joined_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+            }
+        }
+        when size_is_one_above_limit {
+            let limit = 11usize;
+            to reject_body { on_every_mount(have_status(413)) }
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[1, 5, 6];
+                to reject_the_accumulated_body { on_every_mount(have_status(413)) }
+            }
+        }
+    }
+    // The function would answer 200 with the number of bytes it read before
+    // the failure: "0" for one chunk of 17 bytes, "12" for the chunks 6, 6, 5.
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: CountReadBytes::PATH.into(), body: "A".repeat(length), limit: 16, pieces, ..Default::default() }))) as a_stream_payload_whose_failure_the_function_ignores {
+        let length = 16usize;
+        let pieces: &'static [usize] = &[];
+        // Without a failure the function makes no choice, so the arrival is not opened here.
+        to answer_with_what_it_read { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+        when size_is_one_above_limit {
+            let length = 17usize;
+            to reject_before_response { on_every_mount(have_status(413)) }
+            when it_arrives_in_several_chunks {
+                let pieces: &'static [usize] = &[6, 6, 5];
+                to reject_before_response { on_every_mount(have_status(413)) }
+            }
+        }
+    }
+    // The first chunk is a whole body of its own, so a reader that took the
+    // failure for the end would answer with the function.
+    expect(support::runtime::run(move || answers_to_a_body_failing_after(uri, first))) as a_payload_that_fails_in_transit {
+        let uri = EchoName::PATH;
+        let first = "name=A";
+        to is_answered_as_a_failed_call { on_every_mount(have_status(500)) }
+        when a_function_reads_it_as_a_stream_and_answers_despite_the_failure {
+            let uri = CountReadBytes::PATH;
+            let first = "AAAAAA";
+            to keeps_the_answer_of_the_function { on_every_mount(have_status(200)), on_every_mount(have_body("6")) }
+        }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
         let declared = None;

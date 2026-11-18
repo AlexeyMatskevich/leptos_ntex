@@ -1,0 +1,13 @@
+about = "try_into_bytes reads the body of a server function as text with invalid UTF-8 replaced"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_bytes_payload::to_accept_small_body",
+    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::to_accept_inclusive_limit",
+    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "        Body::collect(self.native)\n            .await\n            .map_err(Error::from_server_fn_error)\n    }\n"
+replace = "        Body::collect(self.native)\n            .await\n            .map(|bytes| SfBytes::from(String::from_utf8_lossy(&bytes).into_owned()))\n            .map_err(Error::from_server_fn_error)\n    }\n"

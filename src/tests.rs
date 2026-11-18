@@ -377,15 +377,26 @@ async fn always_err() -> Result<(), ServerFnError> {
     Err(ServerFnError::new("boom"))
 }
 
+#[server(
+    name = EchoNameCbor,
+    prefix = "/api",
+    endpoint = "echo_name_cbor",
+    input = server_fn::codec::Cbor,
+    server = crate::NtexServerFnBackend
+)]
+async fn echo_name_cbor(name: String) -> Result<String, ServerFnError> {
+    Ok(format!("Hello, {name}"))
+}
+
 /// Streaming-INPUT server fn (`input = StreamingText`): the request body is
-/// decoded by [`NtexRequest::try_into_stream`], whose per-chunk payload-limit
-/// boundary (`cumulative > limit`) is what
-/// `streaming_input_payload_limit_boundary` pins. The fn fully drains the input
-/// and returns the total number of received bytes, so a non-overflowing body
-/// surfaces as `200 OK` with that count (proving the drain ran), while an
-/// overflow trips the request-scoped `PayloadTooLarge` marker the dispatcher
-/// promotes to 413. Distinct from the buffered `try_into_bytes` path the
-/// existing 413 tests exercise and from the `Websocket` echo (which uses
+/// decoded by [`NtexRequest::try_into_stream`], whose payload-limit boundary
+/// (`cumulative > limit`) is what `drained_stream_payload` in `server_fn_http`
+/// pins. The fn fully drains the input and returns the total number of
+/// received bytes, so a non-overflowing body surfaces as `200 OK` with that
+/// count (proving the drain ran), while an overflow trips the request-scoped
+/// `PayloadTooLarge` marker the dispatcher promotes to 413. Distinct from the
+/// buffered `try_into_string` and `try_into_bytes` paths of `EchoName` and
+/// `EchoNameCbor` and from the `Websocket` echo (which uses
 /// `try_into_websocket`, not `try_into_stream`).
 #[server(
     name = DrainStreamingInput,
@@ -402,6 +413,27 @@ async fn drain_streaming_input(
     let mut stream = input.into_inner();
     while let Some(chunk) = stream.next().await {
         total += chunk?.len();
+    }
+    Ok(total)
+}
+
+/// A streaming-input server fn that reads its input to the end, skips the
+/// error that ends it and answers the number of bytes of the chunks it read.
+#[server(
+    name = CountReadBytes,
+    prefix = "/api",
+    endpoint = "count_read_bytes",
+    input = server_fn::codec::StreamingText,
+    server = crate::NtexServerFnBackend
+)]
+async fn count_read_bytes(input: server_fn::codec::TextStream) -> Result<usize, ServerFnError> {
+    use futures::StreamExt;
+    let mut total = 0usize;
+    let mut stream = input.into_inner();
+    while let Some(chunk) = stream.next().await {
+        if let Ok(chunk) = chunk {
+            total += chunk.len();
+        }
     }
     Ok(total)
 }

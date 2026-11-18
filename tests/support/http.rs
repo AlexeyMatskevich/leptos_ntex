@@ -128,8 +128,8 @@ pub struct Snapshot {
 /// Fails the leaf through `super::runtime::fail`, with a message that names
 /// what the stand cannot deliver, when the method is not a valid method
 /// name, when `ntex::url::Url::parse_target` refuses the target, or when a header line is
-/// not a valid name and value; such a call exists only on a wire stand. Panics when the
-/// service fails or the body of the response fails.
+/// not a valid name and value; such a call exists only on a wire stand. Panics as
+/// [`answer`] does.
 pub async fn call<E>(service: &Pipeline<Request, Response, E>, call: Call) -> Snapshot
 where
     E: std::fmt::Debug + 'static,
@@ -159,6 +159,18 @@ where
         .map(|chunk| Ok(Bytes::from(chunk)))
         .collect::<Vec<_>>();
     drop(request.replace_payload(Payload::from_stream(stream::iter(chunks))));
+    answer(service, request).await
+}
+
+/// Calls `service` in process with `request` and reads the response whole.
+///
+/// # Panics
+///
+/// Panics when the service fails or the body of the response fails.
+pub async fn answer<E>(service: &Pipeline<Request, Response, E>, request: Request) -> Snapshot
+where
+    E: std::fmt::Debug + 'static,
+{
     let response = service
         .call(request)
         .await

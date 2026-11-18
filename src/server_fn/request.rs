@@ -787,12 +787,14 @@ mod tests {
         }
     }
 
-    fn string_body(bytes: &'static [u8]) -> Result<String, BodyError> {
+    /// What `try_into_string` reads from a body that arrives as `chunks`.
+    fn string_body(chunks: Vec<&'static [u8]>) -> Result<String, BodyError> {
         crate::tests::support::runtime::run(move || async move {
             let http_req = test::TestRequest::default().to_http_request();
-            let chunks = futures::stream::iter([Ok::<_, ntex::http::error::PayloadError>(
-                NBytes::from_static(bytes),
-            )]);
+            let chunks =
+                futures::stream::iter(chunks.into_iter().map(|chunk| {
+                    Ok::<_, ntex::http::error::PayloadError>(NBytes::from_static(chunk))
+                }));
             let req = NtexRequest::from((http_req, Payload::from_stream(chunks)));
             let result = <NtexRequest as Req<E, E, E>>::try_into_string(req).await;
             result.map_err(body_error)
@@ -802,7 +804,6 @@ mod tests {
     #[derive(Debug)]
     struct StreamObservation {
         items: Vec<Result<Vec<u8>, BodyError>>,
-        overflow_marked: bool,
     }
 
     // A real trailing chunk distinguishes a terminal error from a stream that
@@ -818,7 +819,7 @@ mod tests {
                 second,
                 Ok(NBytes::from_static(b"CCC")),
             ]);
-            let req = NtexRequest::from((http_req.clone(), Payload::from_stream(chunks)));
+            let req = NtexRequest::from((http_req, Payload::from_stream(chunks)));
             let stream = <NtexRequest as Req<E, E, E>>::try_into_stream(req)
                 .expect("request stream construction must succeed");
             let items: Vec<Result<Vec<u8>, BodyError>> = stream
@@ -828,18 +829,20 @@ mod tests {
                 })
                 .collect()
                 .await;
-            let overflow_marked = http_req.extensions().get::<PayloadTooLarge>().is_some();
-            StreamObservation {
-                items,
-                overflow_marked,
-            }
+            StreamObservation { items }
         })
     }
 
     lets_expect! {
-        expect(string_body(bytes)) as request_body_as_string {
+        expect(string_body(chunks)) as request_body_as_string {
             let bytes: &'static [u8] = "Привет".as_bytes();
+            let chunks = vec![bytes];
             to preserves_the_utf8_text { equal(Ok("Привет".to_string())) }
+            // The first chunk holds the first of the two bytes of "П".
+            when the_bytes_arrive_in_chunks_that_split_a_character {
+                let chunks = vec![&bytes[..1], &bytes[1..]];
+                to preserves_the_utf8_text { equal(Ok("Привет".to_string())) }
+            }
             when the_bytes_are_invalid_utf8 {
                 let bytes: &'static [u8] = b"ok\xff";
                 to reports_the_structured_utf8_error {
@@ -852,22 +855,19 @@ mod tests {
     lets_expect! {
         expect(stream_body(Ok(NBytes::from_static(second)))) as cumulative_request_payload {
             let second: &'static [u8] = b"BBBBBB";
-            to forwards_every_chunk_without_marking_overflow {
+            to forwards_every_chunk {
                 have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Ok(b"BBBBBB".to_vec()), Ok(b"CCC".to_vec())]),
-                have(overflow_marked) equal(false),
             }
             when the_cumulative_size_equals_the_limit {
                 let second: &'static [u8] = b"BBBBBBB";
                 to forwards_every_chunk_at_the_limit {
                     have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Ok(b"BBBBBBB".to_vec()), Ok(b"CCC".to_vec())]),
-                    have(overflow_marked) equal(false),
                 }
             }
             when the_second_chunk_crosses_the_limit {
                 let second: &'static [u8] = b"BBBBBBBBBBB";
                 to reports_overflow_and_stops_before_the_trailing_chunk {
                     have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Err(BodyError::Args("payload exceeds limit of 16 bytes".to_string()))]),
-                    have(overflow_marked) equal(true),
                 }
             }
         }
@@ -877,7 +877,6 @@ mod tests {
         expect(stream_body(Err(ntex::http::error::PayloadError::Incomplete(None)))) as payload_transport_failure {
             to preserves_the_cause_and_stops_before_the_trailing_chunk {
                 have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Err(BodyError::Args("A payload reached EOF, but is not complete. With error: None".to_string()))]),
-                have(overflow_marked) equal(false),
             }
         }
     }

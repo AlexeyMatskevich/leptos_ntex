@@ -1,0 +1,14 @@
+about = "the reader of the body of a server function compares each chunk alone with the payload limit, so a body of chunks within the limit passes whatever its sum"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_buffered_payload::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_the_accumulated_body",
+    "tests::server_fn_http::expect_bytes_payload::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_the_accumulated_body",
+    "tests::server_fn_http::expect_drained_stream_payload::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_before_response",
+    "tests::server_fn_http::expect_a_stream_payload_whose_failure_the_function_ignores::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_before_response",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "let (limit, seen) = (self.limit, self.seen);"
+replace = "let (limit, seen) = (self.limit, 0usize);"

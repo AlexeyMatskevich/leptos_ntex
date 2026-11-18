@@ -1,0 +1,12 @@
+about = "a failure of the payload of a server function in transit marks the request as too large, so it is answered 413"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_payload_that_fails_in_transit::to_is_answered_as_a_failed_call",
+    "tests::server_fn_http::expect_a_payload_that_fails_in_transit::when_a_function_reads_it_as_a_stream_and_answers_despite_the_failure::to_keeps_the_answer_of_the_function",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "                Some(Err(error)) => Some(Err(ServerFnErrorErr::Args(error.to_string()))),\n"
+replace = "                Some(Err(error)) => {\n                    request.extensions_mut().insert(PayloadTooLarge);\n                    Some(Err(ServerFnErrorErr::Args(error.to_string())))\n                }\n"
