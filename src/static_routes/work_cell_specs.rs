@@ -341,7 +341,8 @@ struct Seen {
     /// result.
     lost_channels: usize,
     position: Position,
-    /// The admitted callers the work holds; none once it has ended.
+    /// The admitted callers the work holds whose receiver of the result
+    /// still exists; none once the work has ended.
     callers: usize,
     /// The callers of the cell that still wait for a result of the work.
     waiting: usize,
@@ -848,7 +849,7 @@ impl Bench {
                 };
                 (
                     position,
-                    open.callers.len(),
+                    open.callers.reachable(),
                     open.offered.is_held(),
                     open.refresh_due,
                     open.streams.any_live(),

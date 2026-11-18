@@ -364,8 +364,8 @@ struct RequestSpec {
     hosts: Vec<&'static str>,
     limit: usize,
     declared: Option<&'static str>,
-    /// The lengths of the chunks of the body, in order; none: the body is
-    /// one chunk.
+    /// The lengths of the chunks of the body, in order, as [`chunked`] takes
+    /// them.
     pieces: &'static [usize],
 }
 impl Default for RequestSpec {
@@ -386,7 +386,7 @@ impl Default for RequestSpec {
 
 impl RequestSpec {
     /// The call that this specification describes, whose body arrives in
-    /// the chunks of [`Self::pieces`], or has no chunk when it is empty.
+    /// the chunks that [`chunked`] cuts.
     fn call(self) -> Call {
         let mut call = Call {
             method: self.method,
@@ -406,11 +406,7 @@ impl RequestSpec {
         if let Some(value) = self.declared {
             call = call.header("content-length", value);
         }
-        if self.body.is_empty() {
-            call
-        } else {
-            call.body(chunked(self.body.as_bytes(), self.pieces))
-        }
+        call.body(chunked(self.body.as_bytes(), self.pieces))
     }
 }
 
@@ -423,11 +419,21 @@ fn content_type(uri: &str) -> &'static str {
     }
 }
 
-/// `body` cut into chunks of the lengths `pieces`, in order; one chunk when
-/// `pieces` is empty.
+/// `body` cut into chunks of the lengths `pieces`, in order, empty chunks
+/// included. When `pieces` is empty, an empty body has no chunk and any other
+/// body is one chunk.
+///
+/// # Panics
+///
+/// When `pieces` is not empty and its lengths do not add up to the length of
+/// `body`.
 fn chunked(body: &[u8], pieces: &[usize]) -> Vec<Vec<u8>> {
     if pieces.is_empty() {
-        return vec![body.to_vec()];
+        return if body.is_empty() {
+            Vec::new()
+        } else {
+            vec![body.to_vec()]
+        };
     }
     assert_eq!(
         pieces.iter().sum::<usize>(),

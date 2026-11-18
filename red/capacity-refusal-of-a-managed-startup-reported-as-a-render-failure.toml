@@ -1,0 +1,12 @@
+about = "a managed initial generation reports a path whose render it refused for capacity as a failed render with the message of the refusal"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::when_a_later_path_exhausts_subscription_capacity::to_reports_typed_partial_failure_and_retains_completed_artifacts",
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::when_render_capacity_is_zero::to_refuses_every_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        Err(failure) => failures.push((path, failure.error)),\n                                    }\n                                } else {\n"
+replace = "                                        Err(failure) => failures.push((path, StaticPolicyError::Render(failure.error.to_string()))),\n                                    }\n                                } else {\n"

@@ -1,0 +1,24 @@
+about = "a managed initial generation in which no path failed returns an error with no failures instead of its report"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::to_reports_completed_paths",
+    "static_routes::work_specs::expect_managed_static_startup::when_a_listing_is_not_static::to_skips_it_without_failure",
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::to_completes_every_page",
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::when_a_refresh_of_an_earlier_page_holds_the_slot::to_completes_every_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_caller_spells_the_site_root_of_the_generation::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_caller_spells_the_site_root_of_the_generation::when_the_caller_is_a_startup_page::when_the_generation_has_no_policy::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_caller_spells_it_through_a_missing_directory::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_caller_spells_it_through_a_missing_directory::when_the_caller_is_a_startup_page::when_the_generation_has_no_policy::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_the_directory_above::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_the_directory_above::when_the_caller_is_a_startup_page::when_the_generation_has_no_policy::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_two_directories_above::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_two_directories_above::when_the_caller_is_a_startup_page::when_the_generation_has_no_policy::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_a_held_directory_below::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_a_held_directory_below::when_the_caller_is_a_startup_page::when_the_generation_has_no_policy::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        if failures.is_empty() {\n                            Ok(report)\n                        } else {\n                            Err(StaticGenerationError {\n                                completed: report.completed,\n                                failures,\n                            })\n                        }\n"
+replace = "                        Err(StaticGenerationError {\n                            completed: report.completed,\n                            failures,\n                        })\n"

@@ -277,9 +277,44 @@ enum StartupCase {
     Partial,
     Nonstatic,
 }
-/// The completed pages, each failure as its path and the message of its
-/// error, and the page files below the site root.
-async fn startup(case: StartupCase) -> (usize, Vec<(String, String)>, Vec<String>) {
+/// What `try_generate` returned: the completed pages, the paths of its
+/// failures in their order, `None` when it returned `Ok`, and the errors of
+/// those paths in the same order.
+#[derive(Debug)]
+struct Generated {
+    completed: usize,
+    failed: Option<Vec<String>>,
+    errors: Vec<StaticPolicyError>,
+}
+
+/// `result`, a return of `try_generate`, as [`Generated`] holds it.
+fn generated(result: Result<StaticGenerationReport, StaticGenerationError>) -> Generated {
+    match result {
+        Ok(report) => Generated {
+            completed: report.completed,
+            failed: None,
+            errors: Vec::new(),
+        },
+        Err(error) => {
+            let (failed, errors) = error.failures().iter().cloned().unzip();
+            Generated {
+                completed: error.completed(),
+                failed: Some(failed),
+                errors,
+            }
+        }
+    }
+}
+
+/// How a startup generation of [`startup_shell`] ended.
+#[derive(Debug)]
+struct Startup {
+    generated: Generated,
+    /// The page files below the site root, as [`page_files`] lists them.
+    pages: Vec<String>,
+}
+
+async fn startup(case: StartupCase) -> Startup {
     let root = crate::tests::support::root::TempRoot::new("static_policy_startup");
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
@@ -305,18 +340,7 @@ async fn startup(case: StartupCase) -> (usize, Vec<(String, String)>, Vec<String
     };
     let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
     policy.configure_generator(&generator).unwrap();
-    let result = generator.try_generate(&options(&root)).await;
-    let (completed, failures) = match result {
-        Ok(report) => (report.completed, Vec::new()),
-        Err(error) => (
-            error.completed(),
-            error
-                .failures()
-                .iter()
-                .map(|(path, error)| (path.clone(), error.to_string()))
-                .collect(),
-        ),
-    };
+    let generated = generated(generator.try_generate(&options(&root)).await);
     let pages = page_files(&root);
     if signals.active.load(Ordering::SeqCst) != 0 {
         let (sender, receiver) = oneshot::channel();
@@ -324,25 +348,16 @@ async fn startup(case: StartupCase) -> (usize, Vec<(String, String)>, Vec<String
         drop(close);
         receiver.await.unwrap();
     }
-    (completed, failures, pages)
+    Startup { generated, pages }
 }
 
-/// One of the two paths that declare a stream is refused for the stream
-/// capacity, and the page of the other path is the only page.
-fn refuse_one_of_the_two_paths_that_declare_a_stream(
-    seen: &(usize, Vec<(String, String)>, Vec<String>),
-) -> AssertionResult {
-    let either = [("/two", "one.html"), ("/one", "two.html")].map(|(refused, page)| {
-        (
-            1,
-            vec![(
-                refused.to_owned(),
-                "static subscriptions capacity exhausted (limit 1)".to_owned(),
-            )],
-            vec![page.to_owned()],
-        )
-    });
-    if either.contains(seen) {
+/// One of the two paths that declare a stream is refused, and the page of
+/// the other path is the only page.
+fn refuse_one_of_the_two_paths_that_declare_a_stream(seen: &Startup) -> AssertionResult {
+    let either = [("/two", "one.html"), ("/one", "two.html")]
+        .map(|(refused, page)| (Some(vec![refused.to_owned()]), vec![page.to_owned()]));
+    let seen = (seen.generated.failed.clone(), seen.pages.clone());
+    if either.contains(&seen) {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
@@ -415,11 +430,11 @@ fn refreshed_shell(signals: Arc<Signals>, hold: Arc<RefreshHold>) -> impl IntoVi
 }
 
 /// How startup generation with an early refresh ended.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct EarlyRefresh {
-    /// The completed pages, each failed page with its error as it prints,
-    /// and how many subscriptions were installed.
-    outcome: (usize, Vec<(String, String)>, usize),
+    generated: Generated,
+    /// How many subscriptions were installed.
+    installed: usize,
     /// What became of the refresh of `/one` by the time `try_generate`
     /// returned.
     refresh: Refresh,
@@ -499,17 +514,7 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
         Refresh::ArmedWithoutASlot
     };
     hold.release();
-    let (completed, failures) = match result {
-        Ok(report) => (report.completed, Vec::new()),
-        Err(error) => (
-            error.completed(),
-            error
-                .failures()
-                .iter()
-                .map(|(path, error)| (path.clone(), error.to_string()))
-                .collect(),
-        ),
-    };
+    let generated = generated(result);
     let installed = signals.created.load(Ordering::SeqCst);
     signals.close();
     futures::future::poll_fn(|cx| {
@@ -522,7 +527,8 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
     })
     .await;
     EarlyRefresh {
-        outcome: (completed, failures, installed),
+        generated,
+        installed,
         refresh,
     }
 }
@@ -624,49 +630,51 @@ lets_expect! {
     expect(run(move || startup(case))) as managed_static_startup {
         let case = StartupCase::Admitted;
         to reports_completed_paths {
-            equal((
-                3,
-                Vec::<(String, String)>::new(),
-                vec!["dynamic.html".to_owned(), "one.html".to_owned(), "two.html".to_owned()],
-            ))
+            have(generated.completed) equal(3),
+            have(generated.failed) equal(None),
+            have(pages) equal(vec!["dynamic.html".to_owned(), "one.html".to_owned(), "two.html".to_owned()])
         }
         when a_later_path_exhausts_subscription_capacity {
             let case = StartupCase::Partial;
             to reports_typed_partial_failure_and_retains_completed_artifacts {
+                have(generated.completed) equal(1),
+                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::WorkCapacity { resource: "subscriptions", limit: 1 })),
                 refuse_one_of_the_two_paths_that_declare_a_stream
             }
         }
         when a_listing_is_not_static {
             let case = StartupCase::Nonstatic;
             to skips_it_without_failure {
-                equal((
-                    2,
-                    Vec::<(String, String)>::new(),
-                    vec!["one.html".to_owned(), "two.html".to_owned()],
-                ))
+                have(generated.completed) equal(2),
+                have(generated.failed) equal(None),
+                have(pages) equal(vec!["one.html".to_owned(), "two.html".to_owned()])
             }
         }
     }
     expect(support::runtime::run(move || startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {
         let renders = 2;
-        to completes_every_page { have(outcome) equal((2, Vec::<(String, String)>::new(), 2)) }
+        to completes_every_page {
+            have(generated.completed) equal(2),
+            have(generated.failed) equal(None),
+            have(installed) equal(2)
+        }
         to renders_the_later_page_beside_the_refresh { have(refresh) equal(Refresh::HeldWhileNobodyWaited) }
         when a_refresh_of_an_earlier_page_holds_the_slot {
             let renders = 1;
-            to completes_every_page { have(outcome) equal((2, Vec::<(String, String)>::new(), 2)) }
+            to completes_every_page {
+                have(generated.completed) equal(2),
+                have(generated.failed) equal(None),
+                have(installed) equal(2)
+            }
             to queues_the_later_page_for_the_slot { have(refresh) equal(Refresh::ReleasedForAWaitingGeneration) }
         }
         when render_capacity_is_zero {
             let renders = 0;
             to refuses_every_page {
-                have(outcome) equal((
-                    0,
-                    vec![
-                        ("/one".to_owned(), "static renders capacity exhausted (limit 0)".to_owned()),
-                        ("/two".to_owned(), "static renders capacity exhausted (limit 0)".to_owned()),
-                    ],
-                    0,
-                ))
+                have(generated.completed) equal(0),
+                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::WorkCapacity { resource: "renders", limit: 0 })),
+                have(generated.failed) equal(Some(vec!["/one".to_owned(), "/two".to_owned()])),
+                have(installed) equal(0)
             }
             to holds_no_refresh { have(refresh) equal(Refresh::NotArmed) }
         }
@@ -2202,8 +2210,8 @@ enum Answer {
     /// The status of the response and the render that its body holds.
     Response(StatusCode, Option<String>),
     /// The number of pages that `try_generate` completed, and of those it
-    /// failed.
-    Report(usize, usize),
+    /// failed, `None` when it returned `Ok`.
+    Report(usize, Option<usize>),
 }
 
 /// What [`offered_render`] observes.
@@ -2274,22 +2282,27 @@ fn render_in(text: &str) -> Option<String> {
 }
 
 /// The page files below `root`, outside the metadata directories, as paths
-/// relative to `root`.
+/// relative to `root`: each regular file named `*.html`, and each entry that
+/// is neither a directory nor a regular file, marked as such.
 fn page_files(root: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, pages: &mut Vec<String>) {
         for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+            let entry = entry.unwrap();
+            let path = entry.path();
             if path.file_name().unwrap() == METADATA_DIRECTORY {
                 continue;
             }
-            if path.is_dir() {
+            let kind = entry.file_type().unwrap();
+            let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+            if kind.is_dir() {
                 walk(root, &path, pages);
+            } else if !kind.is_file() {
+                pages.push(format!("{relative} (not a regular file)"));
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == "html")
             {
-                let relative = path.strip_prefix(root).unwrap();
-                pages.push(relative.to_string_lossy().into_owned());
+                pages.push(relative.into_owned());
             }
         }
     }
@@ -2397,10 +2410,13 @@ async fn offered_render(root: OfferingRoot, policy: WorkPolicy, offer: Offer) ->
             let body = test::read_body(response).await;
             Answer::Response(status, render_in(&String::from_utf8_lossy(&body)))
         }
-        Offer::AStartupPage => match generator.try_generate(&options(&caller_root)).await {
-            Ok(report) => Answer::Report(report.completed, 0),
-            Err(error) => Answer::Report(error.completed(), error.failures().len()),
-        },
+        Offer::AStartupPage => {
+            let generated = generated(generator.try_generate(&options(&caller_root)).await);
+            Answer::Report(
+                generated.completed,
+                generated.failed.map(|failed| failed.len()),
+            )
+        }
     };
     let read_entry = || {
         fs::read_to_string(&entry)
@@ -2440,12 +2456,12 @@ lets_expect! {
             when the_caller_is_a_startup_page {
                 let offer = Offer::AStartupPage;
                 to publishes_it_into_its_own_page_file_and_completes_the_page {
-                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                 }
                 when the_generation_has_no_policy {
                     let policy = WorkPolicy::Unbound;
                     to publishes_it_into_its_own_page_file_and_completes_the_page {
-                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                     }
                 }
             }
@@ -2464,12 +2480,12 @@ lets_expect! {
             when the_caller_is_a_startup_page {
                 let offer = Offer::AStartupPage;
                 to publishes_it_into_its_own_page_file_and_completes_the_page {
-                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                 }
                 when the_generation_has_no_policy {
                     let policy = WorkPolicy::Unbound;
                     to publishes_it_into_its_own_page_file_and_completes_the_page {
-                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                     }
                 }
             }
@@ -2488,12 +2504,12 @@ lets_expect! {
             when the_caller_is_a_startup_page {
                 let offer = Offer::AStartupPage;
                 to publishes_it_into_its_own_page_file_and_completes_the_page {
-                    equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, 0)))
+                    equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, None)))
                 }
                 when the_generation_has_no_policy {
                     let policy = WorkPolicy::Unbound;
                     to publishes_it_into_its_own_page_file_and_completes_the_page {
-                        equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, 0)))
+                        equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, None)))
                     }
                 }
             }
@@ -2512,12 +2528,12 @@ lets_expect! {
             when the_caller_is_a_startup_page {
                 let offer = Offer::AStartupPage;
                 to publishes_it_into_its_own_page_file_and_completes_the_page {
-                    equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, 0)))
+                    equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, None)))
                 }
                 when the_generation_has_no_policy {
                     let policy = WorkPolicy::Unbound;
                     to publishes_it_into_its_own_page_file_and_completes_the_page {
-                        equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, 0)))
+                        equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, None)))
                     }
                 }
             }
@@ -2536,12 +2552,12 @@ lets_expect! {
             when the_caller_is_a_startup_page {
                 let offer = Offer::AStartupPage;
                 to publishes_it_into_its_own_page_file_and_completes_the_page {
-                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                 }
                 when the_generation_has_no_policy {
                     let policy = WorkPolicy::Unbound;
                     to publishes_it_into_its_own_page_file_and_completes_the_page {
-                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, None)))
                     }
                 }
             }

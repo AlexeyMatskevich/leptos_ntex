@@ -177,9 +177,13 @@ mod held {
         pub(super) fn is_empty(&self) -> bool {
             self.waiting.is_empty()
         }
+        /// The admitted callers whose receiver of the result still exists.
         #[cfg(test)]
-        pub(super) fn len(&self) -> usize {
-            self.waiting.len()
+        pub(super) fn reachable(&self) -> usize {
+            self.waiting
+                .iter()
+                .filter(|caller| !caller.result.is_canceled())
+                .count()
         }
     }
 
@@ -1663,7 +1667,8 @@ pub(super) struct WorkSnapshot {
     /// Whether the work waits for a render slot; [`join`] says what a
     /// [`Demand::Request`] caller that arrives meanwhile receives.
     pub(super) awaiting_slot: bool,
-    /// The admitted callers the work holds for a result.
+    /// The admitted callers the work holds for a result whose receiver of
+    /// the result still exists.
     pub(super) callers: usize,
 }
 
@@ -1738,7 +1743,7 @@ impl StaticRuntime {
                     work.visit((), |open, _, ()| {
                         (
                             matches!(open.turn, Turn::AwaitingSlot { .. }),
-                            open.callers.len(),
+                            open.callers.reachable(),
                         )
                     })
                     .0

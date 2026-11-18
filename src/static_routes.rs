@@ -3863,7 +3863,11 @@ mod waiter_registration_contract {
         }
     }
 
-    async fn cancel_during_capture_drop() -> (bool, bool) {
+    /// The first caller of a suspended render leaves while the template of a
+    /// joined caller is destroyed. Observes the callers that wait for the
+    /// render right after the first leaves, whether the joined caller
+    /// unwinds, and whether the generation is cleaned up after it.
+    async fn cancel_during_capture_drop() -> (usize, bool, bool) {
         use futures::FutureExt;
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("unused_static_template");
@@ -3934,6 +3938,7 @@ mod waiter_registration_contract {
             .reached("the unused template of the joined caller is destroyed")
             .await;
         drop(first);
+        let waiting = runtime.waiting_callers();
         settle().await;
         assert!(
             matches!(cleaned.try_recv(), Ok(None)),
@@ -3951,10 +3956,10 @@ mod waiter_registration_contract {
             .await,
             Ok(())
         );
-        (caught_panic, cleaned_before_release)
+        (waiting, caught_panic, cleaned_before_release)
     }
 
-    fn bounded_capture_drop() -> (bool, bool) {
+    fn bounded_capture_drop() -> (usize, bool, bool) {
         run(cancel_during_capture_drop)
     }
 
@@ -4101,7 +4106,7 @@ mod waiter_registration_contract {
     lets_expect! {
         expect(bounded_capture_drop()) as an_unused_template_of_a_joined_caller {
             when its_capture_panics_during_drop {
-                to cancels_the_last_waiter_and_cleans_the_generation { equal((true, true)) }
+                to cancels_the_last_waiter_and_cleans_the_generation { equal((1, true, true)) }
             }
         }
         expect(process::fresh(ROLE, case)) as static_subscription_completion {

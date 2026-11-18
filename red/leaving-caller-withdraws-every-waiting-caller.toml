@@ -1,0 +1,16 @@
+about = "a caller that leaves a work withdraws every caller that waits for it, and only the leaving of a caller that no longer waits wakes the task of the work"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = [
+    "static_routes::waiter_registration_contract::expect_an_unused_template_of_a_joined_caller::when_its_capture_panics_during_drop::to_cancels_the_last_waiter_and_cleans_the_generation",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            self.waiting.retain(|caller| caller.id != id);\n"
+replace = "            if self.waiting.iter().any(|caller| caller.id == id) {\n                self.waiting.clear();\n            }\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    open.turn = Turn::Idle;\n                }\n                out.wake_task = true;\n            }\n        });\n"
+replace = "                    open.turn = Turn::Idle;\n                }\n            } else {\n                out.wake_task = true;\n            }\n        });\n"

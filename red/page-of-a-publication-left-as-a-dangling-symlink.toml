@@ -1,0 +1,11 @@
+about = "a publication puts a dangling symbolic link at the name of the page file in place of renaming its staged HTML there"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::to_reports_completed_paths",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n"
+replace = "    step(Step::HtmlRename, file_path, || {\n        drop(staged_html);\n        std::os::unix::fs::symlink(\"absent\", file_path)\n    })?;\n"
