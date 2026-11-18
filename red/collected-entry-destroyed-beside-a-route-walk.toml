@@ -1,0 +1,11 @@
+about = "the collection of a request scope destroys one retired entry before the batch of the rest, so the destructor of a value runs on a thread beside a walk on another thread"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_it_collects_a_request_scope::when_that_holds_two_values_dropped_on_another_thread::to_waits_until_the_walk_ends",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let count = entries.len();\n        drop_entries(entries);\n"
+replace = "        let count = entries.len();\n        let mut entries = entries;\n        drop(entries.pop());\n        drop_entries(entries);\n"

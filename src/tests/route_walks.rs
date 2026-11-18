@@ -12,7 +12,9 @@
 //! of a page, starts before or after the walk; when the walk starts first,
 //! the thread of a destruction runs before the walk what its scenario runs
 //! before the destruction, and in some scenarios also an empty piece of
-//! application code through the adapter.
+//! application code through the adapter. And a call of the adapter on
+//! another thread while a walk runs, which waits for the walk only when it
+//! runs application code.
 
 use super::support::{
     gate::{Pass, gate},
@@ -35,6 +37,13 @@ use std::thread::{self, ThreadId};
 
 /// The value that the loader of a resource of these scenarios returns.
 const LOADED: &str = "LOADED-VALUE";
+
+/// Held by the scenarios of [`a_walk_starting_beside_a_hook`],
+/// [`a_walk_beside_a_destructor`] and [`a_call_beside_a_walk`], so that they
+/// run one at a time in the process and the walk of one of them does not
+/// wait at the gate for the walk of another of them.
+static ONE_AT_A_TIME: std::sync::LazyLock<futures::lock::Mutex<()>> =
+    std::sync::LazyLock::new(|| futures::lock::Mutex::new(()));
 
 /// The output of `event` when it comes within the step deadline.
 async fn by_the_deadline<T>(event: impl Future<Output = T>) -> Option<T> {
@@ -763,6 +772,7 @@ async fn a_walk_starting_beside_a_hook(
     mode: SsrMode,
     registrar: Registrar,
 ) -> usize {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let (beyond, mut met) = mpsc::unbounded::<()>();
     let (created, mut creations) = mpsc::unbounded::<()>();
     let loads = Loads {
@@ -1005,15 +1015,12 @@ impl Cue {
 /// adapter before the walk started, other than what its scenario runs
 /// before that point, `first` says.
 ///
-/// The scenarios of this function run one at a time in the process, so that
-/// the walk of one of them does not wait at the gate for the walk of
-/// another of them.
+/// The scenarios of this function run one at a time in the process, as
+/// [`ONE_AT_A_TIME`] says.
 async fn a_walk_beside_a_destructor(
     first: First,
     destroying: impl FnOnce(Creating, Cue) -> Worker<()>,
 ) -> bool {
-    static ONE_AT_A_TIME: std::sync::LazyLock<futures::lock::Mutex<()>> =
-        std::sync::LazyLock::new(|| futures::lock::Mutex::new(()));
     let _alone = ONE_AT_A_TIME.lock().await;
     let (loaded, load) = oneshot::channel::<()>();
     let (end, ending) = oneshot::channel::<()>();
@@ -1180,6 +1187,237 @@ lets_expect! {
             let spawned = Spawned::InALife;
             to loads_the_resource_that_its_destructor_creates {
                 be_true
+            }
+        }
+    }
+}
+
+/// What a batch of destructor steps does with the panics of its steps.
+#[derive(Clone, Copy, Debug)]
+enum BatchPanics {
+    /// It resumes the first: `crate::owner::finish_all`.
+    Resumed,
+    /// It reports each: `crate::owner::contained`.
+    Reported,
+}
+
+/// The steps of a batch of destructor steps.
+#[derive(Clone, Copy, Debug)]
+enum BatchSteps {
+    NoStep,
+    OneStep,
+    SeveralSteps,
+}
+
+/// What a request scope holds when it is collected.
+#[derive(Clone, Copy, Debug)]
+enum ScopeHolds {
+    NoEntry,
+    /// A value whose handle lives on the thread of the scope.
+    ALiveValue,
+    /// Two values whose handles were dropped on another thread.
+    TwoValuesDroppedElsewhere,
+}
+
+/// A call of the adapter that [`a_call_beside_a_walk`] makes.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    /// `RequestScope::collect` of a scope that holds this, each value of
+    /// which is a [`Reports`].
+    Collection(ScopeHolds),
+    /// A batch of destructor steps, each of which drops a [`Reports`].
+    Batch(BatchPanics, BatchSteps),
+}
+
+/// A value of [`a_call_beside_a_walk`] whose destructor sends
+/// [`Beside::RanAStep`].
+struct Reports(mpsc::UnboundedSender<Beside>);
+
+impl Drop for Reports {
+    fn drop(&mut self) {
+        let _ = self.0.unbounded_send(Beside::RanAStep);
+    }
+}
+
+/// Handles of the values that a scope of [`a_call_beside_a_walk`] holds.
+#[derive(Default)]
+struct Held {
+    /// Handles kept alive on the thread of the scope until the walk ends.
+    live: Vec<crate::request::Affine<Reports>>,
+    /// Handles dropped on another thread before the walk starts.
+    dropped_elsewhere: Vec<crate::request::Affine<Reports>>,
+}
+
+impl Call {
+    /// Registers in the request scope of this thread the values that this
+    /// call finds there.
+    fn register(self, events: &mpsc::UnboundedSender<Beside>) -> Held {
+        let value = || {
+            crate::request::Affine::try_new(Reports(events.clone()))
+                .expect("a request scope is open on this thread")
+        };
+        match self {
+            Self::Collection(ScopeHolds::NoEntry) | Self::Batch(..) => Held::default(),
+            Self::Collection(ScopeHolds::ALiveValue) => Held {
+                live: vec![value()],
+                dropped_elsewhere: Vec::new(),
+            },
+            Self::Collection(ScopeHolds::TwoValuesDroppedElsewhere) => Held {
+                live: Vec::new(),
+                dropped_elsewhere: vec![value(), value()],
+            },
+        }
+    }
+
+    /// Makes this call on the calling thread, which opened `scope`.
+    fn make(self, scope: &crate::RequestScope, events: &mpsc::UnboundedSender<Beside>) {
+        match self {
+            Self::Collection(_) => {
+                let _ = scope.collect();
+            }
+            Self::Batch(panics, steps) => {
+                let count = match steps {
+                    BatchSteps::NoStep => 0,
+                    BatchSteps::OneStep => 1,
+                    BatchSteps::SeveralSteps => 2,
+                };
+                let steps = (0..count).map(|_| {
+                    let value = Reports(events.clone());
+                    move || drop(value)
+                });
+                match panics {
+                    BatchPanics::Resumed => crate::owner::finish_all(steps),
+                    BatchPanics::Reported => crate::owner::contained(steps),
+                }
+            }
+        }
+    }
+}
+
+/// What came first of a call of [`a_call_beside_a_walk`].
+#[derive(Debug, PartialEq)]
+enum Beside {
+    /// The call returned.
+    WentOn,
+    /// A step of it ran: a step of its batch or the destructor of a value
+    /// of its scope.
+    RanAStep,
+    /// Its thread waited at the gate of the walk.
+    WaitedAtTheGate,
+}
+
+/// Makes `call` on a runtime thread of its own, which opened a request
+/// scope and registered in it what `call` finds there before the walk,
+/// while a walk on another thread stops in its app, and returns what came
+/// first: the return of the call, a step of it or a wait of its thread at
+/// the gate. The walk then goes on.
+async fn a_call_beside_a_walk(call: Call) -> Beside {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let (ready, readiness) = oneshot::channel::<(ThreadId, Vec<crate::request::Affine<Reports>>)>();
+    let (go, going) = oneshot::channel::<()>();
+    let (end, ending) = oneshot::channel::<()>();
+    let (beside, mut events) = mpsc::unbounded::<Beside>();
+    let went_on = beside.clone();
+    let caller = worker(move || async move {
+        let scope = crate::RequestScope::new();
+        let held = call.register(&went_on);
+        let _ = ready.send((thread::current().id(), held.dropped_elsewhere));
+        let _ = going.await;
+        call.make(&scope, &went_on);
+        let _ = went_on.unbounded_send(Beside::WentOn);
+        let _ = ending.await;
+        drop(held.live);
+        drop(scope);
+    });
+    let (calling, dropped_here) = within("the thread of the call is ready", readiness)
+        .await
+        .expect("the thread hands its id and the handles to drop");
+    drop(dropped_here);
+
+    let (walk_gate, walk_pass) = gate();
+    let (arrived, mut arrivals) = mpsc::unbounded::<()>();
+    let stop = Stop {
+        pass: Arc::new(Mutex::new(Some(walk_pass))),
+        arrived,
+    };
+    let (returned, walk_return) = oneshot::channel::<()>();
+    thread::spawn(move || {
+        let _ = crate::generate_route_list(stopping_app(stop));
+        let _ = returned.send(());
+    });
+    within("the walk reaches its app", arrivals.next()).await;
+    crate::routes::walk_gate::waits::on_wait(calling, move || {
+        let _ = beside.unbounded_send(Beside::WaitedAtTheGate);
+    });
+    let _ = go.send(());
+    let first = within(
+        "the call returns, runs a step or its thread waits at the gate",
+        events.next(),
+    )
+    .await
+    .expect("the thread of the call holds a sender");
+    walk_gate.open();
+    let _ = within("the walk ends", walk_return).await;
+    let _ = end.send(());
+    caller.finished("the thread of the call ends").await;
+    first
+}
+
+lets_expect! {
+    expect(run(move || a_call_beside_a_walk(call))) as a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs {
+        let call = Call::Batch(BatchPanics::Resumed, BatchSteps::NoStep);
+
+        to goes_on_before_the_walk_ends {
+            equal(Beside::WentOn)
+        }
+        when the_batch_reports_its_panics {
+            let call = Call::Batch(BatchPanics::Reported, BatchSteps::NoStep);
+            to goes_on_before_the_walk_ends {
+                equal(Beside::WentOn)
+            }
+        }
+        when the_batch_has_a_step {
+            let call = Call::Batch(BatchPanics::Resumed, BatchSteps::OneStep);
+            to waits_until_the_walk_ends {
+                equal(Beside::WaitedAtTheGate)
+            }
+            when the_batch_reports_its_panics {
+                let call = Call::Batch(BatchPanics::Reported, BatchSteps::OneStep);
+                to waits_until_the_walk_ends {
+                    equal(Beside::WaitedAtTheGate)
+                }
+            }
+        }
+        when the_batch_has_several_steps {
+            let call = Call::Batch(BatchPanics::Resumed, BatchSteps::SeveralSteps);
+            to waits_until_the_walk_ends {
+                equal(Beside::WaitedAtTheGate)
+            }
+            when the_batch_reports_its_panics {
+                let call = Call::Batch(BatchPanics::Reported, BatchSteps::SeveralSteps);
+                to waits_until_the_walk_ends {
+                    equal(Beside::WaitedAtTheGate)
+                }
+            }
+        }
+        when it_collects_a_request_scope {
+            when without_entries {
+                let call = Call::Collection(ScopeHolds::NoEntry);
+                to goes_on_before_the_walk_ends {
+                    equal(Beside::WentOn)
+                }
+            }
+            when that_holds_a_live_value {
+                let call = Call::Collection(ScopeHolds::ALiveValue);
+                to goes_on_before_the_walk_ends {
+                    equal(Beside::WentOn)
+                }
+            }
+            when that_holds_two_values_dropped_on_another_thread {
+                let call = Call::Collection(ScopeHolds::TwoValuesDroppedElsewhere);
+                to waits_until_the_walk_ends {
+                    equal(Beside::WaitedAtTheGate)
+                }
             }
         }
     }

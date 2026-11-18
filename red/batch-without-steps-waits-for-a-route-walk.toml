@@ -1,0 +1,19 @@
+about = "a batch of destructor steps without a step takes the gate of the route walks, so a call that runs no application code on a thread waits for a walk on another thread to end"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::to_goes_on_before_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_reports_its_panics::to_goes_on_before_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_it_collects_a_request_scope::when_without_entries::to_goes_on_before_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_it_collects_a_request_scope::when_that_holds_a_live_value::to_goes_on_before_the_walk_ends",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let mut batch = None;\n"
+replace = "    let _batch = crate::routes::walk_gate::app_run();\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "        batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n"
+replace = ""

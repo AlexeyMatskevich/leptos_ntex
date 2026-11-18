@@ -3624,7 +3624,6 @@ mod waiter_registration_contract {
         checkpoint::{AsyncAction, arm_async},
         tests::support::{
             gate::Pass,
-            process,
             runtime::{run, settle, within, worker},
         },
     };
@@ -3964,7 +3963,7 @@ mod waiter_registration_contract {
     }
 
     /// The render slots of the work a caller arrives at.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum RenderSlots {
         Unlimited,
         One,
@@ -4075,57 +4074,174 @@ mod waiter_registration_contract {
         (answer, rendered.load(Ordering::SeqCst))
     }
 
-    /// The test path of [`process_role`].
-    const ROLE: &str = "static_routes::waiter_registration_contract::process_role";
-
-    fn scenario(case: &str) {
-        match case {
-            "the subscription ends" => {
-                process::observed(run(arrive_during_eof));
-            }
-            "an abandoned render is destroyed" => {
-                process::observed(run(|| arrive_during_abandonment(RenderSlots::Unlimited)));
-            }
-            "an abandoned render is destroyed under a policy of one render" => {
-                process::observed(run(|| arrive_during_abandonment(RenderSlots::One)));
-            }
-            _ => panic!("this spec has no case named {case}"),
-        }
+    /// What a caller of [`join_and_leave_during_a_walk`] passed.
+    #[derive(Debug, PartialEq)]
+    enum Passed {
+        /// It joined the work of the page.
+        Admitted,
+        /// It left that work.
+        Left,
+        /// Its thread waited at the gate of the walk.
+        WaitedAtTheGate,
     }
 
-    /// The role of a child process. Its cases hold a thread inside the code
-    /// of the application until a caller on another thread is admitted; a
-    /// route walk of another test in the same process would wait for that
-    /// thread and the admission for the walk, so each case has a process of
-    /// its own.
-    #[test]
-    fn process_role() {
-        process::play(scenario);
+    /// A caller joins the render of a page that another thread runs, and
+    /// leaves it, while a route walk on a third thread stops in its app.
+    /// Observes what that caller passed until it left or until its thread
+    /// first waited at the gate of the walk; the walk then goes on.
+    async fn join_and_leave_during_a_walk() -> Vec<Passed> {
+        use leptos::prelude::*;
+        use leptos_router::{
+            components::{Route, Router, Routes},
+            path,
+        };
+        crate::entry::process();
+        let root = crate::tests::support::root::TempRoot::new("joined_during_a_walk");
+        let options = LeptosOptions::builder()
+            .output_name("joined_during_a_walk")
+            .site_root(root.to_string_lossy().into_owned())
+            .build();
+        let admitted = admission(&options);
+        let runtime = Arc::new(StaticRuntime::default());
+
+        let (rendering_tx, rendering) = futures::channel::oneshot::channel::<()>();
+        let (end_first, first_ends) = futures::channel::oneshot::channel::<()>();
+        let first_runtime = runtime.clone();
+        let first_options = options.clone();
+        let first = worker(move || async move {
+            let (started_tx, started) = futures::channel::oneshot::channel();
+            let (release, released) = futures::channel::oneshot::channel::<()>();
+            let gate = Arc::new(Mutex::new(Some((started_tx, released))));
+            let app = move || {
+                let gate = gate.lock().unwrap().take();
+                Suspend::new(async move {
+                    if let Some((started, released)) = gate {
+                        let _ = started.send(());
+                        let _ = released.await;
+                    }
+                    "first caller"
+                })
+            };
+            let mut render = Box::pin(first_runtime.render(
+                Demand::Request,
+                leptos_router::Method::Get,
+                first_options,
+                "/joined".into(),
+                app,
+                crate::environment::AppContext::new(|| {}),
+                Vec::new(),
+            ));
+            match futures::future::select(render.as_mut(), started).await {
+                futures::future::Either::Right((Ok(()), _)) => {}
+                _ => panic!("the first render waits for its release"),
+            }
+            let _ = rendering_tx.send(());
+            let _ = first_ends.await;
+            drop(render);
+            drop(release);
+        });
+        within("the first caller renders the page", rendering)
+            .await
+            .unwrap();
+
+        let (ready, readiness) = futures::channel::oneshot::channel::<std::thread::ThreadId>();
+        let (go, going) = futures::channel::oneshot::channel::<()>();
+        let (passed, mut events) = futures::channel::mpsc::unbounded::<Passed>();
+        let second_passed = passed.clone();
+        let second = worker(move || async move {
+            let _ = ready.send(std::thread::current().id());
+            let _ = going.await;
+            let (admitted_tx, admitted_rx) = futures::channel::oneshot::channel::<()>();
+            let on_admission = second_passed.clone();
+            let _armed = arm_async(
+                AsyncStep::Admitted,
+                admitted,
+                AsyncAction::Run(Box::new(move || {
+                    let _ = on_admission.unbounded_send(Passed::Admitted);
+                    let _ = admitted_tx.send(());
+                })),
+            );
+            let mut render = Box::pin(runtime.render(
+                Demand::Request,
+                leptos_router::Method::Get,
+                options,
+                "/joined".into(),
+                || "second caller",
+                crate::environment::AppContext::new(|| {}),
+                Vec::new(),
+            ));
+            match futures::future::select(render.as_mut(), admitted_rx).await {
+                futures::future::Either::Right((Ok(()), _)) => {}
+                _ => panic!("the second caller is admitted before the first render ends"),
+            }
+            drop(render);
+            let _ = second_passed.unbounded_send(Passed::Left);
+        });
+        let calling = within("the second caller is ready", readiness)
+            .await
+            .unwrap();
+
+        let (mut walk, stop) = crate::tests::support::gate::gate();
+        let stop = Arc::new(Mutex::new(Some(stop)));
+        let walk_app = move || {
+            if let Some(pass) = stop.lock().unwrap().take() {
+                pass.through_blocking();
+            }
+            view! { <Router><Routes fallback=|| "missing">
+                <Route path=path!("/walked") view=|| "walked"/>
+            </Routes></Router> }
+        };
+        let (returned, walk_return) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = crate::generate_route_list(walk_app);
+            let _ = returned.send(());
+        });
+        walk.reached("the walk stops in its app").await;
+        crate::routes::walk_gate::waits::on_wait(calling, move || {
+            let _ = passed.unbounded_send(Passed::WaitedAtTheGate);
+        });
+        let _ = go.send(());
+        let mut seen = Vec::new();
+        while !matches!(seen.last(), Some(Passed::Left | Passed::WaitedAtTheGate)) {
+            seen.push(
+                within("the second caller passes a step", events.next())
+                    .await
+                    .unwrap(),
+            );
+        }
+        walk.open();
+        let _ = within("the walk ends", walk_return).await;
+        let _ = end_first.send(());
+        first.finished("the first caller ends").await;
+        second.finished("the second caller ends").await;
+        seen
     }
 
     lets_expect! {
+        expect(run(join_and_leave_during_a_walk)) as a_caller_that_joins_a_render_of_another_thread_while_a_route_walk_runs {
+            to is_admitted_and_leaves_before_the_walk_ends {
+                equal(vec![Passed::Admitted, Passed::Left])
+            }
+        }
         expect(bounded_capture_drop()) as an_unused_template_of_a_joined_caller {
             when its_capture_panics_during_drop {
                 to cancels_the_last_waiter_and_cleans_the_generation { equal((1, true, true)) }
             }
         }
-        expect(process::fresh(ROLE, case)) as static_subscription_completion {
+        expect(run(arrive_during_eof)) as static_subscription_completion {
             when a_request_arrives_during_eof {
-                let case = "the subscription ends";
-                to completes_the_registered_generation {
-                    have(observation) equal(format!("{:?}", (true, 2usize)))
-                }
+                to completes_the_registered_generation { equal((true, 2usize)) }
             }
         }
-        expect(process::fresh(ROLE, case)) as a_caller_arriving_while_an_abandoned_render_is_destroyed {
-            let case = "an abandoned render is destroyed";
+        expect(run(move || arrive_during_abandonment(slots))) as a_caller_arriving_while_an_abandoned_render_is_destroyed {
+            let slots = RenderSlots::Unlimited;
             to is_rendered_with_its_own_callbacks {
-                have(observation) equal(format!("{:?}", (Ok::<&str, String>("published"), 1usize)))
+                equal((Ok::<&str, String>("published"), 1usize))
             }
             when the_policy_allows_one_render {
-                let case = "an abandoned render is destroyed under a policy of one render";
+                let slots = RenderSlots::One;
                 to is_rendered_with_its_own_callbacks {
-                    have(observation) equal(format!("{:?}", (Ok::<&str, String>("published"), 1usize)))
+                    equal((Ok::<&str, String>("published"), 1usize))
                 }
             }
         }

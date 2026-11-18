@@ -11,5 +11,10 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "    let _batch = crate::routes::walk_gate::app_run();\n"
+find = "    let mut batch = None;\n"
+replace = ""
+
+[[edit]]
+file = "src/owner.rs"
+find = "        batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n"
 replace = ""

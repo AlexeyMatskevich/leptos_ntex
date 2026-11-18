@@ -928,8 +928,8 @@ impl Bare {
 /// [`bounded_body`], and so [`guarded`], and the tasks of [`spawn`] run
 /// through it. `work` runs under the
 /// [`app_run`](crate::routes::walk_gate::app_run) of the gate of the route
-/// walks, as do the batches of [`finish`], in one of which `LifeInner::end`
-/// runs the `on_cleanup` hooks of a life.
+/// walks, as do the steps of the batches of [`finish`], in one of which
+/// `LifeInner::end` runs the `on_cleanup` hooks of a life.
 fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> Result<R, Caught> {
     let _app = crate::routes::walk_gate::app_run();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1347,14 +1347,18 @@ enum Panics {
 }
 
 /// Runs every step of a batch, also after an earlier step panicked, and
-/// does with their panics what `panics` says. The batch runs as application
-/// code, under the [`app_run`](crate::routes::walk_gate::app_run) of the
-/// gate of the route walks.
+/// does with their panics what `panics` says. The steps run as application
+/// code, under one [`app_run`](crate::routes::walk_gate::app_run) of the
+/// gate of the route walks, taken before the first step and held until the
+/// batch ends; a batch without steps does not take it.
 fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
-    let _batch = crate::routes::walk_gate::app_run();
+    // Declared before `first_panic`, so that a payload kept there drops
+    // under it.
+    let mut batch = None;
     let unwinding = std::thread::panicking();
     let mut first_panic = None;
     for step in steps {
+        batch.get_or_insert_with(crate::routes::walk_gate::app_run);
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
             let payload = Caught::new(payload);
             match panics {

@@ -1,0 +1,16 @@
+about = "a caller that joins and leaves the static work of a page that another thread renders waits for a route walk on a third thread to end, although it runs no application code"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = [
+    "static_routes::waiter_registration_contract::expect_a_caller_that_joins_a_render_of_another_thread_while_a_route_walk_runs::to_is_admitted_and_leaves_before_the_walk_ends",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let mut batch = None;\n"
+replace = "    let _batch = crate::routes::walk_gate::app_run();\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "        batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n"
+replace = ""

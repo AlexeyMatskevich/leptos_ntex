@@ -1,0 +1,17 @@
+about = "the batches of destructor steps run outside the gate of the route walks, so the step of a batch with one step runs on a thread beside a walk on another thread"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_a_step::to_waits_until_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_a_step::when_the_batch_reports_its_panics::to_waits_until_the_walk_ends",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let mut batch = None;\n"
+replace = ""
+
+[[edit]]
+file = "src/owner.rs"
+find = "        batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n"
+replace = ""

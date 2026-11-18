@@ -1,0 +1,18 @@
+about = "only a batch of destructor steps with one step takes the gate of the route walks, so the steps of a batch with several run on a thread beside a walk on another thread"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_several_steps::to_waits_until_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_several_steps::when_the_batch_reports_its_panics::to_waits_until_the_walk_ends",
+    "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_it_collects_a_request_scope::when_that_holds_two_values_dropped_on_another_thread::to_waits_until_the_walk_ends",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    for step in steps {\n"
+replace = "    let steps = steps.into_iter();\n    let one = steps.size_hint().1 == Some(1);\n    for step in steps {\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "        batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n"
+replace = "        if one {\n            batch.get_or_insert_with(crate::routes::walk_gate::app_run);\n        }\n"
