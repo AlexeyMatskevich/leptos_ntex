@@ -519,7 +519,7 @@ fn numbered_positions(root: &Path) -> Vec<String> {
 /// as a requirement ([`unconfirmed_versions`]). Declared rather than read
 /// from `Cargo.lock`, so that such a version is still compared after its
 /// crate leaves the lockfile.
-const CRATES: [&str; 32] = [
+const CRATES: [&str; 33] = [
     "backoff",
     "bytes",
     "cap-primitives",
@@ -539,6 +539,7 @@ const CRATES: [&str; 32] = [
     "ntex-files",
     "ntex-h2",
     "ntex-io",
+    "ntex-net",
     "ntex-router",
     "ntex-rt",
     "ntex-util",

@@ -1,0 +1,16 @@
+about = "Finite::poll_drain stops once the bytes taken reach the payload limit, so the refusal of a call that no function takes leaves a body of exactly the limit unread"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::when_the_body_is_exactly_the_limit::to_is_consumed_before_the_rejection",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_the_body_is_exactly_the_limit::to_is_consumed_before_the_rejection_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
+"""
+replace = """
+            if self.state.get() == BodyState::Oversized || self.received.get() >= self.limit {
+"""

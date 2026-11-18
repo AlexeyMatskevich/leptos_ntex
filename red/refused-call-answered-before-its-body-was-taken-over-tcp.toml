@@ -1,0 +1,17 @@
+about = "the exit of a route answers without RequestBody::discard, so a client that writes its whole body before it reads is cut off by the connection that ntex closes"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp::to_is_answered_whole_and_ended_in_order_after_the_body_was_taken",
+    "tests::protocol_contract::expect_a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp::when_the_body_is_exactly_the_limit::to_is_answered_whole_and_ended_in_order_after_the_body_was_taken",
+    "tests::protocol_contract::expect_a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp::when_the_function_at_the_path_takes_another_method::to_is_answered_405_whole_and_ended_in_order_after_the_body_was_taken",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let discarded = exit.discard().await;
+"""
+replace = """
+        let discarded = Ok::<(), crate::owner::Stopped>(());
+"""

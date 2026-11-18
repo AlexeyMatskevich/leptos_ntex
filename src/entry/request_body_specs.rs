@@ -807,6 +807,12 @@ lets_expect! {
                 equal(Discarded { state: Some(BodyState::Ended), taken: 8, dropped: true })
             }
         }
+        when its_pieces_reach_the_limit_exactly {
+            let then = Then::Ends(8);
+            to reads_it_to_its_end_and_drops_it {
+                equal(Discarded { state: Some(BodyState::Ended), taken: 64, dropped: true })
+            }
+        }
         when its_pieces_exceed_the_limit {
             let then = Then::Ends(10);
             to stops_at_the_piece_past_the_limit_and_drops_it {
@@ -896,6 +902,12 @@ lets_expect! {
             let then = Then::Fails(1);
             to stops_at_the_error_drops_it_and_gives_the_failure {
                 equal(Unread { outcome: Some(Err(BodyFailed::Errored)), state: Some(BodyState::Ended), taken: 8, dropped: true, woke: true })
+            }
+        }
+        when its_pieces_reach_the_limit_exactly {
+            let then = Then::Ends(8);
+            to reads_it_to_its_end_drops_it_and_wakes_its_task {
+                equal(Unread { outcome: Some(Ok(())), state: Some(BodyState::Ended), taken: 64, dropped: true, woke: true })
             }
         }
         when its_pieces_exceed_the_limit {

@@ -1,0 +1,11 @@
+about = "a request that declares a Content-Length equal to the payload limit counts as exceeding it, so a refused call of exactly the limit is answered 413"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp::when_the_body_is_exactly_the_limit::to_is_answered_whole_and_ended_in_order_after_the_body_was_taken",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Number(length) => length > limit as u64,\n"
+replace = "        DeclaredLength::Number(length) => length >= limit as u64,\n"

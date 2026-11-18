@@ -762,7 +762,20 @@ fn listed_paths() -> (bool, bool) {
 enum UnusedBody {
     UnknownEndpoint,
     WrongMethod,
-    BeyondLimit,
+}
+
+/// The length of the body of the request of [`unused_body`], whose chunks
+/// have 16 bytes, by the payload limit of 64 bytes.
+#[derive(Clone, Copy)]
+enum BodyLength {
+    /// Two chunks, 32 bytes.
+    Below,
+    /// Four chunks, 64 bytes.
+    AtTheLimit,
+    /// Eight chunks, 128 bytes.
+    Beyond,
+    /// Two chunks under a `content-length: 65` line.
+    DeclaredBeyond,
 }
 
 /// Whether the head of the request of [`unused_body`] has the upgrade flag
@@ -775,9 +788,14 @@ enum UpgradeFlag {
 }
 
 /// The status of the answer to the request of `case` on `mount`, whose body
-/// is a finite stream of 16-byte chunks under a payload limit of 64 bytes,
-/// and whether the stream was polled for its end before the answer.
-async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (StatusCode, bool) {
+/// is a finite stream of 16-byte chunks of `length` under a payload limit of
+/// 64 bytes, and whether the stream was polled for its end before the answer.
+async fn unused_body(
+    case: UnusedBody,
+    length: BodyLength,
+    flag: UpgradeFlag,
+    mount: Mount,
+) -> (StatusCode, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     register_explicit::<EchoName>();
@@ -790,15 +808,13 @@ async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (Stat
     )
     .await;
     let (uri, method) = match case {
-        UnusedBody::UnknownEndpoint | UnusedBody::BeyondLimit => {
-            ("/api/does_not_exist", Method::POST)
-        }
+        UnusedBody::UnknownEndpoint => ("/api/does_not_exist", Method::POST),
         UnusedBody::WrongMethod => (EchoName::PATH, Method::GET),
     };
-    let chunks = if matches!(case, UnusedBody::BeyondLimit) {
-        8
-    } else {
-        2
+    let chunks = match length {
+        BodyLength::Below | BodyLength::DeclaredBeyond => 2,
+        BodyLength::AtTheLimit => 4,
+        BodyLength::Beyond => 8,
     };
     let drained = std::sync::Arc::new(AtomicBool::new(false));
     let observed = drained.clone();
@@ -812,6 +828,9 @@ async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (Stat
     let mut request = test::TestRequest::with_uri(uri)
         .method(method)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let BodyLength::DeclaredBeyond = length {
+        request = request.header(header::CONTENT_LENGTH, "65");
+    }
     if let UpgradeFlag::Set = flag {
         request = request.header(header::CONNECTION, "upgrade");
     }
@@ -828,15 +847,16 @@ async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (Stat
     (status, drained.load(Ordering::SeqCst))
 }
 
-/// [`unused_body`] of `case` and `flag` on each mount of `mounts`.
+/// [`unused_body`] of `case`, `length` and `flag` on each mount of `mounts`.
 async fn unused_body_on(
     case: UnusedBody,
+    length: BodyLength,
     flag: UpgradeFlag,
     mounts: &[Mount],
 ) -> Vec<(Mount, (StatusCode, bool))> {
     let mut answers = Vec::new();
     for mount in mounts {
-        answers.push((*mount, unused_body(case, flag, *mount).await));
+        answers.push((*mount, unused_body(case, length, flag, *mount).await));
     }
     answers
 }
@@ -1109,7 +1129,7 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
     answers
 }
 
-const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route /api/does_not_exist. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.";
+pub(super) const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route /api/does_not_exist. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.";
 
 // A call of a server function over HTTP, for the HTTP client of the
 // function: the tree goes by the mount, the methods of the path and of the
@@ -1181,20 +1201,37 @@ lets_expect! {
     expect(support::runtime::run(move || by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
         to reach_the_default_service_of_the_application { on_every_mount(have_status(404)), on_every_mount(have_body("")) }
     }
-    expect(support::runtime::run(move || unused_body(case, flag, Mount::CatchAll))) as unused_request_body {
+    // A refusal of a call that no function takes, for the HTTP client that
+    // sent a body with it: the route takes the body within the payload limit
+    // before it answers, and not beyond that limit.
+    expect(support::runtime::run(move || unused_body(case, length, flag, Mount::CatchAll))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
+        let length = BodyLength::Below;
         let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
+        when the_body_is_exactly_the_limit {
+            let length = BodyLength::AtTheLimit;
+            to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
+        }
         when the_body_exceeds_the_limit {
-            let case = UnusedBody::BeyondLimit;
+            let length = BodyLength::Beyond;
             to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, false)) }
+        }
+        when its_declared_length_exceeds_the_limit {
+            let length = BodyLength::DeclaredBeyond;
+            to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, false)) }
         }
         when the_request_carries_the_connection {
             let flag = UpgradeFlag::Set;
             to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, false)) }
+            when its_declared_length_exceeds_the_limit {
+                let length = BodyLength::DeclaredBeyond;
+                to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, false)) }
+            }
         }
     }
-    expect(support::runtime::run(move || unused_body_on(UnusedBody::WrongMethod, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+    expect(support::runtime::run(move || unused_body_on(UnusedBody::WrongMethod, length, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+        let length = BodyLength::Below;
         let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection_on_every_mount {
             equal(vec![
@@ -1203,8 +1240,40 @@ lets_expect! {
                 (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
             ])
         }
+        when the_body_is_exactly_the_limit {
+            let length = BodyLength::AtTheLimit;
+            to is_consumed_before_the_rejection_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                ])
+            }
+        }
+        when the_body_exceeds_the_limit {
+            let length = BodyLength::Beyond;
+            to is_abandoned_at_the_limit_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                ])
+            }
+        }
+        when its_declared_length_exceeds_the_limit {
+            let length = BodyLength::DeclaredBeyond;
+            to is_refused_as_too_large_without_reading_it_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, false)),
+                    (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, false)),
+                    (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, false)),
+                ])
+            }
+        }
         when the_request_carries_the_connection {
             let flag = UpgradeFlag::Set;
+            // A declared length beyond the limit is not opened here: its pairs
+            // with the method and with the upgrade flag each have a leaf above.
             to is_answered_without_reading_the_body_on_every_mount {
                 equal(vec![
                     (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, false)),

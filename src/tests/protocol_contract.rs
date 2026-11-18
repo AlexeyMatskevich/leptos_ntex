@@ -1583,3 +1583,119 @@ lets_expect! {
         }
     }
 }
+
+/// The length of the body of the call of [`refused_with_a_body`]: far more
+/// than the 64 KiB at most that ntex-net 4.12.0 reads from a socket and drops
+/// before it closes it. On Linux, a route that answers without taking this
+/// body leaves the write of the client unfinished or the connection reset.
+const BODY: usize = 64 * 1024 * 1024;
+
+/// What a client that wrote a whole call with a body of [`BODY`] bytes
+/// before it read reads over TCP until the end of the connection.
+#[derive(Debug)]
+struct RefusedWithABody {
+    write_stopped_at: Option<usize>,
+    status: Option<u16>,
+    /// The values of the `allow` lines of the head, in order.
+    allow: Vec<String>,
+    status_lines: usize,
+    complete: bool,
+    /// Every byte after the first response head.
+    body: String,
+    end: End,
+}
+
+/// [`RefusedWithABody`] for a call of `method` to `path`, with a body of
+/// [`BODY`] bytes and `connection: close`, to an application whose one
+/// route is that of `handle_server_fns` at `/api/{tail}*`, with [`EchoName`]
+/// registered and a payload limit of `limit`.
+async fn refused_with_a_body(
+    method: &'static str,
+    path: &'static str,
+    limit: usize,
+) -> RefusedWithABody {
+    register_explicit::<EchoName>();
+    let server = test::server(move |_: &()| async move {
+        App::new()
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosServerFnConfig::new().with_payload_limit(limit)),
+            )
+            .route("/api/{tail}*", handle_server_fns())
+    });
+    let call = Call {
+        method,
+        ..Call::post(path)
+    }
+    .header("host", "localhost")
+    .header("content-type", "application/x-www-form-urlencoded")
+    .header("connection", "close")
+    .body([vec![b'a'; BODY]]);
+    let mut peer = TcpPeer::connect(server.addr());
+    let sent = peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    let ended = peer.read_to_end(sent);
+    RefusedWithABody {
+        write_stopped_at: ended.write_stopped_at,
+        status: ended.head.as_ref().map(|head| head.status),
+        allow: ended.head.as_ref().map_or_else(Vec::new, |head| {
+            head.values("allow")
+                .into_iter()
+                .map(|value| String::from_utf8_lossy(value).into_owned())
+                .collect()
+        }),
+        status_lines: ended.status_lines,
+        complete: whole(&ended, &call),
+        body: String::from_utf8_lossy(&ended.after_head).into_owned(),
+        end: ended.end,
+    }
+}
+
+lets_expect! {
+    // A refusal of a call that no function takes, for the HTTP client that
+    // writes its whole body before it reads: the client writes the body to
+    // its end and reads the whole refusal before the connection ends in order.
+    expect(support::runtime::run(move || refused_with_a_body(method, path, limit))) as a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp {
+        let method = "POST";
+        let path = "/api/does_not_exist";
+        let limit = 2 * BODY;
+        to is_answered_whole_and_ended_in_order_after_the_body_was_taken {
+            have(write_stopped_at) equal(None),
+            have(status) equal(Some(400)),
+            have(status_lines) equal(1),
+            have(complete) equal(true),
+            have(body) equal(super::server_fn_http::MISSING_DIAGNOSTIC.to_owned()),
+            have(end) equal(End::Eof),
+        }
+        when the_body_is_exactly_the_limit {
+            let limit = BODY;
+            to is_answered_whole_and_ended_in_order_after_the_body_was_taken {
+                have(write_stopped_at) equal(None),
+                have(status) equal(Some(400)),
+                have(status_lines) equal(1),
+                have(complete) equal(true),
+                have(body) equal(super::server_fn_http::MISSING_DIAGNOSTIC.to_owned()),
+                have(end) equal(End::Eof),
+            }
+        }
+        when the_function_at_the_path_takes_another_method {
+            let method = "GET";
+            let path = EchoName::PATH;
+            to is_answered_405_whole_and_ended_in_order_after_the_body_was_taken {
+                have(write_stopped_at) equal(None),
+                have(status) equal(Some(405)),
+                have(allow) equal(vec!["POST".to_owned()]),
+                have(status_lines) equal(1),
+                have(complete) equal(true),
+                have(end) equal(End::Eof),
+            }
+        }
+        // A body beyond the limit, declared or taken, is not opened: how the
+        // connection ends while the client still writes what the route does
+        // not take is up to ntex and the kernel. The upgrade flag is not
+        // opened: the route does not read the body under it.
+    }
+}
