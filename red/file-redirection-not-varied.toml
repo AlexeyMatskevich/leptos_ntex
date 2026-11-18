@@ -1,0 +1,12 @@
+about = "a response of a stored file under a redirection status does not name Accept-Encoding in Vary"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_vary_of_a_response_of_a_negotiated_file::when_the_context_of_the_fallback_sets_a_redirection::to_names_accept_encoding_on_the_redirection",
+    "tests::file_fallback::expect_the_vary_of_a_response_of_a_negotiated_file::when_the_context_of_the_fallback_sets_a_redirection::when_the_request_has_a_condition::to_names_accept_encoding_on_the_redirection_without_content",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        for &selector in selectors {\n            vary(response.headers_mut(), selector);\n        }\n"
+replace = "        if !response.status().is_redirection() {\n            for &selector in selectors {\n                vary(response.headers_mut(), selector);\n            }\n        }\n"

@@ -1,0 +1,11 @@
+about = "the 406 of the file fallback takes the status that its context set"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_file_context_on_negotiation_failure::when_the_context_sets_a_status::to_keeps_the_406",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        Authorship::Application => true,\n        Authorship::Stored\n        | Authorship::Revalidated\n        | Authorship::Refused\n        | Authorship::Switching => false,\n"
+replace = "        Authorship::Application | Authorship::Refused => true,\n        Authorship::Stored | Authorship::Revalidated | Authorship::Switching => false,\n"

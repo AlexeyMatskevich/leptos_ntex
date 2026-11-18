@@ -1,0 +1,11 @@
+about = "a response of a stored file whose status forbids content does not name Accept-Encoding in Vary"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_vary_of_a_response_of_a_negotiated_file::when_the_context_of_the_fallback_sets_a_status_without_content::to_names_accept_encoding_on_a_204",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        for &selector in selectors {\n            vary(response.headers_mut(), selector);\n        }\n"
+replace = "        if !forbids_content(response.status()) {\n            for &selector in selectors {\n                vary(response.headers_mut(), selector);\n            }\n        }\n"

@@ -1,0 +1,11 @@
+about = "the file fallback does not serve a file below the assets directory when no package scope is mounted"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_fallback_response::when_the_target_is_nested_css::to_serves_the_nested_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Asset::Found(opened) if get_or_head => {\n"
+replace = "        Asset::Found(opened) if get_or_head && !req.path().starts_with(\"/assets/\") => {\n"

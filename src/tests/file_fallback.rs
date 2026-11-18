@@ -1,13 +1,41 @@
+// What an HTTP client that asks a route of the adapter that serves stored
+// files for a file of the site gets: the representation of the file that
+// the path names, by the conditions, the range and the codings of the request.
 use super::*;
 use lets_expect::lets_expect;
 use ntex::{
     http::{
-        Method as HttpMethod, StatusCode,
+        HeaderMap, Method as HttpMethod, StatusCode,
         body::{BodySize, MessageBody},
         header,
     },
     web::{App as NtexApp, test},
 };
+
+/// The values of every line of the field `name` of `headers`, in order,
+/// each read from its bytes lossily and joined by a line feed, or `None`
+/// when `headers` has no line of it.
+fn field(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+    let lines: Vec<String> = headers
+        .get_all(name)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The members of every line of `Vary` of `headers`, in order, each read
+/// from its bytes lossily.
+fn vary_members(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::VARY)
+        .flat_map(|value| {
+            String::from_utf8_lossy(value.as_bytes())
+                .split(',')
+                .map(|member| member.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 #[derive(Debug)]
 struct FileObservation {
@@ -97,55 +125,56 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let add_context = request.context;
     let set_status = request.set_status;
     let set_content_type = request.set_content_type;
-    let app = test::init_service(
-        NtexApp::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
-            .service(crate::site_pkg_dir_service::<(), ()>(
-                &LeptosOptions::builder()
-                    .output_name("file_contract_pkg")
-                    .site_root(root.to_string_lossy().into_owned())
-                    .site_pkg_dir("assets")
-                    .build(),
-            ))
-            .route(
-                "/{tail}*",
-                crate::file_and_error_handler_with_context(
-                    move || {
-                        if let Some(status) = set_status {
-                            use_context::<crate::ResponseOptions>()
-                                .unwrap()
-                                .set_status(status);
-                        }
-                        for content_type in set_content_type {
-                            use_context::<crate::ResponseOptions>()
-                                .unwrap()
-                                .append_header(
-                                    header::CONTENT_TYPE,
-                                    header::HeaderValue::from_bytes(content_type).unwrap(),
-                                );
-                        }
-                        if add_context {
-                            let response_options = use_context::<crate::ResponseOptions>().unwrap();
-                            response_options.append_header(
-                                header::SET_COOKIE,
-                                header::HeaderValue::from_static("session=one; HttpOnly"),
-                            );
-                            response_options.append_header(
-                                header::SET_COOKIE,
-                                header::HeaderValue::from_static("csrf=two; SameSite=Lax"),
-                            );
-                            use_context::<crate::ResponseOptions>()
-                                .unwrap()
-                                .insert_header(
-                                    header::HeaderName::from_static("x-context"),
-                                    header::HeaderValue::from_static("yes"),
-                                );
-                        }
-                    },
-                    |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
-                ),
-            ),
-    )
+    let app = NtexApp::new().with_config(ntex::web::WebAppConfig::new().set_value(options.clone()));
+    let app = if request.package {
+        app.service(crate::site_pkg_dir_service::<(), ()>(
+            &LeptosOptions::builder()
+                .output_name("file_contract_pkg")
+                .site_root(root.to_string_lossy().into_owned())
+                .site_pkg_dir("assets")
+                .build(),
+        ))
+    } else {
+        app.configure(|_| {})
+    };
+    let app = test::init_service(app.route(
+        "/{tail}*",
+        crate::file_and_error_handler_with_context(
+            move || {
+                if let Some(status) = set_status {
+                    use_context::<crate::ResponseOptions>()
+                        .unwrap()
+                        .set_status(status);
+                }
+                for content_type in set_content_type {
+                    use_context::<crate::ResponseOptions>()
+                        .unwrap()
+                        .append_header(
+                            header::CONTENT_TYPE,
+                            header::HeaderValue::from_bytes(content_type).unwrap(),
+                        );
+                }
+                if add_context {
+                    let response_options = use_context::<crate::ResponseOptions>().unwrap();
+                    response_options.append_header(
+                        header::SET_COOKIE,
+                        header::HeaderValue::from_static("session=one; HttpOnly"),
+                    );
+                    response_options.append_header(
+                        header::SET_COOKIE,
+                        header::HeaderValue::from_static("csrf=two; SameSite=Lax"),
+                    );
+                    use_context::<crate::ResponseOptions>()
+                        .unwrap()
+                        .insert_header(
+                            header::HeaderName::from_static("x-context"),
+                            header::HeaderValue::from_static("yes"),
+                        );
+                }
+            },
+            |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
+        ),
+    ))
     .await;
     // The package scope fixture has the same bytes, so only the public
     // serving boundary changes in its context.
@@ -154,27 +183,16 @@ async fn file_request(request: FileRequest) -> FileObservation {
         std::fs::write(root.join("assets/app.js.br"), "br-bytes").unwrap();
         std::fs::write(root.join("assets/app.js.gz"), "gzip-bytes").unwrap();
     }
-    let uri = if request.package {
-        "/assets/app.js"
-    } else {
-        &request.uri
-    };
-    let mut req = test::TestRequest::with_uri(uri).method(request.method);
+    let mut req = test::TestRequest::with_uri(&request.uri).method(request.method);
     for (name, value) in request.headers {
         req = req.header(name, value);
     }
     let response = test::call_service(&app, req.to_request()).await;
-    let value = |name| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-    };
+    let value = |name| field(response.headers(), name);
     let cookies = response
         .headers()
         .get_all(header::SET_COOKIE)
-        .map(|v| v.to_str().unwrap().to_owned())
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
         .collect();
     let status = response.status();
     let content_type = value(header::CONTENT_TYPE);
@@ -182,12 +200,9 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let content_range = value(header::CONTENT_RANGE);
     let content_disposition = value(header::CONTENT_DISPOSITION);
     let context = value(header::HeaderName::from_static("x-context"));
-    let vary = response
-        .headers()
-        .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|value| value.trim().to_ascii_lowercase())
+    let vary = vary_members(response.headers())
+        .into_iter()
+        .map(|member| member.to_ascii_lowercase())
         .collect();
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     FileObservation {
@@ -205,7 +220,7 @@ async fn file_request(request: FileRequest) -> FileObservation {
 
 fn negotiated_request(encodings: &'static str, package: bool) -> FileRequest {
     FileRequest {
-        uri: "/app.js".into(),
+        uri: if package { "/assets/app.js" } else { "/app.js" }.into(),
         headers: vec![("accept-encoding", encodings)],
         package,
         ..Default::default()
@@ -235,18 +250,6 @@ fn excludes_text(expected: &'static str) -> impl Fn(&String) -> lets_expect::Ass
                 message: vec![format!(
                     "Expected body without {expected:?}, received {actual:?}"
                 )],
-            })
-        }
-    }
-}
-
-fn contains_token(expected: String) -> impl Fn(&Vec<String>) -> lets_expect::AssertionResult {
-    move |actual| {
-        if actual.contains(&expected) {
-            Ok(())
-        } else {
-            Err(lets_expect::AssertionError {
-                message: vec![format!("Expected token {expected:?}, received {actual:?}")],
             })
         }
     }
@@ -343,6 +346,7 @@ lets_expect! {
         }
         when the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores {
             let uri = "/assets/%EF%BB%BF.env";
+            let request = FileRequest { uri: uri.into(), package: true, ..Default::default() };
             to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text("SECRET") }
         }
         when the_separator_is_encoded {
@@ -374,11 +378,20 @@ lets_expect! {
         let request = negotiated_request(encodings, package);
         to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
         to keeps_the_original_mime { have(content_type) equal(Some("text/javascript".to_owned())) }
-        to varies_even_when_identity_is_selected { have(vary) contains_token("accept-encoding".to_owned()) }
+        to varies_even_when_identity_is_selected { have(vary) equal(vec!["accept-encoding".to_owned()]) }
+        when the_request_has_no_accept_encoding {
+            let request = {
+                let mut unnegotiated = negotiated_request(encodings, package);
+                unnegotiated.headers.clear();
+                unnegotiated
+            };
+            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+            to varies_by_accept_encoding { have(vary) equal(vec!["accept-encoding".to_owned()]) }
+        }
         when brotli_is_accepted {
             let encodings = "br";
             to serves_brotli_bytes { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
-            to preserves_mime_and_vary { have(content_type) equal(Some("text/javascript".to_owned())), have(vary) contains_token("accept-encoding".to_owned()) }
+            to preserves_mime_and_vary { have(content_type) equal(Some("text/javascript".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]) }
             when the_service_is_the_package_scope {
                 let package = true;
                 to serves_the_same_representation { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
@@ -423,10 +436,10 @@ lets_expect! {
     }
 }
 
-/// The request for `/app.js`, whose brotli and gzip siblings are stored,
-/// that accepts `encodings` and carries `condition`, to the file fallback,
-/// whose context sets `set_status` when it is set, or to the package scope
-/// when `package` is set.
+/// The request that accepts `encodings` and carries `condition` for
+/// `/app.js`, whose brotli and gzip siblings are stored, to the file
+/// fallback, whose context sets `set_status` when it is set, or for
+/// `/assets/app.js` to the package scope when `package` is set.
 fn conditional_negotiated_request(
     encodings: &'static str,
     condition: Option<(&'static str, &'static str)>,
@@ -782,22 +795,36 @@ lets_expect! {
         let condition = None;
         let method = HttpMethod::GET;
         let package = false;
-        let request = conditional_negotiated_request(encodings, condition, method, None, package);
-        to names_accept_encoding_on_a_200 { contains_token("accept-encoding".to_owned()) }
+        let set_status = None;
+        let request = conditional_negotiated_request(encodings, condition, method, set_status, package);
+        to names_accept_encoding_on_a_200 { equal(vec!["accept-encoding".to_owned()]) }
         when the_method_is_head {
             let method = HttpMethod::HEAD;
-            to names_accept_encoding_on_the_head_of_a_200 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_the_head_of_a_200 { equal(vec!["accept-encoding".to_owned()]) }
         }
         when a_range_is_served {
             let condition = Some(("range", "bytes=0-1"));
-            to names_accept_encoding_on_a_206 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_a_206 { equal(vec!["accept-encoding".to_owned()]) }
         }
         when the_copy_of_the_client_is_current {
             let condition = Some(("if-none-match", "*"));
-            to names_accept_encoding_on_a_304 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_a_304 { equal(vec!["accept-encoding".to_owned()]) }
             when the_service_is_the_package_scope {
                 let package = true;
-                to names_accept_encoding_on_its_304 { contains_token("accept-encoding".to_owned()) }
+                to names_accept_encoding_on_its_304 { equal(vec!["accept-encoding".to_owned()]) }
+            }
+        }
+        // The package scope has no context, so the statuses below never reach it.
+        when the_context_of_the_fallback_sets_a_status_without_content {
+            let set_status = Some(StatusCode::NO_CONTENT);
+            to names_accept_encoding_on_a_204 { equal(vec!["accept-encoding".to_owned()]) }
+        }
+        when the_context_of_the_fallback_sets_a_redirection {
+            let set_status = Some(StatusCode::FOUND);
+            to names_accept_encoding_on_the_redirection { equal(vec!["accept-encoding".to_owned()]) }
+            when the_request_has_a_condition {
+                let condition = Some(("if-none-match", "*"));
+                to names_accept_encoding_on_the_redirection_without_content { equal(vec!["accept-encoding".to_owned()]) }
             }
         }
     }
@@ -809,17 +836,26 @@ lets_expect! {
         let condition = Some(("if-match", "\"not-current\""));
         let package = false;
         let request = conditional_negotiated_request(encodings, condition, HttpMethod::GET, None, package);
-        to names_accept_encoding_on_a_412 { contains_token("accept-encoding".to_owned()) }
+        to names_accept_encoding_on_a_412 { equal(vec!["accept-encoding".to_owned()]) }
         when the_range_is_unsatisfiable {
             let condition = Some(("range", "bytes=999-"));
-            to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_a_416 { equal(vec!["accept-encoding".to_owned()]) }
         }
         when the_range_has_a_character_outside_ascii {
             let condition = Some(("range", "bytes=1-2\u{a0}"));
-            to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_a_416 { equal(vec!["accept-encoding".to_owned()]) }
             when the_service_is_the_package_scope {
                 let package = true;
-                to names_accept_encoding_on_its_416 { contains_token("accept-encoding".to_owned()) }
+                to names_accept_encoding_on_its_416 { equal(vec!["accept-encoding".to_owned()]) }
+            }
+        }
+        when the_request_accepts_no_coding {
+            let encodings = "identity;q=0,*;q=0";
+            let condition = None;
+            to names_accept_encoding_on_a_406 { equal(vec!["accept-encoding".to_owned()]) }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to names_accept_encoding_on_its_406 { equal(vec!["accept-encoding".to_owned()]) }
             }
         }
     }
@@ -1035,15 +1071,11 @@ mod date_ranges {
             .to_request();
         let response = test::call_service(&app, request).await;
         assert_eq!(
-            response.headers().get(header::LAST_MODIFIED).unwrap(),
-            "Sun, 06 Nov 1994 08:49:37 GMT"
+            field(response.headers(), header::LAST_MODIFIED).as_deref(),
+            Some("Sun, 06 Nov 1994 08:49:37 GMT")
         );
         let status = response.status();
-        let range = response
-            .headers()
-            .get(header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let range = field(response.headers(), header::CONTENT_RANGE);
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         (status, body, range)
     }
@@ -1067,19 +1099,25 @@ mod date_ranges {
 lets_expect! {
     expect(support::runtime::run(move || file_request(request))) as file_context_on_negotiation_failure {
         let method = HttpMethod::GET;
-        let request = FileRequest { method, context: true, headers: vec![("accept-encoding", "identity;q=0,*;q=0")], ..Default::default() };
+        let set_status = None;
+        let request = FileRequest { method, context: true, set_status, headers: vec![("accept-encoding", "identity;q=0,*;q=0")], ..Default::default() };
         to preserves_the_context_headers_on_get {
             have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()),
-            have(context) equal(Some("yes".to_owned())), have(vary) contains_token("accept-encoding".to_owned()),
+            have(context) equal(Some("yes".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]),
             have(cookies) equal(vec!["session=one; HttpOnly".to_owned(), "csrf=two; SameSite=Lax".to_owned()])
         }
         when the_method_is_head {
             let method = HttpMethod::HEAD;
             to preserves_the_context_headers_on_head {
                 have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()),
-                have(context) equal(Some("yes".to_owned())), have(vary) contains_token("accept-encoding".to_owned()),
+                have(context) equal(Some("yes".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]),
                 have(cookies) equal(vec!["session=one; HttpOnly".to_owned(), "csrf=two; SameSite=Lax".to_owned()])
             }
+        }
+        // HEAD is not opened here: the method reads neither the refusal nor its status.
+        when the_context_sets_a_status {
+            let set_status = Some(StatusCode::IM_A_TEAPOT);
+            to keeps_the_406 { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()), have(vary) equal(vec!["accept-encoding".to_owned()]) }
         }
     }
 }
@@ -1130,18 +1168,8 @@ async fn found_file_with_context_fields(
         request = request.header(name, value);
     }
     let response = test::call_service(&app, request.to_request()).await;
-    let language = response
-        .headers()
-        .get(header::CONTENT_LANGUAGE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let vary = response
-        .headers()
-        .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|member| member.trim().to_owned())
-        .collect();
+    let language = field(response.headers(), header::CONTENT_LANGUAGE);
+    let vary = vary_members(response.headers());
     (response.status(), language, vary)
 }
 
@@ -1795,14 +1823,8 @@ mod methods {
                 ran.store(false, Ordering::SeqCst);
                 let response = test::call_service(&app, request).await;
                 let status = response.status().as_u16();
-                let allow = response
-                    .headers()
-                    .get(header::ALLOW)
-                    .map(|value| value.to_str().unwrap().to_owned());
-                let content_type = response
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .map(|value| value.to_str().unwrap().to_owned());
+                let allow = field(response.headers(), header::ALLOW);
+                let content_type = field(response.headers(), header::CONTENT_TYPE);
                 let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
                 let content = if body.is_empty() {
                     Content::Empty
@@ -2433,10 +2455,7 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
             let response = test::call_service(&app, request).await;
             let status = response.status().as_u16();
             let size = response.body().size();
-            let allow = response
-                .headers()
-                .get(header::ALLOW)
-                .map(|value| value.to_str().unwrap().to_owned());
+            let allow = field(response.headers(), header::ALLOW);
             let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             if OTHER_METHODS.contains(&method) {
                 answers.other_methods.push((below, method, status, allow));
@@ -3109,10 +3128,7 @@ mod lookup {
         }
         let response = test::call_service(&app, request.to_request()).await;
         let status = response.status().as_u16();
-        let content_encoding = response
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let content_encoding = field(response.headers(), header::CONTENT_ENCODING);
         drop(test::read_body(response).await);
         let dir = served.display().to_string();
         let reports = reports

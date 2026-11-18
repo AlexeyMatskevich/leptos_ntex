@@ -1,0 +1,13 @@
+about = "the 406 to a request that accepts no coding of a stored file does not name Accept-Encoding in Vary"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_vary_of_a_refusal_of_a_negotiated_file::when_the_request_accepts_no_coding::to_names_accept_encoding_on_a_406",
+    "tests::file_fallback::expect_the_vary_of_a_refusal_of_a_negotiated_file::when_the_request_accepts_no_coding::when_the_service_is_the_package_scope::to_names_accept_encoding_on_its_406",
+    "tests::file_fallback::expect_file_context_on_negotiation_failure::to_preserves_the_context_headers_on_get",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        Content::Refused(super::Refusal::NotAcceptable) => return &[Selector::AcceptEncoding],\n"
+replace = ""

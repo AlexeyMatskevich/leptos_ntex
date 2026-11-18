@@ -1,0 +1,11 @@
+about = "a request without Accept-Encoding is taken for one that accepts every coding and gets a precompressed sibling"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_the_request_has_no_accept_encoding::to_serves_identity",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let mut wildcard_q = None;\n"
+replace = "    let mut wildcard_q = req.headers().get(header::ACCEPT_ENCODING).is_none().then_some(Qvalue::ONE);\n"
