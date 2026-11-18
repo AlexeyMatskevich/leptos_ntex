@@ -1,0 +1,13 @@
+about = "the resource of the files of the package scope matches a path other than the names below the directory, so the scope answers them with its own default 404"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_the_well_known_directory_is_the_first_segment_of_the_package_directory::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_the_name_holds_a_c0_control_character::to_hides_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            &NtexPattern::tail_match(PACKAGE_TAIL),\n"
+replace = "            &NtexPattern::literal(\"/unmounted\"),\n"

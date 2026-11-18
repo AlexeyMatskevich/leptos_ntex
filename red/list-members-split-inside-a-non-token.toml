@@ -5,5 +5,5 @@ fails = ["expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "        if !actual.iter().all(|member| is_token(member)) {\n            fail(format!(\n                \"the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}\"\n            ));\n        }\n"
+find = "        if !actual\n            .iter()\n            .all(|member| member.is_empty() || is_token(member))\n        {\n            fail(format!(\n                \"the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}\"\n            ));\n        }\n"
 replace = "        let _ = is_token;\n"

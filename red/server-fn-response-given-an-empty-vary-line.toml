@@ -1,0 +1,13 @@
+about = "Reply::finish appends a Vary line without a value to a response for which it names no selector"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_answers_in_place_of_the_function::to_names_no_field",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_replaces_the_response_of_the_function::to_names_no_field",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_replaces_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_names_no_field",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        for &selector in selectors {\n            vary(response.headers_mut(), selector);\n        }\n"
+replace = "        for &selector in selectors {\n            vary(response.headers_mut(), selector);\n        }\n        if selectors.is_empty() {\n            response.headers_mut().append(header::VARY, HeaderValue::from_static(\"\"));\n        }\n"

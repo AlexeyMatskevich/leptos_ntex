@@ -257,8 +257,10 @@ pub fn have_header_lines(
 }
 
 /// The members of the list field `name`, the comma-separated elements of
-/// all its lines with the spaces and tabs around them removed and empty
-/// elements left out, are `expected` in any order.
+/// all its lines with the spaces and tabs around them removed, are
+/// `expected` in any order. An empty element is the member `""`, since a
+/// sender does not generate empty elements of a list (RFC 9110, section
+/// 5.6.1.1), so `&[]` holds only when the field has no line.
 ///
 /// The area of this assertion: list fields whose members are tokens
 /// ([`is_token`]), such as `vary`. A comma inside a quoted string, a
@@ -267,8 +269,8 @@ pub fn have_header_lines(
 ///
 /// # Panics
 ///
-/// Fails the leaf through `super::runtime::fail` when an element of the
-/// lines is not a token.
+/// Fails the leaf through `super::runtime::fail` when a non-empty element
+/// of the lines is not a token.
 pub fn have_header_members(
     name: &'static str,
     expected: &'static [&'static str],
@@ -279,9 +281,11 @@ pub fn have_header_members(
             .iter()
             .flat_map(|line| line.split(','))
             .map(|member| member.trim_matches([' ', '\t']).to_owned())
-            .filter(|member| !member.is_empty())
             .collect();
-        if !actual.iter().all(|member| is_token(member)) {
+        if !actual
+            .iter()
+            .all(|member| member.is_empty() || is_token(member))
+        {
             fail(format!(
                 "the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}"
             ));

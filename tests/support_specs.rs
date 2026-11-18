@@ -2067,8 +2067,8 @@ enum Assertion {
 
 /// The verdict of `assertion` over a response with the status 200, the
 /// header lines `vary: accept`, `vary: accept-encoding, origin`,
-/// `x-one: 1` and `cache-control: no-cache="a, b", private`, and the body
-/// `hello world`.
+/// `x-one: 1`, `cache-control: no-cache="a, b", private`, `x-empty` without
+/// a value and `x-list: a,, b`, and the body `hello world`.
 fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
     let snapshot = Snapshot {
         head: Head {
@@ -2082,6 +2082,8 @@ fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
                     "cache-control".to_owned(),
                     b"no-cache=\"a, b\", private".to_vec(),
                 ),
+                ("x-empty".to_owned(), Vec::new()),
+                ("x-list".to_owned(), b"a,, b".to_vec()),
             ],
         },
         body: b"hello world".to_vec(),
@@ -2988,6 +2990,22 @@ lets_expect! {
                 let assertion = Assertion::HeaderMembers("cache-control", &["no-cache=\"a, b\"", "private"]);
                 to is_refused_by_the_assertion {
                     equal(Ended::Failed("the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of cache-control [\"no-cache=\\\"a, b\\\", private\"]".to_owned()))
+                }
+            }
+            when no_member_is_expected {
+                let assertion = Assertion::HeaderMembers("x-two", &[]);
+                to holds_for_a_field_without_lines { equal(Ended::Returned(Ok(()))) }
+                when the_field_has_a_line_without_a_value {
+                    let assertion = Assertion::HeaderMembers("x-empty", &[]);
+                    to fails_with_an_empty_member {
+                        equal(Ended::Returned(Err(vec!["expected the members of x-empty [] in any order, got [\"\"]".to_owned()])))
+                    }
+                }
+            }
+            when a_line_has_an_empty_element_among_its_members {
+                let assertion = Assertion::HeaderMembers("x-list", &["a", "b"]);
+                to fails_with_the_empty_member {
+                    equal(Ended::Returned(Err(vec!["expected the members of x-list [\"a\", \"b\"] in any order, got [\"\", \"a\", \"b\"]".to_owned()])))
                 }
             }
         }

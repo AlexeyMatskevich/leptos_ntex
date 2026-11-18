@@ -1,0 +1,12 @@
+about = "the assertion of the members of a list field leaves out the empty elements of its lines"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_list_field::when_no_member_is_expected::when_the_field_has_a_line_without_a_value::to_fails_with_an_empty_member",
+    "expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_list_field::when_a_line_has_an_empty_element_among_its_members::to_fails_with_the_empty_member",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "            .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n            .collect();\n"
+replace = "            .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n            .filter(|member| !member.is_empty())\n            .collect();\n"

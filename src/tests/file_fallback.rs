@@ -62,6 +62,8 @@ struct FileRequest {
     /// The values of `Content-Type` that the context of the file fallback
     /// appends, in order.
     set_content_type: &'static [&'static [u8]],
+    /// Whether the application mounts the package scope of `assets` in
+    /// place of the file fallback.
     package: bool,
 }
 
@@ -77,6 +79,25 @@ impl Default for FileRequest {
             package: false,
         }
     }
+}
+
+/// The status of the default services of the applications of
+/// [`file_request`] and [`named_file_response`], which the services of the
+/// adapter that they mount do not answer with.
+const UNTAKEN: StatusCode = StatusCode::MISDIRECTED_REQUEST;
+
+/// The default service of the applications of [`file_request`] and
+/// [`named_file_response`] and of their package scope.
+async fn untaken() -> ntex::web::HttpResponse {
+    ntex::web::HttpResponse::builder(UNTAKEN).build()
+}
+
+/// The package scope of `options`, whose default service is [`untaken`].
+fn package_scope(
+    options: &LeptosOptions,
+) -> ntex::web::ScopeServices<(), (), (), ntex::service::Identity, ntex::web::stack::Filter<(), ()>>
+{
+    crate::site_pkg_dir_service::<(), ()>(options).default_service(ntex::web::to(untaken))
 }
 
 async fn file_request(request: FileRequest) -> FileObservation {
@@ -125,9 +146,46 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let add_context = request.context;
     let set_status = request.set_status;
     let set_content_type = request.set_content_type;
-    let app = NtexApp::new().with_config(ntex::web::WebAppConfig::new().set_value(options.clone()));
+    let fallback = crate::file_and_error_handler_with_context(
+        move || {
+            if let Some(status) = set_status {
+                use_context::<crate::ResponseOptions>()
+                    .unwrap()
+                    .set_status(status);
+            }
+            for content_type in set_content_type {
+                use_context::<crate::ResponseOptions>()
+                    .unwrap()
+                    .append_header(
+                        header::CONTENT_TYPE,
+                        header::HeaderValue::from_bytes(content_type).unwrap(),
+                    );
+            }
+            if add_context {
+                let response_options = use_context::<crate::ResponseOptions>().unwrap();
+                response_options.append_header(
+                    header::SET_COOKIE,
+                    header::HeaderValue::from_static("session=one; HttpOnly"),
+                );
+                response_options.append_header(
+                    header::SET_COOKIE,
+                    header::HeaderValue::from_static("csrf=two; SameSite=Lax"),
+                );
+                use_context::<crate::ResponseOptions>()
+                    .unwrap()
+                    .insert_header(
+                        header::HeaderName::from_static("x-context"),
+                        header::HeaderValue::from_static("yes"),
+                    );
+            }
+        },
+        |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
+    );
+    let app = NtexApp::new()
+        .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+        .default_service(ntex::web::to(untaken));
     let app = if request.package {
-        app.service(crate::site_pkg_dir_service::<(), ()>(
+        app.service(package_scope(
             &LeptosOptions::builder()
                 .output_name("file_contract_pkg")
                 .site_root(root.to_string_lossy().into_owned())
@@ -135,47 +193,9 @@ async fn file_request(request: FileRequest) -> FileObservation {
                 .build(),
         ))
     } else {
-        app.configure(|_| {})
+        app.route("/{tail}*", fallback)
     };
-    let app = test::init_service(app.route(
-        "/{tail}*",
-        crate::file_and_error_handler_with_context(
-            move || {
-                if let Some(status) = set_status {
-                    use_context::<crate::ResponseOptions>()
-                        .unwrap()
-                        .set_status(status);
-                }
-                for content_type in set_content_type {
-                    use_context::<crate::ResponseOptions>()
-                        .unwrap()
-                        .append_header(
-                            header::CONTENT_TYPE,
-                            header::HeaderValue::from_bytes(content_type).unwrap(),
-                        );
-                }
-                if add_context {
-                    let response_options = use_context::<crate::ResponseOptions>().unwrap();
-                    response_options.append_header(
-                        header::SET_COOKIE,
-                        header::HeaderValue::from_static("session=one; HttpOnly"),
-                    );
-                    response_options.append_header(
-                        header::SET_COOKIE,
-                        header::HeaderValue::from_static("csrf=two; SameSite=Lax"),
-                    );
-                    use_context::<crate::ResponseOptions>()
-                        .unwrap()
-                        .insert_header(
-                            header::HeaderName::from_static("x-context"),
-                            header::HeaderValue::from_static("yes"),
-                        );
-                }
-            },
-            |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
-        ),
-    ))
-    .await;
+    let app = test::init_service(app).await;
     // The package scope fixture has the same bytes, so only the public
     // serving boundary changes in its context.
     if request.package {
@@ -1242,9 +1262,10 @@ struct NamedFileResponse {
 }
 
 /// Serves `uri` from a site root whose files are named by the names that the
-/// rule for path components accepts or refuses: the file fallback serves the
-/// site root, and the package service serves its `assets` directory.
-async fn named_file_response(uri: &'static str) -> NamedFileResponse {
+/// rule for path components accepts or refuses: the package service of its
+/// `assets` directory when `package` is set, else the file fallback of the
+/// site root.
+async fn named_file_response(uri: &'static str, package: bool) -> NamedFileResponse {
     let root = crate::tests::support::root::TempRoot::new("named_file");
     for (name, content) in [
         ("plain.txt", "FILE plain"),
@@ -1268,18 +1289,20 @@ async fn named_file_response(uri: &'static str) -> NamedFileResponse {
             .site_pkg_dir(pkg.to_owned())
             .build()
     };
-    let app = test::init_service(
-        NtexApp::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
-            .service(crate::site_pkg_dir_service::<(), ()>(&options("assets")))
-            .route(
-                "/{tail}*",
-                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
-                    view! { <h1>"Not Found Shell"</h1> }
-                }),
-            ),
-    )
-    .await;
+    let app = NtexApp::new()
+        .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
+        .default_service(ntex::web::to(untaken));
+    let app = if package {
+        app.service(package_scope(&options("assets")))
+    } else {
+        app.route(
+            "/{tail}*",
+            crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
+                view! { <h1>"Not Found Shell"</h1> }
+            }),
+        )
+    };
+    let app = test::init_service(app).await;
     let response = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
     let status = response.status();
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
@@ -1287,8 +1310,9 @@ async fn named_file_response(uri: &'static str) -> NamedFileResponse {
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || named_file_response(uri))) as the_named_file_request {
+    expect(support::runtime::run(move || named_file_response(uri, package))) as the_named_file_request {
         let uri = "/plain.txt";
+        let package = false;
         let content = "FILE plain";
         to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
         when the_well_known_directory_is_the_first_segment {
@@ -1317,6 +1341,7 @@ lets_expect! {
             to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
         }
         when the_request_reaches_the_package_service {
+            let package = true;
             let uri = "/assets/plain.txt";
             let content = "FILE package plain";
             to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }

@@ -1701,21 +1701,21 @@ lets_expect! {
         when the_service_is_run_by_the_applications_own_handler {
             let registration = Registration::OwnHandler;
             let spec = form_spec("text/html", Some("http://example.test:8080/form"), false);
-            to names_no_field { have_header_members("vary", &[]) }
+            to names_no_field { have_header("vary", None) }
         }
 
         when the_middleware_replaces_the_response_of_the_function {
             let spec = answered_spec(Answer::Replaces, None);
-            to names_no_field { have_header_members("vary", &[]) }
+            to names_no_field { have_header("vary", None) }
             when the_request_is_a_form_post_of_a_page_of_the_origin {
                 let spec = answered_spec(Answer::Replaces, Some("http://example.test:8080/form"));
-                to names_no_field { have_header_members("vary", &[]) }
+                to names_no_field { have_header("vary", None) }
             }
         }
 
         when the_middleware_answers_in_place_of_the_function {
             let spec = answered_spec(Answer::RedirectsToAnotherOrigin, None);
-            to names_no_field { have_header_members("vary", &[]) }
+            to names_no_field { have_header("vary", None) }
         }
 
         when the_middleware_redirects_the_response_of_the_function {
