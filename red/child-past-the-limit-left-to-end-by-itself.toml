@@ -1,11 +1,12 @@
-about = "a child that did not close its output within the limit is waited for until it ends by itself instead of being killed"
+about = "a child that did not exit within the limit is waited for until it ends by itself instead of being killed"
 spec = "tests/support_specs.rs"
 target = "support_specs"
+timeout = 300
 fails = [
     "expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::to_is_killed_and_fails_the_leaf_with_its_stderr",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    if !closes {\n        let _ = process.kill();\n    }\n"
+find = "            let _ = process.kill();\n"
 replace = ""

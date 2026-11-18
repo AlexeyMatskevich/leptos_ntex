@@ -1,0 +1,14 @@
+about = "a child that closed its stdout and stderr is waited for until it exits, however long that takes"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+os = "linux"
+timeout = 300
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::to_is_killed_and_fails_the_leaf_with_its_stderr",
+    "on_unix::expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::when_it_closed_its_output::to_is_killed_and_fails_the_leaf_with_its_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),\n            None => break None,\n"
+replace = "            None => break process.wait().ok(),\n"

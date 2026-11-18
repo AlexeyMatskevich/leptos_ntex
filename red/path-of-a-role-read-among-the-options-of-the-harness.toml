@@ -1,0 +1,12 @@
+about = "the path of the role is passed among the options of the test harness, so a path that begins with a dash is read as an option"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+timeout = 300
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_the_path_of_its_role_reads_as_an_option_of_the_test_harness::expect_each_such_path::to_plays_no_role",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "                \"--nocapture\",\n                \"--test-threads=1\",\n                \"--\",\n                role_test_path,\n"
+replace = "                role_test_path,\n                \"--nocapture\",\n                \"--test-threads=1\",\n"

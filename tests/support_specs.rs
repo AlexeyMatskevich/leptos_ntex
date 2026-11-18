@@ -430,6 +430,24 @@ fn a_case(
     }
 }
 
+/// Each of `paths` whose child that plays `case` within `limit` ends
+/// otherwise than as a child of a role that no test has as its name, with
+/// how it ended.
+fn paths_played_otherwise(
+    limit: Option<Duration>,
+    paths: &[&'static str],
+    case: &str,
+) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|&path| {
+            let ended = a_case(CalledOn::TheThreadOfTheLeaf, limit, path, case);
+            let no_test = Ended::Failed(format!("the child that plays {case:?} in {path} exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []"));
+            (ended != no_test).then(|| format!("{path:?}: {ended:?}"))
+        })
+        .collect()
+}
+
 /// Whether this process can lock the file at `path`, that is whether no
 /// other process holds its lock.
 fn lockable(path: &Path) -> bool {
@@ -1079,6 +1097,13 @@ lets_expect! {
                 equal(Ended::Failed("the child that plays \"Observes its case\" in no_such_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
             }
         }
+        when the_path_of_its_role_reads_as_an_option_of_the_test_harness {
+            let limit = Some(Duration::from_secs(10));
+            let paths = ["--quiet", "-q", "--list", "--ignored", "--include-ignored", "--exact", "--nocapture", "--test-threads=2", "--skip=no_such_role", "--help", "--no-such-option", "--", ""];
+            expect(paths_played_otherwise(limit, &paths, &case)) as each_such_path {
+                to plays_no_role { equal(Vec::<String>::new()) }
+            }
+        }
         when it_observes_twice {
             let case = "Observes twice".to_owned();
             to fails_the_leaf_with_the_number_of_its_observations {
@@ -1110,7 +1135,7 @@ lets_expect! {
             let outlived = root.path().join("outlived");
             let case = format!("Holds a lock in {}", root.path().display());
             to is_killed_and_fails_the_leaf_with_its_stderr {
-                equal(Ended::Failed(format!("the child that plays {:?} in process_role closes its output: no progress within 2s; its stderr: [\"holding\"]", case))),
+                equal(Ended::Failed(format!("the child that plays {:?} in process_role exits: no progress within 2s; its stderr: [\"holding\"]", case))),
                 make(lockable(&held)) be_true,
                 make(outlived.exists()) be_false
             }
@@ -1318,6 +1343,85 @@ lets_expect! {
                         run: Ended::Failed("the subject fails".to_owned()),
                         root_on_disk: false,
                     })
+                }
+            }
+        }
+    }
+}
+
+/// The children of `support::process` whose output outlives them or who
+/// outlive their output, which these cases bring about with `sleep`.
+#[cfg(unix)]
+mod on_unix {
+    use super::*;
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    /// The role of these children: it plays the scenario that its case
+    /// names.
+    #[test]
+    fn process_role() {
+        process::play(|case| {
+            if let Some(dir) = case.strip_prefix("Closes its output and holds a lock in ") {
+                let held = locked(Path::new(dir));
+                eprintln!("holding");
+                // `sleep` takes the place of the child and holds the lock
+                // through its stdin; thirty times the limit of its leaf.
+                let error = Command::new("sleep")
+                    .arg("60")
+                    .stdin(Stdio::from(held))
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .exec();
+                panic!("the case could not close its output: {error}");
+            } else if let Some(dir) =
+                case.strip_prefix("Leaves its output to a process that holds a lock in ")
+            {
+                let held = locked(Path::new(dir));
+                eprintln!("leaving");
+                // Thirty times the limit of its leaf; it outlives the child,
+                // so the child has no zombie to reap.
+                #[allow(clippy::zombie_processes)]
+                let _ = Command::new("sleep")
+                    .arg("60")
+                    .stdin(Stdio::from(held))
+                    .spawn()
+                    .expect("start the process that keeps the output");
+                process::observed(7);
+            } else {
+                panic!("on_unix::process_role has no scenario for the case {case:?}");
+            }
+        });
+    }
+
+    /// The file `held` in `dir`, created and locked.
+    fn locked(dir: &Path) -> File {
+        let held = File::create(dir.join("held")).expect("create the held file");
+        held.lock().expect("lock the held file");
+        held
+    }
+
+    lets_expect! {
+        expect(a_case(CalledOn::TheThreadOfTheLeaf, limit, "on_unix::process_role", &case)) as a_case_played_in_a_fresh_process {
+            let limit = Some(Duration::from_secs(2));
+            let root = TempRoot::new("process");
+            let held = root.path().join("held");
+            when it_does_not_end_within_the_limit {
+                when it_closed_its_output {
+                    let case = format!("Closes its output and holds a lock in {}", root.path().display());
+                    to is_killed_and_fails_the_leaf_with_its_stderr {
+                        equal(Ended::Failed(format!("the child that plays {:?} in on_unix::process_role exits: no progress within 2s; its stderr: [\"holding\"]", case))),
+                        make(lockable(&held)) be_true
+                    }
+                }
+            }
+            when it_ends_and_a_process_that_it_started_keeps_its_output_open {
+                let case = format!("Leaves its output to a process that holds a lock in {}", root.path().display());
+                to fails_the_leaf_while_that_process_still_runs {
+                    equal(Ended::Failed(format!("the child that plays {:?} in on_unix::process_role closes its output: no progress within 2s; its stderr: [\"leaving\"]", case))),
+                    make(lockable(&held)) be_false
                 }
             }
         }
