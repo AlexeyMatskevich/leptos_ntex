@@ -1,0 +1,13 @@
+about = "an exclusive lock that found its file held takes it shared once the holder releases it"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_another_thread_holds_the_file_shared::when_it_waits::when_it_is_exclusive::to_locks_it_once_the_holder_releases",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_exclusively::when_it_waits::when_it_is_exclusive::to_locks_it_once_the_holder_releases",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_shared::when_it_waits::when_it_is_exclusive::to_locks_it_once_the_holder_releases",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "                LockMode::Exclusive => fs4::FileExt::lock(&file)?,\n"
+replace = "                LockMode::Exclusive => fs4::FileExt::lock_shared(&file)?,\n"

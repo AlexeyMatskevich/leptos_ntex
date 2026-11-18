@@ -1,0 +1,16 @@
+about = "an exclusive lock tries the file as a shared lock, so it takes the file shared"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_waits::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_waits::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_waits::when_it_is_exclusive::to_locks_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            LockMode::Exclusive => fs4::FileExt::try_lock(file),\n"
+replace = "            LockMode::Exclusive => fs4::FileExt::try_lock_shared(file),\n"

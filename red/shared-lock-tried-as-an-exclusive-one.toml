@@ -1,7 +1,13 @@
-about = "a shared lock tries the file as an exclusive lock before it waits, so it finds a shared holder in its way"
+about = "a shared lock tries the file as an exclusive lock before it waits, so it takes the file exclusively and finds a shared holder in its way"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_waits::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_waits::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_waits::to_locks_it",
     "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_shared::to_locks_it",
     "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_shared::when_it_waits::to_locks_it",
 ]

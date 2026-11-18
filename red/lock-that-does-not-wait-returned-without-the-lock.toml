@@ -1,0 +1,11 @@
+about = "a lock that takes its file without waiting releases it before it returns"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_shared::to_locks_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Ok(Self::locked_now(&file, mode)?.then(|| Self::held(file, object)))\n"
+replace = "        Ok(Self::locked_now(&file, mode)?.then(|| {\n            let _ = fs4::FileExt::unlock(&file);\n            Self::held(file, object)\n        }))\n"
