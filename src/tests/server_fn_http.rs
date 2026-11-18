@@ -1,11 +1,12 @@
 use super::*;
 use crate::server_fn::{request::NtexRequest, response::NtexServerResponse};
+use crate::tests::support::http::{
+    Call, Snapshot, have_body, have_header, have_header_lines, have_header_members, have_status,
+    omit,
+};
 use crate::{handle_server_fns, register_explicit, register_leptos_routes};
 use lets_expect::*;
-use ntex::http::{
-    Method, StatusCode,
-    header::{self, HeaderMap},
-};
+use ntex::http::{Method, StatusCode, header};
 use ntex::web::{App as NtexApp, test};
 use server_fn::{ServerFn, redirect::REDIRECT_HEADER};
 
@@ -77,8 +78,8 @@ async fn two_layers() -> Result<String, ServerFnError> {
     Ok("ran".into())
 }
 
-// Two functions at one path with two methods. No other specification calls
-// them.
+// Two functions at one path with two methods. Only the specifications of a
+// path of two functions call them.
 #[server(name = TwoMethodsGet, prefix = "/api", endpoint = "two_methods", input = server_fn::codec::GetUrl, server = crate::NtexServerFnBackend)]
 async fn two_methods_get() -> Result<String, ServerFnError> {
     Ok("get".into())
@@ -354,7 +355,7 @@ fn layered_spec(layers: Layers) -> RequestSpec {
 #[derive(Clone)]
 struct RequestSpec {
     uri: String,
-    method: Method,
+    method: &'static str,
     body: String,
     /// The `Accept` field lines of the request, in their order.
     accept: Vec<&'static str>,
@@ -368,7 +369,7 @@ impl Default for RequestSpec {
     fn default() -> Self {
         Self {
             uri: EchoName::PATH.into(),
-            method: Method::POST,
+            method: "POST",
             body: "name=Alice".into(),
             accept: vec!["application/json"],
             referer: None,
@@ -378,11 +379,40 @@ impl Default for RequestSpec {
         }
     }
 }
-#[derive(Debug)]
-struct ResponseSnapshot {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
+
+impl RequestSpec {
+    /// The call that this specification describes, whose body is one chunk,
+    /// or none when the body is empty.
+    fn call(self) -> Call {
+        let content_type = if self.uri == DrainStreamingInput::PATH {
+            "application/octet-stream"
+        } else {
+            "application/x-www-form-urlencoded"
+        };
+        let mut call = Call {
+            method: self.method,
+            target: self.uri,
+            ..Call::default()
+        }
+        .header("content-type", content_type);
+        for value in self.hosts {
+            call = call.header("host", value);
+        }
+        for value in self.accept {
+            call = call.header("accept", value);
+        }
+        if let Some(value) = self.referer {
+            call = call.header("referer", value);
+        }
+        if let Some(value) = self.declared {
+            call = call.header("content-length", value);
+        }
+        if self.body.is_empty() {
+            call
+        } else {
+            call.body([self.body])
+        }
+    }
 }
 
 /// How the adapter is mounted to serve the server functions of a
@@ -440,7 +470,7 @@ enum Registration {
 
 /// The responses to `spec` on each mount of [`Mount::ALL`], each from an
 /// application of its own.
-async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, ResponseSnapshot)> {
+async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, Snapshot)> {
     let mut answers = Vec::new();
     for mount in Mount::ALL {
         answers.push((mount, response(spec.clone(), mount).await));
@@ -451,8 +481,8 @@ async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, ResponseSnapsho
 /// `assertion` over the response of each mount, naming the mounts on which
 /// it fails.
 fn on_every_mount(
-    assertion: impl Fn(&ResponseSnapshot) -> AssertionResult,
-) -> impl Fn(&Vec<(Mount, ResponseSnapshot)>) -> AssertionResult {
+    assertion: impl Fn(&Snapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(Mount, Snapshot)>) -> AssertionResult {
     move |answers| {
         let failures = answers
             .iter()
@@ -483,27 +513,11 @@ async fn applications_own_handler(
         .take()
 }
 
-async fn response(spec: RequestSpec, mount: Mount) -> ResponseSnapshot {
+async fn response(spec: RequestSpec, mount: Mount) -> Snapshot {
     served(spec, Registration::Mounted(mount)).await
 }
 
-async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapshot {
-    register_explicit::<EchoName>();
-    register_explicit::<EchoNameGet>();
-    register_explicit::<DrainStreamingInput>();
-    register_explicit::<RedirectToAbout>();
-    register_explicit::<AlwaysErr>();
-    register_explicit::<GuardedByRedirect>();
-    register_explicit::<GuardedByNotModified>();
-    register_explicit::<MultiLocation>();
-    register_explicit::<ProbePath>();
-    register_explicit::<NoLayers>();
-    register_explicit::<OneLayer>();
-    register_explicit::<TwoLayers>();
-    register_explicit::<RedirectedAway>();
-    register_explicit::<CreatedElsewhere>();
-    register_explicit::<Replaced>();
-    register_explicit::<RedirectedResponse>();
+async fn served(spec: RequestSpec, registration: Registration) -> Snapshot {
     let app = NtexApp::new().with_config(
         ntex::web::WebAppConfig::new()
             .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit)),
@@ -516,107 +530,32 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
         ),
     };
     let app = test::init_service(app).await;
-    let mut request = test::TestRequest::with_uri(&spec.uri)
-        .method(spec.method)
-        .header(
-            header::CONTENT_TYPE,
-            if spec.uri == DrainStreamingInput::PATH {
-                "application/octet-stream"
-            } else {
-                "application/x-www-form-urlencoded"
-            },
-        )
-        .payload(spec.body);
-    for value in spec.hosts {
-        request = request.header(header::HOST, value);
-    }
-    for value in spec.accept {
-        request = request.header(header::ACCEPT, value);
-    }
-    if let Some(value) = spec.referer {
-        request = request.header(header::REFERER, value);
-    }
-    if let Some(value) = spec.declared {
-        request = request.header(header::CONTENT_LENGTH, value);
-    }
-    let response = test::call_service(&app, request.to_request()).await;
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = test::read_body(response).await.to_vec();
-    ResponseSnapshot {
-        status,
-        headers,
-        body,
-    }
+    support::http::call(&app, spec.call()).await
 }
-fn have_status(expected: StatusCode) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
-    move |response| equal(expected)(&response.status)
+fn have_client_redirect(response: &Snapshot) -> AssertionResult {
+    equal(true)(&!response.head.values(REDIRECT_HEADER).is_empty())
 }
-fn have_header(
-    name: &'static str,
-    expected: Option<&'static str>,
-) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
-    move |response| {
-        let actual = response.headers.get(name).and_then(|v| v.to_str().ok());
-        if actual == expected {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "{name}: expected {expected:?}, got {actual:?}"
-            )]))
-        }
-    }
-}
-fn have_body(expected: impl Into<String>) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
-    let expected = expected.into();
-    move |response| {
-        if response.body == expected.as_bytes() {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "expected body {expected:?}, got {:?}",
-                String::from_utf8_lossy(&response.body)
-            )]))
-        }
-    }
-}
-fn have_layer_marks(
-    expected: &'static [&'static str],
-) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
-    move |response| {
-        let marks = response
-            .headers
-            .get_all("x-layer")
-            .map(|value| value.to_str().unwrap())
-            .collect::<Vec<_>>();
-        equal(expected.to_vec())(&marks)
-    }
-}
-fn have_client_redirect(response: &ResponseSnapshot) -> AssertionResult {
-    equal(true)(&response.headers.contains_key(REDIRECT_HEADER))
-}
-fn carry_form_error(response: &ResponseSnapshot) -> AssertionResult {
-    let location = response
-        .headers
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok());
+/// One `Location` line, which leads to the form page with the error of the
+/// function in its query.
+fn carry_form_error(response: &Snapshot) -> AssertionResult {
+    let locations = response.head.values("location");
+    let location = match locations.as_slice() {
+        [only] => std::str::from_utf8(only).ok(),
+        _ => None,
+    };
     if location
         .is_some_and(|s| s.starts_with("/form?") && s.contains("__path=") && s.contains("__err="))
     {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
-            "missing form error query in Location: {location:?}"
+            "expected one Location line with the form error query, got {:?}",
+            locations
+                .iter()
+                .map(|line| String::from_utf8_lossy(line))
+                .collect::<Vec<_>>()
         )]))
     }
-}
-fn have_single_location(response: &ResponseSnapshot) -> AssertionResult {
-    let values: Vec<_> = response
-        .headers
-        .get_all(header::LOCATION)
-        .map(|v| v.to_str().unwrap_or("<non-text>"))
-        .collect();
-    equal(vec!["/two"])(&values)
 }
 fn form_spec(accept: &'static str, referer: Option<&'static str>, error: bool) -> RequestSpec {
     RequestSpec {
@@ -799,7 +738,7 @@ async fn unused_body_on(
 }
 
 /// The responses to `spec` on each mount of [`Mount::BY_PATH`].
-async fn by_path_answer(spec: RequestSpec) -> Vec<(Mount, ResponseSnapshot)> {
+async fn by_path_answer(spec: RequestSpec) -> Vec<(Mount, Snapshot)> {
     let mut answers = Vec::new();
     for mount in Mount::BY_PATH {
         answers.push((mount, response(spec.clone(), mount).await));
@@ -958,7 +897,7 @@ async fn answers_after_a_late_registration(late: LateRegistration) -> Vec<(Mount
 /// The answer to a call of [`EchoName`] under the prefix `/v1` of an
 /// application whose `web::scope("/v1")` registers the routes of
 /// `register_leptos_routes`.
-async fn answer_inside_a_scope() -> ResponseSnapshot {
+async fn answer_inside_a_scope() -> Snapshot {
     register_explicit::<EchoName>();
     let routes = crate::generate_route_list(UnitApp);
     let app = test::init_service(NtexApp::new().service(ntex::web::scope("/v1").configure(
@@ -967,18 +906,11 @@ async fn answer_inside_a_scope() -> ResponseSnapshot {
         },
     )))
     .await;
-    let request = test::TestRequest::with_uri(&format!("/v1{}", EchoName::PATH))
-        .method(Method::POST)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header(header::ACCEPT, "application/json")
-        .payload("name=Bob")
-        .to_request();
-    let response = test::call_service(&app, request).await;
-    ResponseSnapshot {
-        status: response.status(),
-        headers: response.headers().clone(),
-        body: test::read_body(response).await.to_vec(),
-    }
+    let call = Call::post(format!("/v1{}", EchoName::PATH))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body(["name=Bob"]);
+    support::http::call(&app, call).await
 }
 
 /// The status of the answer of an application on each mount to a `PUT` to
@@ -1029,7 +961,9 @@ enum Alongside {
 /// [`Mount::BY_PATH`] to the request of `alongside`, when the application
 /// registers a handler of its own that answers [`APPLICATION_STATUS`] for
 /// it, at the place `alongside` names, after the routes of the mount when
-/// `after` holds, and before them otherwise.
+/// `after` holds, and before them otherwise. Before the routes, the handler
+/// is registered only through the `ServiceConfig`, so the answer is that of
+/// [`Mount::PerPathConfig`] alone.
 async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16)> {
     register_explicit::<EchoName>();
     let (path, method) = match alongside {
@@ -1043,8 +977,13 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
                 .build()
         })
     };
+    let mounts: &[Mount] = if after {
+        &Mount::BY_PATH
+    } else {
+        &[Mount::PerPathConfig]
+    };
     let mut answers = Vec::new();
-    for mount in Mount::BY_PATH {
+    for &mount in mounts {
         let app = if after {
             mount.on(NtexApp::new()).route(path, own())
         } else {
@@ -1068,60 +1007,75 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
 
 const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route /api/does_not_exist. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.";
 
+// A call of a server function over HTTP, for the HTTP client of the
+// function: the tree goes by the mount, the methods of the path and of the
+// request, the length and the reading of the body, the answer of the chain
+// and the form redirect. The blocks `redirect_options`,
+// `explicit_registration`, `registered_service_lookup`,
+// `server_function_listing` and `a_middleware_factory` describe other
+// subjects.
 lets_expect! {
     expect(support::runtime::run(move || on_every_mount_answer(spec))) as server_function_dispatch {
-        let method = Method::POST;
-        let spec = RequestSpec { method: method.clone(), ..Default::default() };
-        to dispatch_post { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Alice\"")) }
+        let method = "POST";
+        let spec = RequestSpec { method, ..Default::default() };
+        to dispatch_post { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
         when registered_function_uses_get {
-            let method = Method::GET;
-            let spec = RequestSpec { uri: format!("{}?name=Carol", EchoNameGet::PATH), method: method.clone(), body: String::new(), ..Default::default() };
-            to dispatch_query { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Carol\"")) }
+            let method = "GET";
+            let spec = RequestSpec { uri: format!("{}?name=Carol", EchoNameGet::PATH), method, body: String::new(), ..Default::default() };
+            to dispatch_query { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Carol\"")) }
+            // No leaf sends HEAD to the path of a function of GET: RFC 9110,
+            // section 9.3.2, describes HEAD as GET without content, and the
+            // rustdoc of `handle_server_fns_with_context` answers a method
+            // without a function with 405.
+            when method_is_wrong {
+                let method = "POST";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("GET"))), on_every_mount(omit("Hello, Carol")) }
+            }
         }
         when method_is_wrong {
-            let method = Method::GET;
-            to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            let method = "GET";
+            to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             when the_method_is_head {
-                let method = Method::HEAD;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "HEAD";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_put {
-                let method = Method::PUT;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "PUT";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_delete {
-                let method = Method::DELETE;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "DELETE";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_patch {
-                let method = Method::PATCH;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "PATCH";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_options {
-                let method = Method::OPTIONS;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "OPTIONS";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_trace {
-                let method = Method::TRACE;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "TRACE";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_connect {
-                let method = Method::CONNECT;
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "CONNECT";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
             when the_method_is_an_extension_method {
-                let method = Method::from_bytes(b"PURGE").unwrap();
-                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+                let method = "PURGE";
+                to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("POST"))) }
             }
         }
     }
     expect(support::runtime::run(move || response(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, Mount::CatchAll))) as a_call_of_a_path_without_a_function_to_the_catch_all {
-        to explain_missing_registration { have_status(StatusCode::BAD_REQUEST), have_body(MISSING_DIAGNOSTIC) }
+        to explain_missing_registration { have_status(400), have_body(MISSING_DIAGNOSTIC) }
     }
     // The default service of an application without one of its own answers
     // a path that no route of the application takes with an empty 404.
     expect(support::runtime::run(move || by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
-        to reach_the_default_service_of_the_application { on_every_mount(have_status(StatusCode::NOT_FOUND)), on_every_mount(have_body("")) }
+        to reach_the_default_service_of_the_application { on_every_mount(have_status(404)), on_every_mount(have_body("")) }
     }
     expect(support::runtime::run(move || unused_body(case, flag, Mount::CatchAll))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
@@ -1163,6 +1117,14 @@ lets_expect! {
                 (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
                 (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
             ])
+        }
+    }
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: TwoMethodsGet::PATH.into(), method, body: String::new(), ..Default::default() }))) as a_call_of_a_path_of_two_functions {
+        let method = "GET";
+        to is_answered_by_the_function_of_get { on_every_mount(have_status(200)), on_every_mount(have_body("\"get\"")) }
+        when the_method_is_post {
+            let method = "POST";
+            to is_answered_by_the_function_of_post { on_every_mount(have_status(200)), on_every_mount(have_body("\"post\"")) }
         }
     }
     expect(support::runtime::run(factory_runs_for_two_calls)) as a_middleware_factory {
@@ -1210,7 +1172,7 @@ lets_expect! {
         }
     }
     expect(support::runtime::run(answer_inside_a_scope)) as a_function_registered_by_path_inside_a_scope {
-        to answer_under_the_prefix_of_the_scope { have_status(StatusCode::OK), have_body("\"Hello, Bob\"") }
+        to answer_under_the_prefix_of_the_scope { have_status(200), have_body("\"Hello, Bob\"") }
     }
     expect(support::runtime::run(move || handled_alongside(alongside, after))) as a_handler_of_the_application_for_another_method_of_the_path_of_a_function {
         let alongside = Alongside::TheSamePath;
@@ -1221,7 +1183,7 @@ lets_expect! {
         when it_is_registered_before_the_routes {
             let after = false;
             to answers_its_request {
-                equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+                equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
             }
         }
         when it_is_registered_at_a_tail_pattern {
@@ -1232,7 +1194,7 @@ lets_expect! {
             when it_is_registered_before_the_routes {
                 let after = false;
                 to answers_its_request {
-                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
                 }
             }
         }
@@ -1244,7 +1206,7 @@ lets_expect! {
             when it_is_registered_before_the_routes {
                 let after = false;
                 to answers_its_request {
-                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
                 }
             }
         }
@@ -1252,151 +1214,151 @@ lets_expect! {
     expect(support::runtime::run(move || on_every_mount_answer(payload_spec(false, length, limit)))) as buffered_payload {
         let length = 8usize;
         let limit = 32usize;
-        to accept_small_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, AAA\"")) }
+        to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAA\"")) }
         when size_equals_limit {
             let length = 32usize;
-            to accept_inclusive_limit { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body(format!("\"Hello, {}\"", "A".repeat(27)))) }
+            to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAAAAAAAAAAAAAAAAAAAAAAAAAA\"")) }
         }
         when size_is_one_above_limit {
             let length = 33usize;
-            to reject_body { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
+            to reject_body { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
         when size_is_far_above_limit {
             let length = 105usize;
-            to report_configured_limit { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
+            to report_configured_limit { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(payload_spec(true, length, 16)))) as drained_stream_payload {
         let length = 8usize;
-        to drain_all_bytes { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("8")) }
-        when size_equals_limit { let length = 16usize; to accept_inclusive_limit { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("16")) } }
-        when size_is_one_above_limit { let length = 17usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
-        when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
+        to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("8")) }
+        when size_equals_limit { let length = 16usize; to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("16")) } }
+        when size_is_one_above_limit { let length = 17usize; to reject_before_response { on_every_mount(have_status(413)) } }
+        when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(413)) } }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
         let declared = None;
-        to accept_small_actual_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Bob\"")) }
-        when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
+        to accept_small_actual_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Bob\"")) }
+        when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(413)) } }
     }
     expect(support::runtime::run(move || response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept, ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
         let accept = vec!["text/html"];
-        to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")) }
-        when client_accepts_json { let accept = vec!["application/json"]; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
+        to redirect_html_client { have_status(302), have_header("location", Some("/about")) }
+        when client_accepts_json { let accept = vec!["application/json"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
         when html_is_on_the_second_accept_line {
             let accept = vec!["application/json", "text/html"];
-            to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
+            to redirect_html_client { have_status(302), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
         }
     }
     expect(support::runtime::run(move || response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
         let mount = Mount::CatchAll;
-        to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
-        when referer_is_missing { let referer = None; to use_root { have_status(StatusCode::FOUND), have_header("location", Some("/")) } }
-        when referer_has_a_query { let referer = Some("http://example.test:8080/form?step=2"); to keep_the_query { have_status(StatusCode::FOUND), have_header("location", Some("/form?step=2")) } }
-        when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-        when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-        when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+        to normalize_same_origin { have_status(302), have_header("location", Some("/form")) }
+        when referer_is_missing { let referer = None; to use_root { have_status(302), have_header("location", Some("/")) } }
+        when referer_has_a_query { let referer = Some("http://example.test:8080/form?step=2"); to keep_the_query { have_status(302), have_header("location", Some("/form?step=2")) } }
+        when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
+        when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
+        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
+        when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(200), have_header("location", None) } }
         // server_fn 0.8.13 reads `Accept` by `contains("text/html")`, so its
         // form redirect is given under q=0 too.
         when html_has_zero_quality {
             let accept = "text/html;q=0";
-            to preserve_dependency_redirect { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
-            when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+            to preserve_dependency_redirect { have_status(302), have_header("location", Some("/form")) }
+            when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
         }
         when registration_is_per_path {
             let mount = Mount::PerPathConfig;
-            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-            when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
+            when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(200), have_header("location", None) } }
         }
     }
     expect(support::runtime::run(move || response(RequestSpec { accept: vec!["application/json", "text/html"], ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as form_fallback_with_html_on_the_second_accept_line {
-        to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
+        to normalize_same_origin { have_status(302), have_header("location", Some("/form")) }
     }
     expect(support::runtime::run(move || response(form_spec_with_two_host_lines(referer, error), Mount::CatchAll))) as form_fallback_with_two_host_lines {
         let referer = Some("http://example.test:8080/form");
         let error = false;
-        to omit_location { have_status(StatusCode::OK), have_header("location", None) }
-        when referer_is_a_path { let referer = Some("/form"); to keep_the_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) } }
-        when the_function_fails { let error = true; to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        to omit_location { have_status(200), have_header("location", None) }
+        when referer_is_a_path { let referer = Some("/form"); to keep_the_path { have_status(302), have_header("location", Some("/form")) } }
+        when the_function_fails { let error = true; to preserve_error_status { have_status(500), have_header("location", None) } }
     }
     expect(support::runtime::run(move || response(form_spec(accept, referer, true), mount))) as failed_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
         let mount = Mount::CatchAll;
-        to preserve_form_error { have_status(StatusCode::FOUND), carry_form_error }
-        when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-        when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-        when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        to preserve_form_error { have_status(302), carry_form_error }
+        when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+        when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+        when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when html_has_zero_quality {
             let accept = "text/html;q=0";
-            to preserve_form_error { have_status(StatusCode::FOUND), carry_form_error }
-            when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+            to preserve_form_error { have_status(302), carry_form_error }
+            when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
         }
         when registration_is_per_path {
             let mount = Mount::PerPathConfig;
-            when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-            when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+            when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+            when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(500), have_header("location", None) } }
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: vec![accept], referer, ..Default::default() }))) as middleware_redirect {
         let accept = "application/json";
         let referer = None;
-        to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
+        to preserve_middleware_response { on_every_mount(have_status(302)), on_every_mount(have_header("location", Some("/login"))) }
         when client_is_html_q_zero_form {
             let accept = "text/html;q=0";
             let referer = Some("http://example.test:8080/dashboard");
-            to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
+            to preserve_middleware_response { on_every_mount(have_status(302)), on_every_mount(have_header("location", Some("/login"))) }
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }))) as middleware_not_modified {
-        to preserve_middleware_response { on_every_mount(have_status(StatusCode::NOT_MODIFIED)), on_every_mount(have_header("location", None)) }
+        to preserve_middleware_response { on_every_mount(have_status(304)), on_every_mount(have_header("location", None)) }
     }
     expect(support::runtime::run(move || served(answered_spec(answer, form), registration))) as middleware_answers {
         let answer = Answer::RedirectsToAnotherOrigin;
         let form: Option<&'static str> = None;
         let registration = Registration::Mounted(Mount::CatchAll);
-        to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+        to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
         when registration_is_per_path {
             let registration = Registration::Mounted(Mount::PerPathConfig);
-            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+            to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
         }
         when the_service_is_run_by_the_applications_own_handler {
             let registration = Registration::OwnHandler;
-            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+            to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
         }
         when the_middleware_creates_a_resource_elsewhere {
             let answer = Answer::CreatesElsewhere;
-            to keep_its_location { have_status(StatusCode::CREATED), have_header("location", Some("http://other.test/items/1")) }
+            to keep_its_location { have_status(201), have_header("location", Some("http://other.test/items/1")) }
         }
         when the_middleware_replaces_the_response_of_the_function {
             let answer = Answer::Replaces;
-            to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+            to answer_with_that_response { have_status(200), have_header("location", None), have_body("replaced") }
             when the_request_is_a_form_post_of_a_page_of_the_origin {
                 let form = Some("http://example.test:8080/form");
-                to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+                to answer_with_that_response { have_status(200), have_header("location", None), have_body("replaced") }
                 when registration_is_per_path {
                     let registration = Registration::Mounted(Mount::PerPathConfig);
-                    to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+                    to answer_with_that_response { have_status(200), have_header("location", None), have_body("replaced") }
                 }
             }
         }
         when the_middleware_redirects_the_response_of_the_function {
             let answer = Answer::RedirectsItsResponse;
-            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+            to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
             when the_request_is_a_form_post_of_a_page_of_another_origin {
                 let form = Some("http://other.test/form");
-                to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
                 when registration_is_per_path {
                     let registration = Registration::Mounted(Mount::PerPathConfig);
-                    to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                    to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
                 }
                 when the_service_is_run_by_the_applications_own_handler {
                     let registration = Registration::OwnHandler;
-                    to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                    to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
                 }
             }
         }
@@ -1404,49 +1366,49 @@ lets_expect! {
     expect(support::runtime::run(move || served(form_spec("text/html", referer, error), Registration::OwnHandler))) as form_redirect_of_a_service_run_by_the_application {
         let referer = Some("http://example.test:8080/form");
         let error = false;
-        to redirect_to_the_page_by_its_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
+        to redirect_to_the_page_by_its_path { have_status(302), have_header("location", Some("/form")) }
         when the_referer_belongs_to_another_origin {
             let referer = Some("http://other.test/form");
-            to answer_with_the_response_of_the_function { have_status(StatusCode::OK), have_header("location", None), have_body("\"Hello, Alice\"") }
+            to answer_with_the_response_of_the_function { have_status(200), have_header("location", None), have_body("\"Hello, Alice\"") }
             when the_function_fails {
                 let error = true;
-                to answer_with_the_error_of_the_function { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) }
+                to answer_with_the_error_of_the_function { have_status(500), have_header("location", None) }
             }
         }
     }
     expect(support::runtime::run(move || response(layered_spec(layers), mount))) as middleware_layers {
         let layers = Layers::None;
         let mount = Mount::CatchAll;
-        to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
+        to answer_from_the_function_alone { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &[]) }
         when the_function_lists_one_middleware {
             let layers = Layers::One;
-            to answer_through_that_middleware { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first"]) }
+            to answer_through_that_middleware { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &["first"]) }
         }
         when the_function_lists_two_middleware {
             let layers = Layers::Two;
-            to answer_through_the_second_around_the_first { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first", "second"]) }
+            to answer_through_the_second_around_the_first { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &["first", "second"]) }
         }
         when registration_is_per_path {
             let mount = Mount::PerPathConfig;
-            to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
+            to answer_from_the_function_alone { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &[]) }
             when the_function_lists_one_middleware {
                 let layers = Layers::One;
-                to answer_through_that_middleware { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first"]) }
+                to answer_through_that_middleware { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &["first"]) }
             }
             when the_function_lists_two_middleware {
                 let layers = Layers::Two;
-                to answer_through_the_second_around_the_first { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first", "second"]) }
+                to answer_through_the_second_around_the_first { have_status(200), have_body("\"ran\""), have_header_lines("x-layer", &["first", "second"]) }
             }
         }
     }
     expect(support::runtime::run(move || response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: Vec::new(), ..Default::default() }, Mount::CatchAll))) as raw_function_error {
-        to report_error_encoding { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("content-type", Some("text/plain")) }
+        to report_error_encoding { have_status(500), have_header("content-type", Some("text/plain")) }
     }
     expect(support::runtime::run(move || response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
-        to replace_singleton { have_status(StatusCode::OK), have_single_location }
+        to replace_singleton { have_status(200), have_header("location", Some("/two")) }
     }
     expect(support::runtime::run(move || response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as request_path_extraction {
-        to return_request_path { have_status(StatusCode::OK), have_body("\"/api/probe_path\"") }
+        to return_request_path { have_status(200), have_body("\"/api/probe_path\"") }
     }
     expect(support::runtime::run(move || async move { redirect_parts(path, accept) })) as redirect_options {
         let path = "/about";
@@ -1475,32 +1437,12 @@ lets_expect! {
     expect(listed_paths()) as server_function_listing { to include_both_registered_methods { equal((true, true)) } }
 }
 
-/// The members of the `Vary` lines of a response, in their order, are
-/// `expected`.
-fn have_vary(expected: &'static [&'static str]) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
-    move |response| {
-        let members = response
-            .headers
-            .get_all(header::VARY)
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(|member| member.trim().to_owned())
-            .collect::<Vec<_>>();
-        equal(
-            expected
-                .iter()
-                .map(|member| (*member).to_owned())
-                .collect::<Vec<_>>(),
-        )(&members)
-    }
-}
-
 /// A `GET` call of [`EchoNameGet`] with an `Accept` field line for each of
 /// `accept`, in their order, and `referer`, if any, as its `Referer`.
 fn get_spec(accept: &'static [&'static str], referer: Option<&'static str>) -> RequestSpec {
     RequestSpec {
         uri: format!("{}?name=Alice", EchoNameGet::PATH),
-        method: Method::GET,
+        method: "GET",
         body: String::new(),
         accept: accept.to_vec(),
         referer,
@@ -1515,53 +1457,53 @@ lets_expect! {
         let spec = get_spec(accept, referer);
         let registration = Registration::Mounted(Mount::CatchAll);
 
-        to names_accept { have_vary(&["Accept"]) }
+        to names_accept { have_header_members("vary", &["Accept"]) }
 
         when the_request_has_no_accept {
             let accept: &'static [&'static str] = &[];
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
         }
 
         when the_accept_names_html_in_upper_case {
             let accept: &'static [&'static str] = &["TEXT/HTML"];
             let referer = Some("http://example.test:8080/form");
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
         }
 
         when the_accept_contains_text_html {
             let accept: &'static [&'static str] = &["text/html"];
 
-            to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
 
             when the_referer_has_the_origin_of_the_request {
                 let referer = Some("http://example.test:8080/form");
-                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+                to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
             }
 
             when the_referer_has_another_origin {
                 let referer = Some("http://other.test/form");
-                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+                to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
             }
 
             when the_html_range_has_the_weight_zero {
                 let accept: &'static [&'static str] = &["text/html;q=0"];
-                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+                to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
             }
 
             when registration_is_per_path {
                 let registration = Registration::Mounted(Mount::PerPathConfig);
-                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+                to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
             }
         }
 
         when registration_is_per_path {
             let registration = Registration::Mounted(Mount::PerPathConfig);
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
         }
 
         when registration_is_per_path_on_the_app {
             let registration = Registration::Mounted(Mount::PerPathApp);
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
         }
     }
 
@@ -1569,44 +1511,44 @@ lets_expect! {
         let spec = form_spec("application/json", None, false);
         let registration = Registration::Mounted(Mount::CatchAll);
 
-        to names_accept { have_vary(&["Accept"]) }
+        to names_accept { have_header_members("vary", &["Accept"]) }
 
         when the_accept_contains_text_html {
             let spec = form_spec("text/html", None, false);
-            to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
         }
 
         when the_function_fails {
             let spec = form_spec("application/json", None, true);
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
         }
 
         when the_service_is_run_by_the_applications_own_handler {
             let registration = Registration::OwnHandler;
             let spec = form_spec("text/html", Some("http://example.test:8080/form"), false);
-            to names_no_field { have_vary(&[]) }
+            to names_no_field { have_header_members("vary", &[]) }
         }
 
         when the_middleware_replaces_the_response_of_the_function {
             let spec = answered_spec(Answer::Replaces, None);
-            to names_no_field { have_vary(&[]) }
+            to names_no_field { have_header_members("vary", &[]) }
             when the_request_is_a_form_post_of_a_page_of_the_origin {
                 let spec = answered_spec(Answer::Replaces, Some("http://example.test:8080/form"));
-                to names_no_field { have_vary(&[]) }
+                to names_no_field { have_header_members("vary", &[]) }
             }
         }
 
         when the_middleware_answers_in_place_of_the_function {
             let spec = answered_spec(Answer::RedirectsToAnotherOrigin, None);
-            to names_no_field { have_vary(&[]) }
+            to names_no_field { have_header_members("vary", &[]) }
         }
 
         when the_middleware_redirects_the_response_of_the_function {
             let spec = answered_spec(Answer::RedirectsItsResponse, None);
-            to names_accept { have_vary(&["Accept"]) }
+            to names_accept { have_header_members("vary", &["Accept"]) }
             when the_request_is_a_form_post_of_a_page_of_another_origin {
                 let spec = answered_spec(Answer::RedirectsItsResponse, Some("http://other.test/form"));
-                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+                to names_accept_and_referer { have_header_members("vary", &["Accept", "Referer"]) }
             }
         }
     }
@@ -1687,7 +1629,7 @@ fn rejected_response_context() {
     }
 }
 
-async fn rejected_response(rejection: Rejection, per_path: bool) -> ResponseSnapshot {
+async fn rejected_response(rejection: Rejection, per_path: bool) -> Snapshot {
     use crate::LeptosRoutes;
     register_explicit::<EchoWebsocket>();
     register_explicit::<EchoName>();
@@ -1704,41 +1646,31 @@ async fn rejected_response(rejection: Rejection, per_path: bool) -> ResponseSnap
         )
     };
     let app = test::init_service(app).await;
-    let request = match rejection {
-        Rejection::PayloadOverflow => test::TestRequest::with_uri(EchoName::PATH)
-            .method(Method::POST)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .payload("name=Alice"),
-        Rejection::MissingUpgrade => {
-            test::TestRequest::with_uri(EchoWebsocket::PATH).method(Method::GET)
-        }
-        Rejection::MissingVersion => test::TestRequest::with_uri(EchoWebsocket::PATH)
-            .method(Method::GET)
-            .header(header::UPGRADE, "websocket")
-            .header(header::CONNECTION, "upgrade"),
-        Rejection::UnsupportedVersion => test::TestRequest::with_uri(EchoWebsocket::PATH)
-            .method(Method::GET)
-            .header(header::UPGRADE, "websocket")
-            .header(header::CONNECTION, "upgrade")
-            .header(header::SEC_WEBSOCKET_VERSION, "999"),
+    let call = match rejection {
+        Rejection::PayloadOverflow => Call::post(EchoName::PATH)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(["name=Alice"]),
+        Rejection::MissingUpgrade => Call::get(EchoWebsocket::PATH),
+        Rejection::MissingVersion => Call::get(EchoWebsocket::PATH)
+            .header("upgrade", "websocket")
+            .header("connection", "upgrade"),
+        Rejection::UnsupportedVersion => Call::get(EchoWebsocket::PATH)
+            .header("upgrade", "websocket")
+            .header("connection", "upgrade")
+            .header("sec-websocket-version", "999"),
     };
-    let response = test::call_service(&app, request.to_request()).await;
-    ResponseSnapshot {
-        status: response.status(),
-        headers: response.headers().clone(),
-        body: test::read_body(response).await.to_vec(),
-    }
+    support::http::call(&app, call).await
 }
 
-fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
+fn completed_rejection(rejection: Rejection) -> impl Fn(&Snapshot) -> AssertionResult {
     move |response| {
         let (status, body, content_type) = match rejection {
             Rejection::PayloadOverflow => (
-                StatusCode::PAYLOAD_TOO_LARGE,
+                413,
                 "payload exceeds limit of 1 bytes",
                 Some("text/plain; charset=utf-8"),
             ),
-            _ => (StatusCode::BAD_REQUEST, "", None),
+            _ => (400, "", None),
         };
         have_status(status)(response)?;
         have_body(body)(response)?;
@@ -1764,28 +1696,20 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
         have_header("content-security-policy", Some("default-src 'self'"))(response)?;
         have_header("expires", None)(response)?;
         have_header("location", Some("/account"))(response)?;
-        let values = |name| {
-            response
-                .headers
-                .get_all(name)
-                .map(|v| v.to_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
-        equal(vec!["no-store".to_owned()])(&values(header::CACHE_CONTROL))?;
-        equal(vec![
-            "session=one; HttpOnly".to_owned(),
-            "csrf=two; SameSite=Lax".to_owned(),
-        ])(&values(header::SET_COOKIE))?;
-        equal(vec!["Accept".to_owned(), "Origin".to_owned()])(&values(header::VARY))?;
-        equal(vec!["first".to_owned(), "second".to_owned()])(&values(
-            header::HeaderName::from_static("x-application"),
-        ))?;
-        let versions = if matches!(rejection, Rejection::UnsupportedVersion) {
-            vec!["13".to_owned()]
-        } else {
-            Vec::new()
-        };
-        equal(versions)(&values(header::SEC_WEBSOCKET_VERSION))
+        have_header_lines("cache-control", &["no-store"])(response)?;
+        have_header_lines(
+            "set-cookie",
+            &["session=one; HttpOnly", "csrf=two; SameSite=Lax"],
+        )(response)?;
+        have_header_lines("vary", &["Accept", "Origin"])(response)?;
+        have_header_lines("x-application", &["first", "second"])(response)?;
+        let versions: &'static [&'static str] =
+            if matches!(rejection, Rejection::UnsupportedVersion) {
+                &["13"]
+            } else {
+                &[]
+            };
+        have_header_lines("sec-websocket-version", versions)(response)
     }
 }
 

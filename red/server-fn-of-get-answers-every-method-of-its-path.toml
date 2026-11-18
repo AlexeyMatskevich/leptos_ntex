@@ -1,0 +1,11 @@
+about = "a request whose method no function at its path takes runs the function of GET at that path instead of being refused with 405"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_server_function_dispatch::when_registered_function_uses_get::when_method_is_wrong::to_report_allowed_method",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if let Some(server_fn) = lookup_server_fn(path, req.method()) {\n"
+replace = "    if let Some(server_fn) = lookup_server_fn(path, req.method())\n        .or_else(|| lookup_server_fn(path, &ntex::http::Method::GET))\n    {\n"
