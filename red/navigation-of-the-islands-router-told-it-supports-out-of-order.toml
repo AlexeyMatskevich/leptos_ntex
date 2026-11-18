@@ -1,0 +1,13 @@
+about = "render_page tells the stream builder that every request supports out-of-order streaming, a navigation of the islands router too"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_to_a_navigation_of_the_islands_router::to_sends_the_page_up_to_the_suspense_then_the_rest_in_place",
+    "tests::rendering::expect_the_delivery_of_a_page_to_a_navigation_of_the_islands_router::when_the_route_is_partially_blocked::to_sends_the_page_up_to_the_suspense_then_the_rest_in_place",
+    "tests::rendering::expect_the_delivery_of_a_page_that_handle_response_inner_renders_to_a_navigation_of_the_islands_router::to_sends_the_page_up_to_the_suspense_then_the_rest_in_place",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        !selection.islands_navigation(),\n"
+replace = "        true,\n"

@@ -1,0 +1,11 @@
+about = "the async builder collects the in-order stream without the keys of keyed list items with the islands-router feature"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::keyed_lists::expect_keyed_list_markers::when_the_page_is_requested_by_a_navigation_of_the_islands_router::when_the_route_renders_async::to_mark_each_item_with_its_key",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "            app.to_html_stream_in_order_branching()\n        } else {\n            app.to_html_stream_in_order()\n        };\n        let app = app.collect::<String>().await;\n"
+replace = "            app.to_html_stream_in_order()\n        } else {\n            app.to_html_stream_in_order()\n        };\n        let app = app.collect::<String>().await;\n"

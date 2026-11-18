@@ -188,7 +188,10 @@ where
 ///
 /// The `stream_builder` argument selects how the HTML body is produced:
 /// out-of-order / in-order / async. See the [`render_app_to_stream`] family
-/// for common choices.
+/// for common choices. Its third argument is `false` when `req` is a
+/// navigation of the islands router (the feature `islands-router` is enabled
+/// and `req` has an `Islands-Router` header field) and `true` otherwise; with
+/// `false`, it should render the page in order.
 ///
 /// When the returned future is dropped before its first poll, a panic in the
 /// destructor of `additional_context` or of `app_fn` is reported once and
@@ -769,46 +772,6 @@ mod tests {
                 when requested_with_another_method {
                     let requested = RequestedMethod::Other;
                     to falls_through_to_the_app_default { have(0) equal(StatusCode::NOT_FOUND) }
-                }
-            }
-        }
-    }
-
-    fn supports_out_of_order(with_header: bool) -> (StatusCode, Option<bool>) {
-        use leptos::prelude::*;
-        use std::sync::{Arc, Mutex};
-        support::runtime::run(move || async move {
-            let seen = Arc::new(Mutex::new(None));
-            let context = seen.clone();
-            let mut request = test::TestRequest::get().uri("/");
-            if with_header {
-                request = request.header("Islands-Router", "1");
-            }
-            let response = handle_response_inner(
-                move || provide_context(context),
-                || view! { <!DOCTYPE html><html><head></head><body><h1>"IslandsProbe"</h1></body></html> },
-                request.to_http_request(),
-                ntex::http::Payload::None,
-                |app, chunks, supports_ooo| {
-                    *expect_context::<Arc<Mutex<Option<bool>>>>().lock().unwrap() = Some(supports_ooo);
-                    Box::pin(async move {
-                        let app = app.to_html_stream_in_order().collect::<String>().await;
-                        Box::pin(once(async move { app }).chain(chunks())) as PinnedStream<String>
-                    })
-                },
-            ).await;
-            let observed = *seen.lock().unwrap();
-            (response.status(), observed)
-        })
-    }
-    lets_expect! {
-        expect(supports_out_of_order(with_header)) as islands_navigation_streaming {
-            let with_header = false;
-            to enables_out_of_order_for_document_navigation { equal((StatusCode::OK, Some(true))) }
-            when the_islands_router_header_is_present {
-                let with_header = true;
-                to disables_out_of_order_only_with_the_feature_enabled {
-                    equal((StatusCode::OK, Some(!cfg!(feature = "islands-router"))))
                 }
             }
         }

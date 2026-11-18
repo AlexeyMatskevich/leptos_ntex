@@ -1,0 +1,11 @@
+about = "the async builder streams the page as it renders in place of collecting it before the response"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_to_a_navigation_of_the_islands_router::when_the_route_renders_async::to_sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        let app = app.collect::<String>().await;\n        let chunks = chunks();\n        Box::pin(once(async move { app }).chain(chunks)) as PinnedStream<String>\n"
+replace = "        Box::pin(app.chain(chunks())) as PinnedStream<String>\n"

@@ -35,6 +35,35 @@ lets_expect! {
     }
 }
 
+/// Each of `values` paired with the
+/// [`islands_navigation`](PageSelection::islands_navigation) that
+/// [`PageSelection::of`] gives for a request whose `Islands-Router` field
+/// holds it.
+#[cfg(all(test, feature = "islands-router"))]
+fn navigation_by_value(values: &[&'static str]) -> Vec<(&'static str, bool)> {
+    values
+        .iter()
+        .map(|&value| {
+            let mut headers = ntex::http::HeaderMap::new();
+            headers.insert(
+                ntex::http::header::HeaderName::from_static("islands-router"),
+                ntex::http::header::HeaderValue::from_static(value),
+            );
+            (value, PageSelection::of(&headers).islands_navigation())
+        })
+        .collect()
+}
+
+// The presence of the field names a navigation, as the client of the islands
+// router sends it with the value "true"; the field is not read without the
+// islands router.
+#[cfg(all(test, feature = "islands-router"))]
+lets_expect! {
+    expect(navigation_by_value(&["true", "false", ""])) as the_selection_of_a_page_by_the_value_of_the_islands_router_field {
+        to is_a_navigation_whatever_the_value { equal(vec![("true", true), ("false", true), ("", true)]) }
+    }
+}
+
 #[cfg(all(test, not(feature = "islands-router")))]
 lets_expect! {
     expect(selection(with_header)) as the_selection_of_a_page_without_the_islands_router {

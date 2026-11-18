@@ -339,8 +339,35 @@ struct Received {
     body: String,
 }
 
+/// Who asks for the page.
+#[derive(Clone, Copy)]
+enum Asks {
+    /// A browser that loads the page as a document.
+    DocumentLoad,
+    /// The client of the islands router, which names itself by an
+    /// `Islands-Router` field with the value that it sends.
+    NavigationOfTheIslandsRouter,
+}
+
+impl Asks {
+    /// The `GET` request of `uri` that this client sends.
+    fn request(self, uri: &str) -> test::TestRequest {
+        let request = test::TestRequest::get().uri(uri);
+        match self {
+            Asks::DocumentLoad => request,
+            Asks::NavigationOfTheIslandsRouter => request.header("Islands-Router", "true"),
+        }
+    }
+}
+
 /// Requests `/page`, declared with `mode`, as [`delivered`] does.
 async fn delivery(mode: SsrMode, loads: Loads) -> Delivery {
+    delivery_to(Asks::DocumentLoad, mode, loads).await
+}
+
+/// Requests `/page`, declared with `mode`, as `asks` does and as
+/// [`delivered`] does.
+async fn delivery_to(asks: Asks, mode: SsrMode, loads: Loads) -> Delivery {
     let passes = Passes::default();
     let routes = crate::generate_route_list({
         let (mode, passes) = (mode.clone(), passes.clone());
@@ -352,9 +379,7 @@ async fn delivery(mode: SsrMode, loads: Loads) -> Delivery {
     }))
     .await;
     delivered(
-        async move {
-            test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await
-        },
+        async move { test::call_service(&app, asks.request("/page").to_request()).await },
         gates,
     )
     .await
@@ -376,6 +401,8 @@ enum Mount {
     InnerStreamingOutOfOrder,
     /// `handle_response_inner` with [`app_collects_the_page`].
     InnerCollectingThePage,
+    /// `handle_response_inner` with [`app_streams_as_the_request_supports`].
+    InnerStreamingAsTheRequestSupports,
 }
 
 /// A stream builder of an application that sends the out-of-order stream
@@ -389,6 +416,25 @@ fn app_streams_out_of_order<IV: IntoView + 'static>(
     Box::pin(async move {
         Box::pin(app.to_html_stream_out_of_order().chain(chunks()))
             as leptos_integration_utils::PinnedStream<String>
+    })
+}
+
+/// A stream builder of an application that sends the out-of-order stream
+/// of the page when the request supports it, and its in-order stream
+/// otherwise.
+fn app_streams_as_the_request_supports<IV: IntoView + 'static>(
+    app: IV,
+    chunks: leptos_integration_utils::BoxedFnOnce<leptos_integration_utils::PinnedStream<String>>,
+    supports_ooo: bool,
+) -> leptos_integration_utils::PinnedFuture<leptos_integration_utils::PinnedStream<String>> {
+    use futures::StreamExt;
+    Box::pin(async move {
+        let app = if supports_ooo {
+            app.to_html_stream_out_of_order()
+        } else {
+            app.to_html_stream_in_order()
+        };
+        Box::pin(app.chain(chunks())) as leptos_integration_utils::PinnedStream<String>
     })
 }
 
@@ -410,6 +456,13 @@ fn app_collects_the_page<IV: IntoView + 'static>(
 /// Requests `/page`, which the application mounts by `mount` with the page
 /// of a resource that does not block, as [`delivered`] does.
 async fn mounted_delivery(mount: Mount) -> Delivery {
+    mounted_delivery_to(Asks::DocumentLoad, mount).await
+}
+
+/// Requests `/page`, which the application mounts by `mount` with the page
+/// of a resource that does not block, as `asks` does and as [`delivered`]
+/// does.
+async fn mounted_delivery_to(asks: Asks, mount: Mount) -> Delivery {
     let passes = Passes::default();
     let gates = passes.hand(Loads::WithoutBlocking);
     let app_fn = move || loading_shell(SsrMode::default(), Loads::WithoutBlocking, passes.clone());
@@ -451,12 +504,21 @@ async fn mounted_delivery(mount: Mount) -> Delivery {
                 app_collects_the_page,
             )
         }),
+        Mount::InnerStreamingAsTheRequestSupports => {
+            ntex::web::get().to(move |req: ntex::web::HttpRequest| {
+                crate::handle_response_inner(
+                    || {},
+                    app_fn.clone(),
+                    req,
+                    ntex::http::Payload::None,
+                    app_streams_as_the_request_supports,
+                )
+            })
+        }
     };
     let app = test::init_service(NtexApp::new().route("/page", route)).await;
     delivered(
-        async move {
-            test::call_service(&app, test::TestRequest::get().uri("/page").to_request()).await
-        },
+        async move { test::call_service(&app, asks.request("/page").to_request()).await },
         gates,
     )
     .await
@@ -612,7 +674,9 @@ lets_expect! {
 // the load of its resource. Not opened here: a blocking resource, which holds
 // back the page of each builder alike, as the delivery above specifies; a
 // page without a resource, which `public_render_helpers` covers; and a
-// navigation of the islands router.
+// navigation of the islands router, which these builders and the routes of a
+// listing serve through the same functions, as the delivery to such a
+// navigation below specifies for the routes.
 lets_expect! {
     expect(support::runtime::run(move || mounted_delivery(mount))) as the_delivery_of_a_page_that_a_render_builder_mounts_while_its_resource_is_loading {
         let mount = Mount::Stream;
@@ -667,8 +731,8 @@ lets_expect! {
 
 // The client of a page that a handler of the application renders through
 // `handle_response_inner` gets each part once the stream builder of the
-// application yields it. Not opened here: a navigation of the islands router,
-// which `islands_navigation_streaming` covers.
+// application yields it. A navigation of the islands router is opened in the
+// deliveries to it below.
 lets_expect! {
     expect(support::runtime::run(move || mounted_delivery(mount))) as the_delivery_of_a_page_that_handle_response_inner_renders_while_its_resource_is_loading {
         let mount = Mount::InnerStreamingOutOfOrder;
@@ -680,6 +744,84 @@ lets_expect! {
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
                 equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
+        }
+        when the_stream_builder_streams_as_the_request_supports {
+            let mount = Mount::InnerStreamingAsTheRequestSupports;
+            to sends_the_shell_with_the_fallback_then_the_loaded_content {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            }
+        }
+    }
+}
+
+// A navigation of the islands router, which reads the whole response and
+// parses it without running its scripts, gets the page in order. Not opened
+// here: the shell of the file fallback, which renders with the async builder
+// as an async route does; a stream builder of an application that ignores
+// whether the request supports out-of-order streaming, whose order the
+// application chooses; and a static route, which `static_routes` specifies.
+#[cfg(all(test, feature = "islands-router"))]
+lets_expect! {
+    expect(support::runtime::run(move || delivery_to(Asks::NavigationOfTheIslandsRouter, mode, loads))) as the_delivery_of_a_page_to_a_navigation_of_the_islands_router {
+        let mode = SsrMode::OutOfOrder;
+        let loads = Loads::WithoutBlocking;
+        to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+        }
+        // A late blocking resource is not opened: the route streams as an
+        // in-order one, whose delivery above holds it.
+        when the_resource_blocks_the_response {
+            let loads = Loads::Blocking;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+            }
+        }
+        // The kinds of resource are not opened under the routes below: a
+        // partially blocked route streams as an out-of-order one, and the
+        // in-order and async routes do not depend on the request.
+        when the_route_is_partially_blocked {
+            let mode = SsrMode::PartiallyBlocked;
+            to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            }
+        }
+        when the_route_renders_in_order {
+            let mode = SsrMode::InOrder;
+            to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+                equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            }
+        }
+        when the_route_renders_async {
+            let mode = SsrMode::Async;
+            to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
+                equal(Delivery { while_loading: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+            }
+        }
+    }
+    // A blocking resource is not opened: it holds back the page of each
+    // stream builder alike, as the delivery to a route above specifies.
+    expect(support::runtime::run(move || mounted_delivery_to(Asks::NavigationOfTheIslandsRouter, mount))) as the_delivery_of_a_page_that_handle_response_inner_renders_to_a_navigation_of_the_islands_router {
+        let mount = Mount::InnerStreamingAsTheRequestSupports;
+        to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+        }
+    }
+}
+
+// Without the islands router, a request with an `Islands-Router` field is a
+// load of the document, so its client gets the page as such a load does. One
+// leaf for each kind of stream builder that a navigation changes with the
+// islands router; the selection of a page specifies the field for the rest.
+#[cfg(all(test, not(feature = "islands-router")))]
+lets_expect! {
+    expect(support::runtime::run(move || delivery_to(Asks::NavigationOfTheIslandsRouter, SsrMode::OutOfOrder, Loads::WithoutBlocking))) as the_delivery_of_a_page_to_a_request_that_names_the_islands_router_without_the_islands_router {
+        to sends_the_shell_with_the_fallback_then_the_loaded_content {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+        }
+    }
+    expect(support::runtime::run(move || mounted_delivery_to(Asks::NavigationOfTheIslandsRouter, Mount::InnerStreamingAsTheRequestSupports))) as the_delivery_of_a_page_that_handle_response_inner_renders_to_a_request_that_names_the_islands_router_without_the_islands_router {
+        to sends_the_shell_with_the_fallback_then_the_loaded_content {
+            equal(Delivery { while_loading: Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
     }
 }
@@ -1259,7 +1401,7 @@ mod keyed_lists {
         view! { <!DOCTYPE html><html><head><MetaTags/></head><body><KeyedListApp/></body></html> }
     }
 
-    async fn keyed_list_page(mode: Mode, place: Place, keys: Keys) -> Page {
+    async fn keyed_list_page(asks: Asks, mode: Mode, place: Place, keys: Keys) -> Page {
         let routes = crate::generate_route_list(KeyedListApp);
         let app = test::init_service(NtexApp::new().leptos_routes(routes, keyed_list_shell)).await;
         let release = (place == Place::SuspenseFallback).then(|| {
@@ -1268,8 +1410,7 @@ mod keyed_lists {
             release
         });
         let uri = format!("/{}/{}/{}", mode.segment(), place.segment(), keys.segment());
-        let response =
-            test::call_service(&app, test::TestRequest::get().uri(&uri).to_request()).await;
+        let response = test::call_service(&app, asks.request(&uri).to_request()).await;
         // The response holds its first chunk, so the fallback is out before
         // the children resolve.
         if let Some(release) = release {
@@ -1299,7 +1440,8 @@ mod keyed_lists {
     // of the fallback, so the fallback of that `<Suspense>` while it is pending
     // is a place of the out-of-order and partially blocked routes only.
     lets_expect! {
-        expect(support::runtime::run(move || keyed_list_page(mode, place, keys))) as keyed_list_markers {
+        expect(support::runtime::run(move || keyed_list_page(asks, mode, place, keys))) as keyed_list_markers {
+            let asks = Asks::DocumentLoad;
             let mode = Mode::OutOfOrder;
             let place = Place::Page;
             let keys = Keys::Integers;
@@ -1418,6 +1560,27 @@ mod keyed_lists {
                         let keys = Keys::Markup;
                         to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
                     }
+                }
+            }
+            // A navigation selects only which branching stream an
+            // out-of-order or partially blocked route sends, so the keys and
+            // the fallback of an error boundary are not opened under it; the
+            // fallback of a pending `<Suspense>` does not apply, since the
+            // in-order stream sent to a navigation awaits its children.
+            when the_page_is_requested_by_a_navigation_of_the_islands_router {
+                let asks = Asks::NavigationOfTheIslandsRouter;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_route_renders_partially_blocked {
+                    let mode = Mode::PartiallyBlocked;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                }
+                when the_route_renders_in_order {
+                    let mode = Mode::InOrder;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                }
+                when the_route_renders_async {
+                    let mode = Mode::Async;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
                 }
             }
         }

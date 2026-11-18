@@ -1,0 +1,11 @@
+about = "the selection of a page takes only an Islands-Router field with the value true for a navigation of the islands router"
+spec = "src/render_specs.rs"
+target = "lib"
+fails = [
+    "render::specs::expect_the_selection_of_a_page_by_the_value_of_the_islands_router_field::to_is_a_navigation_whatever_the_value",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "                && headers.contains_key(\"Islands-Router\"),\n"
+replace = "                && headers.get(\"Islands-Router\").is_some_and(|v| v == \"true\"),\n"

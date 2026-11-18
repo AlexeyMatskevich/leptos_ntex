@@ -1,0 +1,11 @@
+about = "the in-order builder sends the out-of-order stream of the page with the islands-router feature"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_delivery_of_a_page_to_a_navigation_of_the_islands_router::when_the_route_renders_in_order::to_sends_the_page_up_to_the_suspense_then_the_rest_in_place",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "            app.to_html_stream_in_order_branching()\n        } else {\n            app.to_html_stream_in_order()\n        };\n        Box::pin(app.chain(chunks()))"
+replace = "            app.to_html_stream_out_of_order_branching()\n        } else {\n            app.to_html_stream_in_order()\n        };\n        Box::pin(app.chain(chunks()))"
