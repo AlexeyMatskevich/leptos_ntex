@@ -3,9 +3,10 @@ spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_a_case_played_in_a_fresh_process::when_it_ends_without_an_observation::to_fails_the_leaf_with_the_role_the_case_and_its_stderr",
+    "expect_a_case_played_in_a_fresh_process::when_it_ends_without_an_observation::when_no_test_has_the_name_of_its_role::to_fails_the_leaf_with_the_role_the_case_and_its_stderr",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        [] if status.success() => fail("
-replace = "        [] if false => fail("
+find = "        [] => Err(format!(\n            \"exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: {stderr_lines:?}\"\n        )),\n"
+replace = "        [] => Ok(Report {\n            observation: String::new(),\n            stderr_lines,\n        }),\n"

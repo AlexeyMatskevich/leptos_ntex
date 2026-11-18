@@ -1,0 +1,12 @@
+about = "the exit of a child is waited for until it comes, however long that takes"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+timeout = 300
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::to_is_killed_and_fails_the_leaf_with_its_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    if let Some(end) = seen_by(clock, deadline, || process.ended()) {\n"
+replace = "    let _ = deadline;\n    if let Some(end) = loop {\n        if let Some(end) = process.ended() {\n            break Some(end);\n        }\n        clock.pause();\n    } {\n"

@@ -1,4 +1,4 @@
-about = "a child that did not exit within the limit is waited for until it ends by itself instead of being killed"
+about = "a child that did not exit within the limit is not killed, so it is left to end by itself"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 timeout = 300
@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            let _ = process.kill();\n"
+find = "        let _ = Child::kill(self);\n"
 replace = ""

@@ -1618,19 +1618,18 @@ mod server_fn_values {
         process::play(|case| process::observed(depart(case)));
     }
 
-    /// Each case of the child processes whose child did not exit with
-    /// status 0 after it observed each native value destroyed once on the
-    /// origin thread.
+    /// Each case of the child processes whose child did not observe each
+    /// native value destroyed once on the origin thread.
     fn departures_against_the_rule() -> Vec<String> {
         departures()
             .into_iter()
             .filter_map(|case| {
                 let report = process::fresh("server_fn_values::process_role", &format!("{case:?}"));
                 let expected = format!("({}, true)", planted(case.0));
-                (!(report.success && report.observation == expected)).then(|| {
+                (report.observation != expected).then(|| {
                     format!(
-                        "{case:?}: success {}, observation {:?}, stderr {:?}",
-                        report.success, report.observation, report.stderr_lines
+                        "{case:?}: observation {:?}, stderr {:?}",
+                        report.observation, report.stderr_lines
                     )
                 })
             })

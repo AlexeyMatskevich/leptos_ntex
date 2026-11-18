@@ -1,0 +1,12 @@
+about = "only a status with a code other than 0 is reported as a failure, so a child that a signal ended is reported with its observation"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+os = "linux"
+fails = [
+    "on_unix::expect_the_report_of_a_child::when_a_signal_ended_it_after_it_observed::to_is_a_failure_with_the_signal_its_observations_and_its_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    if !status.success() {\n"
+replace = "    if status.code().is_some_and(|code| code != 0) {\n"

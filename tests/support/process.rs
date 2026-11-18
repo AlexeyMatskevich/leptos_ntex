@@ -15,37 +15,41 @@
 
 use std::{
     fmt::Debug,
-    io::{ErrorKind, Read, Write},
-    process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    fs::File,
+    io::Write,
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use super::runtime::{bound, fail, on_a_thread_of_the_stand};
+use super::{
+    root::TempRoot,
+    runtime::{bound, fail, on_a_thread_of_the_stand},
+};
 
 /// The environment variable that carries the case to the child.
 const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
 /// The prefix of the line that carries the observation of the child.
 const OBSERVED: &str = "OBSERVED ";
 
-/// What a child process reported.
+/// What a child process that exited with status 0 reported.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The value that the case passed to [`observed`], in its `Debug` form;
-    /// empty when the child exited with another status than 0 without one.
+    /// The observation in the stdout of the child: the value passed to
+    /// [`observed`], in its `Debug` form.
     pub observation: String,
-    /// The lines that the child wrote to stderr, in their order, with each
+    /// The lines of the stderr of the child, in their order, with each
     /// sequence of bytes that is not UTF-8 replaced by U+FFFD.
     pub stderr_lines: Vec<String>,
-    /// Whether the child exited with status 0.
-    pub success: bool,
 }
 
 /// Re-executes this test binary as a child that plays `case` in the test
-/// `role_test_path`, waits until it exits and closes its stdout and stderr,
-/// and returns its report, within the run limit that the environment gives
-/// `support::runtime`, which the child inherits.
+/// `role_test_path`, waits until it exits, and returns its report, within
+/// the run limit that the environment gives `support::runtime`, which the
+/// child inherits. The child writes its stdout and stderr to files, which
+/// [`fresh`] reads once it has seen the child end; it neither waits for nor
+/// ends a process that the child started, and reads what such a process
+/// wrote to those files by then as written by the child.
 ///
 /// # Panics
 ///
@@ -61,16 +65,19 @@ pub struct Report {
 ///   of the leaf`;
 /// - when the child cannot be started, with `{child} did not start:
 ///   {error}`;
-/// - when the child has not exited within the limit, with `{child} exits:
-///   no progress within {limit:?}; its stderr: {lines:?}`, or when it has
-///   exited but its stdout or stderr is still open at the limit, with
-///   `{child} closes its output: no progress within {limit:?}; its stderr:
-///   {lines:?}`, once it has killed the child, waited until it ended and
-///   waited for its output once more for at most the limit; `lines` are the
-///   lines of stderr read by then, and another process that holds that
-///   output open is not killed;
-/// - when the child reported more than one observation, whatever its
-///   status, with `{child} reported {n} observations; a case reports one`;
+/// - when it has not seen the child exit within the limit, after an attempt
+///   to kill the child, with `{child} exits: no progress within {limit:?};
+///   its stderr: {lines:?}` when it has seen the child end within the limit
+///   of that attempt, and with `{child} exits: no progress within
+///   {limit:?}, and its end is not seen within {limit:?} of the attempt to
+///   kill it; its stderr: {lines:?}` otherwise;
+/// - when the child exited with another status than 0, with `{child} failed
+///   with {end}; it reported the observations {observations:?}; its stderr:
+///   {lines:?}`, where `end` is `status {code}` for a status with a code and
+///   the `Display` form of the status otherwise;
+/// - when the child exited with status 0 and reported more than one
+///   observation, with `{child} reported {n} observations; a case reports
+///   one`;
 /// - when the child exited with status 0 without an observation, with
 ///   `{child} exited with status 0 without an observation: no test of this
 ///   binary has exactly that name, or its scenario did not call observed;
@@ -96,6 +103,9 @@ pub fn fresh_within(limit: Duration, role_test_path: &str, case: &str) -> Report
         fail("fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf".to_owned());
     }
     let child = format!("the child that plays {case:?} in {role_test_path}");
+    let output = TempRoot::new("child");
+    let file = |name: &str| File::create(output.join(name)).expect("create an output file");
+    let (stdout, stderr) = (file("stdout"), file("stderr"));
     let started = std::env::current_exe().and_then(|binary| {
         Command::new(binary)
             .args([
@@ -107,102 +117,168 @@ pub fn fresh_within(limit: Duration, role_test_path: &str, case: &str) -> Report
             ])
             .env(CASE, case)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(stdout)
+            .stderr(stderr)
             .spawn()
     });
     let mut process = match started {
         Ok(process) => process,
         Err(error) => fail(format!("{child} did not start: {error}")),
     };
-    let (closed, closed_rx) = mpsc::channel();
-    let read = |mut pipe: Box<dyn Read + Send>| {
-        let closed = closed.clone();
-        let bytes = Arc::new(Mutex::new(Vec::new()));
-        let read = Arc::clone(&bytes);
-        thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => read
-                        .lock()
-                        .expect("the output of the child")
-                        .extend_from_slice(&chunk[..n]),
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            let _ = closed.send(());
-        });
-        bytes
+    let text = |name: &str| {
+        let bytes = std::fs::read(output.join(name)).expect("read an output file");
+        String::from_utf8_lossy(&bytes).into_owned()
     };
-    let stdout = read(Box::new(process.stdout.take().expect("a piped stdout")));
-    let stderr = read(Box::new(process.stderr.take().expect("a piped stderr")));
-    let text = |bytes: &Mutex<Vec<u8>>| {
-        String::from_utf8_lossy(&bytes.lock().expect("the output of the child")).into_owned()
+    let lines = |name: &str| -> Vec<String> { text(name).lines().map(str::to_owned).collect() };
+    let status = match awaited_within(&mut Elapsed::started(), limit, &mut process) {
+        Ok(status) => status,
+        Err(step) => fail(format!("{child} {step}; its stderr: {:?}", lines("stderr"))),
     };
-    let lines = |bytes: &Mutex<Vec<u8>>| -> Vec<String> {
-        text(bytes).lines().map(str::to_owned).collect()
-    };
-    let mut open = 2;
-    let mut closes_by = |deadline: Instant| {
-        while open > 0 {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if closed_rx.recv_timeout(left).is_err() {
-                return false;
-            }
-            open -= 1;
-        }
-        true
-    };
-    let deadline = Instant::now() + limit;
-    let closes = closes_by(deadline);
-    let status = loop {
-        match process.try_wait().expect("wait for the child process") {
-            Some(status) => break Some(status),
-            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
-            None => break None,
-        }
-    };
-    let status = match (status, closes) {
-        (Some(status), true) => status,
-        (status, _) => {
-            let _ = process.kill();
-            // A process does not outlive `kill`, so this wait needs no limit.
-            process.wait().expect("wait for the killed child process");
-            closes_by(Instant::now() + limit);
-            let step = match status {
-                None => "exits",
-                Some(_) => "closes its output",
-            };
-            fail(format!(
-                "{child} {step}: no progress within {limit:?}; its stderr: {:?}",
-                lines(&stderr)
-            ))
-        }
-    };
-    let stdout = text(&stdout);
-    let stderr_lines = lines(&stderr);
+    match reported(status, &text("stdout"), lines("stderr")) {
+        Ok(report) => report,
+        Err(why) => fail(format!("{child} {why}")),
+    }
+}
+
+/// The report of a child that ended with `status` and wrote `stdout` and
+/// `stderr_lines`, or the part of the refusal of [`fresh`] after `{child} `.
+#[doc(hidden)]
+pub fn reported(
+    status: ExitStatus,
+    stdout: &str,
+    stderr_lines: Vec<String>,
+) -> Result<Report, String> {
     let observations: Vec<&str> = stdout
         .lines()
         .filter_map(|line| line.strip_prefix(OBSERVED))
         .collect();
-    let observation = match observations[..] {
-        [observation] => observation.to_owned(),
-        [] if status.success() => fail(format!(
-            "{child} exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: {stderr_lines:?}"
+    if !status.success() {
+        return Err(format!(
+            "failed with {}; it reported the observations {observations:?}; its stderr: {stderr_lines:?}",
+            end(status)
+        ));
+    }
+    match observations[..] {
+        [observation] => Ok(Report {
+            observation: observation.to_owned(),
+            stderr_lines,
+        }),
+        [] => Err(format!(
+            "exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: {stderr_lines:?}"
         )),
-        [] => String::new(),
-        _ => fail(format!(
-            "{child} reported {} observations; a case reports one",
+        _ => Err(format!(
+            "reported {} observations; a case reports one",
             observations.len()
         )),
-    };
-    Report {
-        observation,
-        stderr_lines,
-        success: status.success(),
+    }
+}
+
+/// `status {code}` for a status with a code, and the `Display` form of
+/// `status` otherwise.
+fn end(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("status {code}"),
+        None => status.to_string(),
+    }
+}
+
+/// The clock on which [`seen_by`] and [`awaited_within`] wait.
+#[doc(hidden)]
+pub trait Clock {
+    /// The time that has passed on it.
+    fn now(&mut self) -> Duration;
+    /// Lets time pass between two looks.
+    fn pause(&mut self);
+}
+
+/// The time that has passed since its `Instant`.
+struct Elapsed(Instant);
+
+impl Elapsed {
+    fn started() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Clock for Elapsed {
+    fn now(&mut self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn pause(&mut self) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A process that [`awaited_within`] waits for.
+#[doc(hidden)]
+pub trait Awaited {
+    /// How the process ends.
+    type End;
+    /// How it ended, once it has; `None` while it runs.
+    fn ended(&mut self) -> Option<Self::End>;
+    /// Tries to kill it.
+    fn kill(&mut self);
+}
+
+impl Awaited for Child {
+    type End = ExitStatus;
+
+    fn ended(&mut self) -> Option<ExitStatus> {
+        self.try_wait().expect("wait for the child")
+    }
+
+    fn kill(&mut self) {
+        let _ = Child::kill(self);
+    }
+}
+
+/// Waits on `clock` for `process` to end within `limit` and gives its end.
+/// When [`seen_by`] has not seen it end, tries to kill it, waits for its end
+/// within `limit` again, from a deadline read before that attempt, and gives
+/// the step of the refusal of [`fresh`]: `exits: no progress within
+/// {limit:?}` when it has seen the end then, and that step followed by `,
+/// and its end is not seen within {limit:?} of the attempt to kill it`
+/// otherwise.
+#[doc(hidden)]
+pub fn awaited_within<P: Awaited>(
+    clock: &mut impl Clock,
+    limit: Duration,
+    process: &mut P,
+) -> Result<P::End, String> {
+    let deadline = clock.now().saturating_add(limit);
+    if let Some(end) = seen_by(clock, deadline, || process.ended()) {
+        return Ok(end);
+    }
+    let deadline = clock.now().saturating_add(limit);
+    process.kill();
+    Err(match seen_by(clock, deadline, || process.ended()) {
+        Some(_) => format!("exits: no progress within {limit:?}"),
+        None => format!(
+            "exits: no progress within {limit:?}, and its end is not seen within {limit:?} of the attempt to kill it"
+        ),
+    })
+}
+
+/// Looks with `look` until it gives a value, pausing `clock` between two
+/// looks, and gives that value when `clock`, read after that look, has not
+/// reached `deadline`; `None` otherwise, so nothing that a look saw once
+/// the deadline came counts.
+#[doc(hidden)]
+pub fn seen_by<T>(
+    clock: &mut impl Clock,
+    deadline: Duration,
+    mut look: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    loop {
+        let seen = look();
+        if clock.now() >= deadline {
+            return None;
+        }
+        if let Some(seen) = seen {
+            return Some(seen);
+        }
+        clock.pause();
     }
 }
 

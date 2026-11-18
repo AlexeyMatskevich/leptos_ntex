@@ -12,5 +12,5 @@ replace = ""
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    Report {\n        observation,\n"
-replace = "    if on_a_thread_of_the_stand() {\n        fail(\"fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf\".to_owned());\n    }\n    Report {\n        observation,\n"
+find = "    match reported(status, &text(\"stdout\"), lines(\"stderr\")) {\n"
+replace = "    if on_a_thread_of_the_stand() {\n        fail(\"fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf\".to_owned());\n    }\n    match reported(status, &text(\"stdout\"), lines(\"stderr\")) {\n"

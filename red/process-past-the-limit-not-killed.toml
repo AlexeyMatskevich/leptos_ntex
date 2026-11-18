@@ -1,0 +1,13 @@
+about = "a process whose end was not seen within the limit is waited for again without being killed"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+timeout = 300
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::to_is_killed_and_fails_the_leaf_with_its_stderr",
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::to_is_killed_once_and_fails_with_no_progress",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    process.kill();\n"
+replace = ""

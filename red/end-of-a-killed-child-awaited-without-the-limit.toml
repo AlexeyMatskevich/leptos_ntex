@@ -1,0 +1,11 @@
+about = "the end of a killed process is looked for until a look sees it, however long that takes, and only then judged by the deadline"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::when_it_ends_long_after_the_limit_of_its_kill::to_looks_no_more_after_the_limit_and_fails_with_its_end_not_seen",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    Err(match seen_by(clock, deadline, || process.ended()) {\n"
+replace = "    let seen = loop {\n        if let Some(end) = process.ended() {\n            break end;\n        }\n        clock.pause();\n    };\n    Err(match (clock.now() < deadline).then_some(seen) {\n"

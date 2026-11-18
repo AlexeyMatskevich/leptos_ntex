@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "String::from_utf8_lossy(&bytes.lock().expect(\"the output of the child\")).into_owned()"
-replace = "String::from_utf8(bytes.lock().expect(\"the output of the child\").clone()).unwrap_or_default()"
+find = "String::from_utf8_lossy(&bytes).into_owned()"
+replace = "String::from_utf8(bytes).unwrap_or_default()"

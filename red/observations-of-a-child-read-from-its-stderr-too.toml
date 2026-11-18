@@ -1,0 +1,11 @@
+about = "the observations of a child are read from its stderr as well as from its stdout, so a line of its stderr that reads as an observation counts as one"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_writes_lines_to_stderr::when_a_line_reads_as_an_observation::to_reports_it_as_a_line_of_its_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    match reported(status, &text(\"stdout\"), lines(\"stderr\")) {\n"
+replace = "    match reported(status, &(text(\"stdout\") + \"\\n\" + &text(\"stderr\")), lines(\"stderr\")) {\n"

@@ -1,0 +1,11 @@
+about = "an observation whose Debug form is empty is dropped, so the child is reported as one without an observation"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_its_observation_has_an_empty_form::to_reports_an_empty_observation",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        .filter_map(|line| line.strip_prefix(OBSERVED))\n"
+replace = "        .filter_map(|line| line.strip_prefix(OBSERVED))\n        .filter(|observation| !observation.is_empty())\n"

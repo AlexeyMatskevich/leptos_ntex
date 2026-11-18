@@ -152,17 +152,9 @@ fn process_role() {
     process::play(scenario);
 }
 
-/// The polls that the child printed for `walk`, or how the child failed.
-fn polls_beside(walk: Walk) -> Result<String, String> {
-    let report = process::fresh("process_role", &format!("{walk:?}"));
-    if report.success {
-        Ok(report.observation)
-    } else {
-        Err(format!(
-            "the child failed; its stderr: {:?}",
-            report.stderr_lines
-        ))
-    }
+/// The polls that the child printed for `walk`.
+fn polls_beside(walk: Walk) -> String {
+    process::fresh("process_role", &format!("{walk:?}")).observation
 }
 
 lets_expect! {
@@ -170,12 +162,12 @@ lets_expect! {
         let walk = Walk::None;
 
         to runs_once {
-            equal(Ok(String::from("1")))
+            equal(String::from("1"))
         }
         when a_route_walk_on_another_thread_stands_in_its_app {
             let walk = Walk::InItsApp;
             to does_not_run {
-                equal(Ok(String::from("0")))
+                equal(String::from("0"))
             }
         }
     }

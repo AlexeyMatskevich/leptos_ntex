@@ -1,0 +1,11 @@
+about = "what a look saw before the deadline is dropped for what a further look sees"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_look_until_a_deadline::when_the_looks_before_the_deadline_see_nothing_at_first::to_gives_the_first_value_seen_and_looks_no_more",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            return Some(seen);\n"
+replace = "            drop(seen);\n            return look();\n"

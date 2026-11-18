@@ -333,9 +333,15 @@ fn process_role() {
     process::play(|case| match case {
         "Observes its case" | "" => process::observed(case),
         "Observes the mark of its process" => process::observed(MARKED.load(Ordering::SeqCst)),
-        "Writes two lines" => {
-            eprintln!("first");
-            eprintln!("second");
+        "Observes a value whose Debug form is empty" => process::observed(Unwritten),
+        "Writes three lines" => {
+            eprintln!("beta");
+            eprintln!("gamma");
+            process::observed(7);
+            eprintln!("alpha");
+        }
+        "Writes a line that reads as an observation" => {
+            eprintln!("OBSERVED 8");
             process::observed(7);
         }
         "Writes a line that is not UTF-8" => {
@@ -344,6 +350,7 @@ fn process_role() {
                 .expect("write to stderr");
             process::observed(7);
         }
+        "Ends without an observation" => {}
         "Observes twice" => {
             process::observed(1);
             process::observed(2);
@@ -393,12 +400,21 @@ fn exit_in_failure() -> ! {
     std::process::exit(3)
 }
 
+/// A value whose `Debug` form is empty.
+struct Unwritten;
+
+impl std::fmt::Debug for Unwritten {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
 /// The role of a child of `support::process` that reads its case itself
-/// and observes it.
+/// and observes it beside a mark of this role.
 #[test]
 fn process_role_reading_its_case() {
     if let Some(case) = process::case() {
-        process::observed(&case);
+        process::observed(("read by the role itself", &case));
         process::exit();
     }
 }
@@ -446,6 +462,139 @@ fn paths_played_otherwise(
             (ended != no_test).then(|| format!("{path:?}: {ended:?}"))
         })
         .collect()
+}
+
+/// A clock whose time passes only as a stand-in takes it, from zero.
+#[derive(Clone, Default)]
+struct Scheduled(Rc<Cell<Duration>>);
+
+impl Scheduled {
+    /// Lets `ms` milliseconds pass.
+    fn take(&self, ms: u64) {
+        self.0.set(self.0.get() + Duration::from_millis(ms));
+    }
+}
+
+impl process::Clock for Scheduled {
+    fn now(&mut self) -> Duration {
+        self.0.get()
+    }
+
+    fn pause(&mut self) {
+        self.take(1);
+    }
+}
+
+/// One look of `support::process::seen_by`: the milliseconds of the
+/// scheduled clock that it takes, and what it sees.
+#[derive(Clone, Copy, Debug)]
+enum Look {
+    Nothing(u64),
+    Sees(u64, u8),
+}
+
+/// What `support::process::seen_by` gave, and how many looks it took.
+#[derive(Debug, PartialEq)]
+struct Looked {
+    gave: Option<u8>,
+    looks: usize,
+}
+
+/// What `support::process::seen_by` gives, with a deadline 50 ms away on
+/// a scheduled clock, for looks that take and see, one after another, what
+/// `looks` says, its last entry for each further look.
+fn looked_for(looks: &[Look]) -> Looked {
+    let clock = Scheduled::default();
+    let mut taken = 0;
+    let gave = process::seen_by(&mut clock.clone(), Duration::from_millis(50), || {
+        let look = looks[taken.min(looks.len() - 1)];
+        taken += 1;
+        match look {
+            Look::Nothing(ms) => {
+                clock.take(ms);
+                None
+            }
+            Look::Sees(ms, value) => {
+                clock.take(ms);
+                Some(value)
+            }
+        }
+    });
+    Looked { gave, looks: taken }
+}
+
+/// When a stand-in for a child process ends.
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    /// Its first look sees its end, 7.
+    AtTheFirstLook,
+    /// A look sees its end, 7, once that many milliseconds have passed since
+    /// the start of its kill; no look sees it before its kill.
+    AfterItsKill(u64),
+}
+
+/// A stand-in for a child process on a scheduled clock: each look takes
+/// 20 ms and its kill takes `kill_takes` ms.
+struct StandIn {
+    clock: Scheduled,
+    ends: Ends,
+    kill_takes: u64,
+    killed_at: Option<Duration>,
+    kills: usize,
+    looks: usize,
+}
+
+impl process::Awaited for StandIn {
+    type End = u8;
+
+    fn ended(&mut self) -> Option<u8> {
+        self.looks += 1;
+        self.clock.take(20);
+        match self.ends {
+            Ends::AtTheFirstLook => Some(7),
+            Ends::AfterItsKill(ms) => {
+                let seen = self.killed_at? + Duration::from_millis(ms);
+                (self.clock.0.get() >= seen).then_some(7)
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        self.kills += 1;
+        self.killed_at = Some(self.clock.0.get());
+        self.clock.take(self.kill_takes);
+    }
+}
+
+/// What `support::process::awaited_within` gave for a stand-in, how many
+/// times it killed it and how many looks it took.
+#[derive(Debug, PartialEq)]
+struct AwaitedStandIn {
+    gave: Result<u8, String>,
+    kills: usize,
+    looks: usize,
+}
+
+/// How `support::process::awaited_within` awaits, within 50 ms of a
+/// scheduled clock, a stand-in that ends as `ends` says and whose kill
+/// takes `kill_takes` ms.
+fn awaited(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
+    let clock = Scheduled::default();
+    let mut stand_in = StandIn {
+        clock: clock.clone(),
+        ends,
+        kill_takes,
+        killed_at: None,
+        kills: 0,
+        looks: 0,
+    };
+    let gave =
+        process::awaited_within(&mut clock.clone(), Duration::from_millis(50), &mut stand_in);
+    AwaitedStandIn {
+        gave,
+        kills: stand_in.kills,
+        looks: stand_in.looks,
+    }
 }
 
 /// Whether this process can lock the file at `path`, that is whether no
@@ -1055,7 +1204,13 @@ lets_expect! {
         let role = "process_role";
         let case = "Observes its case".to_owned();
         to reports_what_the_case_observed {
-            equal(Ended::Returned(Report { observation: "\"Observes its case\"".to_owned(), stderr_lines: vec![], success: true }))
+            equal(Ended::Returned(Report { observation: "\"Observes its case\"".to_owned(), stderr_lines: vec![] }))
+        }
+        when its_observation_has_an_empty_form {
+            let case = "Observes a value whose Debug form is empty".to_owned();
+            to reports_an_empty_observation {
+                equal(Ended::Returned(Report { observation: String::new(), stderr_lines: vec![] }))
+            }
         }
         when the_leaf_changed_the_state_of_its_own_process {
             let case = "Observes the mark of its process".to_owned();
@@ -1063,38 +1218,50 @@ lets_expect! {
                 MARKED.store(true, Ordering::SeqCst);
             }
             to starts_from_the_state_of_a_new_process {
-                equal(Ended::Returned(Report { observation: "false".to_owned(), stderr_lines: vec![], success: true }))
+                equal(Ended::Returned(Report { observation: "false".to_owned(), stderr_lines: vec![] }))
             }
         }
         when the_case_is_empty {
             let case = String::new();
             to reports_what_the_case_observed {
-                equal(Ended::Returned(Report { observation: "\"\"".to_owned(), stderr_lines: vec![], success: true }))
+                equal(Ended::Returned(Report { observation: "\"\"".to_owned(), stderr_lines: vec![] }))
             }
         }
         when the_role_reads_its_case_itself {
             let role = "process_role_reading_its_case";
             let case = "Reads its case itself".to_owned();
             to reports_what_the_case_observed {
-                equal(Ended::Returned(Report { observation: "\"Reads its case itself\"".to_owned(), stderr_lines: vec![], success: true }))
+                equal(Ended::Returned(Report { observation: "(\"read by the role itself\", \"Reads its case itself\")".to_owned(), stderr_lines: vec![] }))
             }
         }
         when it_writes_lines_to_stderr {
-            let case = "Writes two lines".to_owned();
+            let case = "Writes three lines".to_owned();
             to reports_the_lines_in_their_order {
-                equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["first".to_owned(), "second".to_owned()], success: true }))
+                equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["beta".to_owned(), "gamma".to_owned(), "alpha".to_owned()] }))
+            }
+            when a_line_reads_as_an_observation {
+                let case = "Writes a line that reads as an observation".to_owned();
+                to reports_it_as_a_line_of_its_stderr {
+                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["OBSERVED 8".to_owned()] }))
+                }
             }
             when a_line_is_not_utf_8 {
                 let case = "Writes a line that is not UTF-8".to_owned();
                 to reports_the_line_with_the_replacement_character {
-                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["caf\u{fffd}".to_owned()], success: true }))
+                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec!["caf\u{fffd}".to_owned()] }))
                 }
             }
         }
         when it_ends_without_an_observation {
-            let role = "no_such_role";
+            let case = "Ends without an observation".to_owned();
             to fails_the_leaf_with_the_role_the_case_and_its_stderr {
-                equal(Ended::Failed("the child that plays \"Observes its case\" in no_such_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+                equal(Ended::Failed("the child that plays \"Ends without an observation\" in process_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+            }
+            when no_test_has_the_name_of_its_role {
+                let role = "no_such_role";
+                to fails_the_leaf_with_the_role_the_case_and_its_stderr {
+                    equal(Ended::Failed("the child that plays \"Ends without an observation\" in no_such_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+                }
             }
         }
         when the_path_of_its_role_reads_as_an_option_of_the_test_harness {
@@ -1112,21 +1279,22 @@ lets_expect! {
         }
         when it_ends_in_failure {
             let case = "Fails".to_owned();
-            to reports_the_failure_and_its_stderr_lines {
-                equal(Ended::Returned(Report { observation: String::new(), stderr_lines: vec!["the case fails".to_owned()], success: false }))
+            to fails_the_leaf_with_its_status_and_its_stderr {
+                equal(Ended::Failed("the child that plays \"Fails\" in process_role failed with status 3; it reported the observations []; its stderr: [\"the case fails\"]".to_owned()))
             }
             when it_observed_before_it_failed {
                 let case = "Fails after it observed".to_owned();
-                to reports_the_failure_with_that_observation {
-                    equal(Ended::Returned(Report { observation: "7".to_owned(), stderr_lines: vec![], success: false }))
+                to fails_the_leaf_with_that_observation {
+                    equal(Ended::Failed("the child that plays \"Fails after it observed\" in process_role failed with status 3; it reported the observations [\"7\"]; its stderr: []".to_owned()))
                 }
             }
             when it_observed_twice_before_it_failed {
                 let case = "Fails after it observed twice".to_owned();
-                to fails_the_leaf_with_the_number_of_its_observations {
-                    equal(Ended::Failed("the child that plays \"Fails after it observed twice\" in process_role reported 2 observations; a case reports one".to_owned()))
+                to fails_the_leaf_with_its_status_and_those_observations {
+                    equal(Ended::Failed("the child that plays \"Fails after it observed twice\" in process_role failed with status 3; it reported the observations [\"1\", \"2\"]; its stderr: []".to_owned()))
                 }
             }
+            // A child that a signal ends is opened in on_unix.
         }
         when it_does_not_end_within_the_limit {
             let limit = Some(Duration::from_secs(2));
@@ -1140,7 +1308,8 @@ lets_expect! {
                 make(outlived.exists()) be_false
             }
             // The observations of a killed child are not opened: its stdout
-            // is not complete.
+            // is not complete. Whether its output is still open is not
+            // opened either: the stand reads that output from files.
         }
         when the_child_cannot_be_started {
             let case = "a\0b".to_owned();
@@ -1158,7 +1327,7 @@ lets_expect! {
             let failed_in_the_child: Ended<Report> = Ended::Failed(refusal.clone());
             let observation = format!("{:?}", failed_in_the_child);
             to fails_in_that_child_without_starting_a_child {
-                equal(Ended::Returned(Report { observation: observation.clone(), stderr_lines: vec![refusal.clone()], success: true })),
+                equal(Ended::Returned(Report { observation: observation.clone(), stderr_lines: vec![refusal.clone()] })),
                 make(marker.exists()) be_false
             }
         }
@@ -1174,6 +1343,54 @@ lets_expect! {
         }
         // Under the two refusals of the place of the call no child starts,
         // so the other levels are not opened there.
+    }
+
+    expect(looked_for(looks)) as a_look_until_a_deadline {
+        let looks: &[Look] = &[Look::Sees(0, 7)];
+        to gives_what_the_first_look_saw { equal(Looked { gave: Some(7), looks: 1 }) }
+        when the_looks_before_the_deadline_see_nothing_at_first {
+            let looks: &[Look] = &[Look::Nothing(0), Look::Nothing(0), Look::Sees(0, 7), Look::Sees(0, 8)];
+            to gives_the_first_value_seen_and_looks_no_more { equal(Looked { gave: Some(7), looks: 3 }) }
+        }
+        when the_first_look_sees_only_at_the_deadline {
+            let looks: &[Look] = &[Look::Sees(50, 7)];
+            to gives_nothing { equal(Looked { gave: None, looks: 1 }) }
+        }
+        when a_later_look_sees_only_after_the_deadline {
+            let looks: &[Look] = &[Look::Nothing(0), Look::Sees(50, 7)];
+            to gives_nothing { equal(Looked { gave: None, looks: 2 }) }
+        }
+        when the_looks_see_nothing_until_the_deadline {
+            let looks: &[Look] = &[Look::Nothing(20), Look::Nothing(20), Look::Nothing(20), Look::Nothing(20), Look::Nothing(20), Look::Sees(20, 7)];
+            to gives_nothing_and_looks_no_more_after_it { equal(Looked { gave: None, looks: 3 }) }
+        }
+    }
+
+    expect(awaited(ends, kill_takes)) as a_process_awaited_within_a_limit {
+        let ends = Ends::AtTheFirstLook;
+        let kill_takes = 0;
+        to gives_its_end_without_killing_it {
+            equal(AwaitedStandIn { gave: Ok(7), kills: 0, looks: 1 })
+        }
+        when it_ends_only_after_its_kill {
+            let ends = Ends::AfterItsKill(10);
+            to is_killed_once_and_fails_with_no_progress {
+                equal(AwaitedStandIn { gave: Err("exits: no progress within 50ms".to_owned()), kills: 1, looks: 4 })
+            }
+            when its_kill_takes_most_of_the_limit {
+                let ends = Ends::AfterItsKill(60);
+                let kill_takes = 40;
+                to fails_with_its_end_not_seen_within_the_limit_of_the_attempt {
+                    equal(AwaitedStandIn { gave: Err("exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it".to_owned()), kills: 1, looks: 4 })
+                }
+            }
+            when it_ends_long_after_the_limit_of_its_kill {
+                let ends = Ends::AfterItsKill(500);
+                to looks_no_more_after_the_limit_and_fails_with_its_end_not_seen {
+                    equal(AwaitedStandIn { gave: Err("exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it".to_owned()), kills: 1, looks: 6 })
+                }
+            }
+        }
     }
 
     expect(an_attempt(while_held, after_the_release)) as an_attempt_made_while_a_holder_is_alive {
@@ -1349,79 +1566,17 @@ lets_expect! {
     }
 }
 
-/// The children of `support::process` whose output outlives them or who
-/// outlive their output, which these cases bring about with `sleep`.
+/// The report of a child of `support::process` that a signal ended.
 #[cfg(unix)]
 mod on_unix {
     use super::*;
-    use std::{
-        os::unix::process::CommandExt,
-        process::{Command, Stdio},
-    };
-
-    /// The role of these children: it plays the scenario that its case
-    /// names.
-    #[test]
-    fn process_role() {
-        process::play(|case| {
-            if let Some(dir) = case.strip_prefix("Closes its output and holds a lock in ") {
-                let held = locked(Path::new(dir));
-                eprintln!("holding");
-                // `sleep` takes the place of the child and holds the lock
-                // through its stdin; thirty times the limit of its leaf.
-                let error = Command::new("sleep")
-                    .arg("60")
-                    .stdin(Stdio::from(held))
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .exec();
-                panic!("the case could not close its output: {error}");
-            } else if let Some(dir) =
-                case.strip_prefix("Leaves its output to a process that holds a lock in ")
-            {
-                let held = locked(Path::new(dir));
-                eprintln!("leaving");
-                // Thirty times the limit of its leaf; it outlives the child,
-                // so the child has no zombie to reap.
-                #[allow(clippy::zombie_processes)]
-                let _ = Command::new("sleep")
-                    .arg("60")
-                    .stdin(Stdio::from(held))
-                    .spawn()
-                    .expect("start the process that keeps the output");
-                process::observed(7);
-            } else {
-                panic!("on_unix::process_role has no scenario for the case {case:?}");
-            }
-        });
-    }
-
-    /// The file `held` in `dir`, created and locked.
-    fn locked(dir: &Path) -> File {
-        let held = File::create(dir.join("held")).expect("create the held file");
-        held.lock().expect("lock the held file");
-        held
-    }
+    use std::os::unix::process::ExitStatusExt;
 
     lets_expect! {
-        expect(a_case(CalledOn::TheThreadOfTheLeaf, limit, "on_unix::process_role", &case)) as a_case_played_in_a_fresh_process {
-            let limit = Some(Duration::from_secs(2));
-            let root = TempRoot::new("process");
-            let held = root.path().join("held");
-            when it_does_not_end_within_the_limit {
-                when it_closed_its_output {
-                    let case = format!("Closes its output and holds a lock in {}", root.path().display());
-                    to is_killed_and_fails_the_leaf_with_its_stderr {
-                        equal(Ended::Failed(format!("the child that plays {:?} in on_unix::process_role exits: no progress within 2s; its stderr: [\"holding\"]", case))),
-                        make(lockable(&held)) be_true
-                    }
-                }
-            }
-            when it_ends_and_a_process_that_it_started_keeps_its_output_open {
-                let case = format!("Leaves its output to a process that holds a lock in {}", root.path().display());
-                to fails_the_leaf_while_that_process_still_runs {
-                    equal(Ended::Failed(format!("the child that plays {:?} in on_unix::process_role closes its output: no progress within 2s; its stderr: [\"leaving\"]", case))),
-                    make(lockable(&held)) be_false
+        expect(process::reported(std::process::ExitStatus::from_raw(6), "\nOBSERVED 7\n", vec!["a line".to_owned()])) as the_report_of_a_child {
+            when a_signal_ended_it_after_it_observed {
+                to is_a_failure_with_the_signal_its_observations_and_its_stderr {
+                    equal(Err::<Report, String>("failed with signal: 6 (SIGABRT); it reported the observations [\"7\"]; its stderr: [\"a line\"]".to_owned()))
                 }
             }
         }

@@ -362,18 +362,9 @@ fn process_role() {
     process::play(scenario);
 }
 
-/// The outcomes that the child printed after the start `name`, or how the
-/// child failed.
-fn after(name: &str) -> Result<String, String> {
-    let report = process::fresh("process_role", name);
-    if report.success {
-        Ok(report.observation)
-    } else {
-        Err(format!(
-            "the child failed; its stderr: {:?}",
-            report.stderr_lines
-        ))
-    }
+/// The outcomes that the child printed after the start `name`.
+fn after(name: &str) -> String {
+    process::fresh("process_role", name).observation
 }
 
 /// Each name of the classes `Start` and `ApplicationRoute` of the surface
@@ -387,7 +378,7 @@ fn starts_without_the_adapter_executor() -> Vec<String> {
         .filter_map(|name| match start(name) {
             None => Some(format!("{name}: no start in this spec")),
             Some(_) => match after(name) {
-                Ok(observed) if observed == ADAPTER_EXECUTOR => None,
+                observed if observed == ADAPTER_EXECUTOR => None,
                 observed => Some(format!("{name}: {observed:?}")),
             },
         })
@@ -415,7 +406,7 @@ fn starts_that_install_the_adapter_executor_against_their_class() -> Vec<String>
         .filter_map(|name| match start(name) {
             None => Some(format!("{name}: no start in this spec")),
             Some(_) => match after(name) {
-                Ok(observed) if observed == FIRST_INSTALLER => None,
+                observed if observed == FIRST_INSTALLER => None,
                 observed => Some(format!("{name}: {observed:?}")),
             },
         });
@@ -426,62 +417,62 @@ lets_expect! {
     expect(after(name)) as a_fresh_process {
         when nothing_of_the_adapter_runs {
             let name = "nothing";
-            to leaves_the_executor_to_the_first_installer { equal(Ok(FIRST_INSTALLER.to_owned())) }
+            to leaves_the_executor_to_the_first_installer { equal(FIRST_INSTALLER.to_owned()) }
         }
 
         when the_route_list_is_generated {
             let name = "generate_route_list";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_route_list_is_generated_with_exclusions {
             let name = "generate_route_list_with_exclusions";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_route_list_is_generated_with_a_static_generator {
             let name = "generate_route_list_with_ssg";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_route_list_is_generated_with_exclusions_and_a_static_generator {
             let name = "generate_route_list_with_exclusions_and_ssg";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_route_list_is_generated_with_exclusions_a_static_generator_and_context {
             let name = "generate_route_list_with_exclusions_and_ssg_and_context";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_executor_is_installed_explicitly {
             let name = "try_init_executor";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when a_generator_built_from_a_route_list_generates_static_pages {
             let name = "StaticRouteGenerator";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when the_service_of_a_server_function_is_looked_up {
             let name = "get_server_fn_service";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
 
             when a_function_is_registered_at_the_path {
                 let name = "get_server_fn_service of a registered function";
-                to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+                to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
             }
         }
 
         when an_application_handler_renders_a_response {
             let name = "handle_response_inner";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
 
         when a_rendered_route_is_built {
             let name = "render_app_async";
-            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            to installs_the_executor_of_the_adapter { equal(ADAPTER_EXECUTOR.to_owned()) }
         }
     }
 

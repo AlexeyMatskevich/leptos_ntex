@@ -1,0 +1,11 @@
+about = "the deadline of the wait after a kill is read once the kill has returned, so an end seen within the limit of that return counts though the limit of the attempt had passed"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::when_its_kill_takes_most_of_the_limit::to_fails_with_its_end_not_seen_within_the_limit_of_the_attempt",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let deadline = clock.now().saturating_add(limit);\n    process.kill();\n"
+replace = "    process.kill();\n    let deadline = clock.now().saturating_add(limit);\n"

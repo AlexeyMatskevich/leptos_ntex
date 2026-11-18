@@ -1,0 +1,11 @@
+about = "a child that failed after several observations is reported by the number of its observations instead of its status"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_case_played_in_a_fresh_process::when_it_ends_in_failure::when_it_observed_twice_before_it_failed::to_fails_the_leaf_with_its_status_and_those_observations",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    if !status.success() {\n"
+replace = "    if !status.success() && observations.len() < 2 {\n"

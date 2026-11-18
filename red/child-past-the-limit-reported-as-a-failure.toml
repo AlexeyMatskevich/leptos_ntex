@@ -1,11 +1,12 @@
-about = "a child that did not exit within the limit is killed and reported as a failure instead of failing the leaf"
+about = "a process whose end is seen only after its kill is reported by that end instead of as a process past the limit"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_a_case_played_in_a_fresh_process::when_it_does_not_end_within_the_limit::to_is_killed_and_fails_the_leaf_with_its_stderr",
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::to_is_killed_once_and_fails_with_no_progress",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            fail(format!(\n                \"{child} {step}: no progress within {limit:?}; its stderr: {:?}\",\n                lines(&stderr)\n            ))\n"
-replace = "            let _ = step;\n            process.wait().expect(\"wait for the killed child process\")\n"
+find = "        Some(_) => format!(\"exits: no progress within {limit:?}\"),\n"
+replace = "        Some(end) => return Ok(end),\n"

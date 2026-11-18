@@ -1,0 +1,12 @@
+about = "a process whose end is not seen within the limit of the attempt to kill it is reported as one whose end was seen"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::when_its_kill_takes_most_of_the_limit::to_fails_with_its_end_not_seen_within_the_limit_of_the_attempt",
+    "expect_a_process_awaited_within_a_limit::when_it_ends_only_after_its_kill::when_it_ends_long_after_the_limit_of_its_kill::to_looks_no_more_after_the_limit_and_fails_with_its_end_not_seen",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        None => format!(\n            \"exits: no progress within {limit:?}, and its end is not seen within {limit:?} of the attempt to kill it\"\n        ),\n"
+replace = "        None => format!(\"exits: no progress within {limit:?}\"),\n"
