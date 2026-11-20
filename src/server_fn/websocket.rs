@@ -1408,13 +1408,13 @@ fn poll_wait(
     for _ in 0..32 {
         let read = match *wait {
             Wait::Nothing => return Poll::Ready(()),
-            Wait::PeerClose => poll_frame(io, codec, cx).map(|read| match read {
+            Wait::PeerClose => poll_discarded(io, codec, cx).map(|read| match read {
                 Recv::Item(Frame::Close(_)) => Heard::Close,
                 Recv::Item(_) | Recv::Again => Heard::Other,
                 Recv::Invalid(_) => Heard::Garbled,
                 Recv::Gone => Heard::Gone,
             }),
-            Wait::PeerEnd => poll_frame(io, &Drain, cx).map(|read| match read {
+            Wait::PeerEnd => poll_discarded(io, &Drain, cx).map(|read| match read {
                 Recv::Item(()) | Recv::Again => Heard::Other,
                 Recv::Invalid(never) => match never {},
                 Recv::Gone => Heard::Gone,
@@ -1429,6 +1429,28 @@ fn poll_wait(
     }
     cx.waker().wake_by_ref();
     Poll::Pending
+}
+
+/// Reads one item of `codec` from `io` for the closing wait, which writes
+/// nothing: with [`poll_frame`] unless the open transport presses back on
+/// writes, and otherwise from the read buffer, asking ntex IO for more
+/// input once it holds no item instead of waiting for the flush, and to be
+/// called again once it is ready.
+fn poll_discarded<U: Decoder>(
+    io: &IoBoxed,
+    codec: &U,
+    cx: &mut Context<'_>,
+) -> Poll<Recv<U::Item, U::Error>> {
+    if stopped(io) || !io.is_wr_backpressure() {
+        return poll_frame(io, codec, cx);
+    }
+    match io.decode(codec) {
+        Ok(Some(item)) => Poll::Ready(Recv::Item(item)),
+        Err(error) => Poll::Ready(Recv::Invalid(error)),
+        // A read that ends the stream stops the transport, so the next call
+        // reads with `poll_frame`.
+        Ok(None) => io.poll_read_more(cx).map(|_| Recv::Again),
+    }
 }
 
 #[cfg(test)]

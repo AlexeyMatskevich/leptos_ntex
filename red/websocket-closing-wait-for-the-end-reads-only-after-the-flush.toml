@@ -1,0 +1,15 @@
+about = "while the transport presses back on writes, the wait for the end of the stream of the peer reads nothing until the peer takes the output of the server"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_the_close_fills_the_write_buffer::when_the_client_writes_on_without_reading::to_discards_the_bytes_of_the_client",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Wait::PeerEnd => poll_discarded(io, &Drain, cx).map(|read| match read {
+"""
+replace = """
+            Wait::PeerEnd => poll_frame(io, &Drain, cx).map(|read| match read {
+"""

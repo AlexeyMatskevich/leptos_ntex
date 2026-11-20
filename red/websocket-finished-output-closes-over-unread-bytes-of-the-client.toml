@@ -1,0 +1,16 @@
+about = "after an exchange that ends with the output of the function, the connection closes the transport right after its Close frame, over the bytes of the peer that it has not read"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_over_tcp_whose_client_still_writes_when_the_server_ends_the_exchange::when_the_output_of_the_function_finished::to_takes_the_messages_up_to_the_close_of_the_client_and_ends_in_order_after_a_close_without_a_code",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
+"""
+replace = """
+            Self::OutputFinished => (Goodbye::Close(None), Wait::Nothing),
+"""

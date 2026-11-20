@@ -741,6 +741,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the connection for the client; in 0.8.0 it did. The rustdoc of
   `NtexRequest::try_into_websocket` defines where an exchange ends and
   gives the rule.
+- Discard what the client of a server-function WebSocket connection sends
+  after the Close frame of the connection, until the end that the rustdoc
+  of `NtexRequest::try_into_websocket` gives, also while the transport
+  presses back on writes. Before this change the connection stopped reading such a client
+  until the client took the output of the server.
 - Give close code `1009` to the refusal, by the reading step of the
   exchange of a server-function WebSocket connection, of the frame after the
   first fragment of a fragmented message when that frame is a complete text

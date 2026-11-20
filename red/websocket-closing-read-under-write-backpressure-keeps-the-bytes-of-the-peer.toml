@@ -1,0 +1,18 @@
+about = "while the transport presses back on writes, the closing wait asks ntex IO for more input without decoding the read buffer, which keeps every byte of the peer instead of discarding it"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_close_fills_the_write_buffer::when_the_client_writes_on_without_reading::to_discards_the_bytes_of_the_client",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_the_close_fills_the_write_buffer::when_the_client_writes_on_without_reading::to_discards_the_bytes_of_the_client",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    match io.decode(codec) {
+        Ok(Some(item)) => Poll::Ready(Recv::Item(item)),
+"""
+replace = """
+    match Ok::<_, U::Error>(None::<U::Item>) {
+        Ok(Some(item)) => Poll::Ready(Recv::Item(item)),
+"""

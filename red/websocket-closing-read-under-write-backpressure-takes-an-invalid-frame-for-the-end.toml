@@ -1,0 +1,15 @@
+about = "while the transport presses back on writes, the read of the closing wait reports a frame that the codec refuses as the end of the peer"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_read_of_the_closing_wait_while_writes_are_pressed_back::when_the_frame_is_invalid::to_returns_the_error",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Err(error) => Poll::Ready(Recv::Invalid(error)),
+"""
+replace = """
+        Err(_) => Poll::Ready(Recv::Gone),
+"""

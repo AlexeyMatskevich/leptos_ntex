@@ -1,0 +1,18 @@
+about = "while the transport presses back on writes, the read of the closing wait waits for input without asking ntex IO for more, so a frame that fills the read buffer to its watermark is never read to its end"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_read_of_the_closing_wait_while_writes_are_pressed_back::when_a_frame_arrives_across_the_read_watermark::to_returns_the_frame_once_the_rest_arrived",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Ok(None) => io.poll_read_more(cx).map(|_| Recv::Again),
+"""
+replace = """
+        Ok(None) => {
+            io.register_dispatch(cx);
+            Poll::Pending
+        }
+"""

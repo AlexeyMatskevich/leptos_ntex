@@ -3,10 +3,15 @@
 //! that [`pump`] runs, the reads of [`poll_frame`] and the closing that
 //! [`close`] does, with the stand in the places of the client and of the
 //! server function; and what [`hand_over`] gives the input of the
-//! function once an exchange ended.
+//! function once an exchange ended. The closing of a connection whose
+//! client still writes is also observed over TCP.
 
 use super::*;
-use crate::tests::support::{runtime, wire::MemoryPeer, ws as client};
+use crate::tests::support::{
+    runtime,
+    wire::{self, MemoryPeer, TcpPeer},
+    ws as client,
+};
 use futures::StreamExt;
 use lets_expect::*;
 use ntex::io::{Io, testing::IoTest};
@@ -77,7 +82,42 @@ fn flow_over(
     closing_wait: Option<ntex::time::Millis>,
     shared: ntex::SharedCfg,
 ) -> Flow {
-    let io = Io::new(server, shared);
+    let Served {
+        io,
+        input,
+        output,
+        ended,
+        stop,
+    } = served(Io::new(server, shared), config, closing_wait);
+    Flow {
+        peer: MemoryPeer::over(client),
+        io,
+        input,
+        output,
+        ended,
+        stop,
+    }
+}
+
+/// What the server holds of a connection that [`served`] serves: the
+/// fields of [`Flow`] without the client.
+struct Served {
+    io: IoRef,
+    input: Input,
+    output: mpsc::Sender<Bytes>,
+    ended: oneshot::Receiver<()>,
+    stop: ScopeStop,
+}
+
+/// The connection that `config` describes over `io` for a function whose
+/// error type is `ServerFnError`, which waits for at most `closing_wait`
+/// while it closes, when given, with its task spawned by [`serve`] on the
+/// current runtime.
+fn served(
+    io: Io,
+    config: &LeptosServerFnConfig,
+    closing_wait: Option<ntex::time::Millis>,
+) -> Served {
     let server_half = io.get_ref();
     let (cancel, ended) = oneshot::channel();
     let stop = ScopeStop::default();
@@ -87,8 +127,7 @@ fn flow_over(
         connection.closing_wait = closing_wait;
     }
     serve(io.boxed(), connection);
-    Flow {
-        peer: MemoryPeer::over(client),
+    Served {
         io: server_half,
         input,
         output,
@@ -746,41 +785,63 @@ enum BeforeTheRead {
     TheEndOfTheStream,
     /// `IoRef::notify_timeout` flagged a timeout on the server half.
     ATimeoutFlagged,
+    /// The client wrote the first [`READ_WATERMARK`] bytes of a binary
+    /// frame, which the server half read, and then the rest of it.
+    AFrameAcrossTheReadWatermark,
+}
+
+/// Lets `before` happen to a transport whose client half is `client` and
+/// whose server half is `io`, and waits until the server half took what the
+/// client wrote, or read the end of its stream; returns the client half
+/// unless `before` dropped it.
+async fn arrived(before: BeforeTheRead, client: IoTest, io: &IoBoxed) -> Option<IoTest> {
+    let taken = |client: &IoTest| client.remote_buffer(|bytes| bytes.is_empty());
+    match before {
+        BeforeTheRead::Nothing => {}
+        BeforeTheRead::AMessage => client.write(message(0)),
+        BeforeTheRead::AnInvalidFrame => client.write(client::client_frame(0xc2, b"x")),
+        BeforeTheRead::TheEndOfTheStream => {
+            drop(client);
+            reached("the end of the stream of the client", || io.is_read_eof()).await;
+            return None;
+        }
+        BeforeTheRead::ATimeoutFlagged => io.notify_timeout(),
+        BeforeTheRead::AFrameAcrossTheReadWatermark => {
+            let frame = client::client_frame(FINAL_BINARY, &[0; READ_WATERMARK]);
+            let (first, rest) = frame.split_at(READ_WATERMARK);
+            client.write(first);
+            reached(
+                "the server half taking the first bytes of the frame",
+                || taken(&client),
+            )
+            .await;
+            client.write(rest);
+            return Some(client);
+        }
+    }
+    reached("the server half taking the bytes of the client", || {
+        taken(&client)
+    })
+    .await;
+    Some(client)
 }
 
 /// What [`poll_frame`] returns on the server half of a [`transport`]
 /// after `before`: for [`BeforeTheRead::Nothing`], at one call with a
-/// waker that wakes no task; otherwise, at the first call that is ready,
-/// awaited as a named step.
+/// waker that wakes no task; otherwise, once [`arrived`] returned, at the
+/// first call that is ready, awaited as a named step.
 fn first_read(before: BeforeTheRead) -> Polled {
     runtime::run(move || async move {
         let (client, io) = transport();
         let codec = codec();
-        let _client = match before {
-            BeforeTheRead::Nothing => {
-                return polled(poll_frame(
-                    &io,
-                    &codec,
-                    &mut Context::from_waker(Waker::noop()),
-                ));
-            }
-            BeforeTheRead::AMessage => {
-                client.write(message(0));
-                Some(client)
-            }
-            BeforeTheRead::AnInvalidFrame => {
-                client.write(client::client_frame(0xc2, b"x"));
-                Some(client)
-            }
-            BeforeTheRead::TheEndOfTheStream => {
-                drop(client);
-                None
-            }
-            BeforeTheRead::ATimeoutFlagged => {
-                io.notify_timeout();
-                Some(client)
-            }
-        };
+        if let BeforeTheRead::Nothing = before {
+            return polled(poll_frame(
+                &io,
+                &codec,
+                &mut Context::from_waker(Waker::noop()),
+            ));
+        }
+        let _client = arrived(before, client, &io).await;
         runtime::within(
             "a ready read",
             poll_fn(|cx| poll_frame(&io, &codec, cx).map(|recv| polled(Poll::Ready(recv)))),
@@ -789,6 +850,8 @@ fn first_read(before: BeforeTheRead) -> Polled {
     })
 }
 
+// `poll_recv` asks ntex IO for more input itself, so a frame across the
+// read watermark has a row only under the read of the closing wait.
 lets_expect! {
     expect(first_read(before)) as the_read_of_one_frame {
         let before = BeforeTheRead::AMessage;
@@ -885,6 +948,87 @@ lets_expect! {
     expect(a_read_while_writes_are_pressed_back()) as a_read_while_writes_are_pressed_back {
         to waits_for_write_capacity { have(first) equal(Polled::Pending) }
         to is_woken_once_the_transport_takes_the_writes { have(woken) be_true }
+    }
+}
+
+/// The configuration of a server half that presses back on writes as
+/// [`pressing`] does and reads no more from the transport while its read
+/// buffer holds [`READ_WATERMARK`] bytes.
+fn pressing_and_reading() -> ntex::SharedCfg {
+    ntex::SharedCfg::new("pressing-and-reading-stand")
+        .add(
+            ntex::io::IoConfig::new()
+                .set_write_backpressure(WRITE_WATERMARK)
+                .set_read_backpressure(READ_WATERMARK),
+        )
+        .build()
+}
+
+/// What two calls of [`poll_discarded`] returned.
+#[derive(Debug)]
+struct ClosingRead {
+    /// What the first call returned.
+    first: Polled,
+    /// What the call after it returned once the runtime settled.
+    next: Polled,
+}
+
+/// Fills the write buffer of the server half of a [`transport_with`]
+/// [`pressing_and_reading`] with [`WRITE_WATERMARK`] bytes and calls
+/// `poll_flush` with a waker that wakes no task, so that the transport
+/// presses back on writes; lets `before` happen as [`arrived`] does; calls
+/// [`poll_discarded`] with that waker; lets the runtime settle; and calls
+/// it again.
+fn a_read_of_the_closing_wait(before: BeforeTheRead) -> ClosingRead {
+    runtime::run(move || async move {
+        let (client, io) = transport_with(pressing_and_reading());
+        let codec = codec();
+        io.encode_slice(&[0; WRITE_WATERMARK])
+            .expect("the transport is open");
+        let _ = io.poll_flush(&mut Context::from_waker(Waker::noop()), false);
+        assert!(io.is_wr_backpressure(), "the output presses back on writes");
+        let _client = arrived(before, client, &io).await;
+        let read = || {
+            polled(poll_discarded(
+                &io,
+                &codec,
+                &mut Context::from_waker(Waker::noop()),
+            ))
+        };
+        let first = read();
+        runtime::settle().await;
+        ClosingRead {
+            first,
+            next: read(),
+        }
+    })
+}
+
+lets_expect! {
+    expect(a_read_of_the_closing_wait(before)) as the_read_of_the_closing_wait_while_writes_are_pressed_back {
+        let before = BeforeTheRead::AMessage;
+        to returns_the_frame { have(first) equal(Polled::Item) }
+        when the_frame_is_invalid {
+            let before = BeforeTheRead::AnInvalidFrame;
+            to returns_the_error { have(first) equal(Polled::Invalid) }
+        }
+        when the_stream_of_the_peer_ended {
+            let before = BeforeTheRead::TheEndOfTheStream;
+            to reports_the_peer_gone { have(first) equal(Polled::Gone) }
+        }
+        when a_timeout_was_flagged {
+            let before = BeforeTheRead::ATimeoutFlagged;
+            to waits { have(first) equal(Polled::Pending) }
+        }
+        when nothing_arrived {
+            let before = BeforeTheRead::Nothing;
+            to waits { have(first) equal(Polled::Pending) }
+        }
+        when a_frame_arrives_across_the_read_watermark {
+            let before = BeforeTheRead::AFrameAcrossTheReadWatermark;
+            to waits_for_the_rest_of_the_frame { have(first) equal(Polled::Pending) }
+            to returns_the_frame_once_the_rest_arrived { have(next) equal(Polled::Item) }
+        }
     }
 }
 
@@ -1477,6 +1621,150 @@ lets_expect! {
     }
 }
 
+/// The number of bytes that the client of [`written_through`] writes after
+/// the server decided to end the exchange: far more than the 64 KiB at most
+/// that ntex-net 4.12.0 reads from a socket and drops before it closes it.
+const IN_FLIGHT: usize = 64 * 1024 * 1024;
+
+/// The payload limit of the connections of [`written_through`].
+const WIRE_LIMIT: usize = 64 * 1024;
+
+/// How the server ends the exchange of [`written_through`] while the
+/// client still writes.
+#[derive(Clone, Copy, Debug)]
+enum Unfinished {
+    /// The client writes one binary message of [`IN_FLIGHT`] bytes, over
+    /// [`WIRE_LIMIT`], and then finishes writing once it read a frame.
+    AMessageOverTheLimit,
+    /// The function drops its output as the connection is served; the
+    /// client writes [`IN_FLIGHT`] bytes or more of binary messages of
+    /// `WIRE_LIMIT / 2` bytes each and then a Close frame with code 1000,
+    /// and does not finish writing.
+    TheOutputEnds,
+}
+
+impl Unfinished {
+    /// The bytes that the client writes.
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::AMessageOverTheLimit => client::client_frame(FINAL_BINARY, &vec![0; IN_FLIGHT]),
+            Self::TheOutputEnds => {
+                let message = client::client_frame(FINAL_BINARY, &vec![0; WIRE_LIMIT / 2]);
+                [
+                    message.repeat(IN_FLIGHT.div_ceil(message.len())),
+                    client::client_frame(0x88, &1000_u16.to_be_bytes()),
+                ]
+                .concat()
+            }
+        }
+    }
+
+    /// Whether the client finishes writing once it read a frame.
+    fn finishes_writing(self) -> bool {
+        matches!(self, Self::AMessageOverTheLimit)
+    }
+}
+
+/// What the client of [`written_through`] observed on its socket.
+#[derive(Debug, PartialEq)]
+struct WrittenThrough {
+    /// The number of bytes that the socket took before a write failed;
+    /// `None` when it took all of them.
+    write_stopped_at: Option<usize>,
+    /// The first frame of the server.
+    goodbye: client::Frame,
+    /// Whether the connection carried bytes after that frame:
+    /// `wire::Ended::head` is `None` only when it carried none.
+    carried_more: bool,
+    /// How the connection ended after that frame.
+    end: wire::End,
+}
+
+/// Serves, with [`served`] on a worker of the stand, a connection over a
+/// TCP connection on the loopback interface with [`WIRE_LIMIT`] as
+/// `payload_limit` and [`A_LONG_CLOSING_WAIT`] as its closing wait, whose
+/// function keeps its input without reading it; has the client write
+/// without reading as `unfinished` tells; reads as the client one frame
+/// and then up to the end of the connection; and returns what the client
+/// observed, or the message with which the stand failed the run, such as
+/// for a connection that ended before that frame.
+fn written_through(unfinished: Unfinished) -> Result<WrittenThrough, String> {
+    std::panic::catch_unwind(move || {
+        runtime::run(move || async move {
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
+            // The handshake completes in the queue of the listener, so the
+            // accept of the server does not block.
+            let mut peer = TcpPeer::connect(
+                listener
+                    .local_addr()
+                    .expect("a bound listener has an address"),
+            );
+            let _server = runtime::worker(move || async move {
+                let (accepted, _) = listener.accept().expect("the listener accepts the client");
+                let io = ntex::rt::from_tcp_stream(accepted, ntex::SharedCfg::default())
+                    .expect("ntex takes the accepted stream");
+                let served = served(
+                    io,
+                    &LeptosServerFnConfig::new().with_payload_limit(WIRE_LIMIT),
+                    Some(A_LONG_CLOSING_WAIT),
+                );
+                let _output = match unfinished {
+                    Unfinished::AMessageOverTheLimit => Some(served.output),
+                    Unfinished::TheOutputEnds => {
+                        drop(served.output);
+                        None
+                    }
+                };
+                std::future::pending::<()>().await
+            });
+            let sent = peer.send(&unfinished.bytes());
+            let goodbye = peer.frames(1).remove(0);
+            if unfinished.finishes_writing() {
+                peer.finish_writing();
+            }
+            let ended = peer.read_to_end(sent);
+            WrittenThrough {
+                write_stopped_at: ended.write_stopped_at,
+                goodbye,
+                carried_more: ended.head.is_some(),
+                end: ended.end,
+            }
+        })
+    })
+    .map_err(|payload| match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(_) => "a failure whose payload is not a message".to_owned(),
+    })
+}
+
+lets_expect! {
+    expect(written_through(unfinished)) as a_connection_over_tcp_whose_client_still_writes_when_the_server_ends_the_exchange {
+        when the_client_sends_a_message_over_the_limit {
+            let unfinished = Unfinished::AMessageOverTheLimit;
+            to takes_the_whole_message_and_ends_in_order_after_a_close_with_1009 {
+                equal(Ok(WrittenThrough {
+                    write_stopped_at: None,
+                    goodbye: close_frame(1009, "message exceeds limit of 65536 bytes"),
+                    carried_more: false,
+                    end: wire::End::Eof,
+                }))
+            }
+        }
+        when the_output_of_the_function_finished {
+            let unfinished = Unfinished::TheOutputEnds;
+            to takes_the_messages_up_to_the_close_of_the_client_and_ends_in_order_after_a_close_without_a_code {
+                equal(Ok(WrittenThrough {
+                    write_stopped_at: None,
+                    goodbye: close_frame_without_a_code(),
+                    carried_more: false,
+                    end: wire::End::Eof,
+                }))
+            }
+        }
+    }
+}
+
 /// The bytes of the Close frame without a code that a server writes.
 const CLOSE_WITHOUT_A_CODE: [u8; 2] = [0x88, 0x00];
 
@@ -1558,7 +1846,14 @@ enum Event {
     /// Writing the server half fails, from before [`close`] runs, so that
     /// the write of its Close frame fails.
     AWriteError,
+    /// The client writes [`WRITTEN_ON`] bytes or more of binary frames of
+    /// `payload_limit` bytes each, without a Close frame, and reads nothing.
+    FramesWithoutReading,
 }
+
+/// The number of bytes at least that the client writes for
+/// [`Event::FramesWithoutReading`].
+const WRITTEN_ON: usize = 1024 * 1024;
 
 impl Event {
     /// The bytes that the client writes for this event to a connection with
@@ -1613,6 +1908,10 @@ impl Event {
                 [client::client_frame(0x88, &[0x03, 0xe8, 0xff]), close].concat()
             }
             Self::ALoneContinuationThenAClose => [client::client_frame(0x00, b"x"), close].concat(),
+            Self::FramesWithoutReading => {
+                let frame = client::client_frame(FINAL_BINARY, &vec![0; limit]);
+                frame.repeat(WRITTEN_ON.div_ceil(frame.len()))
+            }
             Self::Nothing
             | Self::ATimeoutFlagged
             | Self::TheEndOfTheStream
@@ -1633,6 +1932,10 @@ enum Before {
     AReadError,
     /// Writing the server half fails at a write of a byte.
     AWriteError,
+    /// The server half, which has the configuration of [`pressing`], holds
+    /// one byte less than [`WRITE_WATERMARK`] of output, which the client
+    /// does not take.
+    OutputOneByteBelowTheWriteWatermark,
 }
 
 /// What the client writes once the runtime settled after the event of
@@ -1655,19 +1958,27 @@ struct Closed {
     /// Whether `IoRef::is_closed` held for the server half: ntex had
     /// released its transport.
     closing: bool,
+    /// The number of bytes that the client wrote that the connection had
+    /// not discarded: those that the transport or the read buffer of the
+    /// server half still held.
+    undiscarded: usize,
 }
 
-/// Lets `before` happen to a transport of `ntex::io::testing` and, unless
-/// it is [`Before::Nothing`], waits until the server half read the end of
-/// the stream of the client after [`Before::TheEndOfTheStream`], and until
-/// it is closed otherwise; runs
+/// Lets `before` happen to a transport of `ntex::io::testing` and waits
+/// until the server half read the end of the stream of the client after
+/// [`Before::TheEndOfTheStream`], and until it is closed after a failure;
+/// runs
 /// [`close`] with `goodbye`, `wait`, [`A_LONG_CLOSING_WAIT`] and the codec
 /// of a connection with `limit` as `payload_limit` over the server half, in
 /// a task of its own that keeps the server half once `close` returned; lets
-/// the runtime settle; lets `event` happen; lets the runtime settle again;
-/// unless `next` is [`Next::Nothing`], has the client write what it names
-/// and lets the runtime settle once more; and returns what `close` did by
-/// then.
+/// the runtime settle and, after
+/// [`Before::OutputOneByteBelowTheWriteWatermark`], waits until the
+/// transport presses back on writes; lets `event` happen; lets the runtime
+/// settle again, or, after [`Event::FramesWithoutReading`], waits for at
+/// most [`END_CEILING`] until the connection discarded every byte of the
+/// client; unless `next` is [`Next::Nothing`], has the client write what it
+/// names and lets the runtime settle once more; and returns what `close`
+/// did by then.
 fn a_close(
     before: Before,
     limit: usize,
@@ -1678,7 +1989,11 @@ fn a_close(
 ) -> Closed {
     runtime::run(move || async move {
         let (client, server) = IoTest::create();
-        client.remote_buffer_cap(CLOSING_ALLOWANCE);
+        let (allowance, shared) = match before {
+            Before::OutputOneByteBelowTheWriteWatermark => (0, pressing()),
+            _ => (CLOSING_ALLOWANCE, ntex::SharedCfg::default()),
+        };
+        client.remote_buffer_cap(allowance);
         // Each half of `ntex::io::testing` that is dropped ends the stream
         // of the other, so the client half is kept until the end, unless
         // `event` drops it.
@@ -1687,7 +2002,7 @@ fn a_close(
         if let Event::AWriteError = event {
             watch.write_error(std::io::Error::other("the write fails"));
         }
-        let io = Io::new(server, ntex::SharedCfg::default());
+        let io = Io::new(server, shared);
         let server_half = io.get_ref();
         match before {
             Before::Nothing => {}
@@ -1699,9 +2014,18 @@ fn a_close(
                     .encode_slice(b"x")
                     .expect("the transport is open");
             }
+            Before::OutputOneByteBelowTheWriteWatermark => {
+                server_half
+                    .encode_slice(&[0; WRITE_WATERMARK - 1])
+                    .expect("the transport is open");
+                assert!(
+                    !server_half.is_wr_backpressure(),
+                    "the output alone does not press back on writes"
+                );
+            }
         }
         match before {
-            Before::Nothing => {}
+            Before::Nothing | Before::OutputOneByteBelowTheWriteWatermark => {}
             // ntex IO still takes writes after the end of the stream of the
             // client.
             Before::TheEndOfTheStream => {
@@ -1728,13 +2052,37 @@ fn a_close(
             }
         });
         runtime::settle().await;
+        if let Before::OutputOneByteBelowTheWriteWatermark = before {
+            reached("the transport pressing back on writes", || {
+                server_half.is_wr_backpressure()
+            })
+            .await;
+        }
         match event {
             Event::ATimeoutFlagged => server_half.notify_timeout(),
             Event::TheEndOfTheStream => drop(client.take()),
             Event::AReadError => watch.read_error(std::io::Error::other("the read fails")),
             event => watch.write(event.bytes(limit)),
         }
-        runtime::settle().await;
+        let undiscarded = || watch.remote_buffer(|bytes| bytes.len()) + server_half.read_dst_size();
+        if let Event::FramesWithoutReading = event {
+            // The leaf observes `undiscarded`, so this wait ends at the
+            // ceiling instead of failing the step.
+            let _ = ntex::time::timeout(
+                END_CEILING,
+                poll_fn(|cx| {
+                    if undiscarded() == 0 {
+                        Poll::Ready(())
+                    } else {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                }),
+            )
+            .await;
+        } else {
+            runtime::settle().await;
+        }
         if let Next::AClose = next {
             watch.write(client::client_frame(0x88, &1000_u16.to_be_bytes()));
             runtime::settle().await;
@@ -1743,6 +2091,7 @@ fn a_close(
             returned: returned.get(),
             written: watch.read_any().to_vec(),
             closing: server_half.is_closed(),
+            undiscarded: undiscarded(),
         }
     })
 }
@@ -1751,7 +2100,10 @@ fn a_close(
 // happens while `close` runs: in them `close` has returned before it, as
 // their leaves `returns_at_once` show. The frames of the client have rows
 // under `Wait::PeerClose` alone: under `Wait::PeerEnd` the connection
-// reads the bytes of the client with `Drain`, which decodes no frame.
+// reads the bytes of the client with `Drain`, which decodes no frame. A
+// Close that fills the write buffer has a row only for a client that writes
+// on: it changes nothing for a silent one, and the other events have their
+// rows under `the_read_of_the_closing_wait_while_writes_are_pressed_back`.
 lets_expect! {
     expect(a_close(before, limit, goodbye, wait, event, next)) as connection_close {
         let before = Before::Nothing;
@@ -2098,6 +2450,13 @@ lets_expect! {
                         to writes_nothing { have(written) equal(Vec::<u8>::new()) }
                     }
                 }
+                when the_close_fills_the_write_buffer {
+                    let before = Before::OutputOneByteBelowTheWriteWatermark;
+                    when the_client_writes_on_without_reading {
+                        let event = Event::FramesWithoutReading;
+                        to discards_the_bytes_of_the_client { have(undiscarded) equal(0) }
+                    }
+                }
             }
             when waiting_for_the_end_of_the_client {
                 let wait = Wait::PeerEnd;
@@ -2170,6 +2529,13 @@ lets_expect! {
                         let before = Before::AWriteError;
                         to returns { have(returned) be_true }
                         to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                }
+                when the_close_fills_the_write_buffer {
+                    let before = Before::OutputOneByteBelowTheWriteWatermark;
+                    when the_client_writes_on_without_reading {
+                        let event = Event::FramesWithoutReading;
+                        to discards_the_bytes_of_the_client { have(undiscarded) equal(0) }
                     }
                 }
             }
