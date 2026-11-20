@@ -1789,6 +1789,12 @@ fn read_paired_static_file(
         Err(error) => return Err(Unread::Failed(error)),
     };
     let lockless = lock.is_none();
+    #[cfg(test)]
+    crate::checkpoint::blocking_when(
+        lockless,
+        BlockingStep::LocklessReadStarted,
+        Key::path(file_path),
+    )?;
     // The argument says whether the snapshot is pinned without the lock;
     // only the checkpoint of test builds reads it.
     let pin_snapshot = |_lockless: bool| -> Result<(Opened, Option<Opened>), Unread> {
@@ -2711,191 +2717,8 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
-mod lockless_read_tests {
-    use super::*;
-    use lets_expect::*;
-    use std::{io::Read, os::unix::fs::MetadataExt};
-
-    #[derive(Debug)]
-    struct Observation {
-        old_inode: u64,
-        returned_inode: u64,
-        published_inode: u64,
-        status: Option<StatusCode>,
-        body: String,
-        writer_holds_exclusive_lock: bool,
-        expected_body: String,
-    }
-
-    async fn first_writer_during_read(changed_body: bool) -> Result<Observation, String> {
-        let new_body = if changed_body {
-            "new-body"
-        } else {
-            "same-body"
-        };
-        let root = crate::tests::support::root::TempRoot::new("static_first_writer");
-        let segment = "page";
-        let filename = format!("{segment}.html");
-        let route = format!("/{segment}");
-        let path = root.join(&filename);
-        let options = LeptosOptions::builder()
-            .output_name("static_first_writer")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let response = ResponseOptions::default();
-        response.set_status(StatusCode::CREATED);
-        publish(&options, Some(response), &route, "same-body".into())
-            .await
-            .unwrap();
-        let old_inode = fs::metadata(&path).unwrap().ino();
-        fs::remove_file(root.join(PUBLICATION_LOCK)).unwrap();
-
-        // Dropping a gate on a way out releases the reader or the writer.
-        let (mut pinned, held_at_pin) = crate::tests::support::gate::gate();
-        let _pin = crate::checkpoint::arm_blocking(
-            crate::checkpoint::BlockingStep::LocklessHtmlPinned,
-            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
-            crate::checkpoint::BlockingAction::Hold(held_at_pin),
-        );
-        let (validated_tx, validated_rx) = futures::channel::oneshot::channel();
-        let _validation = crate::checkpoint::arm_blocking(
-            crate::checkpoint::BlockingStep::LocklessSnapshotValidated,
-            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
-            crate::checkpoint::BlockingAction::Run(Box::new(move || {
-                validated_tx
-                    .send(())
-                    .map_err(|_| io::Error::other("validation receiver ended"))
-            })),
-        );
-        let (mut metadata, held_after_metadata) = crate::tests::support::gate::gate();
-        let _publication = crate::checkpoint::arm_blocking(
-            crate::checkpoint::BlockingStep::MetadataCommitted,
-            crate::checkpoint::Key::Path(path.clone()),
-            crate::checkpoint::BlockingAction::Hold(held_after_metadata),
-        );
-        let reader = ntex::rt::spawn_blocking({
-            let root = root.clone();
-            let path = path.clone();
-            move || read_page(&root, &path)
-        });
-        let pin = Box::pin(pinned.reached("the reader pins the HTML without the lock"));
-        let reader = match futures::future::select(pin, Box::pin(reader)).await {
-            futures::future::Either::Left(((), reader)) => reader,
-            futures::future::Either::Right((result, _)) => {
-                return Err(match result {
-                    Ok(Err(error)) => {
-                        format!("initial read completed before first writer: {error}")
-                    }
-                    Ok(Ok(_)) => "initial read completed before first-writer gate".to_owned(),
-                    Err(error) => format!("initial read task failed: {error}"),
-                });
-            }
-        };
-        let writer_root = root.clone();
-        let writer = ntex::rt::spawn(async move {
-            let _root = writer_root;
-            let response = ResponseOptions::default();
-            response.set_status(StatusCode::ACCEPTED);
-            publish(&options, Some(response), &route, new_body.into()).await
-        });
-        let committed = Box::pin(metadata.reached("the writer commits its metadata"));
-        let writer = match futures::future::select(committed, Box::pin(writer)).await {
-            futures::future::Either::Left(((), writer)) => writer,
-            futures::future::Either::Right((result, _)) => {
-                return Err(match result {
-                    Ok(Err(error)) => format!("writer ended before metadata notification: {error}"),
-                    Ok(Ok(())) => "writer ended before metadata gate".to_owned(),
-                    Err(error) => {
-                        format!("writer task ended before metadata notification: {error}")
-                    }
-                });
-            }
-        };
-        let dir = cap_std::fs::Dir::open_ambient_dir(
-            path.parent().unwrap(),
-            cap_std::ambient_authority(),
-        )
-        .unwrap();
-        let lock = crate::fs_boundary::open_regular(&dir, Path::new(PUBLICATION_LOCK)).unwrap();
-        let writer_holds_exclusive_lock = matches!(
-            fs4::FileExt::try_lock_shared(&lock),
-            Err(fs4::TryLockError::WouldBlock)
-        );
-        drop(lock);
-        pinned.open();
-        let reader = match futures::future::select(Box::pin(validated_rx), reader).await {
-            futures::future::Either::Left((Ok(()), reader)) => reader,
-            futures::future::Either::Left((Err(error), _)) => {
-                return Err(format!("validation notification ended: {error}"));
-            }
-            futures::future::Either::Right((result, _)) => {
-                return Err(match result {
-                    Ok(Err(error)) => {
-                        format!("reader ended before validation notification: {error}")
-                    }
-                    Ok(Ok(_)) => "reader ended before validation gate".to_owned(),
-                    Err(error) => {
-                        format!("reader task ended before validation notification: {error}")
-                    }
-                });
-            }
-        };
-        metadata.open();
-        writer.await.unwrap().unwrap();
-        let (mut file, parts) = reader
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        let returned_inode = file.file().metadata().unwrap().ino();
-        let published_inode = fs::metadata(&path).unwrap().ino();
-        let mut body = String::new();
-        file.read_to_string(&mut body).unwrap();
-        Ok(Observation {
-            old_inode,
-            returned_inode,
-            published_inode,
-            status: parts.and_then(|parts| parts.status),
-            body,
-            writer_holds_exclusive_lock,
-            expected_body: new_body.to_owned(),
-        })
-    }
-
-    fn first_writer_result(changed_body: bool) -> Result<Observation, String> {
-        crate::tests::support::runtime::run(move || first_writer_during_read(changed_body))
-    }
-
-    fn be_one_published_generation(result: &Result<Observation, String>) -> AssertionResult {
-        let actual = result.as_ref().map_err(|error| {
-            AssertionError::new(vec![format!(
-                "expected a complete snapshot after first writer, got {error}"
-            )])
-        })?;
-        if actual.returned_inode == actual.published_inode
-            && actual.returned_inode != actual.old_inode
-            && actual.status == Some(StatusCode::ACCEPTED)
-            && actual.body == actual.expected_body
-            && actual.writer_holds_exclusive_lock
-        {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "expected final inode/status202/body under observed writer EX; actual {actual:?}"
-            )]))
-        }
-    }
-
-    lets_expect! {
-        expect(first_writer_result(changed_body)) as the_first_writer_during_a_lockless_read {
-            let changed_body = false;
-            to returns_one_complete_published_generation { be_one_published_generation }
-            when the_writer_changes_the_html_bytes {
-                let changed_body = true;
-                to retries_the_failed_snapshot_under_the_new_lock { be_one_published_generation }
-            }
-        }
-    }
-}
+#[path = "static_routes/lockless_read_tests.rs"]
+mod lockless_read_tests;
 
 #[cfg(test)]
 mod digest_specs {

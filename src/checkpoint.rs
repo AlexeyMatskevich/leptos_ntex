@@ -57,6 +57,9 @@ impl Key {
 pub(crate) enum BlockingStep {
     /// A read of a stored page and its metadata starts.
     ReadStarting,
+    /// A read that found no publication lock opens the HTML of the page for
+    /// the first time next.
+    LocklessReadStarted,
     /// A read that found no publication lock opened the HTML of the page for
     /// the first time, and opens its metadata next.
     LocklessHtmlPinned,

@@ -1,0 +1,18 @@
+about = "a publication renames its HTML into place before its metadata record, so a publication that ends between the two renames leaves the new HTML without its record"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::to_fails_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_an_earlier_pair_is_stored::to_fails_and_keeps_the_earlier_pair",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_html_fails::when_an_earlier_pair_is_stored::to_fails_and_leaves_the_earlier_html_beside_the_new_record",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    #[cfg(test)]\n    crate::checkpoint::blocking(BlockingStep::MetadataCommitted, Key::path(file_path))?;\n    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n"
+replace = "    #[cfg(test)]\n    crate::checkpoint::blocking(BlockingStep::MetadataCommitted, Key::path(file_path))?;\n"
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    step(Step::MetadataRename, file_path, || {\n"
+replace = "    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n    step(Step::MetadataRename, file_path, || {\n"

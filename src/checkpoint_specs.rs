@@ -314,6 +314,7 @@ fn ordered_actions(kind: Kind, armed: usize, passed: usize) -> Vec<usize> {
 const fn listed_blocking_step(step: BlockingStep) {
     match step {
         BlockingStep::ReadStarting
+        | BlockingStep::LocklessReadStarted
         | BlockingStep::LocklessHtmlPinned
         | BlockingStep::LegacyClassified
         | BlockingStep::LocklessSnapshotValidated

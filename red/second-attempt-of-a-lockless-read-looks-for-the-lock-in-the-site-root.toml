@@ -1,0 +1,17 @@
+about = "the second attempt of a read that began without the lock looks for the publication lock in the site root instead of the directory of its page"
+spec = "src/static_routes/lockless_read_tests.rs"
+target = "lib"
+fails = [
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_html_was_stored_without_metadata::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
+    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_html_was_stored_without_metadata::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_html_was_stored_without_metadata::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        match publication_lock(dir, false) {\n"
+replace = "        match publication_lock(root.dir(), false) {\n"
