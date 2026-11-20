@@ -1,0 +1,24 @@
+about = "a lock entry is opened with a blocking descriptor"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entry::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::when_creation_is_requested::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_creation_is_requested::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_absent::when_creation_is_requested::to_creates_it",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::when_creation_is_requested::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_creation_is_requested::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_is_absent::when_creation_is_requested::to_creates_it",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_inode_has_another_name::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_inode_has_another_name::when_creation_is_requested::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_inode_has_another_name::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_inode_has_another_name::when_creation_is_requested::to_opens_the_regular_file",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32\n"
+replace = "        rustix::fs::OFlags::NOFOLLOW.bits() as i32\n"

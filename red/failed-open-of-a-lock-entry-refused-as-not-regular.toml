@@ -16,6 +16,10 @@ fails = [
     "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_of_a_symlink_was_refused::when_the_other_file_is_renamed_onto_the_entry::to_reports_the_error_of_the_open",
     "fs_boundary::specs::expect_the_lock_entry::when_the_directory_is_removed_and_creation_is_requested::to_reports_not_found",
     "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_directory_is_removed_and_creation_is_requested::to_reports_not_found",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_is_removed_after_its_lookup::to_reports_not_found",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_is_removed_after_its_lookup::when_creation_is_requested::to_reports_not_found",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_removed_after_its_lookup::to_reports_not_found",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_removed_after_its_lookup::when_creation_is_requested::to_reports_not_found",
 ]
 
 [[edit]]

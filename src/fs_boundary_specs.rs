@@ -2745,19 +2745,53 @@ enum Replaced {
     BySymlink,
     /// The regular file `other` ("REPLACED") is renamed onto the name.
     ByRename,
+    /// The entry is removed and a FIFO is made at the name.
+    ByFifo,
+    /// The entry is removed and a directory is made at the name.
+    ByDirectory,
+    /// The entry is removed.
+    Removed,
+}
+
+/// What a file returned by [`open_lock_entry`] is: the text it reads and
+/// whether its descriptor carries `O_NONBLOCK`.
+#[derive(Debug, PartialEq)]
+struct OpenedEntry {
+    text: String,
+    nonblocking: bool,
+}
+
+impl OpenedEntry {
+    /// What `file` is.
+    fn of(file: fs::File) -> Result<Self, String> {
+        let flags = rustix::fs::fcntl_getfl(&file).expect("the status flags of the opened file");
+        let nonblocking = flags.contains(rustix::fs::OFlags::NONBLOCK);
+        Ok(Self {
+            text: text_of(file)?,
+            nonblocking,
+        })
+    }
+}
+
+/// A file with a nonblocking descriptor that reads `text`.
+fn nonblocking(text: &str) -> Result<OpenedEntry, String> {
+    Ok(OpenedEntry {
+        text: text.to_owned(),
+        nonblocking: true,
+    })
 }
 
 /// What [`open_lock_entry`] returns for `.probe.lock` of `site` through
 /// `via`, when the name holds `planted` and becomes what `replaced` says
-/// after its lookup: the text that the returned file reads, or the error,
-/// `not-regular` for [`LockEntryError::NotRegular`] and the kind of an
-/// [`LockEntryError::Io`].
+/// after its lookup: the text that the returned file reads and whether its
+/// descriptor is nonblocking, or the error, `not-regular` for
+/// [`LockEntryError::NotRegular`] and the kind of an [`LockEntryError::Io`].
 fn lock_entry_outcome(
     via: Via,
     planted: Planted,
     replaced: Replaced,
     create: bool,
-) -> Result<String, String> {
+) -> Result<OpenedEntry, String> {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     let site = TempRoot::new("lock_entry");
     let name = Path::new(".probe.lock");
@@ -2803,6 +2837,15 @@ fn lock_entry_outcome(
                         fs::write(site.join("other"), "REPLACED")?;
                         fs::rename(site.join("other"), &path)?;
                     }
+                    Replaced::ByFifo => {
+                        fs::remove_file(&path)?;
+                        make_fifo(&path);
+                    }
+                    Replaced::ByDirectory => {
+                        fs::remove_file(&path)?;
+                        fs::create_dir(&path)?;
+                    }
+                    Replaced::Removed => fs::remove_file(&path)?,
                 }
                 Ok(())
             }
@@ -2814,7 +2857,7 @@ fn lock_entry_outcome(
     };
     open_lock_entry(anchor, name, create)
         .map_err(lock_entry_fault)
-        .and_then(text_of)
+        .and_then(OpenedEntry::of)
 }
 
 /// The text that `file` reads, or `unreadable` and the kind of the error.
@@ -2826,8 +2869,10 @@ fn text_of(mut file: fs::File) -> Result<String, String> {
     Ok(text)
 }
 
-/// Makes a FIFO at `path`.
+/// Makes a FIFO at `path` that its owner can open for reading and writing
+/// whatever the umask of the process.
 fn make_fifo(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     assert!(
         std::process::Command::new("mkfifo")
             .arg(path)
@@ -2836,6 +2881,8 @@ fn make_fifo(path: &Path) {
             .success(),
         "FIFO fixture must be created"
     );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .expect("the permissions of the FIFO fixture");
 }
 
 /// `not-regular`, or the kind of the error of `error`.
@@ -2852,12 +2899,12 @@ lets_expect! {
         let planted = Planted::Regular;
         let replaced = Replaced::Nothing;
         let create = false;
-        to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
-        when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
+        to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+        when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
         when the_entry_is_absent {
             let planted = Planted::Absent;
             to reports_not_found { equal(Err("NotFound".to_owned())) }
-            when creation_is_requested { let create = true; to creates_it { equal(Ok(String::new())) } }
+            when creation_is_requested { let create = true; to creates_it { equal(nonblocking("")) } }
         }
         when a_symlink_occupies_the_name {
             let planted = Planted::Symlink;
@@ -2871,8 +2918,8 @@ lets_expect! {
         }
         when the_inode_has_another_name {
             let planted = Planted::HardLink;
-            to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
-            when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
+            to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
         }
         when a_fifo_occupies_the_name {
             let planted = Planted::Fifo;
@@ -2887,17 +2934,32 @@ lets_expect! {
         }
         when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
             let replaced = Replaced::ByRename;
-            to opens_the_renamed_file { equal(Ok("REPLACED".to_owned())) }
-            when creation_is_requested { let create = true; to opens_the_renamed_file { equal(Ok("REPLACED".to_owned())) } }
+            to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
+            when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking("REPLACED")) } }
+        }
+        when a_fifo_replaces_the_entry_after_its_lookup {
+            let replaced = Replaced::ByFifo;
+            to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
+            when creation_is_requested { let create = true; to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
+        }
+        when a_directory_replaces_the_entry_after_its_lookup {
+            let replaced = Replaced::ByDirectory;
+            to refuses_the_directory { equal(Err("not-regular".to_owned())) }
+            when creation_is_requested { let create = true; to refuses_the_directory { equal(Err("not-regular".to_owned())) } }
+        }
+        when the_entry_is_removed_after_its_lookup {
+            let replaced = Replaced::Removed;
+            to reports_not_found { equal(Err("NotFound".to_owned())) }
+            when creation_is_requested { let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
         }
         when the_entry_is_looked_up_by_the_path_of_its_directory {
             let via = Via::Ambient;
-            to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
-            when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
+            to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
             when the_entry_is_absent {
                 let planted = Planted::Absent;
                 to reports_not_found { equal(Err("NotFound".to_owned())) }
-                when creation_is_requested { let create = true; to creates_it { equal(Ok(String::new())) } }
+                when creation_is_requested { let create = true; to creates_it { equal(nonblocking("")) } }
             }
             when a_symlink_occupies_the_name {
                 let planted = Planted::Symlink;
@@ -2911,8 +2973,8 @@ lets_expect! {
             }
             when the_inode_has_another_name {
                 let planted = Planted::HardLink;
-                to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
-                when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
+                to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+                when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
             }
             when a_fifo_occupies_the_name {
                 let planted = Planted::Fifo;
@@ -2927,8 +2989,23 @@ lets_expect! {
             }
             when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
                 let replaced = Replaced::ByRename;
-                to opens_the_renamed_file { equal(Ok("REPLACED".to_owned())) }
-                when creation_is_requested { let create = true; to opens_the_renamed_file { equal(Ok("REPLACED".to_owned())) } }
+                to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
+                when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking("REPLACED")) } }
+            }
+            when a_fifo_replaces_the_entry_after_its_lookup {
+                let replaced = Replaced::ByFifo;
+                to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
+                when creation_is_requested { let create = true; to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
+            }
+            when a_directory_replaces_the_entry_after_its_lookup {
+                let replaced = Replaced::ByDirectory;
+                to refuses_the_directory { equal(Err("not-regular".to_owned())) }
+                when creation_is_requested { let create = true; to refuses_the_directory { equal(Err("not-regular".to_owned())) } }
+            }
+            when the_entry_is_removed_after_its_lookup {
+                let replaced = Replaced::Removed;
+                to reports_not_found { equal(Err("NotFound".to_owned())) }
+                when creation_is_requested { let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
             }
         }
     }
