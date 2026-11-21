@@ -1,0 +1,17 @@
+about = "when the look at an entry whose open failed fails as well, the open gives the error of an entry that is not a regular file in place of its own error"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_its_directory_can_no_longer_be_searched::to_fails",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::to_is_absent",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                    Ok(status) if !status.is_file() => not_regular(),
+"""
+replace = """
+                    Ok(status) if !status.is_file() => not_regular(),
+                    Err(_) => not_regular(),
+"""

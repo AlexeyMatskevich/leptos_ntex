@@ -4,6 +4,9 @@ target = "lib"
 fails = [
     "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_out_of_the_root::to_is_refused",
     "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_a_symlink_out_of_the_root::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_symlink_out_of_the_root_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file::to_opens_the_target_or_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_an_absolute_symlink_to_a_file_of_the_root_replaced_the_file::to_opens_the_target_or_is_refused",
 ]
 
 [[edit]]

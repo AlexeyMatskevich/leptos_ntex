@@ -1,0 +1,15 @@
+about = "the open of a regular file does not follow a symlink at its name, and gives the error of that refusal as a failure"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_opens_the_target_or_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        crate::platform::nonblocking(&mut options);
+"""
+replace = """
+        crate::platform::unfollowed(&mut options);
+"""

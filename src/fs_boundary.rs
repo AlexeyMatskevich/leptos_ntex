@@ -1048,12 +1048,22 @@ pub(crate) struct Opened {
 impl Opened {
     /// The file at `path` in `dir`, opened for reading, and its status, read
     /// once; the error of [`not_regular`] when that status is not the one of
-    /// a regular file.
+    /// a regular file, and when the open fails and the status of the entry,
+    /// read through `dir` after that with symlinks followed, is not the one
+    /// of a regular file.
     pub(crate) fn regular(dir: &Dir, path: &Path) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true);
         crate::platform::nonblocking(&mut options);
-        let file = dir.open_with(path, &options)?.into_std();
+        let file = match dir.open_with(path, &options) {
+            Ok(file) => file.into_std(),
+            Err(error) => {
+                return Err(match dir.metadata(path) {
+                    Ok(status) if !status.is_file() => not_regular(),
+                    _ => error,
+                });
+            }
+        };
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(not_regular());

@@ -1,0 +1,29 @@
+about = "the open of a located file opens the path of the entry under the root in place of its name in the directory that the locate opened, so it follows a symlink that took the path after the locate"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_its_directory_was_removed_and_a_symlink_out_of_the_root_took_its_path::to_is_absent_or_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_symlink_out_of_the_root_replaced_the_file::to_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        Opened::regular(&self.dir, Path::new(&self.name)).map_err(OpenFault::of)
+"""
+replace = """
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&self.path)
+            .map_err(OpenFault::of)?;
+        let metadata = file.metadata().map_err(OpenFault::of)?;
+        if metadata.is_file() {
+            Ok(Opened { file, metadata })
+        } else {
+            Err(OpenFault::of(not_regular()))
+        }
+"""

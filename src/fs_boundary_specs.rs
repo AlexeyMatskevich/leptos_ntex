@@ -1,5 +1,6 @@
-//! What [`Directory::locate`] finds and [`Located::open`] opens, by what
-//! the path names; what the operations of a site root reach through a
+//! What [`Directory::locate`] finds, by what the path names, and what
+//! [`Located::open`] opens, by what becomes of the entry and its directory
+//! after the locate; what the operations of a site root reach through a
 //! symlink below it, by what becomes of the path of the root after it is
 //! opened, by the path of the root that an absolute target names it by,
 //! by what a target names after the path of the site root and how the
@@ -26,7 +27,7 @@ use leptos_router::{
     path,
     static_routes::StaticRoute,
 };
-use lets_expect::lets_expect;
+use lets_expect::{AssertionError, AssertionResult, lets_expect};
 use ntex::web::{App, test};
 
 /// What the path that [`Directory::locate`] is given names, in a site
@@ -267,53 +268,187 @@ fn located(entry: Entry) -> Result<String, Fault> {
         .unwrap_or_else(|error| format!("unreadable: {:?}", error.kind())))
 }
 
-/// What is at the entry `file` of a site root between the moment that
-/// [`Directory::locate`] finds it as a regular file and the open of the
-/// [`Located`].
+/// What becomes of the entry `folder/file` of a site root `site`, or of
+/// its directory `folder`, between the moment that [`Directory::locate`]
+/// finds it as a regular file and the open of the [`Located`]. The site
+/// root also holds `folder/target` and `other/target` ("TARGET"), and lies
+/// next to a directory `outside` with the regular file `outside/file`
+/// ("OUTSIDE"); `folder/file` holds "INSIDE".
 #[derive(Clone, Copy)]
 enum Since {
-    /// The regular file.
-    Nothing,
-    /// A directory.
-    ReplacedByADirectory,
-    /// A FIFO.
-    ReplacedByAFifo,
     /// Nothing.
+    Nothing,
+    /// Another regular file, "REPLACED", is renamed over the entry.
+    ReplacedByAnotherRegularFile,
+    /// The entry loses the permission to be read.
+    MadeUnreadable,
+    /// `folder` is renamed to `kept` in the site root, and a symlink to
+    /// `outside` takes its name.
+    DirectoryMovedWithinTheRoot,
+    /// `folder` is renamed to `elsewhere` beside the site root, and a
+    /// symlink to `outside` takes its name.
+    DirectoryMovedOutOfTheRoot,
+    /// `folder` is removed with its files, and a symlink to `outside`
+    /// takes its name.
+    DirectoryRemoved,
+    /// `folder` loses the permission to be searched.
+    DirectoryMadeUnsearchable,
+    /// A directory takes the name of the entry.
+    ReplacedByADirectory,
+    /// A FIFO takes the name of the entry.
+    ReplacedByAFifo,
+    /// A listening socket takes the name of the entry.
+    ReplacedByASocket,
+    /// A symlink to the absolute path of `outside/file` takes the name of
+    /// the entry.
+    ReplacedByASymlinkOutOfTheRoot,
+    /// A symlink to `socket`, a listening socket of `folder`, takes the
+    /// name of the entry.
+    ReplacedByASymlinkToASocket,
+    /// A symlink to `target` takes the name of the entry.
+    ReplacedByARelativeSymlinkToAFileOfItsDirectory,
+    /// A symlink to `../other/target` takes the name of the entry.
+    ReplacedByARelativeSymlinkToAFileOfAnotherDirectory,
+    /// A symlink to `folder/target` under the canonical path of the site
+    /// root takes the name of the entry.
+    ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot,
+    /// The entry is removed.
     Removed,
 }
 
-/// What [`Located::open`] gives for the entry `file`, which `since`
-/// says what becomes of after [`Directory::locate`] found it: `Ok` when
-/// it opens a file, or the class of its fault.
-fn opened(since: Since) -> Result<(), Fault> {
-    let site = TempRoot::new("opened_entry");
-    fs::write(site.join("file"), "INSIDE").unwrap();
+/// What is read from the file that [`Located::open`] opens for the entry
+/// `folder/file`, which `since` says what becomes of after
+/// [`Directory::locate`] found it, or the class of its fault.
+fn opened(since: Since) -> Result<String, Fault> {
+    use std::{
+        io::Read,
+        os::unix::{
+            fs::{PermissionsExt, symlink},
+            net::UnixListener,
+        },
+    };
+    let parent = TempRoot::new("opened_entry");
+    let site = parent.join("site");
+    let folder = site.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(site.join("other")).unwrap();
+    fs::create_dir(parent.join("outside")).unwrap();
+    fs::write(folder.join("file"), "INSIDE").unwrap();
+    fs::write(folder.join("target"), "TARGET").unwrap();
+    fs::write(site.join("other/target"), "TARGET").unwrap();
+    fs::write(parent.join("outside/file"), "OUTSIDE").unwrap();
     let root = SiteRoot::existing(&site).unwrap();
-    let file = crate::path::AssetPath::parse("file", 0).expect("an accepted path");
+    let file = crate::path::AssetPath::parse("folder/file", 0).expect("an accepted path");
     let located = root
         .directory()
         .locate(file.relative())
         .expect("the regular file is located");
+    let entry = folder.join("file");
+    let link_out_of_the_root = || symlink(parent.join("outside"), &folder).unwrap();
+    let mut _listener = None;
+    let mut _restore = None;
     match since {
         Since::Nothing => {}
+        Since::ReplacedByAnotherRegularFile => {
+            fs::write(folder.join("replacement"), "REPLACED").unwrap();
+            fs::rename(folder.join("replacement"), &entry).unwrap();
+        }
+        Since::MadeUnreadable => {
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o0)).unwrap();
+        }
+        Since::DirectoryMovedWithinTheRoot => {
+            fs::rename(&folder, site.join("kept")).unwrap();
+            link_out_of_the_root();
+        }
+        Since::DirectoryMovedOutOfTheRoot => {
+            fs::rename(&folder, parent.join("elsewhere")).unwrap();
+            link_out_of_the_root();
+        }
+        Since::DirectoryRemoved => {
+            fs::remove_dir_all(&folder).unwrap();
+            link_out_of_the_root();
+        }
+        Since::DirectoryMadeUnsearchable => {
+            _restore = Some(RestoreMode(folder.clone()));
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o0)).unwrap();
+        }
         Since::ReplacedByADirectory => {
-            fs::remove_file(site.join("file")).unwrap();
-            fs::create_dir(site.join("file")).unwrap();
+            fs::remove_file(&entry).unwrap();
+            fs::create_dir(&entry).unwrap();
         }
         Since::ReplacedByAFifo => {
-            fs::remove_file(site.join("file")).unwrap();
-            assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(site.join("file"))
-                    .status()
-                    .unwrap()
-                    .success(),
-                "FIFO fixture must be created"
-            );
+            fs::remove_file(&entry).unwrap();
+            make_fifo(&entry);
         }
-        Since::Removed => fs::remove_file(site.join("file")).unwrap(),
+        Since::ReplacedByASocket => {
+            fs::remove_file(&entry).unwrap();
+            _listener = Some(UnixListener::bind(&entry).expect("the socket of the site"));
+        }
+        Since::ReplacedByASymlinkOutOfTheRoot => {
+            fs::remove_file(&entry).unwrap();
+            symlink(parent.join("outside/file"), &entry).unwrap();
+        }
+        Since::ReplacedByASymlinkToASocket => {
+            let socket = folder.join("socket");
+            _listener = Some(UnixListener::bind(&socket).expect("the socket of the site"));
+            fs::remove_file(&entry).unwrap();
+            symlink("socket", &entry).unwrap();
+        }
+        Since::ReplacedByARelativeSymlinkToAFileOfItsDirectory => {
+            fs::remove_file(&entry).unwrap();
+            symlink("target", &entry).unwrap();
+        }
+        Since::ReplacedByARelativeSymlinkToAFileOfAnotherDirectory => {
+            fs::remove_file(&entry).unwrap();
+            symlink("../other/target", &entry).unwrap();
+        }
+        Since::ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot => {
+            let canonical = site.canonicalize().expect("the canonical path of the site");
+            fs::remove_file(&entry).unwrap();
+            symlink(canonical.join("folder/target"), &entry).unwrap();
+        }
+        Since::Removed => fs::remove_file(&entry).unwrap(),
     }
-    located.open().map(|_| ()).map_err(class)
+    if let Since::DirectoryMovedWithinTheRoot
+    | Since::DirectoryMovedOutOfTheRoot
+    | Since::DirectoryRemoved
+    | Since::ReplacedByASymlinkOutOfTheRoot = since
+    {
+        assert_eq!(
+            fs::read_to_string(&entry).expect("the path of the entry is readable"),
+            "OUTSIDE",
+            "the path of the entry leads out of the site root"
+        );
+    }
+    let mut content = String::new();
+    located
+        .open()
+        .map_err(class)?
+        .file
+        .read_to_string(&mut content)
+        .map_err(|error| class(OpenFault::of(error)))?;
+    Ok(content)
+}
+
+/// The content of `folder/target`, or a refusal.
+fn be_the_target_or_a_refusal(actual: &Result<String, Fault>) -> AssertionResult {
+    match actual {
+        Ok(content) if content == "TARGET" => Ok(()),
+        Err(Fault::Refused) => Ok(()),
+        _ => Err(AssertionError::new(vec![format!(
+            "expected Ok(\"TARGET\") or Err(Refused), got {actual:?}"
+        )])),
+    }
+}
+
+/// An absence, or a refusal.
+fn be_an_absence_or_a_refusal(actual: &Result<String, Fault>) -> AssertionResult {
+    match actual {
+        Err(Fault::Absent | Fault::Refused) => Ok(()),
+        _ => Err(AssertionError::new(vec![format!(
+            "expected Err(Absent) or Err(Refused), got {actual:?}"
+        )])),
+    }
 }
 
 /// The operation of the kept site root that is given a path through the
@@ -2693,9 +2828,27 @@ lets_expect! {
     }
     expect(support::blocking::bounded("the open of a located entry", move || opened(since))) as the_opened_located_entry {
         let since = Since::Nothing;
-        to opens_the_file { equal(Ok(())) }
+        to opens_the_file { equal(found("INSIDE")) }
+        when another_regular_file_replaced_the_file { let since = Since::ReplacedByAnotherRegularFile; to opens_the_file_that_the_name_holds { equal(found("REPLACED")) } }
+        when the_file_can_no_longer_be_read { let since = Since::MadeUnreadable; to fails { equal(Err(Fault::Failed)) } }
+        when its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedWithinTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
+        when its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedOutOfTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
+        // Whether an absence is due, as the file is gone, or a refusal, as
+        // the path now leads out of the site root, is not decided; this leaf
+        // holds what is true of both.
+        when its_directory_was_removed_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryRemoved; to is_absent_or_refused { be_an_absence_or_a_refusal } }
+        when its_directory_can_no_longer_be_searched { let since = Since::DirectoryMadeUnsearchable; to fails { equal(Err(Fault::Failed)) } }
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
         when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
+        when a_socket_replaced_the_file { let since = Since::ReplacedByASocket; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_symlink_out_of_the_root_replaced_the_file { let since = Since::ReplacedByASymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_symlink_to_a_socket_replaced_the_file { let since = Since::ReplacedByASymlinkToASocket; to is_refused { equal(Err(Fault::Refused)) } }
+        // Whether the target of a symlink to a file of the site root that
+        // replaced the file is due, or a refusal, is not decided; these
+        // leaves hold what is true of both.
+        when a_relative_symlink_to_a_file_of_its_directory_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfItsDirectory; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
+        when a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfAnotherDirectory; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
+        when an_absolute_symlink_to_a_file_of_the_root_replaced_the_file { let since = Since::ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
         when the_file_was_removed { let since = Since::Removed; to is_absent { equal(Err(Fault::Absent)) } }
     }
     expect(support::blocking::bounded("the lookups through a symlink", move || unrefused_lookups(target))) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
