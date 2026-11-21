@@ -1,0 +1,25 @@
+about = "the connection answers a Close frame of the client that carries a code with a Close frame of code 1000 without a reason in place of the code and the reason of that frame"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_client_closed_first::to_echoes_the_code_and_the_description",
+    "server_fn::websocket::flow_specs::expect_the_end_of_a_connection_for_its_client::when_the_client_closed_first::to_receives_the_echo_of_its_close",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                                return Poll::Ready(End::PeerClosed(reason));\n"
+replace = """
+                                return Poll::Ready(End::PeerClosed(reason.map(|_| CloseReason {
+                                    code: CloseCode::Normal,
+                                    description: None,
+                                })));
+"""

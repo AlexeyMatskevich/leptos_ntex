@@ -1,0 +1,18 @@
+about = "the codec of a connection limits neither a frame nor a message, so a message over payload_limit is read as any other"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        .max_size(limit.max(125))
+        .max_message_size(limit)
+"""
+replace = """
+        .max_size(usize::MAX)
+        .max_message_size(usize::MAX)
+"""

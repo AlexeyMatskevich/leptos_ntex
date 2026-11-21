@@ -1,0 +1,12 @@
+about = "the exchange of a connection ends at a Close frame of the client as at the end of its stream, so the connection writes no Close in answer"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_close_next::to_answers_with_a_close",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                                return Poll::Ready(End::PeerClosed(reason));\n"
+replace = "                                let _ = reason;\n                                return Poll::Ready(End::Gone);\n"

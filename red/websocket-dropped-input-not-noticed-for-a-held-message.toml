@@ -1,0 +1,25 @@
+about = "a connection that finds the receiver of the input dropped when it offers a message keeps holding that message, so it reads no more frames of the client"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::to_takes_every_message_of_the_client",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::to_takes_every_message_of_the_client",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Poll::Ready(Err(_)) => {
+            *input = None;
+            None
+        }
+"""
+replace = """
+        Poll::Ready(Err(_)) => Some(message),
+"""

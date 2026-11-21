@@ -88,7 +88,7 @@ pub struct Frame {
 ///
 /// Fails the leaf through `super::runtime::fail` on bytes outside that
 /// area.
-fn frame(bytes: &[u8]) -> Option<(Frame, usize)> {
+pub fn frame(bytes: &[u8]) -> Option<(Frame, usize)> {
     let mut buffer = BytesMut::copy_from_slice(bytes);
     let (fin, opcode, payload) = match Parser::parse(&mut buffer, false, usize::MAX) {
         Ok(Some(frame)) => frame,

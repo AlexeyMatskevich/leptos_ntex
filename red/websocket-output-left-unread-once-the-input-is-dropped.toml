@@ -1,0 +1,12 @@
+about = "a pass of the connection takes no output message once the function dropped its input"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_gives_its_output_a_message_next::to_writes_the_client_that_message",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_function_gives_its_output_a_message_next::to_writes_the_client_that_message",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            if write == Write::Open && Write::of(io, cx) == Write::Open {\n"
+replace = "            if input.is_some() && write == Write::Open && Write::of(io, cx) == Write::Open {\n"

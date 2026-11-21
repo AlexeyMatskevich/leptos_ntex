@@ -4,6 +4,8 @@ target = "lib"
 fails = [
     "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_until_the_transport_presses_back",
     "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_every_ping_in_order_once_the_client_reads",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
 ]
 
 [[edit]]

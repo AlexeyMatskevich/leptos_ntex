@@ -1,0 +1,23 @@
+about = "a connection whose function dropped its input pauses reading the transport once it has read what already came, so a frame that the client writes later stays unread"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_ping_next::to_answers_with_a_pong",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_close_next::to_answers_with_a_close",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::when_the_client_sends_a_message_over_the_limit_next::to_closes_with_1009",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                    Poll::Pending => Read::Idle,\n"
+replace = """
+                    Poll::Pending => {
+                        if input.is_none() {
+                            let _ = io.poll_read_pause(cx);
+                        }
+                        Read::Idle
+                    }
+"""

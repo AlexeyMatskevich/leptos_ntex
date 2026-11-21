@@ -1,0 +1,24 @@
+about = "a message of the client that completes after the function dropped its input ends the exchange as a Close of the client without a code"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::to_writes_the_client_nothing",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::to_writes_the_client_nothing",
+    "server_fn::websocket::flow_specs::expect_a_connection_whose_function_dropped_its_input::when_the_function_drops_it_while_the_connection_holds_a_message::to_keeps_the_transport_open",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                                    if input.is_some() {
+                                        held = Some(message);
+                                    }
+"""
+replace = """
+                                    if input.is_some() {
+                                        held = Some(message);
+                                    } else {
+                                        return Poll::Ready(End::PeerClosed(None));
+                                    }
+"""

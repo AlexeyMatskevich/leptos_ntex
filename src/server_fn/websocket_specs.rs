@@ -625,7 +625,47 @@ fn message_storage(text: bool, payload_len: usize) -> PayloadStorage {
     }
 }
 
+/// [`message_storage`] for a binary message of `payload_len` bytes of an
+/// empty first fragment and a last fragment that carries the whole payload
+/// in a buffer that stands for the read buffer of a transport.
+fn fragmented_message_storage(payload_len: usize) -> PayloadStorage {
+    let mut transport = NBytesMut::with_capacity(256 * 1024);
+    transport.extend_from_slice(&vec![b'x'; payload_len]);
+    let allocation = transport.as_ptr() as usize;
+    let capacity = transport.capacity();
+    let in_transport =
+        |bytes: &[u8]| (allocation..allocation + capacity).contains(&(bytes.as_ptr() as usize));
+    let carried = transport.split_to(payload_len);
+    assert!(
+        in_transport(&carried),
+        "the stand cuts the last fragment out of the buffer of its transport"
+    );
+    let mut assembly = Assembly::default();
+    assert!(
+        matches!(
+            assembly.accept(Frame::Continuation(Item::FirstBinary(NBytes::new()))),
+            Ok(None)
+        ),
+        "the first fragment opens the message"
+    );
+    let payload = assembly
+        .accept(Frame::Continuation(Item::Last(carried)))
+        .unwrap()
+        .unwrap();
+    let shares_transport_storage = in_transport(&payload);
+    // Keep the transport alive until after comparing addresses, so a copy cannot reuse it.
+    drop(transport);
+    PayloadStorage {
+        payload,
+        shares_transport_storage,
+    }
+}
+
 lets_expect! {
+    expect(fragmented_message_storage(payload_len)) as the_storage_of_a_message_whose_last_fragment_carries_its_payload {
+        let payload_len = 32;
+        to owns_the_payload_without_transport_storage { owns_payload(vec![b'x'; payload_len]) }
+    }
     expect(message_storage(text, payload_len)) as complete_message_storage {
         let text = false;
         let payload_len = 24;

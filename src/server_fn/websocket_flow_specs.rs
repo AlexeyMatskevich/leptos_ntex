@@ -156,7 +156,7 @@ async fn reached(step: &'static str, mut condition: impl FnMut() -> bool) {
 }
 
 /// The number of messages that the client sends in
-/// [`a_paused_consumer`].
+/// [`a_paused_consumer`] and in [`without_its_input`].
 const SENT: u32 = 32;
 
 /// The first byte of a final binary frame.
@@ -3578,7 +3578,7 @@ lets_expect! {
 enum Control {
     /// A Ping frame with the payload `ping`.
     APing,
-    /// A Close frame with code 1000.
+    /// A Close frame with code 1001 and the reason `bye`.
     AClose,
 }
 
@@ -3586,7 +3586,9 @@ impl Control {
     fn bytes(self) -> Vec<u8> {
         match self {
             Self::APing => client::client_frame(0x89, b"ping"),
-            Self::AClose => client::client_frame(0x88, &1000_u16.to_be_bytes()),
+            Self::AClose => {
+                client::client_frame(0x88, &[&1001_u16.to_be_bytes()[..], b"bye"].concat())
+            }
         }
     }
 }
@@ -3594,8 +3596,9 @@ impl Control {
 /// The bytes of a Pong frame of a server with the payload `ping`.
 const PONG: [u8; 6] = [0x8a, 0x04, b'p', b'i', b'n', b'g'];
 
-/// The bytes of a Close frame of a server with code 1000.
-const CLOSE: [u8; 4] = [0x88, 0x02, 0x03, 0xe8];
+/// The bytes of a Close frame of a server with code 1001 and the reason
+/// `bye`.
+const CLOSE: [u8; 7] = [0x88, 0x05, 0x03, 0xe9, b'b', b'y', b'e'];
 
 /// How many messages a client sends before its control frame, over a
 /// connection with `buffer` as `ws_channel_buffer`.
@@ -3706,6 +3709,197 @@ lets_expect! {
     }
 }
 
+/// When the function of [`without_its_input`] drops its input.
+#[derive(Clone, Copy, Debug)]
+enum Dropped {
+    /// Before the client writes anything.
+    BeforeTheClientWrites,
+    /// Once the client has written, while the input is full and the
+    /// connection holds the next message and reads no frame.
+    WhileTheConnectionHoldsAMessage,
+}
+
+/// What happens on a connection after the messages of its client.
+#[derive(Clone, Copy, Debug)]
+enum Afterwards {
+    /// Nothing.
+    Nothing,
+    /// The client writes a Ping frame with the payload `ping`.
+    APing,
+    /// The client writes a Close frame with code 1001 and the reason `bye`.
+    AClose,
+    /// The client writes a binary frame of [`CLOSING_LIMIT`] + 1 bytes.
+    AMessageOverTheLimit,
+    /// The function gives its output the message [`OUTPUT`].
+    AnOutputMessage,
+}
+
+impl Afterwards {
+    /// The frame that the client writes, if any.
+    fn frame(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Nothing | Self::AnOutputMessage => None,
+            Self::APing => Some(Control::APing.bytes()),
+            Self::AClose => Some(Control::AClose.bytes()),
+            Self::AMessageOverTheLimit => {
+                Some(client::client_frame(FINAL_BINARY, &[0; CLOSING_LIMIT + 1]))
+            }
+        }
+    }
+}
+
+/// The output message of [`Afterwards::AnOutputMessage`].
+const OUTPUT: &[u8] = b"out";
+
+/// The bytes of the binary frame of a server that carries [`OUTPUT`].
+const OUTPUT_FRAME: [u8; 5] = [0x82, 0x03, b'o', b'u', b't'];
+
+/// What became of the bytes of a client of a connection whose function
+/// dropped its input.
+#[derive(Debug)]
+struct Abandoned {
+    /// The number of bytes of the client that the transport or the read
+    /// buffer of the server half still held once the runtime settled after
+    /// the messages of the client.
+    undecoded: usize,
+    /// The bytes that the server wrote to the client after the input was
+    /// dropped, before and after what `next` of [`without_its_input`]
+    /// names.
+    written: Vec<u8>,
+    /// Whether the server half of the transport was closed at the end.
+    closed: bool,
+}
+
+impl Abandoned {
+    /// The code of the Close frame that [`Abandoned::written`] holds, if it
+    /// holds exactly one whole final Close frame that carries a code.
+    fn close_code(&self) -> Option<u16> {
+        match client::frame(&self.written)? {
+            (frame, length)
+                if length == self.written.len()
+                    && frame.fin
+                    && frame.opcode == ws::OpCode::Close =>
+            {
+                match frame.payload[..] {
+                    [high, low, ..] => Some(u16::from_be_bytes([high, low])),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Sends [`SENT`] messages over a connection with 1 as
+/// `ws_channel_buffer` and [`CLOSING_LIMIT`] as `payload_limit`, whose
+/// function drops its input when `dropped` says and keeps its output open;
+/// once the runtime settles, what `next` names happens, and the server
+/// writes while the runtime settles again.
+fn without_its_input(dropped: Dropped, next: Afterwards) -> Abandoned {
+    runtime::run(move || async move {
+        let mut flow = flow(
+            &LeptosServerFnConfig::new()
+                .with_ws_channel_buffer(1)
+                .with_payload_limit(CLOSING_LIMIT),
+        );
+        let write = |peer: &MemoryPeer| {
+            for index in 0..SENT {
+                peer.send(&message(index));
+            }
+        };
+        match dropped {
+            Dropped::BeforeTheClientWrites => {
+                drop(flow.input);
+                write(&flow.peer);
+            }
+            Dropped::WhileTheConnectionHoldsAMessage => {
+                write(&flow.peer);
+                reached("the server taking every byte of the client", || {
+                    flow.peer.untaken() == 0
+                })
+                .await;
+                let before = flow.peer.written_while_settling().await;
+                assert!(
+                    before.is_empty() && flow.io.read_dst_size() > 0,
+                    "the connection stops reading while the input is full"
+                );
+                drop(flow.input);
+            }
+        }
+        let mut written = flow.peer.written_while_settling().await;
+        let undecoded = flow.peer.untaken() + flow.io.read_dst_size();
+        if let Some(frame) = next.frame() {
+            flow.peer.send(&frame);
+        }
+        if let Afterwards::AnOutputMessage = next {
+            flow.output
+                .try_send(Bytes::from_static(OUTPUT))
+                .expect("the output has room for a message");
+        }
+        written.extend(flow.peer.written_while_settling().await);
+        Abandoned {
+            undecoded,
+            written,
+            closed: flow.io.is_closed(),
+        }
+    })
+}
+
+// For a client of a function that dropped its input, the connection
+// discards its messages and goes on with the exchange.
+//
+// Not opened: the buffer of the input channel, which decides nothing once
+// the receiver is dropped; the end of the stream of the client and the end
+// of the output, which `input_before_the_transport_ends` and
+// `connection_closing` hold.
+lets_expect! {
+    expect(without_its_input(dropped, next)) as a_connection_whose_function_dropped_its_input {
+        let dropped = Dropped::BeforeTheClientWrites;
+        let next = Afterwards::Nothing;
+        to takes_every_message_of_the_client { have(undecoded) equal(0) }
+        to writes_the_client_nothing { have(written) equal(Vec::<u8>::new()) }
+        to keeps_the_transport_open { have(closed) be_false }
+        when the_client_sends_a_ping_next {
+            let next = Afterwards::APing;
+            to answers_with_a_pong { have(written) equal(PONG.to_vec()) }
+        }
+        when the_client_sends_a_close_next {
+            let next = Afterwards::AClose;
+            to answers_with_a_close { have(written) equal(CLOSE.to_vec()) }
+        }
+        when the_client_sends_a_message_over_the_limit_next {
+            let next = Afterwards::AMessageOverTheLimit;
+            to closes_with_1009 { have(close_code()) equal(Some(1009)) }
+        }
+        when the_function_gives_its_output_a_message_next {
+            let next = Afterwards::AnOutputMessage;
+            to writes_the_client_that_message { have(written) equal(OUTPUT_FRAME.to_vec()) }
+        }
+        when the_function_drops_it_while_the_connection_holds_a_message {
+            let dropped = Dropped::WhileTheConnectionHoldsAMessage;
+            to takes_every_message_of_the_client { have(undecoded) equal(0) }
+            to writes_the_client_nothing { have(written) equal(Vec::<u8>::new()) }
+            to keeps_the_transport_open { have(closed) be_false }
+            when the_client_sends_a_ping_next {
+                let next = Afterwards::APing;
+                to answers_with_a_pong { have(written) equal(PONG.to_vec()) }
+            }
+            when the_client_sends_a_close_next {
+                let next = Afterwards::AClose;
+                to answers_with_a_close { have(written) equal(CLOSE.to_vec()) }
+            }
+            when the_client_sends_a_message_over_the_limit_next {
+                let next = Afterwards::AMessageOverTheLimit;
+                to closes_with_1009 { have(close_code()) equal(Some(1009)) }
+            }
+            when the_function_gives_its_output_a_message_next {
+                let next = Afterwards::AnOutputMessage;
+                to writes_the_client_that_message { have(written) equal(OUTPUT_FRAME.to_vec()) }
+            }
+        }
+    }
+}
+
 /// The number of messages that the server function of
 /// [`a_frame_during_output`] produces; it keeps its output open after the
 /// last of them.
@@ -3752,7 +3946,7 @@ impl Streamed {
 enum Incoming {
     /// A Ping frame with the payload `ping`.
     Ping,
-    /// A Close frame with code 1000.
+    /// A Close frame with code 1001 and the reason `bye`.
     Close,
     /// A message that carries 0, then a Ping frame with the payload `ping`.
     MessageThenPing,

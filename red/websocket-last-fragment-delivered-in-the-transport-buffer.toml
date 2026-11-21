@@ -1,0 +1,17 @@
+about = "a message whose last fragment carries its whole payload is delivered over the buffer of the transport that holds that fragment"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_storage_of_a_message_whose_last_fragment_carries_its_payload::to_owns_the_payload_without_transport_storage",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                    Ok(Some(retained(&bytes)))\n"
+replace = """
+                    if bytes.len() == b.len() {
+                        Ok(Some(Bytes::from_owner(b.clone())))
+                    } else {
+                        Ok(Some(retained(&bytes)))
+                    }
+"""
