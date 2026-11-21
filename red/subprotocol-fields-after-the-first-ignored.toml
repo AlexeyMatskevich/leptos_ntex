@@ -1,0 +1,11 @@
+about = "the list of offered subprotocols reads only the first Sec-WebSocket-Protocol field line"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_fields_are_repeated::to_accepts_combined_protocols",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                return None;\n            }\n        }\n    }\n    // RFC 6455 §4.3"
+replace = "                return None;\n            }\n        }\n        break;\n    }\n    // RFC 6455 §4.3"

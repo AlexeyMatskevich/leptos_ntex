@@ -1,0 +1,12 @@
+about = "the token check of a subprotocol name skips its first character"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::when_the_character_begins_the_name::to_are_the_token_characters_of_http",
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::when_the_character_is_the_whole_name::to_are_the_token_characters_of_http",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            .bytes()\n            .all(|b| b.is_ascii_alphanumeric()"
+replace = "            .bytes()\n            .skip(1)\n            .all(|b| b.is_ascii_alphanumeric()"

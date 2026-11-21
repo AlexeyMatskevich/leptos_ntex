@@ -1,0 +1,11 @@
+about = "the list of offered subprotocols removes the whitespace before a name and keeps the whitespace after it"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_whitespace_surrounds_the_protocols::to_ignores_the_whitespace_around_names",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            let protocol = protocol.trim_matches([' ', '\\t']);\n"
+replace = "            let protocol = protocol.trim_start_matches([' ', '\\t']);\n"

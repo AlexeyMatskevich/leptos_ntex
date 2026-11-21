@@ -1,0 +1,12 @@
+about = "the list of offered subprotocols takes two names that differ only in case for a repeated name"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_protocol_names_differ_only_in_case::to_accepts_distinct_protocols",
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_fields_are_repeated::when_protocol_names_differ_only_in_case::to_accepts_distinct_protocols",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            if !is_token(protocol) || !protocols.insert(protocol) {\n"
+replace = "            if !is_token(protocol)\n                || protocols.iter().any(|offered: &&str| offered.eq_ignore_ascii_case(protocol))\n                || !protocols.insert(protocol)\n            {\n"

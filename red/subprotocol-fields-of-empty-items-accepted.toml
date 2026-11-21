@@ -1,0 +1,13 @@
+about = "the list of offered subprotocols accepts fields that hold no name as an offer of none"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_fields_are_repeated::when_every_field_holds_only_empty_items::to_rejects_a_list_without_protocols",
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_only_empty_items_are_offered::to_rejects_a_list_without_protocols",
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_the_field_value_is_empty::to_rejects_a_list_without_protocols",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "    if has_protocols && protocols.is_empty() {\n        return None;\n    }\n"
+replace = "    let _ = has_protocols;\n"

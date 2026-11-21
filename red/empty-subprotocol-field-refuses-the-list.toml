@@ -1,0 +1,11 @@
+about = "the list of offered subprotocols is refused when one of its field lines is empty"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_fields_are_repeated::when_an_empty_field_precedes_a_protocol::to_ignores_empty_items",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        let value = crate::field::text(value)?;\n"
+replace = "        let value = crate::field::text(value).filter(|value| !value.is_empty())?;\n"

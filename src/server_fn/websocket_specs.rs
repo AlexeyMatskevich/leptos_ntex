@@ -3,6 +3,7 @@ use crate::tests::support::ws as client;
 use lets_expect::*;
 use ntex::web::test::TestRequest;
 use server_fn::error::ServerFnError;
+use std::collections::BTreeSet;
 
 fn protocol_request(fields: &[&[u8]]) -> HttpRequest {
     let mut request = TestRequest::default()
@@ -19,25 +20,79 @@ fn protocol_request(fields: &[&[u8]]) -> HttpRequest {
     request.to_http_request()
 }
 
+/// The names `names` as the set that a request offers.
+fn offered(names: &[&str]) -> Option<BTreeSet<String>> {
+    Some(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+/// The token characters of RFC 9110.
+const TOKEN_CHARACTERS: &str =
+    "!#$%&'*+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ^_`abcdefghijklmnopqrstuvwxyz|~";
+
+/// The delimiters of RFC 9110 other than the comma.
+const DELIMITERS: &str = "\"()/:;<=>?@[\\]{}";
+
+/// The characters of a probe, each in the bucket of what
+/// [`offered_subprotocols`] gives for one field line that holds the
+/// character between a prefix and a suffix.
+#[derive(Debug, PartialEq)]
+struct NameCharacters {
+    /// The list holds exactly one name, these characters.
+    held: String,
+    /// No list.
+    refused: String,
+    /// Any other list.
+    otherwise: String,
+}
+
+/// The characters of `characters`, in their order, each between the prefix
+/// and the suffix of `around`, sorted into the buckets of [`NameCharacters`].
+fn name_characters(characters: &str, around: (&str, &str)) -> NameCharacters {
+    let mut sorted = NameCharacters {
+        held: String::new(),
+        refused: String::new(),
+        otherwise: String::new(),
+    };
+    for character in characters.chars() {
+        let name = format!("{}{character}{}", around.0, around.1);
+        let request = protocol_request(&[name.as_bytes()]);
+        let bucket = match offered_subprotocols(&request) {
+            Some(names) if names.len() == 1 && names.contains(name.as_str()) => &mut sorted.held,
+            None => &mut sorted.refused,
+            Some(_) => &mut sorted.otherwise,
+        };
+        bucket.push(character);
+    }
+    sorted
+}
+
+// The preparation of an upgrade reads the subprotocols that a handshake
+// offers: each non-empty item of its Sec-WebSocket-Protocol fields without
+// the whitespace around it and in its own case, no name without such fields,
+// and no list when they do not hold a non-empty list of unique tokens.
 lets_expect! {
-    expect(offered_subprotocols(&protocol_request(fields)).map(|offered| offered.len())) as offered_subprotocol_list {
+    expect(offered_subprotocols(&protocol_request(fields)).map(|offered| offered.into_iter().map(str::to_owned).collect::<BTreeSet<_>>())) as offered_subprotocol_list {
         let fields: &[&[u8]] = &[b"chat"];
-        to accepts_unique_protocols { be_some }
+        to accepts_unique_protocols { equal(offered(&["chat"])) }
         when offers_are_absent {
             let fields: &[&[u8]] = &[];
-            to accepts_without_a_subprotocol { be_some }
+            to accepts_without_a_subprotocol { equal(offered(&[])) }
         }
         when an_empty_item_precedes_the_protocol {
             let fields: &[&[u8]] = &[b",chat"];
-            to ignores_empty_items { be_some }
+            to ignores_empty_items { equal(offered(&["chat"])) }
         }
         when an_empty_item_follows_the_protocol {
             let fields: &[&[u8]] = &[b"chat,"];
-            to ignores_empty_items { be_some }
+            to ignores_empty_items { equal(offered(&["chat"])) }
         }
         when empty_items_separate_protocols {
             let fields: &[&[u8]] = &[b"chat, \t, superchat"];
-            to ignores_empty_items { be_some }
+            to ignores_empty_items { equal(offered(&["chat", "superchat"])) }
+        }
+        when whitespace_surrounds_the_protocols {
+            let fields: &[&[u8]] = &[b" \t chat \t , \t superchat \t "];
+            to ignores_the_whitespace_around_names { equal(offered(&["chat", "superchat"])) }
         }
         when only_empty_items_are_offered {
             let fields: &[&[u8]] = &[b", \t,"];
@@ -65,22 +120,86 @@ lets_expect! {
         }
         when protocol_names_differ_only_in_case {
             let fields: &[&[u8]] = &[b"chat, Chat"];
-            to accepts_distinct_protocols { be_some }
+            to accepts_distinct_protocols { equal(offered(&["Chat", "chat"])) }
         }
         when fields_are_repeated {
             let fields: &[&[u8]] = &[b"chat", b"superchat"];
-            to accepts_combined_protocols { be_some }
+            to accepts_combined_protocols { equal(offered(&["chat", "superchat"])) }
             when an_empty_field_precedes_a_protocol {
+                let fields: &[&[u8]] = &[b"", b"superchat"];
+                to ignores_empty_items { equal(offered(&["superchat"])) }
+            }
+            when a_field_of_empty_items_precedes_a_protocol {
                 let fields: &[&[u8]] = &[b", \t", b"superchat"];
-                to ignores_empty_items { be_some }
+                to ignores_empty_items { equal(offered(&["superchat"])) }
+            }
+            when every_field_holds_only_empty_items {
+                let fields: &[&[u8]] = &[b", \t", b""];
+                to rejects_a_list_without_protocols { be_none }
+            }
+            when an_unreadable_field_follows_a_protocol {
+                let fields: &[&[u8]] = &[b"chat", b"\xffsuperchat"];
+                to rejects_an_invalid_field { be_none }
+            }
+            when a_field_of_non_ascii_text_follows_a_protocol {
+                let fields: &[&[u8]] = &[b"chat", "caf\u{e9}".as_bytes()];
+                to rejects_an_invalid_field { be_none }
             }
             when a_protocol_is_repeated {
                 let fields: &[&[u8]] = &[b"chat", b"superchat, chat"];
                 to rejects_duplicate_protocols { be_none }
             }
+            when protocol_names_differ_only_in_case {
+                let fields: &[&[u8]] = &[b"chat", b"Chat"];
+                to accepts_distinct_protocols { equal(offered(&["Chat", "chat"])) }
+            }
             when an_invalid_field_follows_a_protocol {
                 let fields: &[&[u8]] = &[b"chat", b"bad token"];
                 to rejects_an_invalid_token { be_none }
+            }
+        }
+    }
+    expect(name_characters(characters, around)) as the_characters_of_an_offered_subprotocol_name {
+        let characters = "\t !\"#$%&'()*+-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+        let around = ("a", "b");
+        to are_the_token_characters_of_http {
+            equal(NameCharacters {
+                held: TOKEN_CHARACTERS.to_owned(),
+                refused: format!("\t {DELIMITERS}"),
+                otherwise: String::new(),
+            })
+        }
+        when the_character_begins_the_name {
+            let characters = "!\"#$%&'()*+-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+            let around = ("", "ab");
+            to are_the_token_characters_of_http {
+                equal(NameCharacters {
+                    held: TOKEN_CHARACTERS.to_owned(),
+                    refused: DELIMITERS.to_owned(),
+                    otherwise: String::new(),
+                })
+            }
+        }
+        when the_character_ends_the_name {
+            let characters = "!\"#$%&'()*+-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+            let around = ("ab", "");
+            to are_the_token_characters_of_http {
+                equal(NameCharacters {
+                    held: TOKEN_CHARACTERS.to_owned(),
+                    refused: DELIMITERS.to_owned(),
+                    otherwise: String::new(),
+                })
+            }
+        }
+        when the_character_is_the_whole_name {
+            let characters = "!\"#$%&'()*+-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+            let around = ("", "");
+            to are_the_token_characters_of_http {
+                equal(NameCharacters {
+                    held: TOKEN_CHARACTERS.to_owned(),
+                    refused: DELIMITERS.to_owned(),
+                    otherwise: String::new(),
+                })
             }
         }
     }

@@ -1,0 +1,11 @@
+about = "the list of offered subprotocols stops reading a field line at its first empty item"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_empty_items_separate_protocols::to_ignores_empty_items",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            if protocol.is_empty() {\n                continue;\n            }\n"
+replace = "            if protocol.is_empty() {\n                break;\n            }\n"

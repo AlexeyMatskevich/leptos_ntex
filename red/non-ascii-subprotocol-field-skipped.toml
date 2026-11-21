@@ -1,0 +1,11 @@
+about = "the list of offered subprotocols skips a field line of UTF-8 text that is not ASCII instead of refusing the list"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_offered_subprotocol_list::when_fields_are_repeated::when_a_field_of_non_ascii_text_follows_a_protocol::to_rejects_an_invalid_field",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        let value = crate::field::text(value)?;\n"
+replace = "        let value = std::str::from_utf8(value.as_bytes()).ok()?;\n        if !value.is_ascii() {\n            continue;\n        }\n"

@@ -1,0 +1,13 @@
+about = "the list of offered subprotocols splits its items at a semicolon as well as at a comma"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::to_are_the_token_characters_of_http",
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::when_the_character_begins_the_name::to_are_the_token_characters_of_http",
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::when_the_character_ends_the_name::to_are_the_token_characters_of_http",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        for protocol in value.split(',') {\n"
+replace = "        for protocol in value.split([',', ';']) {\n"

@@ -1,0 +1,11 @@
+about = "the token characters of a subprotocol name include the horizontal tab"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_characters_of_an_offered_subprotocol_name::to_are_the_token_characters_of_http",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "b\"!#$%&'*+-.^_`|~\".contains(&b)"
+replace = "b\"!#$%&'*+-.^_`|~\\t\".contains(&b)"
