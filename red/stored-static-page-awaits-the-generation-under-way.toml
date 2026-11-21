@@ -1,0 +1,27 @@
+about = "a request for a static page that is stored waits for the generation of the page under way before it is served the stored page"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_a_regeneration_event_started_it::to_is_answered_with_the_stored_page_while_the_refresh_goes_on",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_try_generate_started_it::to_is_answered_with_the_stored_page_while_that_render_goes_on",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(..) => first,\n"
+replace = """
+                Stored::Page(..) => {
+                    let _ = runtime
+                        .render(
+                            Demand::Request,
+                            method,
+                            options,
+                            artifact,
+                            app_fn,
+                            additional_context,
+                            regenerate,
+                        )
+                        .await;
+                    first
+                }
+"""

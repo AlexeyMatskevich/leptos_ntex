@@ -1,0 +1,15 @@
+about = "a cache miss of a static page starts a work and a render of its own instead of joining the open work of that page"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::to_are_each_answered_with_the_page_of_that_one_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_render_gives_an_error_page::to_are_each_answered_with_that_one_error_page",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_request_that_started_it_leaves_before_the_render_ends::to_answers_the_request_that_joined_with_the_page_of_that_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_a_regeneration_event_started_it::when_the_stored_page_was_removed::to_is_answered_with_the_page_of_that_refresh",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_try_generate_started_it::when_the_stored_page_was_removed::to_is_answered_with_the_page_of_that_render",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        for work in found {\n"
+replace = "        for work in found.into_iter().take(0) {\n"

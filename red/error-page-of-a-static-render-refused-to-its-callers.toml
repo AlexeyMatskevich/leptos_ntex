@@ -1,0 +1,11 @@
+about = "the callers of a static render whose page has an error status are refused instead of being answered with that page"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_render_gives_an_error_page::to_are_each_answered_with_that_one_error_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        StaticOutcome::Inline(page) => return Reply::inline(page),\n"
+replace = "                        StaticOutcome::Inline(_) => return Reply::refused(Refusal::StaticUnavailable, None),\n"
