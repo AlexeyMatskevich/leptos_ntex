@@ -341,6 +341,9 @@ struct Seen {
     /// result.
     lost_channels: usize,
     position: Position,
+    /// The records of admitted callers the work holds; none once it has
+    /// ended.
+    records: usize,
     /// The admitted callers the work holds whose receiver of the result
     /// still exists; none once the work has ended.
     callers: usize,
@@ -839,7 +842,7 @@ impl Bench {
     fn see(&mut self, was_open: bool, outcome: Outcome, discarded: usize) -> Seen {
         self.collect();
         let work = self.work.as_ref().unwrap();
-        let (position, callers, offered, refresh_due, subscribed) = work
+        let (position, records, callers, offered, refresh_due, subscribed) = work
             .visit((), |open, _, ()| {
                 let position = match open.turn {
                     Turn::Idle => Position::Idle,
@@ -849,6 +852,7 @@ impl Bench {
                 };
                 (
                     position,
+                    open.callers.records(),
                     open.callers.reachable(),
                     open.offered.is_held(),
                     open.refresh_due,
@@ -856,7 +860,7 @@ impl Bench {
                 )
             })
             .0
-            .unwrap_or((Position::Closed, 0, false, false, false));
+            .unwrap_or((Position::Closed, 0, 0, false, false, false));
         let address = Arc::as_ptr(work).addr();
         let waiting = self
             .callers
@@ -887,6 +891,7 @@ impl Bench {
             delivered: self.delivered.clone(),
             lost_channels: self.lost_channels,
             position,
+            records,
             callers,
             waiting,
             startup_waiting,
@@ -913,9 +918,8 @@ fn poll<T>(f: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
     f(&mut Context::from_waker(std::task::Waker::noop()))
 }
 
-/// What a cell shows, and where its callbacks were destroyed once every
-/// value of the cell is gone.
-fn cell(pool: Pool, standing: Standing, event: Event) -> (Seen, Destroyed) {
+/// The bench of a cell after its event, with what the cell shows.
+fn reached(pool: Pool, standing: Standing, event: Event) -> (Bench, Seen) {
     let mut bench = Bench::reach(pool, standing);
     let was_open = bench.is_open();
     let outcome = bench.apply(event);
@@ -924,6 +928,13 @@ fn cell(pool: Pool, standing: Standing, event: Event) -> (Seen, Destroyed) {
         log.under_a_lock + log.outside_the_locks
     };
     let seen = bench.see(was_open, outcome, discarded);
+    (bench, seen)
+}
+
+/// What a cell shows, and where its callbacks were destroyed once every
+/// value of the cell is gone.
+fn cell(pool: Pool, standing: Standing, event: Event) -> (Seen, Destroyed) {
+    let (bench, seen) = reached(pool, standing, event);
     let log = bench.log.clone();
     drop(bench);
     let destroyed = std::mem::take(&mut *log.lock().unwrap());
@@ -934,11 +945,10 @@ fn after(pool: Pool, standing: Standing, event: Event) -> Seen {
     cell(pool, standing, event).0
 }
 
-/// The cells of the whole table that `violates` names a fault for: each
-/// event at each standing that a pool reaches.
-fn violations(
-    violates: impl Fn(Standing, Event, &Seen, &Destroyed) -> Option<&'static str>,
-) -> Vec<String> {
+/// The lines that `faults` gives for each event at each standing that a
+/// pool reaches, each after the name of its cell; `panicked` for a cell where
+/// `faults` panics.
+fn every_cell(faults: impl Fn(Pool, Standing, Event) -> Vec<String>) -> Vec<String> {
     let mut found = Vec::new();
     for &pool in Pool::ALL {
         for &standing in Standing::ALL {
@@ -946,13 +956,14 @@ fn violations(
                 continue;
             }
             for &event in Event::ALL {
-                match std::panic::catch_unwind(|| cell(pool, standing, event)) {
-                    Ok((seen, destroyed)) => {
-                        if let Some(fault) = violates(standing, event, &seen, &destroyed) {
-                            found.push(format!("{pool:?} x {standing:?} x {event:?}: {fault}"));
-                        }
+                let cell = format!("{pool:?} x {standing:?} x {event:?}");
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    faults(pool, standing, event)
+                })) {
+                    Ok(lines) => {
+                        found.extend(lines.into_iter().map(|line| format!("{cell}: {line}")))
                     }
-                    Err(_) => found.push(format!("{pool:?} x {standing:?} x {event:?}: panicked")),
+                    Err(_) => found.push(format!("{cell}: panicked")),
                 }
             }
         }
@@ -960,40 +971,117 @@ fn violations(
     found
 }
 
-/// The cells where an ended work still holds the render slot, a stream
-/// unit or a registry entry, where the waiting units in use differ in number
-/// from the callers the work holds, where a caller of an ended work still
-/// waits, where the callers that wait on an open work differ in number from
-/// the callers it holds, where a caller lost its result channel without a
-/// result, where callbacks are offered while nobody waits, or where the work
+/// The cells that `violates` names a fault for.
+fn violations(
+    violates: impl Fn(Standing, Event, &Seen, &Destroyed) -> Option<&'static str>,
+) -> Vec<String> {
+    every_cell(|pool, standing, event| {
+        let (seen, destroyed) = cell(pool, standing, event);
+        violates(standing, event, &seen, &destroyed)
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    })
+}
+
+/// The orders in which `callers` callers leave one by one, each the
+/// positions of the callers in turn.
+fn orders(callers: usize) -> Vec<Vec<usize>> {
+    if callers == 0 {
+        return vec![Vec::new()];
+    }
+    let mut found = Vec::new();
+    for first in 0..callers {
+        for rest in orders(callers - 1) {
+            let mut order = vec![first];
+            order.extend(
+                rest.into_iter()
+                    .map(|at| if at < first { at } else { at + 1 }),
+            );
+            found.push(order);
+        }
+    }
+    found
+}
+
+/// What `bench` shows after each departure of the callers at the positions
+/// of `order` in [`Bench::callers`], one by one, after `seen`.
+fn leave_in(bench: &mut Bench, seen: &Seen, order: &[usize]) -> Vec<Seen> {
+    let name = |caller: &StaticCaller| (Arc::as_ptr(&caller.work).addr(), caller.id);
+    let leaving: Vec<_> = order.iter().map(|&at| name(&bench.callers[at])).collect();
+    leaving
+        .into_iter()
+        .map(|leaving| {
+            bench.callers.retain(|caller| name(caller) != leaving);
+            bench.see(seen.was_open, seen.outcome.clone(), seen.discarded)
+        })
+        .collect()
+}
+
+/// A broken invariant of what a cell shows: an ended work still holds the
+/// render slot, a stream unit or a registry entry, the waiting units in use
+/// differ in number from the callers the work holds, the work holds the
+/// record of a caller whose receiver of the result is gone, a caller of an
+/// ended work still waits, the callers that wait on an open work differ in
+/// number from the callers it holds, a caller lost its result channel
+/// without a result, callbacks are offered while nobody waits, or the work
 /// waits for a slot while neither a refresh is due nor a page of startup
 /// generation waits.
+fn fault(seen: &Seen) -> Option<&'static str> {
+    if seen.position == Position::Closed && seen.slot_held {
+        Some("an ended work holds the render slot")
+    } else if seen.position == Position::Closed && seen.stream_units > 0 {
+        Some("an ended work holds stream units")
+    } else if seen.waiting_units != seen.callers as u64 {
+        Some("the waiting units in use differ in number from the callers the work holds")
+    } else if seen.records != seen.callers {
+        Some("the work holds the record of a caller whose receiver of the result is gone")
+    } else if seen.position == Position::Closed && seen.registered {
+        Some("an ended work stays registered")
+    } else if seen.position == Position::Closed && seen.waiting > 0 {
+        Some("a caller of an ended work still waits")
+    } else if seen.position != Position::Closed && seen.waiting != seen.callers {
+        Some("the callers that wait differ in number from the callers the work holds")
+    } else if seen.lost_channels > 0 {
+        Some("a caller lost its result channel without a result")
+    } else if seen.offered && seen.callers == 0 {
+        Some("callbacks are offered while nobody waits")
+    } else if seen.position == Position::AwaitingSlot
+        && !seen.refresh_due
+        && seen.startup_waiting == 0
+    {
+        Some("the work waits for a slot without a due refresh or a waiting startup page")
+    } else {
+        None
+    }
+}
+
+/// The cells with a [`fault`] after their event or after a departure of the
+/// callers the cell then holds, one by one, in each order.
 fn broken_invariants() -> Vec<String> {
-    violations(|_, _, seen, _| {
-        if seen.position == Position::Closed && seen.slot_held {
-            Some("an ended work holds the render slot")
-        } else if seen.position == Position::Closed && seen.stream_units > 0 {
-            Some("an ended work holds stream units")
-        } else if seen.waiting_units != seen.callers as u64 {
-            Some("the waiting units in use differ in number from the callers the work holds")
-        } else if seen.position == Position::Closed && seen.registered {
-            Some("an ended work stays registered")
-        } else if seen.position == Position::Closed && seen.waiting > 0 {
-            Some("a caller of an ended work still waits")
-        } else if seen.position != Position::Closed && seen.waiting != seen.callers {
-            Some("the callers that wait differ in number from the callers the work holds")
-        } else if seen.lost_channels > 0 {
-            Some("a caller lost its result channel without a result")
-        } else if seen.offered && seen.callers == 0 {
-            Some("callbacks are offered while nobody waits")
-        } else if seen.position == Position::AwaitingSlot
-            && !seen.refresh_due
-            && seen.startup_waiting == 0
-        {
-            Some("the work waits for a slot without a due refresh or a waiting startup page")
-        } else {
-            None
+    every_cell(|pool, standing, event| {
+        let mut faults = Vec::new();
+        let (bench, seen) = reached(pool, standing, event);
+        faults.extend(fault(&seen).map(str::to_owned));
+        let orders = orders(bench.callers.len());
+        // A later order starts from a bench of its own, built once the one
+        // before it, with its request scope, is gone.
+        let mut first = Some((bench, seen));
+        for order in orders {
+            let (mut bench, seen) = first
+                .take()
+                .unwrap_or_else(|| reached(pool, standing, event));
+            let departures = leave_in(&mut bench, &seen, &order);
+            for (left, after) in departures.iter().enumerate() {
+                faults.extend(fault(after).map(|fault| {
+                    format!(
+                        "the callers leaving in the order {order:?}, once {} left: {fault}",
+                        left + 1
+                    )
+                }));
+            }
         }
+        faults
     })
 }
 

@@ -1,0 +1,16 @@
+about = "Finite::poll_drain stops only once the bytes taken exceed the payload limit by more than 16, so the refusal of a call that no function takes reads one chunk more of a body beyond the limit"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::when_the_body_exceeds_the_limit::to_is_abandoned_at_the_limit",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_the_body_exceeds_the_limit::to_is_abandoned_at_the_limit_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
+"""
+replace = """
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit.saturating_add(16) {
+"""

@@ -2167,6 +2167,87 @@ fn snapshot_in_process() -> (u16, Vec<(String, String)>, String) {
     })
 }
 
+/// What a service in process does with the body of a call before and after
+/// it answers.
+#[derive(Clone, Copy, Debug)]
+enum Reader {
+    /// It reads the body to its end, then answers.
+    ToItsEnd,
+    /// It answers without reading the body.
+    Never,
+    /// It takes three chunks, then answers.
+    ThreeChunks,
+    /// It answers at once, and the body of its response reads the body of
+    /// the call to its end.
+    InItsResponseBody,
+    /// It answers at once and keeps the body of the call unread.
+    KeepsIt,
+}
+
+/// A body of five chunks that the service took none of before it answered:
+/// its five chunks and its end are six polls after the answer.
+const TAKEN_ONLY_AFTER_THE_ANSWER: http::Taken = http::Taken {
+    chunks: 0,
+    end: false,
+    after_the_answer: 6,
+    kept: false,
+};
+
+/// A body of five chunks that the service took none of and still holds once
+/// its response is read.
+const KEPT_UNREAD: http::Taken = http::Taken {
+    chunks: 0,
+    end: false,
+    after_the_answer: 0,
+    kept: true,
+};
+
+/// What [`http::answered_to_a_body`] reports that a service of `reader` took
+/// of a body of five chunks.
+fn taken_by(reader: Reader) -> http::Taken {
+    run(move || async move {
+        let held = Rc::new(RefCell::new(None::<ntex::web::types::Payload>));
+        let keeper = Rc::clone(&held);
+        let service = ntex::web::test::init_service(App::new().default_service(ntex::web::to(
+            move |mut payload: ntex::web::types::Payload| {
+                let keeper = Rc::clone(&keeper);
+                async move {
+                    let mut left = match reader {
+                        Reader::ToItsEnd => usize::MAX,
+                        Reader::ThreeChunks => 3,
+                        Reader::Never | Reader::InItsResponseBody | Reader::KeepsIt => 0,
+                    };
+                    while left > 0 && payload.recv().await.is_some() {
+                        left -= 1;
+                    }
+                    match reader {
+                        Reader::InItsResponseBody => HttpResponse::Ok().streaming(Box::pin(
+                            futures::stream::once(async move {
+                                while payload.recv().await.is_some() {}
+                                Ok::<_, std::io::Error>(Bytes::new())
+                            }),
+                        )),
+                        Reader::KeepsIt => {
+                            *keeper.borrow_mut() = Some(payload);
+                            HttpResponse::Ok().build()
+                        }
+                        Reader::ToItsEnd | Reader::Never | Reader::ThreeChunks => {
+                            HttpResponse::Ok().build()
+                        }
+                    }
+                }
+            },
+        )))
+        .await;
+        let request = TestRequest::default()
+            .method(ntex::http::Method::POST)
+            .to_request();
+        let taken = http::answered_to_a_body(&service, request, 5).await.1;
+        drop(held);
+        taken
+    })
+}
+
 /// Where a reason phrase is read: from a peer that answers with the bytes,
 /// or from a `400` response of a service in process, with its own reason
 /// phrase or without one.
@@ -3071,6 +3152,27 @@ lets_expect! {
                 ],
                 "made".to_owned(),
             ))
+        }
+    }
+
+    expect(taken_by(reader)) as the_body_of_a_call_answered_in_process {
+        let reader = Reader::ToItsEnd;
+        to is_taken_whole_with_its_end { equal(http::Taken::whole(5)) }
+        when the_service_answers_without_reading_it {
+            let reader = Reader::Never;
+            to is_not_taken { equal(http::Taken::NOTHING) }
+        }
+        when the_service_takes_three_chunks_before_it_answers {
+            let reader = Reader::ThreeChunks;
+            to is_taken_up_to_its_third_chunk { equal(http::Taken::left_after(3)) }
+        }
+        when the_service_reads_it_in_the_body_of_its_response {
+            let reader = Reader::InItsResponseBody;
+            to is_taken_only_after_the_answer { equal(TAKEN_ONLY_AFTER_THE_ANSWER) }
+        }
+        when the_service_keeps_it_after_its_answer {
+            let reader = Reader::KeepsIt;
+            to is_kept_unread { equal(KEPT_UNREAD) }
         }
     }
 

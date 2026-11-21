@@ -1,0 +1,29 @@
+about = "Finite::poll_drain hands the rest of a body beyond the payload limit to a task that reads it instead of dropping it, so a 405 for an unlisted method leaves that rest to be read"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_it_exceeds_the_payload_limit_of_server_functions::to_is_left_at_the_limit_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_it_exceeds_the_payload_limit_of_server_functions::to_is_left_at_the_limit_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_path_is_the_directory_without_a_trailing_slash::when_it_exceeds_the_payload_limit_of_server_functions::to_is_left_at_the_limit_before_the_405",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
+                return Poll::Ready(self.end_in(BodyState::Exhausted, Ok(())));
+            }
+"""
+replace = """
+            if self.state.get() == BodyState::Oversized {
+                return Poll::Ready(self.end_in(BodyState::Exhausted, Ok(())));
+            }
+            if self.received.get() > self.limit {
+                let mut rest = self.take_in(BodyState::Exhausted).into_inner();
+                let _queued = crate::owner::spawn(
+                    Box::pin(async move { while rest.recv().await.is_some() {} }),
+                    None,
+                );
+                return Poll::Ready(Ok(()));
+            }
+"""

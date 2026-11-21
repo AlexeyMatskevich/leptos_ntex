@@ -3,9 +3,11 @@
 //!
 //! [`call`] delivers a call to a service in process. The parameters of the
 //! wire, the version and the framing, belong to `super::wire`, whose
-//! `request` writes a call as bytes.
+//! `request` writes a call as bytes. [`answered_to_a_body`] observes what a
+//! service in process took of a body by the time it answered, and after, and
+//! whether anything still holds that body once the response is read.
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, task::Poll};
 
 use futures::stream;
 use lets_expect::{AssertionError, AssertionResult};
@@ -162,6 +164,94 @@ where
     answer(service, request).await
 }
 
+/// What a service took of the body of [`answered_to_a_body`] by the time it
+/// returned its response, how often the body was polled after that, and
+/// whether it was still held once the response was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The chunks that the body yielded.
+    pub chunks: usize,
+    /// Whether the body was polled after its last chunk and reported its end.
+    pub end: bool,
+    /// The polls of the body after the service returned its response, until
+    /// the body of the response was read to its end.
+    pub after_the_answer: usize,
+    /// Whether the body still existed when the response had been read to
+    /// its end, so that whatever held it could still poll it.
+    pub kept: bool,
+}
+
+impl Taken {
+    pub const NOTHING: Self = Self::left_after(0);
+
+    /// Each of `chunks` chunks and the end.
+    pub const fn whole(chunks: usize) -> Self {
+        Self {
+            chunks,
+            end: true,
+            after_the_answer: 0,
+            kept: false,
+        }
+    }
+
+    /// `chunks` chunks, and not the end.
+    pub const fn left_after(chunks: usize) -> Self {
+        Self {
+            chunks,
+            end: false,
+            after_the_answer: 0,
+            kept: false,
+        }
+    }
+}
+
+/// Calls `service` in process with `request`, whose body it replaces with
+/// `chunks` chunks of 16 bytes, reads the response whole, and returns it with
+/// what the service took of that body before it returned the response, how
+/// often the body was polled while the response was read, and whether the
+/// body still existed then.
+///
+/// # Panics
+///
+/// Panics when the service fails or the body of the response fails.
+pub async fn answered_to_a_body<E>(
+    service: &Pipeline<Request, Response, E>,
+    mut request: Request,
+    chunks: usize,
+) -> (Snapshot, Taken)
+where
+    E: std::fmt::Debug + 'static,
+{
+    let taken = Rc::new(Cell::new(Taken::NOTHING));
+    let polls = Rc::new(Cell::new(0_usize));
+    let (yielded, polled) = (Rc::clone(&taken), Rc::clone(&polls));
+    let body = stream::poll_fn(move |_| {
+        polled.set(polled.get() + 1);
+        let mut now = yielded.get();
+        if now.chunks == chunks {
+            now.end = true;
+            yielded.set(now);
+            return Poll::Ready(None);
+        }
+        now.chunks += 1;
+        yielded.set(now);
+        Poll::Ready(Some(Ok::<_, ntex::http::error::PayloadError>(Bytes::from(
+            vec![b'a'; 16],
+        ))))
+    });
+    drop(request.replace_payload(Payload::from_stream(body)));
+    let response = service
+        .call(request)
+        .await
+        .expect("the service answers the call");
+    let mut answered = taken.get();
+    let before = polls.get();
+    let snapshot = snapshot(response).await;
+    answered.after_the_answer = polls.get() - before;
+    answered.kept = Rc::strong_count(&taken) > 1;
+    (snapshot, answered)
+}
+
 /// Calls `service` in process with `request` and reads the response whole.
 ///
 /// # Panics
@@ -175,6 +265,11 @@ where
         .call(request)
         .await
         .expect("the service answers the call");
+    snapshot(response).await
+}
+
+/// `response`, read whole.
+async fn snapshot(response: Response) -> Snapshot {
     let status = response.status().as_u16();
     let reason = response.head().reason().to_owned();
     let mut by_name = BTreeMap::<String, Vec<Vec<u8>>>::new();

@@ -1,0 +1,33 @@
+about = "a route takes the reader of a body whose request has the upgrade flag before its handler, which receives none, and reads it in a task it spawns before it returns its answer, so the 405 for an unlisted method leaves a body that no reader took to be read"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_path_is_the_directory_without_a_trailing_slash::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+    let given = B::given(&body);
+"""
+replace = """
+    let late = req.head().upgrade().then(|| body.reader());
+    let given = B::given(&body);
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let refusal = match (answered, discarded) {
+"""
+replace = """
+        if let Some(mut late) = late {
+            let _queued = crate::owner::spawn(
+                Box::pin(async move { while late.recv().await.is_some() {} }),
+                None,
+            );
+        }
+        let refusal = match (answered, discarded) {
+"""

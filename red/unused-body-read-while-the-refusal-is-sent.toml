@@ -1,0 +1,39 @@
+about = "the exit of a route returns its answer before it reads the body that no reader holds and reads it while the body of the answer is polled, so the refusal of a call that no function takes is sent before its body is read"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::to_is_consumed_before_the_rejection",
+    "tests::server_fn_http::expect_unused_request_body::when_the_body_is_exactly_the_limit::to_is_consumed_before_the_rejection",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::to_is_consumed_before_the_rejection_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_the_body_is_exactly_the_limit::to_is_consumed_before_the_rejection_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let discarded = exit.discard().await;
+"""
+replace = """
+        let discarded = Ok::<(), crate::owner::Stopped>(());
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            (Ok(Ok(response)), Ok(())) => return response,
+"""
+replace = """
+            (Ok(Ok(response)), Ok(())) => {
+                let late = exit.clone();
+                return response.map_body(move |_, _| {
+                    ntex::http::body::ResponseBody::Body(ntex::http::body::Body::from_message(
+                        ntex::http::body::BodyStream::new(futures::stream::once(Box::pin(
+                            async move {
+                                let _ = late.discard().await;
+                                Ok::<_, std::io::Error>(ntex::util::Bytes::new())
+                            },
+                        ))),
+                    ))
+                });
+            }
+"""

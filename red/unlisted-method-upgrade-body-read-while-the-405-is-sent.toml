@@ -1,0 +1,41 @@
+about = "a route takes the reader of a body whose request has the upgrade flag before its handler, which receives none, and reads it while the body of the answer is polled, so the 405 for an unlisted method reads a body that no reader took"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_path_is_the_directory_without_a_trailing_slash::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+    let given = B::given(&body);
+"""
+replace = """
+    let late = req.head().upgrade().then(|| body.reader());
+    let given = B::given(&body);
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            (Ok(Ok(response)), Ok(())) => return response,
+"""
+replace = """
+            (Ok(Ok(response)), Ok(())) => {
+                let Some(mut late) = late else {
+                    return response;
+                };
+                return response.map_body(move |_, _| {
+                    ntex::http::body::ResponseBody::Body(ntex::http::body::Body::from_message(
+                        ntex::http::body::BodyStream::new(futures::stream::once(Box::pin(
+                            async move {
+                                while late.recv().await.is_some() {}
+                                Ok::<_, std::io::Error>(ntex::util::Bytes::new())
+                            },
+                        ))),
+                    ))
+                });
+            }
+"""

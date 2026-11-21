@@ -1,0 +1,16 @@
+about = "answered_to_a_body does not count the polls of the body of the call after the service returned its response"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_body_of_a_call_answered_in_process::when_the_service_reads_it_in_the_body_of_its_response::to_is_taken_only_after_the_answer",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = """
+    answered.after_the_answer = polls.get() - before;
+"""
+replace = """
+    answered.after_the_answer = 0;
+    let _ = before;
+"""

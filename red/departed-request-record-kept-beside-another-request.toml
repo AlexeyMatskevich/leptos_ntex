@@ -1,0 +1,32 @@
+about = "Callers::remove keeps the record of a request that leaves while another request is in the list and only returns its waiting unit"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = """
+            let waiting = self.waiting.len();
+            self.waiting.retain(|caller| caller.id != id);
+            self.waiting.len() != waiting
+"""
+replace = """
+            let Some(at) = self.waiting.iter().position(|caller| caller.id == id) else {
+                return false;
+            };
+            if self.waiting[at].demand == Demand::Request
+                && self
+                    .waiting
+                    .iter()
+                    .filter(|caller| caller.demand == Demand::Request)
+                    .count()
+                    > 1
+            {
+                self.waiting[at]._waiting = None;
+            } else {
+                self.waiting.remove(at);
+            }
+            true
+"""

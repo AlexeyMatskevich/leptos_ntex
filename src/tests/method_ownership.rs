@@ -49,6 +49,7 @@
 
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
 use crate::tests::support;
+use crate::tests::support::http::Taken;
 use crate::tests::support::surface::{Runs, SURFACE};
 use crate::{LeptosRoutes, NtexRouteListing};
 use leptos::config::LeptosOptions;
@@ -440,12 +441,14 @@ enum Refuser {
 /// body is `chunks` chunks of 16 bytes and which has a `Connection` field
 /// with the value `upgrade` when `upgrade` holds, from an application whose
 /// payload limit of server functions is 64 bytes and which registers
-/// `refuser`, and whether the body was read to its end before the answer.
-/// The test request builder of ntex sets the upgrade flag of the head that
-/// `RequestHead::upgrade` reads for that field.
-async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bool) -> (u16, bool) {
-    use futures::StreamExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
+/// `refuser`, and what the application took of that body by the time it
+/// answered and while its answer was read. The test request builder of ntex sets the upgrade flag of the
+/// head that `RequestHead::upgrade` reads for that field.
+async fn body_of_an_unlisted_method(
+    refuser: Refuser,
+    chunks: usize,
+    upgrade: bool,
+) -> (u16, Taken) {
     let app = App::new().with_config(
         ntex::web::WebAppConfig::new()
             .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(64)),
@@ -474,30 +477,18 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bo
         ),
     };
     let app = test::init_service(app).await;
-    let read = std::sync::Arc::new(AtomicBool::new(false));
-    let observed = read.clone();
-    let body = futures::stream::iter((0..chunks).map(|_| {
-        Ok::<_, ntex::http::error::PayloadError>(ntex::util::Bytes::from(vec![b'a'; 16]))
-    }))
-    .chain(futures::stream::poll_fn(move |_| {
-        observed.store(true, Ordering::SeqCst);
-        std::task::Poll::Ready(None)
-    }));
     let mut request = test::TestRequest::with_uri(path).method(Method::POST);
     if upgrade {
         request = request.header(ntex::http::header::CONNECTION, "upgrade");
     }
-    let mut request = request.to_request();
+    let request = request.to_request();
     assert_eq!(
         request.head().upgrade(),
         upgrade,
         "the request of body_of_an_unlisted_method has the upgrade flag exactly when `upgrade` holds"
     );
-    request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
-    let response = test::call_service(&app, request).await;
-    let status = response.status().as_u16();
-    let _ = test::read_body(response).await;
-    (status, read.load(Ordering::SeqCst))
+    let (answer, taken) = support::http::answered_to_a_body(&app, request, chunks).await;
+    (answer.head.status, taken)
 }
 
 /// The status and the `Allow` field of the answer to a request of each
@@ -1463,36 +1454,36 @@ lets_expect! {
         let refuser = Refuser::AResource;
         let chunks = 2;
         let upgrade = false;
-        to is_read_to_its_end_before_the_405 { equal((405, true)) }
+        to is_read_to_its_end_before_the_405 { equal((405, Taken::whole(2))) }
         when it_exceeds_the_payload_limit_of_server_functions {
             let chunks = 8;
-            to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+            to is_left_at_the_limit_before_the_405 { equal((405, Taken::left_after(5))) }
         }
         when the_request_carries_the_connection {
             let upgrade = true;
-            to is_not_read_before_the_405 { equal((405, false)) }
+            to is_not_read_before_the_405 { equal((405, Taken::NOTHING)) }
         }
         when the_package_scope_does_not_allow_it {
             let refuser = Refuser::ThePackageScope;
-            to is_read_to_its_end_before_the_405 { equal((405, true)) }
+            to is_read_to_its_end_before_the_405 { equal((405, Taken::whole(2))) }
             when it_exceeds_the_payload_limit_of_server_functions {
                 let chunks = 8;
-                to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+                to is_left_at_the_limit_before_the_405 { equal((405, Taken::left_after(5))) }
             }
             when the_request_carries_the_connection {
                 let upgrade = true;
-                to is_not_read_before_the_405 { equal((405, false)) }
+                to is_not_read_before_the_405 { equal((405, Taken::NOTHING)) }
             }
             when the_path_is_the_directory_without_a_trailing_slash {
                 let refuser = Refuser::TheDirectoryOfThePackageScope;
-                to is_read_to_its_end_before_the_405 { equal((405, true)) }
+                to is_read_to_its_end_before_the_405 { equal((405, Taken::whole(2))) }
                 when it_exceeds_the_payload_limit_of_server_functions {
                     let chunks = 8;
-                    to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+                    to is_left_at_the_limit_before_the_405 { equal((405, Taken::left_after(5))) }
                 }
                 when the_request_carries_the_connection {
                     let upgrade = true;
-                    to is_not_read_before_the_405 { equal((405, false)) }
+                    to is_not_read_before_the_405 { equal((405, Taken::NOTHING)) }
                 }
             }
         }

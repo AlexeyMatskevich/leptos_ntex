@@ -1,0 +1,15 @@
+about = "answered_to_a_body reports a body of the call as dropped even while the service still holds it after the response is read"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_body_of_a_call_answered_in_process::when_the_service_keeps_it_after_its_answer::to_is_kept_unread",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = """
+    answered.kept = Rc::strong_count(&taken) > 1;
+"""
+replace = """
+    answered.kept = false;
+"""

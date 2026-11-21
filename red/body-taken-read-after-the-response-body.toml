@@ -1,0 +1,19 @@
+about = "answered_to_a_body reads what the service took of the body of the call after it read the body of the response"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_body_of_a_call_answered_in_process::when_the_service_reads_it_in_the_body_of_its_response::to_is_taken_only_after_the_answer",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = """
+    let mut answered = taken.get();
+    let before = polls.get();
+    let snapshot = snapshot(response).await;
+"""
+replace = """
+    let before = polls.get();
+    let snapshot = snapshot(response).await;
+    let mut answered = taken.get();
+"""

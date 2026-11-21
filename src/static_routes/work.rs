@@ -177,6 +177,11 @@ mod held {
         pub(super) fn is_empty(&self) -> bool {
             self.waiting.is_empty()
         }
+        /// The records of admitted callers.
+        #[cfg(test)]
+        pub(super) fn records(&self) -> usize {
+            self.waiting.len()
+        }
         /// The admitted callers whose receiver of the result still exists.
         #[cfg(test)]
         pub(super) fn reachable(&self) -> usize {

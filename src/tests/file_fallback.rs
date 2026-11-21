@@ -12,15 +12,19 @@ use ntex::{
     web::{App as NtexApp, test},
 };
 
-/// The values of every line of the field `name` of `headers`, in order,
-/// each read from its bytes lossily and joined by a line feed, or `None`
-/// when `headers` has no line of it.
-fn field(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
-    let lines: Vec<String> = headers
-        .get_all(name)
-        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+/// The values of the lines of one field, in order, each read from its bytes
+/// lossily and joined by a line feed, or `None` without a line.
+fn joined<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Option<String> {
+    let lines: Vec<String> = values
+        .into_iter()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The lines of the field `name` of `headers`, [`joined`].
+fn field(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+    joined(headers.get_all(name).map(|value| value.as_bytes()))
 }
 
 /// The members of every line of `Vary` of `headers`, in order, each read
@@ -1374,11 +1378,10 @@ lets_expect! {
 mod methods {
     use super::*;
     use crate::tests::support::{
-        http::Call,
+        http::{Call, Taken},
         wire::{self, Framing, MemoryPeer, Version},
     };
     use crate::{LeptosRoutes, NtexRouteListing};
-    use futures::StreamExt;
     use leptos_router::{Method as Listed, SsrMode, static_routes::StaticRoute};
     use ntex::web::{HttpResponse, Route};
     use std::sync::{
@@ -1672,16 +1675,17 @@ mod methods {
         Text(String),
     }
 
-    /// What a client receives; whether the body of the request was read to
-    /// its end before the answer, `None` for a request without a body; and
-    /// whether the shell or the `additional_context` of the fallback ran.
+    /// What a client receives; what the application took of the body of the
+    /// request by the time it answered and while its answer was read, `None`
+    /// for a request without a body;
+    /// and whether the shell or the `additional_context` of the fallback ran.
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Answer {
         status: u16,
         allow: Option<String>,
         content_type: Option<String>,
         content: Content,
-        read_to_its_end: Option<bool>,
+        taken: Option<Taken>,
         application_code_ran: bool,
     }
 
@@ -1816,7 +1820,7 @@ mod methods {
                 if flagged {
                     request = request.header(header::CONNECTION, "upgrade");
                 }
-                let mut request = request.to_request();
+                let request = request.to_request();
                 assert_eq!(
                     request.head().upgrade(),
                     flagged,
@@ -1829,28 +1833,19 @@ mod methods {
                     }
                     RequestBody::BeyondTheLimit => Some(8),
                 };
-                let read = chunks.map(|chunks| {
-                    let read = Arc::new(AtomicBool::new(false));
-                    let observed = read.clone();
-                    let stream = futures::stream::iter((0..chunks).map(|_| {
-                        Ok::<_, ntex::http::error::PayloadError>(ntex::util::Bytes::from(vec![
-                            b'a';
-                            16
-                        ]))
-                    }))
-                    .chain(futures::stream::poll_fn(move |_| {
-                        observed.store(true, Ordering::SeqCst);
-                        std::task::Poll::Ready(None)
-                    }));
-                    request.replace_payload(ntex::http::Payload::Stream(Box::pin(stream)));
-                    read
-                });
                 ran.store(false, Ordering::SeqCst);
-                let response = test::call_service(&app, request).await;
-                let status = response.status().as_u16();
-                let allow = field(response.headers(), header::ALLOW);
-                let content_type = field(response.headers(), header::CONTENT_TYPE);
-                let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+                let (answer, taken) = match chunks {
+                    Some(chunks) => {
+                        let (answer, taken) =
+                            support::http::answered_to_a_body(&app, request, chunks).await;
+                        (answer, Some(taken))
+                    }
+                    None => (support::http::answer(&app, request).await, None),
+                };
+                let allow = joined(answer.head.values("allow"));
+                let content_type = joined(answer.head.values("content-type"));
+                let status = answer.head.status;
+                let body = String::from_utf8(answer.body).unwrap();
                 let content = if body.is_empty() {
                     Content::Empty
                 } else if body.contains(SHELL) {
@@ -1867,7 +1862,7 @@ mod methods {
                         allow,
                         content_type,
                         content,
-                        read_to_its_end: read.map(|read| read.load(Ordering::SeqCst)),
+                        taken,
                         application_code_ran: ran.load(Ordering::SeqCst),
                     },
                 ));
@@ -1944,13 +1939,13 @@ mod methods {
     /// An answer without a `Content-Type` and with an empty body, after
     /// which neither the shell nor the `additional_context` of the fallback
     /// ran.
-    fn answer(status: u16, allow: Option<&str>, read_to_its_end: Option<bool>) -> Answer {
+    fn answer(status: u16, allow: Option<&str>, taken: Option<Taken>) -> Answer {
         Answer {
             status,
             allow: allow.map(str::to_owned),
             content_type: None,
             content: Content::Empty,
-            read_to_its_end,
+            taken,
             application_code_ran: false,
         }
     }
@@ -2015,101 +2010,101 @@ mod methods {
             let target = Target::Nothing;
             let body = RequestBody::WithinTheLimit;
             let state = State::WithLeptosOptions;
-            to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+            to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
             when the_request_has_no_body {
                 let body = RequestBody::None;
                 to is_an_empty_404 { each_equal(answer(404, None, None)) }
             }
             when the_body_exceeds_the_payload_limit {
                 let body = RequestBody::BeyondTheLimit;
-                to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(404, None, Some(false))) }
+                to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(404, None, Some(Taken::left_after(5)))) }
             }
             when the_request_carries_the_connection {
                 let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
-                to is_an_empty_404_without_reading_the_body { each_equal(answer(404, None, Some(false))) }
+                to is_an_empty_404_without_reading_the_body { each_equal(answer(404, None, Some(Taken::NOTHING))) }
             }
             when the_application_state_has_no_leptos_options {
                 let state = State::WithoutLeptosOptions;
-                to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(true))) }
+                to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(Taken::whole(2)))) }
                 when the_path_is_a_file {
                     let target = Target::AFile;
-                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(true))) }
+                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(Taken::whole(2)))) }
                 }
             }
             when the_path_is_a_file {
                 let target = Target::AFile;
-                to is_a_405_that_allows_get_and_head_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                to is_a_405_that_allows_get_and_head_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
                 when the_request_has_no_body {
                     let body = RequestBody::None;
                     to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), None)) }
                 }
                 when the_body_exceeds_the_payload_limit {
                     let body = RequestBody::BeyondTheLimit;
-                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::left_after(5)))) }
                 }
                 when the_request_carries_the_connection {
                     let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
-                    to is_a_405_that_allows_get_and_head_without_reading_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                    to is_a_405_that_allows_get_and_head_without_reading_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::NOTHING))) }
                 }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
                 when the_request_has_no_body {
                     let body = RequestBody::None;
                     to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), None)) }
                 }
                 when the_body_exceeds_the_payload_limit {
                     let body = RequestBody::BeyondTheLimit;
-                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::left_after(5)))) }
                 }
             }
             when the_path_matches_a_template_with_a_parameter {
                 let target = Target::AParameterTemplate;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_a_template_with_a_tail_match {
                 let target = Target::ATailTemplate;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_the_templates_of_two_pages {
                 let target = Target::TwoTemplates;
-                to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(405, Some("POST, GET, HEAD"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(405, Some("POST, GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_the_templates_of_two_pages_that_do_not_list_get {
                 let target = Target::TwoTemplatesWithoutGet;
-                to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), Some(Taken::whole(2)))) }
             }
             when the_path_is_a_file_whose_codings_the_request_refuses {
                 let target = Target::AFileWhoseCodingsTheRequestRefuses;
-                to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_is_a_file_at_the_template_of_a_page {
                 let target = Target::AFileAtATemplate;
-                to is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                to is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
                 when the_page_lists_get {
                     let target = Target::AFileAtATemplateOfGet;
-                    to is_a_405_that_allows_each_method_once { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                    to is_a_405_that_allows_each_method_once { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
                 }
                 when the_file_is_at_the_templates_of_two_pages {
                     let target = Target::AFileAtTwoTemplatesWithoutGet;
-                    to is_a_405_that_allows_get_and_head_and_then_the_methods_of_both { each_equal(answer(405, Some("GET, HEAD, POST, PUT"), Some(true))) }
+                    to is_a_405_that_allows_get_and_head_and_then_the_methods_of_both { each_equal(answer(405, Some("GET, HEAD, POST, PUT"), Some(Taken::whole(2)))) }
                 }
             }
             when the_path_matches_the_template_of_a_page_of_each_mode {
                 let target = Target::APageOfEachMode;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_is_that_of_a_route_that_the_application_registers_with_render_app_async {
                 let target = Target::AnApplicationRoute;
-                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
             }
             when the_path_is_the_file_of_a_published_page {
                 let target = Target::APublishedPage;
-                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
                 when the_file_is_at_the_template_of_a_page {
                     let target = Target::APublishedPageAtATemplate;
-                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(true))) }
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(Taken::whole(2)))) }
                 }
             }
         }

@@ -1,8 +1,8 @@
 use super::*;
 use crate::server_fn::{request::NtexRequest, response::NtexServerResponse};
 use crate::tests::support::http::{
-    Call, Snapshot, have_body, have_header, have_header_lines, have_header_members, have_status,
-    omit,
+    Call, Snapshot, Taken, have_body, have_header, have_header_lines, have_header_members,
+    have_status, omit,
 };
 use crate::{handle_server_fns, register_explicit, register_leptos_routes};
 use lets_expect::*;
@@ -789,15 +789,14 @@ enum UpgradeFlag {
 
 /// The status of the answer to the request of `case` on `mount`, whose body
 /// is a finite stream of 16-byte chunks of `length` under a payload limit of
-/// 64 bytes, and whether the stream was polled for its end before the answer.
+/// 64 bytes, and what the route took of that body by the time it answered
+/// and while its answer was read.
 async fn unused_body(
     case: UnusedBody,
     length: BodyLength,
     flag: UpgradeFlag,
     mount: Mount,
-) -> (StatusCode, bool) {
-    use futures::StreamExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
+) -> (StatusCode, Taken) {
     register_explicit::<EchoName>();
     let limit = 64;
     let app = test::init_service(
@@ -816,15 +815,6 @@ async fn unused_body(
         BodyLength::AtTheLimit => 4,
         BodyLength::Beyond => 8,
     };
-    let drained = std::sync::Arc::new(AtomicBool::new(false));
-    let observed = drained.clone();
-    let body = futures::stream::iter((0..chunks).map(|_| {
-        Ok::<_, ntex::http::error::PayloadError>(ntex::util::Bytes::from(vec![b'a'; 16]))
-    }))
-    .chain(futures::stream::poll_fn(move |_| {
-        observed.store(true, Ordering::SeqCst);
-        std::task::Poll::Ready(None)
-    }));
     let mut request = test::TestRequest::with_uri(uri)
         .method(method)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
@@ -834,17 +824,17 @@ async fn unused_body(
     if let UpgradeFlag::Set = flag {
         request = request.header(header::CONNECTION, "upgrade");
     }
-    let mut request = request.to_request();
+    let request = request.to_request();
     assert_eq!(
         request.head().upgrade(),
         matches!(flag, UpgradeFlag::Set),
         "the request of unused_body has the upgrade flag exactly for UpgradeFlag::Set"
     );
-    request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
-    let response = test::call_service(&app, request).await;
-    let status = response.status();
-    let _ = test::read_body(response).await;
-    (status, drained.load(Ordering::SeqCst))
+    let (answer, taken) = support::http::answered_to_a_body(&app, request, chunks).await;
+    (
+        StatusCode::from_u16(answer.head.status).expect("a status of a response is valid"),
+        taken,
+    )
 }
 
 /// [`unused_body`] of `case`, `length` and `flag` on each mount of `mounts`.
@@ -853,7 +843,7 @@ async fn unused_body_on(
     length: BodyLength,
     flag: UpgradeFlag,
     mounts: &[Mount],
-) -> Vec<(Mount, (StatusCode, bool))> {
+) -> Vec<(Mount, (StatusCode, Taken))> {
     let mut answers = Vec::new();
     for mount in mounts {
         answers.push((*mount, unused_body(case, length, flag, *mount).await));
@@ -1208,25 +1198,25 @@ lets_expect! {
         let case = UnusedBody::UnknownEndpoint;
         let length = BodyLength::Below;
         let flag = UpgradeFlag::Clear;
-        to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
+        to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, Taken::whole(2))) }
         when the_body_is_exactly_the_limit {
             let length = BodyLength::AtTheLimit;
-            to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
+            to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, Taken::whole(4))) }
         }
         when the_body_exceeds_the_limit {
             let length = BodyLength::Beyond;
-            to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, false)) }
+            to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, Taken::left_after(5))) }
         }
         when its_declared_length_exceeds_the_limit {
             let length = BodyLength::DeclaredBeyond;
-            to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, false)) }
+            to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)) }
         }
         when the_request_carries_the_connection {
             let flag = UpgradeFlag::Set;
-            to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, false)) }
+            to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, Taken::NOTHING)) }
             when its_declared_length_exceeds_the_limit {
                 let length = BodyLength::DeclaredBeyond;
-                to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, false)) }
+                to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)) }
             }
         }
     }
@@ -1235,18 +1225,18 @@ lets_expect! {
         let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection_on_every_mount {
             equal(vec![
-                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, true)),
-                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, true)),
-                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
+                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
+                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
             ])
         }
         when the_body_is_exactly_the_limit {
             let length = BodyLength::AtTheLimit;
             to is_consumed_before_the_rejection_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, true)),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, true)),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
                 ])
             }
         }
@@ -1254,9 +1244,9 @@ lets_expect! {
             let length = BodyLength::Beyond;
             to is_abandoned_at_the_limit_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, false)),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, false)),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
                 ])
             }
         }
@@ -1264,9 +1254,9 @@ lets_expect! {
             let length = BodyLength::DeclaredBeyond;
             to is_refused_as_too_large_without_reading_it_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, false)),
-                    (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, false)),
-                    (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, false)),
+                    (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                    (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                    (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
                 ])
             }
         }
@@ -1276,9 +1266,9 @@ lets_expect! {
             // with the method and with the upgrade flag each have a leaf above.
             to is_answered_without_reading_the_body_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, false)),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, false)),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
                 ])
             }
         }

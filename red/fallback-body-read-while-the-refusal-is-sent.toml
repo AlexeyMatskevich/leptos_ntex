@@ -1,0 +1,48 @@
+about = "a route reads no body while its handler works, and its exit returns the answer before it reads the body that no reader holds and reads it while the body of the answer is polled, so the fallback sends its refusal before the body of the request is read"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::to_is_an_empty_404_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::to_is_a_405_that_allows_get_and_head_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page::to_is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_application_state_has_no_leptos_options::to_is_an_empty_500_after_the_body_is_read",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let discarded = exit.discard().await;
+"""
+replace = """
+        let discarded = Ok::<(), crate::owner::Stopped>(());
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            (Ok(Ok(response)), Ok(())) => return response,
+"""
+replace = """
+            (Ok(Ok(response)), Ok(())) => {
+                let late = exit.clone();
+                return response.map_body(move |_, _| {
+                    ntex::http::body::ResponseBody::Body(ntex::http::body::Body::from_message(
+                        ntex::http::body::BodyStream::new(futures::stream::once(Box::pin(
+                            async move {
+                                let _ = late.discard().await;
+                                Ok::<_, std::io::Error>(ntex::util::Bytes::new())
+                            },
+                        ))),
+                    ))
+                });
+            }
+"""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        let mut unread = true;
+"""
+replace = """
+        let mut unread = false;
+"""

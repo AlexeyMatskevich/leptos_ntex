@@ -1,0 +1,38 @@
+about = "the exit of a route returns its answer before it reads the body that no reader holds and reads it while the body of the answer is polled, so a 405 for an unlisted method is sent before the body of the request is read"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::to_is_read_to_its_end_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::to_is_read_to_its_end_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_path_is_the_directory_without_a_trailing_slash::to_is_read_to_its_end_before_the_405",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let discarded = exit.discard().await;
+"""
+replace = """
+        let discarded = Ok::<(), crate::owner::Stopped>(());
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            (Ok(Ok(response)), Ok(())) => return response,
+"""
+replace = """
+            (Ok(Ok(response)), Ok(())) => {
+                let late = exit.clone();
+                return response.map_body(move |_, _| {
+                    ntex::http::body::ResponseBody::Body(ntex::http::body::Body::from_message(
+                        ntex::http::body::BodyStream::new(futures::stream::once(Box::pin(
+                            async move {
+                                let _ = late.discard().await;
+                                Ok::<_, std::io::Error>(ntex::util::Bytes::new())
+                            },
+                        ))),
+                    ))
+                });
+            }
+"""

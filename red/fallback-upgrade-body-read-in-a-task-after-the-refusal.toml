@@ -1,0 +1,32 @@
+about = "a route takes the reader of a body whose request has the upgrade flag before its handler, which receives none, and reads it in a task it spawns before it returns its answer, so the refusal of the fallback leaves a body that no reader took to be read"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_request_carries_the_connection::to_is_an_empty_404_without_reading_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::when_the_request_carries_the_connection::to_is_a_405_that_allows_get_and_head_without_reading_the_body",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+    let given = B::given(&body);
+"""
+replace = """
+    let late = req.head().upgrade().then(|| body.reader());
+    let given = B::given(&body);
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let refusal = match (answered, discarded) {
+"""
+replace = """
+        if let Some(mut late) = late {
+            let _queued = crate::owner::spawn(
+                Box::pin(async move { while late.recv().await.is_some() {} }),
+                None,
+            );
+        }
+        let refusal = match (answered, discarded) {
+"""

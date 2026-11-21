@@ -1,0 +1,33 @@
+about = "a route takes the reader of a body whose request has the upgrade flag before its handler, which receives none, and reads it in a task it spawns before it returns its answer, so the refusal of the route of server functions leaves a body that no reader took to be read"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body",
+    "tests::server_fn_http::expect_unused_request_body::when_the_request_carries_the_connection::when_its_declared_length_exceeds_the_limit::to_is_refused_as_too_large_without_reading_it",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+    let given = B::given(&body);
+"""
+replace = """
+    let late = req.head().upgrade().then(|| body.reader());
+    let given = B::given(&body);
+"""
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let refusal = match (answered, discarded) {
+"""
+replace = """
+        if let Some(mut late) = late {
+            let _queued = crate::owner::spawn(
+                Box::pin(async move { while late.recv().await.is_some() {} }),
+                None,
+            );
+        }
+        let refusal = match (answered, discarded) {
+"""

@@ -1,0 +1,17 @@
+about = "answered_to_a_body does not record that the body of the call reported its end"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_body_of_a_call_answered_in_process::to_is_taken_whole_with_its_end",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = """
+            now.end = true;
+            yielded.set(now);
+            return Poll::Ready(None);
+"""
+replace = """
+            return Poll::Ready(None);
+"""
