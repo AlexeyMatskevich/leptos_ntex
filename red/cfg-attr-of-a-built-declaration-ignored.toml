@@ -1,0 +1,11 @@
+about = "a module declaration with a cfg_attr that applications apply is looked for by its name"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_a_declaration_built_into_an_application_carries_a_conditional_attribute::to_reports_the_module",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if module.attrs.iter().any(applied_cfg_attr) {\n"
+replace = "        if module.attrs.iter().any(|_| false) {\n"

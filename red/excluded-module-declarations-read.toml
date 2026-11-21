@@ -1,0 +1,12 @@
+about = "a module declaration or a file under cfg(test) is read as built into applications"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_its_declaration_holds_in_no_application::to_are_not_read_with_the_modules_they_declare",
+    "expect_the_files_that_an_application_is_built_from::when_the_file_excludes_itself::to_are_the_crate_root",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                .is_ok_and(|predicate| excludes_production(&predicate))\n"
+replace = "                .is_ok_and(|_| false)\n"

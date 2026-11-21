@@ -1,0 +1,12 @@
+about = "the table does not report a declaration that has no row"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::when_a_declaration_has_no_row::to_names_the_declaration",
+    "expect_the_table_of_process_wide_state::when_a_file_declares_a_name_twice::when_it_has_one_row::to_names_the_second_declaration",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            found.push(format!(\"{place} is declared and has no row\"));\n"
+replace = ""

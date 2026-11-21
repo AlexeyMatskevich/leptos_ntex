@@ -1,9 +1,10 @@
-//! What the library sources compile conditionally, and where they name an
-//! output function.
+//! What the library sources compile conditionally, where they name an
+//! output function, and which state they keep for a process or a thread.
 //!
-//! The area of these specifications is the `.rs` files under src/
-//! ([`library_sources`]), read as tokens with `proc-macro2`, so the walk
-//! also reaches the bodies of macro calls. In that area it reads the
+//! The area of the rules on conditionals and output functions is the `.rs`
+//! files under src/ ([`library_sources`]), read as tokens with
+//! `proc-macro2`, so the walk also reaches the bodies of macro calls. In
+//! that area it reads the
 //! predicate of each `cfg` attribute, of each `cfg_attr` attribute,
 //! including a `cfg` or `cfg_attr` among the attributes that a `cfg_attr`
 //! applies, and of each `cfg!` call ([`walk`]); [`allowed`] states which of
@@ -20,10 +21,28 @@
 //! arguments, a `cfg_attr` whose arguments `syn` does not parse, a `path`
 //! attribute without a string value, and an `include!` call. A module file that a `#[path]` attribute names outside src/ is not
 //! walked; [`Walk::modules_outside`] lists them.
+//!
+//! The area of the rule on state is the files that [`production_files`]
+//! reaches from src/lib.rs. In them the walk reads each `static` outside the
+//! body of a test module, including those of a `thread_local!` call, and
+//! [`disagreements`] names each that has no row in [`PROCESS_WIDE`], each
+//! row without its declaration and each row whose unit does not suit its
+//! declaration. Outside the area, and reported by [`Reach::outside`]: a
+//! module declaration that an application builds whose file is absent, or
+//! with a `path` attribute or a `cfg_attr` that the application applies.
+//! Reported by [`state::Statics::outside`]: a `mod NAME;` below the top of
+//! a file, a `mod` of another shape there, a `static` not of the form
+//! `static NAME:`, a `static` in the body of a macro other than at the
+//! level of the body of a `thread_local!` call, the name `thread_local`
+//! outside a call, and a raw identifier.
+
+#[path = "platform_conditionals/state.rs"]
+mod state;
 
 use lets_expect::*;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::Deserialize;
+use state::{Declared, Isolation, Reach, Width, disagreements, production_files};
 use std::path::{Path, PathBuf};
 use syn::{Meta, MetaList, MetaNameValue, Token, parse::ParseStream, punctuated::Punctuated};
 
@@ -73,7 +92,110 @@ struct Walk {
     /// Each module file named by `#[path]` outside src/, as
     /// `<file> <value of the attribute>`.
     modules_outside: Vec<String>,
+    /// What the rule on state reads outside test code.
+    statics: state::Statics,
 }
+
+/// Each `static` of the production files of src/, as `(<file>, <name>,
+/// <unit of isolation>)`; a name declared twice in a file has two rows.
+const PROCESS_WIDE: &[(&str, &str, Isolation)] = &[
+    // One installation attempt for the process.
+    (
+        "src/entry.rs",
+        "EXECUTOR",
+        Isolation::Process("tests/executor_clean_start.rs"),
+    ),
+    // The reports below are written once for the process.
+    (
+        "src/entry.rs",
+        "FOREIGN_EXECUTOR",
+        Isolation::Process("tests/executor_clean_start.rs"),
+    ),
+    (
+        "src/entry.rs",
+        "INFORMATIONAL",
+        Isolation::Process("tests/transport_field_report.rs"),
+    ),
+    (
+        "src/entry.rs",
+        "MISSING",
+        Isolation::Process("tests/leptos_options_state.rs"),
+    ),
+    (
+        "src/entry.rs",
+        "REPORT",
+        Isolation::Process("tests/request_runtime_absent.rs"),
+    ),
+    (
+        "src/entry/fields.rs",
+        "PROTOCOL_FIELD",
+        Isolation::Process("tests/transport_field_report.rs"),
+    ),
+    (
+        "src/entry/reply.rs",
+        "INFORMATIONAL",
+        Isolation::Process("tests/transport_field_report.rs"),
+    ),
+    // By the configured path and the identity of the directory.
+    ("src/fs_boundary.rs", "ROOTS", Isolation::Key),
+    ("src/fs_boundary.rs", "HELD", Isolation::Thread),
+    // The keys of lives.
+    ("src/owner.rs", "NEXT_LIFE", Isolation::Identities),
+    ("src/owner.rs", "LIVES", Isolation::Thread),
+    ("src/owner.rs", "ENDING", Isolation::Thread),
+    ("src/owner.rs", "RUNNING", Isolation::Thread),
+    ("src/request.rs", "SCOPES", Isolation::Thread),
+    // The identities of request scopes.
+    ("src/request.rs", "NEXT_SCOPE", Isolation::Identities),
+    ("src/request.rs", "LAZY", Isolation::Thread),
+    (
+        "src/response.rs",
+        "STATUS",
+        Isolation::Process("tests/response_options_late_write.rs"),
+    ),
+    (
+        "src/response.rs",
+        "HEADER",
+        Isolation::Process("tests/response_options_late_write.rs"),
+    ),
+    (
+        "src/response.rs",
+        "OVERWRITE",
+        Isolation::Process("tests/response_options_late_write.rs"),
+    ),
+    // A walk waits for the application code running on the threads of other
+    // leaves and holds back their runs until it ends; each wait ends with
+    // the leaf that made it, and no leaf reads who holds the lock.
+    ("src/routes/walk_gate.rs", "GATES", Isolation::Waits),
+    ("src/routes/walk_gate.rs", "LOCAL", Isolation::Thread),
+    // The exact listings are specified there; in other binaries a leaf
+    // registers a path that no other specification registers.
+    (
+        "src/server_fn/registry.rs",
+        "COLLECTED",
+        Isolation::Process("tests/explicit_registration.rs"),
+    ),
+    // Works and policies by the site root.
+    ("src/static_routes.rs", "SHARED", Isolation::Key),
+    // By the path of the page.
+    ("src/static_routes.rs", "MEMO", Isolation::Key),
+    // By the key of the site root.
+    ("src/static_routes/policy.rs", "ROOT_USES", Isolation::Key),
+    ("src/static_routes/work.rs", "TASK_SLOTS", Isolation::Thread),
+];
+
+/// Sources whose `static`s stand in the body of a macro, except `A` of the
+/// last, which stands at the level of the body of a `thread_local!` call.
+const TEXTS_WITH_A_STATIC_IN_THE_BODY_OF_A_MACRO: [&str; 8] = [
+    "m! { static A: u8 = 0; }",
+    "macro_rules! m { () => { static A: u8 = 0; } }",
+    "m! { fn f() { static A: u8 = 0; } }",
+    "m! { thread_local! { static A: u8 = 0; } }",
+    "other::thread_local! { static A: u8 = 0; }",
+    "fn f() {\n    local! { static A: u8 = 0; }\n}",
+    "#[m(static A: u8 = 0)] fn f() {}",
+    "thread_local! { static A: u8 = { static B: u8 = 0; B }; }",
+];
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -371,18 +493,20 @@ impl Walk {
         let tokens: TokenStream = text
             .parse()
             .unwrap_or_else(|error| panic!("{file} is not a token stream: {error}"));
-        self.tokens(file, tokens, false);
+        self.tokens(file, tokens, false, state::Level::file());
     }
 
     /// Walks `tokens`; `test_code` holds inside the body of a module that is
-    /// compiled only in test builds.
-    fn tokens(&mut self, file: &str, tokens: TokenStream, test_code: bool) {
+    /// compiled only in test builds, and `level` reads the `static`s and the
+    /// module declarations at the level of `tokens`.
+    fn tokens(&mut self, file: &str, tokens: TokenStream, test_code: bool, level: state::Level) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let mut test_body = None;
         let mut index = 0;
         while index < trees.len() {
             let tree = &trees[index];
             let line = tree.span().start().line;
+            level.read(file, &trees, index, test_code, &mut self.statics);
             if let TokenTree::Ident(ident) = tree
                 && !test_code
             {
@@ -435,7 +559,12 @@ impl Walk {
                     if body {
                         test_body = None;
                     }
-                    self.tokens(file, group.stream(), test_code || body);
+                    self.tokens(
+                        file,
+                        group.stream(),
+                        test_code || body,
+                        level.group(&trees, index),
+                    );
                 }
                 _ => {}
             }
@@ -475,7 +604,7 @@ impl Walk {
             [TokenTree::Ident(name), ..] if name == "path" => {
                 self.module_path(file, line, tokens);
             }
-            _ => self.tokens(file, tokens, test_code),
+            _ => self.tokens(file, tokens, test_code, state::Level::attribute()),
         }
     }
 
@@ -562,6 +691,115 @@ fn shapes_outside_the_area() -> Vec<String> {
 
 fn modules_outside_src() -> Vec<String> {
     walk_library().modules_outside
+}
+
+/// The text of `path` under the package root; `None` when there is no file.
+fn read_from_disk(path: &str) -> Option<String> {
+    match std::fs::read_to_string(root().join(path)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{path}: {error}"),
+    }
+}
+
+/// Walks each of the production files of src/.
+fn walk_production_files() -> (Reach, Walk) {
+    let reach = production_files(read_from_disk);
+    let mut walk = Walk::default();
+    for file in &reach.files {
+        walk.text(
+            file,
+            &read_from_disk(file).expect("a production file is readable"),
+        );
+    }
+    (reach, walk)
+}
+
+fn disagreements_of_this_crate() -> Vec<String> {
+    disagreements(
+        &walk_production_files().1.statics.declared,
+        PROCESS_WIDE,
+        read_from_disk,
+    )
+}
+
+fn state_shapes_outside_the_area() -> Vec<String> {
+    let (reach, walk) = walk_production_files();
+    let mut found = reach.outside;
+    found.extend(walk.statics.outside);
+    found
+}
+
+/// The walk of `text` as src/example.rs.
+fn walk_of(text: &str) -> Walk {
+    let mut walk = Walk::default();
+    walk.text("src/example.rs", text);
+    walk
+}
+
+/// For each of `texts`, its statics as `<name> <width>`, joined by spaces.
+fn states_in(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| {
+            let states: Vec<String> = walk_of(text)
+                .statics
+                .declared
+                .iter()
+                .map(|state| format!("{} {}", state.name, state.width.word()))
+                .collect();
+            states.join(" ")
+        })
+        .collect()
+}
+
+/// The statics of `text` as `<file>, line <line>: <name> <width>`.
+fn places_of_the_states_in(text: &str) -> Vec<String> {
+    walk_of(text)
+        .statics
+        .declared
+        .iter()
+        .map(|state| {
+            let Declared {
+                file,
+                line,
+                name,
+                width,
+            } = state;
+            format!("{file}, line {line}: {name} {}", width.word())
+        })
+        .collect()
+}
+
+/// [`state::Statics::outside`] of each of `texts`, one after another.
+fn statics_outside_in(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .flat_map(|text| walk_of(text).statics.outside)
+        .collect()
+}
+
+/// Reads the texts of `set` by their paths.
+fn reader<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |path| {
+        set.iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, text)| (*text).to_owned())
+    }
+}
+
+/// A `static` named `name` declared in `file` at `line`.
+fn declared_at(file: &str, line: usize, name: &str, width: Width) -> Declared {
+    Declared {
+        file: file.to_owned(),
+        line,
+        name: name.to_owned(),
+        width,
+    }
+}
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
 }
 
 /// The members of `predicates` that [`allowed`] refuses, in their order.
@@ -934,6 +1172,617 @@ lets_expect! {
         when its_arguments_are_not_meta_items {
             let predicates = ["not(\"tracing\")"];
             to is_refused { equal(vec!["not(\"tracing\")"]) }
+        }
+    }
+
+    // For a contributor who adds, removes or moves state that outlives a
+    // call: every `static` that the production files of src/ build into an
+    // application has a row of PROCESS_WIDE with its unit of isolation, and
+    // every row its declaration.
+    expect(disagreements_of_this_crate()) as the_state_that_this_crate_keeps_for_a_process_or_a_thread {
+        to is_listed_with_its_unit_of_isolation { equal(Vec::<String>::new()) }
+    }
+
+    expect(state_shapes_outside_the_area()) as the_walk_of_the_state_of_this_crate {
+        to meets_no_shape_outside_its_area { equal(Vec::<String>::new()) }
+    }
+
+    expect(states_in(&texts)) as a_static_in_a_source {
+        let texts: [&str; 0] = [];
+
+        when it_is_declared_outside_a_thread_local_call {
+            let texts = [
+                "static A: u8 = 0;",
+                "pub(crate) static A: u8 = 0;",
+                "static mut A: u8 = 0;",
+                "/// doc\n#[allow(dead_code)]\nstatic A: u8 = 0;",
+                "unsafe extern \"C\" { static A: u8; }",
+                "fn f() { static A: u8 = 0; }",
+                "impl S { fn f() { static A: u8 = 0; } }",
+            ];
+            to is_one_for_the_process { equal(vec!["A process".to_owned(); 7]) }
+        }
+
+        when it_is_declared_by_a_thread_local_call {
+            let texts = [
+                "thread_local! { static A: u8 = 0; }",
+                "std::thread_local! { static A: u8 = const { 0 }; }",
+                "thread_local!(static A: u8 = 0;);",
+                "thread_local! { pub(crate) static A: u8 = 0; /// doc\n static B: u8 = 0; }",
+                "fn f() { thread_local! { static A: u8 = 0; } }",
+                "::std::thread_local! { static A: u8 = 0; }",
+            ];
+            to is_one_for_each_thread {
+                equal(owned(&[
+                    "A thread",
+                    "A thread",
+                    "A thread",
+                    "A thread B thread",
+                    "A thread",
+                    "A thread",
+                ]))
+            }
+        }
+
+        when it_stands_in_the_body_of_a_macro {
+            let texts = TEXTS_WITH_A_STATIC_IN_THE_BODY_OF_A_MACRO;
+            to is_not_found {
+                equal(owned(&["", "", "", "", "", "", "", "A thread"]))
+            }
+        }
+
+        when the_text_only_names_the_word {
+            let texts = [
+                "fn f(x: &'static str) -> &'static str { x }",
+                "fn f<T: 'static>() {}",
+                "macro_rules! m { () => { const ALL: &'static [u8] = &[]; } }",
+                "/// a static page\nfn f() { let _ = \"static A: u8\"; }",
+                "const A: u8 = 0;",
+                "fn r#static() {}",
+                "fn f() { HeaderName::from_static(\"a\"); }",
+            ];
+            to is_not_found { equal(vec![String::new(); 7]) }
+        }
+
+        when it_stands_under_a_predicate_that_holds_in_an_application {
+            let texts = [
+                "#[cfg(feature = \"tracing\")] static A: u8 = 0;",
+                "#[cfg(unix)] mod m { static A: u8 = 0; }",
+                "#[cfg(not(test))] mod m { static A: u8 = 0; }",
+                "#[cfg(any(test, unix))] mod m { static A: u8 = 0; }",
+                "#[cfg_attr(test, allow(dead_code))] mod m { static A: u8 = 0; }",
+                "#[cfg(unix)] thread_local! { static A: u8 = 0; }",
+            ];
+            to is_found {
+                equal(owned(&[
+                    "A process",
+                    "A process",
+                    "A process",
+                    "A process",
+                    "A process",
+                    "A thread",
+                ]))
+            }
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = [
+                "#[cfg(test)] mod m { static A: u8 = 0; }",
+                "#[cfg(all(test, unix))] #[allow(dead_code)] pub(crate) mod m { fn f() { static A: u8 = 0; } }",
+                "#[cfg(doctest)] mod m { thread_local! { static A: u8 = 0; } }",
+                "#[cfg(test)] mod m { m! { static A: u8 = 0; } }",
+            ];
+            to is_not_found { equal(vec![String::new(); 4]) }
+        }
+
+        // The test code of this crate is the body of a module under such a
+        // predicate and the files of such declarations; elsewhere the
+        // predicate does not make a `static` test code.
+        when a_predicate_of_test_builds_stands_elsewhere_than_on_a_module_body {
+            let texts = [
+                "#[cfg(test)] static A: u8 = 0;",
+                "#[cfg(test)] fn f() { static A: u8 = 0; }",
+                "mod m { #![cfg(test)] static A: u8 = 0; }",
+                "thread_local! { #[cfg(test)] static A: u8 = 0; }",
+                "#[cfg(test)] thread_local! { static A: u8 = 0; }",
+                "unsafe extern \"C\" { #[cfg(test)] static A: u8; }",
+            ];
+            to is_found {
+                equal(owned(&[
+                    "A process",
+                    "A process",
+                    "A process",
+                    "A thread",
+                    "A thread",
+                    "A process",
+                ]))
+            }
+        }
+    }
+
+    expect(places_of_the_states_in(text)) as the_place_of_a_static_in_a_source {
+        let text = "/// doc\n#[allow(dead_code)]\nstatic L: u8 = 0;\nthread_local! {\n    static T: u8 = 0;\n}";
+        to is_the_line_of_its_name {
+            equal(owned(&["src/example.rs, line 3: L process", "src/example.rs, line 5: T thread"]))
+        }
+    }
+
+    expect(statics_outside_in(&texts)) as a_static_that_is_not_a_declaration {
+        let texts = [
+            "macro_rules! m { ($n:ident) => { static $n: u8 = 0; } }",
+            "lazy_static! { static ref A: u8 = 0; }",
+            "fn f() {\n    thread_local! { static ref A: u8 = 0; }\n}",
+        ];
+        to is_reported_with_its_line {
+            equal(owned(&[
+                "src/example.rs, line 1: a `static` that is not of the form `static NAME:`",
+                "src/example.rs, line 1: a `static` that is not of the form `static NAME:`",
+                "src/example.rs, line 2: a `static` that is not of the form `static NAME:`",
+            ]))
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = ["#[cfg(test)] mod m { lazy_static! { static ref A: u8 = 0; } }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+
+        when the_text_only_names_the_word {
+            let texts = ["fn f(x: &'static str) {}", "static A: u8 = 0;"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(statics_outside_in(&texts)) as a_static_in_the_body_of_a_macro {
+        let texts = TEXTS_WITH_A_STATIC_IN_THE_BODY_OF_A_MACRO;
+        to is_reported_with_its_name_and_line {
+            equal(owned(&[
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 2: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `A` is declared in the body of a macro",
+                "src/example.rs, line 1: `B` is declared in the body of a macro",
+            ]))
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = ["#[cfg(test)] mod m { m! { static A: u8 = 0; } }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(statics_outside_in(&texts)) as the_name_thread_local_outside_a_call {
+        let texts = [
+            "use std::thread_local as local;",
+            "use other::thread_local;",
+            "macro_rules! thread_local { () => {} }",
+        ];
+        to is_reported_with_its_line {
+            equal(owned(&[
+                "src/example.rs, line 1: the name `thread_local` outside a call",
+                "src/example.rs, line 1: the name `thread_local` outside a call",
+                "src/example.rs, line 1: the name `thread_local` outside a call",
+            ]))
+        }
+
+        when it_is_a_call {
+            let texts = [
+                "thread_local! { static A: u8 = 0; }",
+                "std::thread_local! { static A: u8 = 0; }",
+            ];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = ["#[cfg(test)] mod m { use std::thread_local as local; }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(statics_outside_in(&texts)) as a_raw_identifier {
+        let texts = [
+            "use other::r#thread_local;",
+            "macro_rules! r#thread_local { () => {} }",
+            "#[r#path = \"x.rs\"] mod a;",
+            "#[r#cfg_attr(unix, path = \"x.rs\")] mod a;",
+            "#[r#cfg(test)] mod m {}",
+            "fn f() {\n    r#include!(\"x.rs\");\n}",
+            "struct S { r#type: u8 }",
+            "fn r#static() {}",
+        ];
+        to is_reported_with_its_line {
+            equal(owned(&[
+                "src/example.rs, line 1: the raw identifier `r#thread_local`",
+                "src/example.rs, line 1: the raw identifier `r#thread_local`",
+                "src/example.rs, line 1: the raw identifier `r#path`",
+                "src/example.rs, line 1: the raw identifier `r#cfg_attr`",
+                "src/example.rs, line 1: the raw identifier `r#cfg`",
+                "src/example.rs, line 2: the raw identifier `r#include`",
+                "src/example.rs, line 1: the raw identifier `r#type`",
+                "src/example.rs, line 1: the raw identifier `r#static`",
+            ]))
+        }
+
+        when it_names_the_macro_of_a_call {
+            let texts = [
+                "r#thread_local! { static A: u8 = 0; }",
+                "r#std::thread_local! { static A: u8 = 0; }",
+            ];
+            to is_reported_beside_the_static_of_the_call {
+                equal(owned(&[
+                    "src/example.rs, line 1: the raw identifier `r#thread_local`",
+                    "src/example.rs, line 1: `A` is declared in the body of a macro",
+                    "src/example.rs, line 1: the raw identifier `r#std`",
+                    "src/example.rs, line 1: `A` is declared in the body of a macro",
+                ]))
+            }
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = ["#[cfg(test)] mod m { use other::r#thread_local; struct S { r#type: u8 } }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(statics_outside_in(&texts)) as a_module_file_declared_inside_an_item {
+        let texts = [
+            "mod a { mod b; }",
+            "fn f() { mod b; }",
+            "m! { mod b; }",
+            "mod m { #![cfg(test)] mod b; }",
+            "macro_rules! m { ($n:ident) => { mod $n; } }",
+        ];
+        to is_reported_with_its_line {
+            equal(owned(&[
+                "src/example.rs, line 1: module `b` declared inside an item",
+                "src/example.rs, line 1: module `b` declared inside an item",
+                "src/example.rs, line 1: module `b` declared inside an item",
+                "src/example.rs, line 1: module `b` declared inside an item",
+                "src/example.rs, line 1: a `mod` that is not of the form `mod NAME { .. }`",
+            ]))
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = [
+                "#[cfg(test)] mod a { mod b; }",
+                "#[cfg(all(test, unix))] mod a { fn f() { mod b; } }",
+            ];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+
+        when it_stands_at_the_top_of_the_file {
+            let texts = ["mod a;"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+
+        when the_module_is_written_inline {
+            let texts = ["mod a { mod b { fn f() {} } }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(production_files(reader(set))) as the_files_that_an_application_is_built_from {
+        let set: &[(&str, &str)] = &[("src/lib.rs", "")];
+
+        to are_the_crate_root {
+            equal(Reach { files: owned(&["src/lib.rs"]), outside: Vec::new() })
+        }
+
+        when a_module_has_a_file_of_its_name {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "mod a;"), ("src/a.rs", "")];
+            to are_the_crate_root_and_that_file {
+                equal(Reach { files: owned(&["src/lib.rs", "src/a.rs"]), outside: Vec::new() })
+            }
+
+            when that_file_declares_a_module {
+                let set: &[(&str, &str)] = &[
+                    ("src/lib.rs", "mod a;"),
+                    ("src/a.rs", "mod b;"),
+                    ("src/a/b.rs", ""),
+                    ("src/b.rs", ""),
+                ];
+                to are_read_from_the_directory_of_its_name {
+                    equal(Reach {
+                        files: owned(&["src/lib.rs", "src/a.rs", "src/a/b.rs"]),
+                        outside: Vec::new(),
+                    })
+                }
+
+                when the_module_has_a_directory {
+                    let set: &[(&str, &str)] = &[
+                        ("src/lib.rs", "mod a;"),
+                        ("src/a.rs", "mod b;"),
+                        ("src/a/b/mod.rs", ""),
+                        ("src/b.rs", ""),
+                    ];
+                    to are_read_from_its_directory_file {
+                        equal(Reach {
+                            files: owned(&["src/lib.rs", "src/a.rs", "src/a/b/mod.rs"]),
+                            outside: Vec::new(),
+                        })
+                    }
+                }
+            }
+        }
+
+        when a_module_has_a_directory_of_its_name {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "mod a;"), ("src/a/mod.rs", "")];
+            to are_the_crate_root_and_its_directory_file {
+                equal(Reach { files: owned(&["src/lib.rs", "src/a/mod.rs"]), outside: Vec::new() })
+            }
+
+            when its_directory_file_declares_a_module {
+                let set: &[(&str, &str)] = &[
+                    ("src/lib.rs", "mod a;"),
+                    ("src/a/mod.rs", "mod b;"),
+                    ("src/a/b.rs", ""),
+                ];
+                to are_read_from_that_directory {
+                    equal(Reach {
+                        files: owned(&["src/lib.rs", "src/a/mod.rs", "src/a/b.rs"]),
+                        outside: Vec::new(),
+                    })
+                }
+            }
+        }
+
+        when a_module_is_written_inline {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "mod a { fn f() {} }"), ("src/a.rs", "")];
+            to are_the_crate_root {
+                equal(Reach { files: owned(&["src/lib.rs"]), outside: Vec::new() })
+            }
+        }
+
+        when its_declaration_holds_in_some_applications {
+            let set: &[(&str, &str)] = &[
+                (
+                    "src/lib.rs",
+                    "#[cfg(unix)] mod a;\n#[cfg(not(test))] mod b;\n#[cfg(any(test, unix))] mod c;\n#[cfg_attr(test, allow(dead_code))] mod d;\n#[cfg_attr(test, path = \"x.rs\")] mod e;",
+                ),
+                ("src/a.rs", ""),
+                ("src/b.rs", ""),
+                ("src/c.rs", ""),
+                ("src/d.rs", ""),
+                ("src/e.rs", ""),
+                ("src/x.rs", ""),
+            ];
+            to are_read {
+                equal(Reach {
+                    files: owned(&["src/lib.rs", "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"]),
+                    outside: Vec::new(),
+                })
+            }
+        }
+
+        when its_declaration_holds_in_no_application {
+            let set: &[(&str, &str)] = &[
+                (
+                    "src/lib.rs",
+                    "#[cfg(test)] mod a;\n#[cfg(doctest)] mod b;\n#[cfg(all(test, unix))] #[path = \"x.rs\"] mod c;\n#[cfg(test)] #[cfg_attr(unix, path = \"x.rs\")] mod d;",
+                ),
+                ("src/a.rs", "mod z;"),
+                ("src/a/z.rs", ""),
+                ("src/b.rs", ""),
+                ("src/x.rs", ""),
+                ("src/d.rs", ""),
+            ];
+            to are_not_read_with_the_modules_they_declare {
+                equal(Reach { files: owned(&["src/lib.rs"]), outside: Vec::new() })
+            }
+        }
+
+        when the_file_excludes_itself {
+            let set: &[(&str, &str)] = &[
+                ("src/lib.rs", "mod a;"),
+                ("src/a.rs", "#![cfg(test)]\nmod b;"),
+                ("src/a/b.rs", ""),
+            ];
+            to are_the_crate_root {
+                equal(Reach { files: owned(&["src/lib.rs"]), outside: Vec::new() })
+            }
+        }
+
+        when no_declaration_reaches_a_file {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "mod a;"), ("src/a.rs", ""), ("src/z.rs", "")];
+            to are_the_files_that_are_declared {
+                equal(Reach { files: owned(&["src/lib.rs", "src/a.rs"]), outside: Vec::new() })
+            }
+        }
+
+        when a_declared_file_is_absent {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "\nmod a;")];
+            to reports_the_module {
+                equal(Reach {
+                    files: owned(&["src/lib.rs"]),
+                    outside: owned(&["src/lib.rs, line 2: module `a` has no file"]),
+                })
+            }
+        }
+
+        when a_declaration_built_into_an_application_names_its_file_by_a_path_attribute {
+            let set: &[(&str, &str)] = &[("src/lib.rs", "#[path = \"x.rs\"] mod a;"), ("src/x.rs", "")];
+            to reports_the_module {
+                equal(Reach {
+                    files: owned(&["src/lib.rs"]),
+                    outside: owned(&["src/lib.rs, line 1: module `a` with a `path` attribute"]),
+                })
+            }
+        }
+
+        when a_declaration_built_into_an_application_carries_a_conditional_attribute {
+            let set: &[(&str, &str)] = &[
+                (
+                    "src/lib.rs",
+                    "#[cfg_attr(unix, path = \"imp.rs\")] mod a;\n#[cfg_attr(feature = \"tracing\", cfg_attr(unix, path = \"imp.rs\"))] mod b;\n#[cfg_attr(unix, cfg(test))] mod c;\n#[cfg_attr(unix, allow(dead_code))] mod d;",
+                ),
+                ("src/a.rs", ""),
+                ("src/b.rs", ""),
+                ("src/c.rs", ""),
+                ("src/d.rs", ""),
+                ("src/imp.rs", "static X: u8 = 0;"),
+            ];
+            to reports_the_module {
+                equal(Reach {
+                    files: owned(&["src/lib.rs"]),
+                    outside: owned(&[
+                        "src/lib.rs, line 1: module `a` with a `cfg_attr` attribute that an application applies",
+                        "src/lib.rs, line 2: module `b` with a `cfg_attr` attribute that an application applies",
+                        "src/lib.rs, line 3: module `c` with a `cfg_attr` attribute that an application applies",
+                        "src/lib.rs, line 4: module `d` with a `cfg_attr` attribute that an application applies",
+                    ]),
+                })
+            }
+        }
+    }
+
+    expect(disagreements(&declared, &rows, reader(set))) as the_table_of_process_wide_state {
+        let set: &[(&str, &str)] = &[("tests/fresh.rs", "fn main() { process::fresh(); }")];
+        let declared = vec![
+            declared_at("src/a.rs", 3, "A", Width::Process),
+            declared_at("src/a.rs", 5, "B", Width::Thread),
+        ];
+        let rows = vec![
+            ("src/a.rs", "A", Isolation::Identities),
+            ("src/a.rs", "B", Isolation::Thread),
+        ];
+
+        to agrees_with_the_declarations { equal(Vec::<String>::new()) }
+
+        when a_declaration_has_no_row {
+            let rows = vec![("src/a.rs", "B", Isolation::Thread)];
+            to names_the_declaration { equal(owned(&["src/a.rs, line 3: `A` is declared and has no row"])) }
+        }
+
+        when a_row_names_no_declaration {
+            let declared = vec![declared_at("src/a.rs", 5, "B", Width::Thread)];
+            to names_the_row { equal(owned(&["src/a.rs `A` has a row and is not declared"])) }
+
+            when its_name_is_declared_in_another_file {
+                let declared = vec![declared_at("src/a.rs", 3, "A", Width::Process)];
+                let rows = vec![("src/b.rs", "A", Isolation::Identities)];
+                to names_the_declaration_and_the_row {
+                    equal(owned(&[
+                        "src/a.rs, line 3: `A` is declared and has no row",
+                        "src/b.rs `A` has a row and is not declared",
+                    ]))
+                }
+            }
+        }
+
+        when a_file_declares_a_name_twice {
+            let declared = vec![
+                declared_at("src/a.rs", 3, "A", Width::Process),
+                declared_at("src/a.rs", 7, "A", Width::Process),
+            ];
+
+            when it_has_a_row_for_each {
+                let rows = vec![
+                    ("src/a.rs", "A", Isolation::Identities),
+                    ("src/a.rs", "A", Isolation::Key),
+                ];
+                to agrees_with_the_declarations { equal(Vec::<String>::new()) }
+            }
+
+            when it_has_one_row {
+                let rows = vec![("src/a.rs", "A", Isolation::Identities)];
+                to names_the_second_declaration {
+                    equal(owned(&["src/a.rs, line 7: `A` is declared and has no row"]))
+                }
+            }
+        }
+
+        when a_row_is_repeated {
+            let declared = vec![declared_at("src/a.rs", 3, "A", Width::Process)];
+            let rows = vec![
+                ("src/a.rs", "A", Isolation::Identities),
+                ("src/a.rs", "A", Isolation::Identities),
+            ];
+            to names_the_repeated_row { equal(owned(&["src/a.rs `A` has a row and is not declared"])) }
+        }
+
+        when the_unit_of_a_row_meets_the_width_of_its_declaration {
+            let declared = vec![
+                declared_at("src/a.rs", 1, "THREAD_ON_THREAD", Width::Thread),
+                declared_at("src/a.rs", 2, "KEY_ON_PROCESS", Width::Process),
+                declared_at("src/a.rs", 3, "IDENTITIES_ON_PROCESS", Width::Process),
+                declared_at("src/a.rs", 4, "WAITS_ON_PROCESS", Width::Process),
+                declared_at("src/a.rs", 5, "PROCESS_ON_PROCESS", Width::Process),
+                declared_at("src/a.rs", 6, "THREAD_ON_PROCESS", Width::Process),
+                declared_at("src/a.rs", 7, "KEY_ON_THREAD", Width::Thread),
+                declared_at("src/a.rs", 8, "IDENTITIES_ON_THREAD", Width::Thread),
+                declared_at("src/a.rs", 9, "WAITS_ON_THREAD", Width::Thread),
+                declared_at("src/a.rs", 10, "PROCESS_ON_THREAD", Width::Thread),
+            ];
+            let rows = vec![
+                ("src/a.rs", "THREAD_ON_THREAD", Isolation::Thread),
+                ("src/a.rs", "KEY_ON_PROCESS", Isolation::Key),
+                ("src/a.rs", "IDENTITIES_ON_PROCESS", Isolation::Identities),
+                ("src/a.rs", "WAITS_ON_PROCESS", Isolation::Waits),
+                ("src/a.rs", "PROCESS_ON_PROCESS", Isolation::Process("tests/fresh.rs")),
+                ("src/a.rs", "THREAD_ON_PROCESS", Isolation::Thread),
+                ("src/a.rs", "KEY_ON_THREAD", Isolation::Key),
+                ("src/a.rs", "IDENTITIES_ON_THREAD", Isolation::Identities),
+                ("src/a.rs", "WAITS_ON_THREAD", Isolation::Waits),
+                ("src/a.rs", "PROCESS_ON_THREAD", Isolation::Process("tests/fresh.rs")),
+            ];
+            to names_each_pair_where_they_disagree {
+                equal(owned(&[
+                    "src/a.rs, line 6: `THREAD_ON_PROCESS` is one for the process, and its row gives each thread its own",
+                    "src/a.rs, line 7: `KEY_ON_THREAD` is one for each thread, and its row says otherwise",
+                    "src/a.rs, line 8: `IDENTITIES_ON_THREAD` is one for each thread, and its row says otherwise",
+                    "src/a.rs, line 9: `WAITS_ON_THREAD` is one for each thread, and its row says otherwise",
+                    "src/a.rs, line 10: `PROCESS_ON_THREAD` is one for each thread, and its row says otherwise",
+                ]))
+            }
+        }
+
+        when a_row_names_a_specification {
+            let declared = vec![
+                declared_at("src/a.rs", 3, "A", Width::Process),
+                declared_at("src/a.rs", 5, "B", Width::Process),
+            ];
+            // A target that starts fresh processes is the pair
+            // PROCESS_ON_PROCESS above.
+            when the_path_is_not_a_test_target {
+                let set: &[(&str, &str)] = &[
+                    ("src/tests/x.rs", "process::fresh(..)"),
+                    ("tests/support/process.rs", "process::fresh(..)"),
+                ];
+                let rows = vec![
+                    ("src/a.rs", "A", Isolation::Process("src/tests/x.rs")),
+                    ("src/a.rs", "B", Isolation::Process("tests/support/process.rs")),
+                ];
+                to names_the_path {
+                    equal(owned(&[
+                        "src/a.rs `A` names src/tests/x.rs, which is not a test target",
+                        "src/a.rs `B` names tests/support/process.rs, which is not a test target",
+                    ]))
+                }
+            }
+
+            when the_target_has_no_file {
+                let rows = vec![
+                    ("src/a.rs", "A", Isolation::Process("tests/gone.rs")),
+                    ("src/a.rs", "B", Isolation::Process("tests/fresh.rs")),
+                ];
+                to names_the_target { equal(owned(&["src/a.rs `A` names tests/gone.rs, which is not a file"])) }
+            }
+
+            when the_target_starts_no_fresh_process {
+                let set: &[(&str, &str)] = &[
+                    ("tests/fresh.rs", "fn main() { process::fresh(); }"),
+                    ("tests/shared.rs", "fn main() {}"),
+                ];
+                let rows = vec![
+                    ("src/a.rs", "A", Isolation::Process("tests/shared.rs")),
+                    ("src/a.rs", "B", Isolation::Process("tests/fresh.rs")),
+                ];
+                to names_the_target {
+                    equal(owned(&["src/a.rs `A` names tests/shared.rs, which starts no fresh process"]))
+                }
+            }
         }
     }
 }

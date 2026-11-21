@@ -1,0 +1,11 @@
+about = "a file that excludes itself with an inner cfg(test) is read as built into applications"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_the_file_excludes_itself::to_are_the_crate_root",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "    if excludes_production_by(&parsed.attrs) {\n        return;\n    }\n"
+replace = ""

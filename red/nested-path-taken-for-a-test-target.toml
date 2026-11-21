@@ -1,0 +1,11 @@
+about = "the table takes a path under a subdirectory of tests/ for a test target"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::when_a_row_names_a_specification::when_the_path_is_not_a_test_target::to_names_the_path",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                .is_some_and(|stem| !stem.is_empty() && !stem.contains('/'));\n"
+replace = "                .is_some_and(|stem| !stem.is_empty());\n"

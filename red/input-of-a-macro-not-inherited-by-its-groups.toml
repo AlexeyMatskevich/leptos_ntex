@@ -1,0 +1,12 @@
+about = "the walk of state takes a group inside the body of a macro call for code that is not the input of a macro"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_it_stands_in_the_body_of_a_macro::to_is_not_found",
+    "expect_a_static_in_the_body_of_a_macro::to_is_reported_with_its_name_and_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            Place::Macro => Place::Macro,\n"
+replace = "            Place::Macro => Place::Code,\n"

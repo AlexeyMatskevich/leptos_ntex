@@ -1,0 +1,12 @@
+about = "the files that an application is built from stop at the files of src/lib.rs's declarations without reading them"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_a_module_has_a_file_of_its_name::to_are_the_crate_root_and_that_file",
+    "expect_the_files_that_an_application_is_built_from::when_no_declaration_reaches_a_file::to_are_the_files_that_are_declared",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            Some((path, text)) => reach_file(&path, &text, read, reach),\n"
+replace = "            Some(_) => {}\n"

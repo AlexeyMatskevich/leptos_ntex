@@ -1,0 +1,14 @@
+about = "the walk of state reads a static in the body of a test module"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_it_stands_in_the_body_of_a_test_module::to_is_not_found",
+    "expect_a_static_that_is_not_a_declaration::when_it_stands_in_the_body_of_a_test_module::to_is_not_reported",
+    "expect_a_static_in_the_body_of_a_macro::when_it_stands_in_the_body_of_a_test_module::to_is_not_reported",
+    "expect_the_state_that_this_crate_keeps_for_a_process_or_a_thread::to_is_listed_with_its_unit_of_isolation",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if ident != \"static\" || test_code {\n"
+replace = "        if ident != \"static\" {\n"

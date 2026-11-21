@@ -1,0 +1,12 @@
+about = "the table does not report a row that no declaration pairs with"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::when_a_row_names_no_declaration::to_names_the_row",
+    "expect_the_table_of_process_wide_state::when_a_row_is_repeated::to_names_the_repeated_row",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            found.push(format!(\"{file} `{name}` has a row and is not declared\"));\n"
+replace = ""

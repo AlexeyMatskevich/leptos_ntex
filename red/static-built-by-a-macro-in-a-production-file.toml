@@ -1,0 +1,11 @@
+about = "src/files.rs gains a macro that declares a static from its argument, a shape that the walk of state does not read"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_state_of_this_crate::to_meets_no_shape_outside_its_area",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "use std::sync::Arc;\n"
+replace = "use std::sync::Arc;\n\n#[allow(unused_macros)]\nmacro_rules! probe {\n    ($name:ident) => {\n        static $name: u8 = 0;\n    };\n}\n"

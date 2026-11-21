@@ -1,0 +1,11 @@
+about = "the files that an application is built from leave out src/lib.rs"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::to_are_the_crate_root",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "    reach.files.push(file.to_owned());\n"
+replace = "    if file != \"src/lib.rs\" {\n        reach.files.push(file.to_owned());\n    }\n"

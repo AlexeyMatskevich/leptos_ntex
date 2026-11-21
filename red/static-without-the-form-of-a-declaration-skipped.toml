@@ -1,0 +1,11 @@
+about = "the walk of state skips a static that is not of the form static NAME: instead of reporting it"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_that_is_not_a_declaration::to_is_reported_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            _ => found.outside.push(format!(\n                \"{file}, line {}: a `static` that is not of the form `static NAME:`\",\n                ident.span().start().line\n            )),\n"
+replace = "            _ => {}\n"

@@ -77,6 +77,10 @@ separate from behavior changes when practical.
   so it checks no license or source of a package that only the `cfg(any())`
   tables of `Cargo.toml` reach, such as tokio and mio; `cargo audit` reads
   every package of `Cargo.lock`.
+- A `static` that you add to, move in or remove from the production code of
+  `src/`, including one in a `thread_local!` call, also changes its row of
+  `PROCESS_WIDE` in `tests/platform_conditionals.rs`, which gives how the
+  specifications keep the leaves of one test binary apart at it.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
 

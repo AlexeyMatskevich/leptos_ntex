@@ -1,0 +1,11 @@
+about = "an inline module is followed to a file of its name"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_a_module_is_written_inline::to_are_the_crate_root",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        let syn::Item::Mod(module @ syn::ItemMod { content: None, .. }) = item else {\n"
+replace = "        let syn::Item::Mod(module) = item else {\n"

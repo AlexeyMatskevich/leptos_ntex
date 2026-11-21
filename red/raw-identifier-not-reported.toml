@@ -1,0 +1,12 @@
+about = "the walk of state does not report a raw identifier outside test code"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_raw_identifier::to_is_reported_with_its_line",
+    "expect_a_raw_identifier::when_it_names_the_macro_of_a_call::to_is_reported_beside_the_static_of_the_call",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            if !test_code {\n                found.outside.push(format!(\n                    \"{file}, line {}: the raw identifier `{name}`\",\n                    ident.span().start().line\n                ));\n            }\n"
+replace = ""

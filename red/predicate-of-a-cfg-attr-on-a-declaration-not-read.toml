@@ -1,0 +1,11 @@
+about = "a module declaration with a cfg_attr of test builds is reported as one with a cfg_attr that applications apply"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_its_declaration_holds_in_some_applications::to_are_read",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "    !predicate.is_some_and(|predicate| excludes_production(&predicate))\n"
+replace = "    predicate.is_some() || predicate.is_none()\n"

@@ -1,0 +1,12 @@
+about = "the files that an application is built from do not look for the mod.rs of a module"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_a_module_has_a_directory_of_its_name::to_are_the_crate_root_and_its_directory_file",
+    "expect_the_files_that_an_application_is_built_from::when_a_module_has_a_file_of_its_name::when_that_file_declares_a_module::when_the_module_has_a_directory::to_are_read_from_its_directory_file",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            format!(\"{modules}/{name}/mod.rs\"),\n"
+replace = "            format!(\"{modules}/{name}/mod.rs_\"),\n"

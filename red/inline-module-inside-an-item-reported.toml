@@ -1,0 +1,11 @@
+about = "the walk of state reports an inline module inside an item as a mod of another shape"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_module_file_declared_inside_an_item::when_the_module_is_written_inline::to_is_not_reported",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                    if body.delimiter() == Delimiter::Brace => {}\n"
+replace = "                    if body.delimiter() == Delimiter::Parenthesis => {}\n"

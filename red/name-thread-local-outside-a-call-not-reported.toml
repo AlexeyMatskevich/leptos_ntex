@@ -1,0 +1,11 @@
+about = "the walk of state does not report the name thread_local outside a call"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_name_thread_local_outside_a_call::to_is_reported_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            if !is_call(trees, index) {\n                found.outside.push(format!(\n                    \"{file}, line {}: the name `thread_local` outside a call\",\n                    ident.span().start().line\n                ));\n            }\n"
+replace = ""

@@ -1,0 +1,11 @@
+about = "the walk of state reads the keyword const as static"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_the_text_only_names_the_word::to_is_not_found",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if ident != \"static\" || test_code {\n"
+replace = "        if (ident != \"static\" && ident != \"const\") || test_code {\n"

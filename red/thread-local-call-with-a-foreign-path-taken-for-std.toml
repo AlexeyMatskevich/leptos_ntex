@@ -1,0 +1,12 @@
+about = "the walk of state takes a call of thread_local! under any path for the call of std"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_it_stands_in_the_body_of_a_macro::to_is_not_found",
+    "expect_a_static_in_the_body_of_a_macro::to_is_reported_with_its_name_and_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "    matches!(&trees[std], TokenTree::Ident(ident) if ident == \"std\")\n"
+replace = "    matches!(&trees[std], TokenTree::Ident(_))\n"

@@ -1,0 +1,12 @@
+about = "the table pairs one row with every declaration of its file and name"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::when_a_file_declares_a_name_twice::when_it_has_a_row_for_each::to_agrees_with_the_declarations",
+    "expect_the_table_of_process_wide_state::when_a_file_declares_a_name_twice::when_it_has_one_row::to_names_the_second_declaration",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                !**paired && *file == state.file && *name == state.name\n"
+replace = "                *file == state.file && *name == state.name\n"

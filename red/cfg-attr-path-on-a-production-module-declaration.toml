@@ -1,0 +1,11 @@
+about = "src/lib.rs names the file of the module diag by a path attribute under cfg_attr, a shape that the reach of the production files does not read"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_state_of_this_crate::to_meets_no_shape_outside_its_area",
+]
+
+[[edit]]
+file = "src/lib.rs"
+find = "mod diag;\n"
+replace = "#[cfg_attr(unix, path = \"diag.rs\")]\nmod diag;\n"

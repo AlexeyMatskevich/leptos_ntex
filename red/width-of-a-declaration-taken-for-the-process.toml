@@ -1,0 +1,13 @@
+about = "the table takes every declaration for one of the process when it compares the unit of its row"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::to_agrees_with_the_declarations",
+    "expect_the_table_of_process_wide_state::when_the_unit_of_a_row_meets_the_width_of_its_declaration::to_names_each_pair_where_they_disagree",
+    "expect_the_state_that_this_crate_keeps_for_a_process_or_a_thread::to_is_listed_with_its_unit_of_isolation",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        match (unit, state.width) {\n"
+replace = "        match (unit, Width::Process) {\n"

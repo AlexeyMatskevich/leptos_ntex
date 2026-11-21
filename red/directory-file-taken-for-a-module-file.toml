@@ -1,0 +1,12 @@
+about = "a module declared in a mod.rs is looked for in a directory named mod"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_a_module_has_a_directory_of_its_name::when_its_directory_file_declares_a_module::to_are_read_from_that_directory",
+    "expect_the_state_that_this_crate_keeps_for_a_process_or_a_thread::to_is_listed_with_its_unit_of_isolation",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "    let modules = if file == \"src/lib.rs\" || base == \"mod.rs\" {\n"
+replace = "    let modules = if file == \"src/lib.rs\" {\n"

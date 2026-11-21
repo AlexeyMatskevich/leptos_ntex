@@ -1,0 +1,11 @@
+about = "the walk of state takes static mut NAME: for a static that is not a declaration"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_it_is_declared_outside_a_thread_local_call::to_is_one_for_the_process",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if let Some(TokenTree::Ident(word)) = trees.get(next)\n            && word == \"mut\"\n"
+replace = "        if let Some(TokenTree::Ident(word)) = trees.get(next)\n            && word == \"mut_\"\n"

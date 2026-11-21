@@ -1,0 +1,11 @@
+about = "the walk of state reports the name thread_local in the body of a test module"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_name_thread_local_outside_a_call::when_it_stands_in_the_body_of_a_test_module::to_is_not_reported",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if ident == \"thread_local\" && !test_code {\n"
+replace = "        if ident == \"thread_local\" {\n"

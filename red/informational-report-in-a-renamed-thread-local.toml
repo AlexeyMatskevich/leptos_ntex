@@ -1,0 +1,17 @@
+about = "src/entry/reply.rs keeps its report of informational statuses in a thread_local! call under another name"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_state_of_this_crate::to_meets_no_shape_outside_its_area",
+    "expect_the_state_that_this_crate_keeps_for_a_process_or_a_thread::to_is_listed_with_its_unit_of_isolation",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    static INFORMATIONAL: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n"
+replace = "    use std::thread_local as local;\n    local! {\n        static INFORMATIONAL: crate::diag::ReportOnce = const { crate::diag::ReportOnce::new() };\n    }\n"
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    if !informational(status, &INFORMATIONAL) {\n"
+replace = "    if !INFORMATIONAL.with(|once| informational(status, once)) {\n"

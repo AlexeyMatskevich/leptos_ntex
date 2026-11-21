@@ -1,0 +1,11 @@
+about = "the walk of state reports a module file declared in the body of a test module"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_module_file_declared_inside_an_item::when_it_stands_in_the_body_of_a_test_module::to_is_not_reported",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "        if ident == \"mod\" && !test_code && !self.root {\n"
+replace = "        if ident == \"mod\" && !self.root {\n"

@@ -1,0 +1,11 @@
+about = "src/request.rs imports the macro of its thread_local! calls under the raw name r#thread_local"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_state_of_this_crate::to_meets_no_shape_outside_its_area",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "thread_local! {\n    // Weak entries never own native requests during TLS destruction.\n"
+replace = "use std::r#thread_local;\nthread_local! {\n    // Weak entries never own native requests during TLS destruction.\n"

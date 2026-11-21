@@ -1,0 +1,11 @@
+about = "the table accepts the unit Thread at a static of the process"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_process_wide_state::when_the_unit_of_a_row_meets_the_width_of_its_declaration::to_names_each_pair_where_they_disagree",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            (Isolation::Thread, Width::Process) => found.push(format!(\n                \"{place} is one for the process, and its row gives each thread its own\"\n            )),\n"
+replace = "            (Isolation::Thread, Width::Process) => {}\n"

@@ -1,0 +1,11 @@
+about = "the walk of state does not report a module file declared below the top level of a file"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_module_file_declared_inside_an_item::to_is_reported_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                    found.outside.push(format!(\n                        \"{file}, line {}: module `{name}` declared inside an item\",\n                        name.span().start().line\n                    ));\n"
+replace = "                    let _ = name;\n"

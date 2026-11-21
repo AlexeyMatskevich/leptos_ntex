@@ -1,0 +1,16 @@
+about = "the walk of state gives a static in the body of a thread_local! call the width of the process"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_a_source::when_it_is_declared_by_a_thread_local_call::to_is_one_for_each_thread",
+    "expect_a_static_in_a_source::when_it_stands_under_a_predicate_that_holds_in_an_application::to_is_found",
+    "expect_a_static_in_a_source::when_a_predicate_of_test_builds_stands_elsewhere_than_on_a_module_body::to_is_found",
+    "expect_a_static_in_a_source::when_it_stands_in_the_body_of_a_macro::to_is_not_found",
+    "expect_the_place_of_a_static_in_a_source::to_is_the_line_of_its_name",
+    "expect_the_state_that_this_crate_keeps_for_a_process_or_a_thread::to_is_listed_with_its_unit_of_isolation",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                    Place::ThreadLocal => Width::Thread,\n"
+replace = "                    Place::ThreadLocal => Width::Process,\n"

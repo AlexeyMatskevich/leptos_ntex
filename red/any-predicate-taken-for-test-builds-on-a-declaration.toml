@@ -1,0 +1,11 @@
+about = "a module declaration under any cfg is taken for one that no application builds"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_an_application_is_built_from::when_its_declaration_holds_in_some_applications::to_are_read",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                .is_ok_and(|predicate| excludes_production(&predicate))\n"
+replace = "                .is_ok()\n"

@@ -1,0 +1,11 @@
+about = "the walk of state gives the line of the name of a static counted from zero"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_place_of_a_static_in_a_source::to_is_the_line_of_its_name",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                    line: name.span().start().line,\n"
+replace = "                    line: name.span().start().line - 1,\n"
