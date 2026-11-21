@@ -1,0 +1,16 @@
+about = "the warning about another executor is written once per thread instead of once per process"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_several_threads_enter_at_once::to_refuses_each_explicit_installation_and_warns_once",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n    if let Err(err) = install() {\n        FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {\n"
+replace = "    thread_local! {\n        static FOREIGN_EXECUTOR: crate::diag::ReportOnce = const { crate::diag::ReportOnce::new() };\n    }\n    if let Err(err) = install() {\n        FOREIGN_EXECUTOR.with(|once| once.report(crate::diag::Level::Warn, || {\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                 cross-thread-drop caveats.\"\n            )\n        });\n"
+replace = "                 cross-thread-drop caveats.\"\n            )\n        }));\n"

@@ -3,33 +3,6 @@ use lets_expect::lets_expect;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
-// ----- executor one-shot initialization: regression pins -----------
-// The executor installation is process-global, and every test in this
-// binary shares it, so the leaf pins a *stable result pair*, not the result
-// of a fresh installation. `any_spawner::ExecutorError` derives no
-// `PartialEq`, so the pair is matched with `match_pattern!`, not `equal`.
-
-// Invariant: `try_init_executor()` is idempotent — two consecutive calls
-// return the same outcome (both `Ok`, or both `AlreadySet`); they can
-// never disagree. The subject is the ATOMIC pair, because the property
-// is a relationship between the two calls and `lets_expect` re-runs the
-// subject once per `to` block.
-lets_expect! {
-    expect((crate::try_init_executor(), crate::try_init_executor())) as repeated_executor_init {
-        to produces_a_stable_result_pair {
-            match_pattern!(
-                (Ok(()), Ok(()))
-                    | (
-                        Err(any_spawner::ExecutorError::AlreadySet),
-                        Err(any_spawner::ExecutorError::AlreadySet),
-                    )
-            ),
-            not_match_pattern!((Ok(()), Err(_))),
-            not_match_pattern!((Err(_), Ok(()))),
-        }
-    }
-}
-
 // ----- the route walk of `generate_route_list*` ------------------------
 
 // An app that spawns no task.

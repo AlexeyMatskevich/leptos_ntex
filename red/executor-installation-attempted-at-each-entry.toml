@@ -1,0 +1,13 @@
+about = "install tries to install the executor at each call instead of keeping the outcome of its first attempt"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_the_application_installs_explicitly_first::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_several_threads_enter_at_once::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let installed = EXECUTOR.get().unwrap_or_else(|| {\n        EXECUTOR.get_or_init(\n            || match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n                Ok(()) => Installed::Ours,\n                Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,\n            },\n        )\n    });\n"
+replace = "    let installed = &match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        Ok(()) => Installed::Ours,\n        Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,\n    };\n"

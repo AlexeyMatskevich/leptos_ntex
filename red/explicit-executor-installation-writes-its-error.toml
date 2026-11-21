@@ -1,0 +1,13 @@
+about = "try_init_executor writes its error to stderr besides returning AlreadySet"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::to_refuses_each_explicit_installation_and_warns_once",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_the_application_only_installs_explicitly::to_refuses_each_explicit_installation_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_several_threads_enter_at_once::to_refuses_each_explicit_installation_and_warns_once",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {\n    crate::entry::install()\n"
+replace = "pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {\n    crate::entry::install()\n        .inspect_err(|err| eprintln!(\"leptos_ntex_unofficial: the executor is not installed: {err}\"))\n"

@@ -1,0 +1,11 @@
+about = "try_init_executor writes the warning about another executor besides returning AlreadySet"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_the_application_only_installs_explicitly::to_refuses_each_explicit_installation_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {\n    crate::entry::install()\n"
+replace = "pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {\n    crate::entry::process();\n    crate::entry::install()\n"

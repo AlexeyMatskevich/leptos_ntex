@@ -1,0 +1,14 @@
+about = "install answers Ok(()) to each call after its attempt, so an explicit entry after another executor was installed first is told the adapter installed its own"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::to_refuses_each_explicit_installation_and_warns_once",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_the_application_installs_explicitly_first::to_refuses_each_explicit_installation",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_the_application_only_installs_explicitly::to_refuses_each_explicit_installation_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_several_threads_enter_at_once::to_refuses_each_explicit_installation_and_warns_once",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let installed = EXECUTOR.get().unwrap_or_else(|| {\n"
+replace = "    if EXECUTOR.get().is_some() {\n        return Ok(());\n    }\n    let installed = EXECUTOR.get().unwrap_or_else(|| {\n"

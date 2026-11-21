@@ -1,0 +1,13 @@
+about = "a lazy entry installs the executor on any_spawner itself instead of reading the outcome of the one attempt of install, so after its own installation it warns about another executor"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_the_application_installs_explicitly_first::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_several_threads_enter_at_once::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    if let Err(err) = install() {\n        FOREIGN_EXECUTOR"
+replace = "    if let Err(err) = any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        FOREIGN_EXECUTOR"

@@ -23,6 +23,16 @@
 //! `RequestRuntime` and `REQUEST_RUNTIME` each run a System that does
 //! nothing, and each function of the class `No` is called once outside a
 //! request. The names of [`NOTHING_TO_START`] have no start.
+//!
+//! The last specification, `the_entries_of_one_process`, is for the developer
+//! of an application who calls `try_init_executor` and reads the stderr of
+//! the process: the adapter makes one attempt per process to install its
+//! executor and gives its outcome to each entry. A child with the role
+//! [`entries_role`] plays an [`Order`] of steps, writes a line to stderr
+//! after each of them and prints the [`Outcome`] of each explicit entry and
+//! of [`Probe`]; the parent compares the whole stderr of the child. Its
+//! levels are who installed the executor first, the order of the lazy and
+//! the explicit entries, and whether several threads enter at once.
 
 mod support;
 
@@ -413,6 +423,213 @@ fn starts_that_install_the_adapter_executor_against_their_class() -> Vec<String>
     misfiled.chain(started).collect()
 }
 
+/// Opening words of the warning about an executor installed by someone else.
+const FOREIGN_EXECUTOR: &str = "an async executor was installed outside";
+
+/// A lazy entry: a call of the adapter that installs its executor before it
+/// runs application code and returns no outcome of the installation.
+#[derive(Clone, Copy, Debug)]
+enum Lazy {
+    /// [`server_function_service`].
+    ServerFunctionLookup,
+    /// `generate_route_list` of [`Page`].
+    RouteWalk,
+}
+
+/// A step of an [`Order`], which [`perform`] plays.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Lazy(Lazy),
+    /// A call of `try_init_executor`.
+    Explicit,
+    /// Another installer installs [`Probe`].
+    Another,
+    /// [`on_several_threads`].
+    SeveralThreads,
+}
+
+/// Whether a call of `any_spawner::Executor::poll_local` on a thread
+/// returned or panicked.
+#[derive(Debug)]
+enum Poll {
+    Returned,
+    Panicked,
+}
+
+/// What a step gave the application.
+#[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "a child prints the fields as the `Debug` text of its outcomes"
+)]
+enum Outcome {
+    /// The outcome of another installer.
+    Another(Install),
+    /// The outcome of an explicit entry.
+    Explicit(Install),
+    /// The outcome of the explicit entry of a thread of
+    /// [`on_several_threads`], and its call of `poll_local` after it.
+    Thread(Install, Poll),
+}
+
+/// An order in which a process enters the adapter.
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    LazyThenExplicit,
+    ExplicitThenLazy,
+    SeveralThreads,
+    AnotherFirstThenLazyThenExplicit,
+    AnotherFirstThenExplicitThenLazy,
+    AnotherFirstThenOnlyExplicit,
+    AnotherFirstThenSeveralThreads,
+}
+
+impl Order {
+    /// The steps of the order.
+    fn steps(self) -> &'static [Step] {
+        use Lazy::{RouteWalk, ServerFunctionLookup};
+        use Step::{Another, Explicit, SeveralThreads};
+        match self {
+            Order::LazyThenExplicit => &[
+                Step::Lazy(ServerFunctionLookup),
+                Another,
+                Step::Lazy(RouteWalk),
+                Explicit,
+            ],
+            Order::ExplicitThenLazy => &[
+                Explicit,
+                Another,
+                Step::Lazy(ServerFunctionLookup),
+                Explicit,
+            ],
+            Order::SeveralThreads => &[SeveralThreads, Another],
+            Order::AnotherFirstThenLazyThenExplicit => &[
+                Another,
+                Step::Lazy(ServerFunctionLookup),
+                Explicit,
+                Step::Lazy(RouteWalk),
+            ],
+            Order::AnotherFirstThenExplicitThenLazy => &[
+                Another,
+                Explicit,
+                Step::Lazy(ServerFunctionLookup),
+                Explicit,
+            ],
+            Order::AnotherFirstThenOnlyExplicit => &[Another, Explicit, Explicit],
+            Order::AnotherFirstThenSeveralThreads => &[Another, SeveralThreads],
+        }
+    }
+}
+
+/// The variants of [`Order`], by which the child finds its case.
+const ORDERS: [Order; 7] = [
+    Order::LazyThenExplicit,
+    Order::ExplicitThenLazy,
+    Order::SeveralThreads,
+    Order::AnotherFirstThenLazyThenExplicit,
+    Order::AnotherFirstThenExplicitThenLazy,
+    Order::AnotherFirstThenOnlyExplicit,
+    Order::AnotherFirstThenSeveralThreads,
+];
+
+/// The outcome of an installation of [`Probe`] by another installer.
+fn another() -> Install {
+    Install::from(any_spawner::Executor::init_custom_executor(Probe))
+}
+
+/// The outcome of an explicit entry.
+fn explicit() -> Install {
+    Install::from(adapter::try_init_executor())
+}
+
+/// Four threads that one barrier releases at once, each a lazy entry, then
+/// an explicit entry, then a call of `poll_local`: their outcomes, in the
+/// order in which the threads were started.
+fn on_several_threads() -> Vec<Outcome> {
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    server_function_service();
+                    let installation = explicit();
+                    let poll = match std::panic::catch_unwind(any_spawner::Executor::poll_local) {
+                        Ok(()) => Poll::Returned,
+                        Err(_) => Poll::Panicked,
+                    };
+                    Outcome::Thread(installation, poll)
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("an entering thread ends"))
+            .collect()
+    })
+}
+
+/// Plays `step`, then writes the line `{step:?} returned` to stderr, and
+/// returns what it gave the application.
+fn perform(step: Step) -> Vec<Outcome> {
+    let outcomes = match step {
+        Step::Lazy(Lazy::ServerFunctionLookup) => {
+            server_function_service();
+            vec![]
+        }
+        Step::Lazy(Lazy::RouteWalk) => {
+            drop(adapter::generate_route_list(Page));
+            vec![]
+        }
+        Step::Explicit => vec![Outcome::Explicit(explicit())],
+        Step::Another => vec![Outcome::Another(another())],
+        Step::SeveralThreads => on_several_threads(),
+    };
+    eprintln!("{step:?} returned");
+    outcomes
+}
+
+fn entries_scenario(case: &str) {
+    let order = ORDERS
+        .into_iter()
+        .find(|order| format!("{order:?}") == case)
+        .unwrap_or_else(|| panic!("this spec has no order named {case}"));
+    let outcomes: Vec<Outcome> = order.steps().iter().copied().flat_map(perform).collect();
+    process::observed(outcomes);
+}
+
+/// The role of a child process that plays an [`Order`].
+#[test]
+fn entries_role() {
+    process::play(entries_scenario);
+}
+
+/// What the application saw of a process that entered the adapter in an
+/// [`Order`].
+#[derive(Debug)]
+struct Entries {
+    /// The outcomes that the child printed, in the order of its steps.
+    outcomes: String,
+    /// The lines of the stderr of the child, in their order, each cut after
+    /// [`FOREIGN_EXECUTOR`] where it carries it.
+    stderr: Vec<String>,
+}
+
+fn entries(order: Order) -> Entries {
+    let report = process::fresh("entries_role", &format!("{order:?}"));
+    Entries {
+        outcomes: report.observation,
+        stderr: report
+            .stderr_lines
+            .into_iter()
+            .map(|line| match line.find(FOREIGN_EXECUTOR) {
+                Some(at) => line[..at + FOREIGN_EXECUTOR.len()].to_owned(),
+                None => line,
+            })
+            .collect(),
+    }
+}
+
 lets_expect! {
     expect(after(name)) as a_fresh_process {
         when nothing_of_the_adapter_runs {
@@ -482,5 +699,101 @@ lets_expect! {
 
     expect(starts_that_install_the_adapter_executor_against_their_class()) as each_name_of_the_surface_that_neither_installs_nor_serves {
         to leaves_the_executor_to_the_first_installer { equal(Vec::<String>::new()) }
+    }
+
+    expect(entries(order)) as the_entries_of_one_process {
+        let order = Order::LazyThenExplicit;
+
+        to installs_the_executor_of_the_adapter_and_writes_no_warning {
+            have(outcomes) equal("[Another(AlreadySet), Explicit(Installed)]".to_owned()),
+            have(stderr) equal(vec![
+                "Lazy(ServerFunctionLookup) returned".to_owned(),
+                "Another returned".to_owned(),
+                "Lazy(RouteWalk) returned".to_owned(),
+                "Explicit returned".to_owned(),
+            ]),
+        }
+
+        // Only explicit entries are the start `try_init_executor` above;
+        // only lazy entries are specified with the warning in
+        // tests/diagnostic_sink_failure.rs.
+        when the_application_installs_explicitly_first {
+            let order = Order::ExplicitThenLazy;
+            to installs_the_executor_of_the_adapter_and_writes_no_warning {
+                have(outcomes) equal("[Explicit(Installed), Another(AlreadySet), Explicit(Installed)]".to_owned()),
+                have(stderr) equal(vec![
+                    "Explicit returned".to_owned(),
+                    "Another returned".to_owned(),
+                    "Lazy(ServerFunctionLookup) returned".to_owned(),
+                    "Explicit returned".to_owned(),
+                ]),
+            }
+        }
+
+        // Each thread enters lazily, then explicitly, then polls the
+        // executor.
+        when several_threads_enter_at_once {
+            let order = Order::SeveralThreads;
+            to installs_the_executor_of_the_adapter_and_writes_no_warning {
+                have(outcomes) equal("[Thread(Installed, Returned), Thread(Installed, Returned), Thread(Installed, Returned), Thread(Installed, Returned), Another(AlreadySet)]".to_owned()),
+                have(stderr) equal(vec![
+                    "SeveralThreads returned".to_owned(),
+                    "Another returned".to_owned(),
+                ]),
+            }
+        }
+
+        // Only lazy entries are specified with the warning in
+        // tests/diagnostic_sink_failure.rs; one explicit entry is the start
+        // `nothing` above.
+        when another_executor_was_installed_first {
+            let order = Order::AnotherFirstThenLazyThenExplicit;
+
+            to refuses_each_explicit_installation_and_warns_once {
+                have(outcomes) equal("[Another(Installed), Explicit(AlreadySet)]".to_owned()),
+                have(stderr) equal(vec![
+                    "Another returned".to_owned(),
+                    "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                    "Lazy(ServerFunctionLookup) returned".to_owned(),
+                    "Explicit returned".to_owned(),
+                    "Lazy(RouteWalk) returned".to_owned(),
+                ]),
+            }
+
+            when the_application_installs_explicitly_first {
+                let order = Order::AnotherFirstThenExplicitThenLazy;
+                // Whether the lazy entry still warns after the error was
+                // returned is not specified here.
+                to refuses_each_explicit_installation {
+                    have(outcomes) equal("[Another(Installed), Explicit(AlreadySet), Explicit(AlreadySet)]".to_owned())
+                }
+            }
+
+            when the_application_only_installs_explicitly {
+                let order = Order::AnotherFirstThenOnlyExplicit;
+                to refuses_each_explicit_installation_and_writes_no_warning {
+                    have(outcomes) equal("[Another(Installed), Explicit(AlreadySet), Explicit(AlreadySet)]".to_owned()),
+                    have(stderr) equal(vec![
+                        "Another returned".to_owned(),
+                        "Explicit returned".to_owned(),
+                        "Explicit returned".to_owned(),
+                    ]),
+                }
+            }
+
+            // Each thread enters lazily, then explicitly, then polls the
+            // executor.
+            when several_threads_enter_at_once {
+                let order = Order::AnotherFirstThenSeveralThreads;
+                to refuses_each_explicit_installation_and_warns_once {
+                    have(outcomes) equal("[Another(Installed), Thread(AlreadySet, Returned), Thread(AlreadySet, Returned), Thread(AlreadySet, Returned), Thread(AlreadySet, Returned)]".to_owned()),
+                    have(stderr) equal(vec![
+                        "Another returned".to_owned(),
+                        "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                        "SeveralThreads returned".to_owned(),
+                    ]),
+                }
+            }
+        }
     }
 }

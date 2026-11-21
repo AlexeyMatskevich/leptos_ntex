@@ -1,0 +1,11 @@
+about = "install installs the executor for the thread that makes the attempt instead of for the whole process"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_several_threads_enter_at_once::to_installs_the_executor_of_the_adapter_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "any_spawner::Executor::init_custom_executor(NtexExecutor)"
+replace = "any_spawner::Executor::init_local_custom_executor(NtexExecutor)"
