@@ -420,6 +420,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the client ended its stream right after it. With 0.8.0, on ntex-io
   =3.13.1, both watermarks were 16360 bytes, and that client received no
   Close frame.
+- Refuse a publication under a policy into a site root whose
+  `.leptos-static-policy.lock` is empty with
+  `StaticStorageError::PolicyNotInstalled`. In 0.8.0, it was refused with
+  `StaticStorageError::PolicyMismatch`.
+  Migration: match `PolicyNotInstalled` where code matched `PolicyMismatch`
+  for such a root.
 
 ### Security
 

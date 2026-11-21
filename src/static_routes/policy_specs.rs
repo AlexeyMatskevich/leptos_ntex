@@ -1372,6 +1372,7 @@ fn storage_errors() -> Vec<StaticStorageError> {
             required: 9,
         },
         StaticStorageError::PolicyMismatch,
+        StaticStorageError::PolicyNotInstalled,
         StaticStorageError::BindingRequired,
         StaticStorageError::InvalidPolicy,
         StaticStorageError::UnsupportedRoot,
@@ -1392,6 +1393,7 @@ fn storage_errors() -> Vec<StaticStorageError> {
         StaticStorageError::Busy
         | StaticStorageError::LimitExceeded { .. }
         | StaticStorageError::PolicyMismatch
+        | StaticStorageError::PolicyNotInstalled
         | StaticStorageError::BindingRequired
         | StaticStorageError::InvalidPolicy
         | StaticStorageError::UnsupportedRoot
@@ -1479,6 +1481,37 @@ fn repeating<E: std::error::Error + 'static>(errors: Vec<E>) -> Vec<String> {
         .collect()
 }
 
+/// The errors, as `Debug` writes them, that are not equal to themselves.
+fn unequal_to_themselves(errors: Vec<StaticStorageError>) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|&error| *error != error.clone())
+        .map(|error| format!("{error:?}"))
+        .collect()
+}
+
+/// The pairs of errors of different variants, as `Debug` writes them, whose
+/// `Display` writes one text.
+fn sharing_a_text(errors: Vec<StaticStorageError>) -> Vec<(String, String)> {
+    errors
+        .iter()
+        .enumerate()
+        .flat_map(|(at, error)| {
+            errors[..at]
+                .iter()
+                .filter(move |earlier| {
+                    std::mem::discriminant(*earlier) != std::mem::discriminant(error)
+                        && earlier.to_string() == error.to_string()
+                })
+                .map(move |earlier| (format!("{earlier:?}"), format!("{error:?}")))
+        })
+        .collect()
+}
+
+/// The message of the error of a publication under a policy into a site root
+/// whose control file carries no policy record.
+const NO_POLICY: &str = "no static storage policy is installed in the site root of the publication";
+
 /// The kind and the text of the `io::Error` of `error`, which matching its
 /// variants gives.
 fn io_error_of(error: &StaticPolicyError) -> Option<(io::ErrorKind, String)> {
@@ -1543,6 +1576,22 @@ lets_expect! {
             let errors = storage_errors();
             to repeats_no_text { equal(Vec::<String>::new()) }
         }
+    }
+
+    expect(unequal_to_themselves(errors)) as the_equality_of_the_errors_of_the_storage {
+        let errors = storage_errors();
+
+        to holds_between_each_error_and_itself { equal(Vec::<String>::new()) }
+    }
+
+    expect(sharing_a_text(errors)) as the_messages_of_the_errors_of_the_storage {
+        let errors = storage_errors();
+
+        to differ_between_the_variants { equal(Vec::<(String, String)>::new()) }
+    }
+
+    expect(StaticStorageError::PolicyNotInstalled.to_string()) as the_message_of_a_publication_into_a_root_without_a_policy {
+        to says_that_no_policy_is_installed { equal(NO_POLICY.to_owned()) }
     }
 
     expect(chain(&error)) as the_chain_of_an_io_error_of_the_storage {

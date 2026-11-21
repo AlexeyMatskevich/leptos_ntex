@@ -1,0 +1,11 @@
+about = "a publication under a policy compares only the byte limit of the record of its root"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_record_carries_another_entry_limit::to_refuses_the_mismatch_and_keeps_the_record",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            if record.limits != storage.0.limits {\n"
+replace = "            if record.limits.logical_file_bytes() != storage.0.limits.logical_file_bytes() {\n"

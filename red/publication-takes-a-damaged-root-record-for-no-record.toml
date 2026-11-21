@@ -2,7 +2,7 @@ about = "a publication takes a root record that cannot be read for no record"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_the_record_of_the_root_is_damaged::to_refuses_the_record",
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_record_is_damaged::to_refuses_the_record_and_keeps_it",
     "static_routes::storage::specs::filesystem::expect_storage_coordination::when_an_unlimited_publisher_finds_a_damaged_record::to_refuses_the_record",
 ]
 

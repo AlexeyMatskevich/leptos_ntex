@@ -1,0 +1,11 @@
+about = "a publication under a policy with limits into a root whose control file is empty is refused as a mismatch with another policy"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_control_file_is_empty::to_refuses_a_root_without_a_policy_and_keeps_the_file_empty",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        (Some(_), None) => return Err(StaticStorageError::PolicyNotInstalled),\n"
+replace = "        (Some(storage), None) if storage.0.limits == StaticStorageLimits::new() => {\n            return Err(StaticStorageError::PolicyNotInstalled);\n        }\n        (Some(_), None) => return Err(StaticStorageError::PolicyMismatch),\n"

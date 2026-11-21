@@ -2,11 +2,17 @@ about = "a publication under a policy is admitted into a root whose record carri
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_the_record_of_the_root_carries_another_policy::to_refuses_the_mismatch",
-    "static_routes::storage::specs::filesystem::expect_storage_coordination::when_the_record_of_the_root_is_gone::to_refuses_the_publication",
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_control_file_is_empty::to_refuses_a_root_without_a_policy_and_keeps_the_file_empty",
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_record_carries_another_byte_limit::to_refuses_the_mismatch_and_keeps_the_record",
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_the_record_carries_another_entry_limit::to_refuses_the_mismatch_and_keeps_the_record",
 ]
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        (Some(_), _) => return Err(StaticStorageError::PolicyMismatch),\n"
-replace = "        (Some(_), _) => 0,\n"
+find = "            if record.limits != storage.0.limits {\n                return Err(StaticStorageError::PolicyMismatch);\n            }\n"
+replace = "            let _ = storage;\n"
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        (Some(_), None) => return Err(StaticStorageError::PolicyNotInstalled),\n"
+replace = "        (Some(_), None) => 0,\n"

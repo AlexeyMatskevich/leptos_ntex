@@ -535,15 +535,6 @@ mod filesystem {
         /// A publication without a policy, while an installation that has
         /// not written its record holds the lease.
         UnlimitedBesideAnInstallationWithoutARecord,
-        /// A publication under the policy, into a root whose record carries
-        /// another policy.
-        AnotherPolicyInTheRecord,
-        /// A publication under the policy, into a root whose control file is
-        /// empty.
-        NoRecord,
-        /// A publication under the policy, into a root whose record is one
-        /// byte short.
-        ADamagedRecord,
         /// A publication without a policy, into a root whose record is one
         /// byte short.
         UnlimitedBesideADamagedRecord,
@@ -667,6 +658,61 @@ mod filesystem {
         }
     }
 
+    /// The policy installed into the site root of [`bound_publication_over`],
+    /// with both limits.
+    const POLICY_OF_THE_ROOT: StaticStorageLimits = StaticStorageLimits::new()
+        .with_logical_file_bytes(100)
+        .with_namespace_entries(8);
+    /// What the control file of a site root carries when a publication under
+    /// the policy installed into the root arrives.
+    #[derive(Clone, Copy)]
+    enum RecordOfTheRoot {
+        /// The record of the installed policy, at publication generation 5.
+        TheInstalledPolicy,
+        /// Nothing.
+        Nothing,
+        /// The record of the installed policy with another byte limit, at
+        /// publication generation 5.
+        AnotherByteLimit,
+        /// The record of the installed policy with another entry limit, at
+        /// publication generation 5.
+        AnotherEntryLimit,
+        /// The record of the installed policy, one byte short.
+        Damaged,
+    }
+    /// The bytes of `record` for a site root whose installed policy is
+    /// [`POLICY_OF_THE_ROOT`].
+    fn record_bytes(record: RecordOfTheRoot) -> Vec<u8> {
+        let at_generation_5 = |limits: StaticStorageLimits| {
+            let mut bytes = encode(limits).to_vec();
+            bytes[GENERATION_OFFSET as usize..].copy_from_slice(&5u64.to_le_bytes());
+            bytes
+        };
+        let limits = POLICY_OF_THE_ROOT;
+        match record {
+            RecordOfTheRoot::TheInstalledPolicy => at_generation_5(limits),
+            RecordOfTheRoot::Nothing => Vec::new(),
+            RecordOfTheRoot::AnotherByteLimit => {
+                at_generation_5(limits.with_logical_file_bytes(101))
+            }
+            RecordOfTheRoot::AnotherEntryLimit => at_generation_5(limits.with_namespace_entries(9)),
+            RecordOfTheRoot::Damaged => encode(limits)[..RECORD_LEN - 1].to_vec(),
+        }
+    }
+    /// The result of [`coordinate`] for a publisher bound to
+    /// [`POLICY_OF_THE_ROOT`], after the control file of its site root was
+    /// made to carry `record`, and the bytes of the control file afterwards.
+    fn bound_publication_over(
+        record: RecordOfTheRoot,
+    ) -> (Result<(), StaticStorageError>, Vec<u8>) {
+        let root = TempRoot::new("static_storage_bound_record");
+        let storage = install(&root, POLICY_OF_THE_ROOT).unwrap();
+        let control = root.join(CONTROL);
+        fs::write(&control, record_bytes(record)).unwrap();
+        let result = coordinate(Publisher::Bound(&storage)).map(|_| ());
+        (result, fs::read(&control).unwrap())
+    }
+
     /// The operation of `state` at a site root, made while the holder of
     /// `state` is alive, and whether it waited for that holder.
     fn coordinated(state: LockState) -> (Attempt, Result<(), StaticStorageError>) {
@@ -721,21 +767,6 @@ mod filesystem {
             LockState::UnlimitedBesideAnInstallationWithoutARecord => {
                 fs::write(&control, b"").unwrap();
                 (Box::new(hold(&control, LockMode::Exclusive)), unbound)
-            }
-            LockState::AnotherPolicyInTheRecord => {
-                let storage = install(&root, limits).unwrap();
-                fs::write(&control, encode(limits.with_namespace_entries(7))).unwrap();
-                (Box::new(()), bound(storage))
-            }
-            LockState::NoRecord => {
-                let storage = install(&root, limits).unwrap();
-                fs::write(&control, b"").unwrap();
-                (Box::new(()), bound(storage))
-            }
-            LockState::ADamagedRecord => {
-                let storage = install(&root, limits).unwrap();
-                fs::write(&control, damaged).unwrap();
-                (Box::new(()), bound(storage))
             }
             LockState::UnlimitedBesideADamagedRecord => {
                 fs::write(&control, damaged).unwrap();
@@ -1652,6 +1683,26 @@ mod filesystem {
             to installs_and_admits { equal(Ok(())) }
             when the_publisher_is_unlimited { let bound = false; to admits { equal(Ok(())) } }
         }
+        expect(bound_publication_over(record)) as a_publication_under_the_policy_by_the_record_of_its_root {
+            let record = RecordOfTheRoot::TheInstalledPolicy;
+            to admits_the_publication_and_keeps_the_record { equal((Ok(()), record_bytes(RecordOfTheRoot::TheInstalledPolicy))) }
+            when the_control_file_is_empty {
+                let record = RecordOfTheRoot::Nothing;
+                to refuses_a_root_without_a_policy_and_keeps_the_file_empty { equal((Err(StaticStorageError::PolicyNotInstalled), Vec::<u8>::new())) }
+            }
+            when the_record_carries_another_byte_limit {
+                let record = RecordOfTheRoot::AnotherByteLimit;
+                to refuses_the_mismatch_and_keeps_the_record { equal((Err(StaticStorageError::PolicyMismatch), record_bytes(RecordOfTheRoot::AnotherByteLimit))) }
+            }
+            when the_record_carries_another_entry_limit {
+                let record = RecordOfTheRoot::AnotherEntryLimit;
+                to refuses_the_mismatch_and_keeps_the_record { equal((Err(StaticStorageError::PolicyMismatch), record_bytes(RecordOfTheRoot::AnotherEntryLimit))) }
+            }
+            when the_record_is_damaged {
+                let record = RecordOfTheRoot::Damaged;
+                to refuses_the_record_and_keeps_it { equal((Err(StaticStorageError::InvalidPolicy), record_bytes(RecordOfTheRoot::Damaged))) }
+            }
+        }
         expect(coordinated(state)) as storage_coordination {
             let state = LockState::Released;
             to admits_after_guard_release { equal((Attempt::Completed, Ok(()))) }
@@ -1679,18 +1730,6 @@ mod filesystem {
             when an_unlimited_publisher_arrives_while_an_installation_holds_the_root_without_a_record {
                 let state = LockState::UnlimitedBesideAnInstallationWithoutARecord;
                 to waits_for_the_installation_and_admits { equal((Attempt::WaitedForRelease, Ok(()))) }
-            }
-            when the_record_of_the_root_carries_another_policy {
-                let state = LockState::AnotherPolicyInTheRecord;
-                to refuses_the_mismatch { equal((Attempt::Completed, Err(StaticStorageError::PolicyMismatch))) }
-            }
-            when the_record_of_the_root_is_gone {
-                let state = LockState::NoRecord;
-                to refuses_the_publication { match_pattern!((Attempt::Completed, Err(_))) }
-            }
-            when the_record_of_the_root_is_damaged {
-                let state = LockState::ADamagedRecord;
-                to refuses_the_record { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
             }
             when an_unlimited_publisher_finds_a_damaged_record {
                 let state = LockState::UnlimitedBesideADamagedRecord;

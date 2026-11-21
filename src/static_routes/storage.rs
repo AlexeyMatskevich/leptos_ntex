@@ -80,6 +80,12 @@ pub enum StaticStorageError {
     },
     /// This root already has a different immutable policy.
     PolicyMismatch,
+    /// A publisher bound to a policy found the control file of its site
+    /// root empty, as after its record was truncated or the file was
+    /// removed. Nothing is published. Install the policy with
+    /// [`StaticRoutePolicy::open`](crate::StaticRoutePolicy::open) before
+    /// publishing into that root.
+    PolicyNotInstalled,
     /// A publisher must bind the policy that is installed for its
     /// destination; a runtime that starts generating into a site root
     /// without a policy while a running installation by
@@ -128,6 +134,9 @@ impl fmt::Display for StaticStorageError {
             Self::PolicyMismatch => {
                 f.write_str("static storage policy does not match the installed policy")
             }
+            Self::PolicyNotInstalled => f.write_str(
+                "no static storage policy is installed in the site root of the publication",
+            ),
             Self::BindingRequired => {
                 f.write_str("static publication requires the installed storage policy")
             }
@@ -152,6 +161,7 @@ impl std::error::Error for StaticStorageError {
             Self::Busy
             | Self::LimitExceeded { .. }
             | Self::PolicyMismatch
+            | Self::PolicyNotInstalled
             | Self::BindingRequired
             | Self::InvalidPolicy
             | Self::UnsupportedRoot
@@ -189,6 +199,7 @@ impl PartialEq for StaticStorageError {
             ) => (a, b) == (x, y),
             (Self::Busy, Self::Busy)
             | (Self::PolicyMismatch, Self::PolicyMismatch)
+            | (Self::PolicyNotInstalled, Self::PolicyNotInstalled)
             | (Self::BindingRequired, Self::BindingRequired)
             | (Self::InvalidPolicy, Self::InvalidPolicy)
             | (Self::UnsupportedRoot, Self::UnsupportedRoot)
@@ -278,7 +289,7 @@ fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError
 #[cfg(test)]
 pub(super) fn generation(root: &Path) -> Result<u64, StaticStorageError> {
     let mut file = fs::File::open(root.join(CONTROL))?;
-    let record = read_record(&mut file)?.ok_or(StaticStorageError::InvalidPolicy)?;
+    let record = read_record(&mut file)?.ok_or(StaticStorageError::PolicyNotInstalled)?;
     Ok(record.generation)
 }
 fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
@@ -559,7 +570,10 @@ pub(super) enum Publisher<'a> {
 ///
 /// An unlimited publisher is refused with
 /// [`StaticStorageError::BindingRequired`] when a directory above its site
-/// root carries a policy.
+/// root carries a policy. A bound publisher is refused with
+/// [`StaticStorageError::PolicyMismatch`] when the record of its site root
+/// carries another policy, and with
+/// [`StaticStorageError::PolicyNotInstalled`] when there is no record.
 pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, StaticStorageError> {
     let (root, storage) = match publisher {
         // The ancestors of a bound root were checked at installation and
@@ -584,8 +598,13 @@ pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, S
     let mut control = FileLock::acquire(open_control(Anchor::Capability(dir), true)?, mode)?;
     let record = read_record(control.file_mut())?;
     let generation = match (storage, record) {
-        (Some(storage), Some(record)) if record.limits == storage.0.limits => record.generation,
-        (Some(_), _) => return Err(StaticStorageError::PolicyMismatch),
+        (Some(storage), Some(record)) => {
+            if record.limits != storage.0.limits {
+                return Err(StaticStorageError::PolicyMismatch);
+            }
+            record.generation
+        }
+        (Some(_), None) => return Err(StaticStorageError::PolicyNotInstalled),
         (None, Some(_)) => return Err(StaticStorageError::BindingRequired),
         (None, None) => 0,
     };
