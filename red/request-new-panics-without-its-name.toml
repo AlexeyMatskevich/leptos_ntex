@@ -1,0 +1,11 @@
+about = "the panic of Request::new without a request scope does not name the method that panicked"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_creation_without_scope::when_convenience_constructor_has_no_scope::to_panics_naming_the_constructor",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        Self::try_new(req).expect(\"Request::new requires an active RequestScope\")\n"
+replace = "        Self::try_new(req).expect(\"an active RequestScope is required\")\n"

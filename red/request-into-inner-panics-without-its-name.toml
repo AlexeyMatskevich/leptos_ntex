@@ -1,0 +1,12 @@
+about = "the panic of Request::into_inner on another thread or after the close of its scope does not name the method that panicked"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_convenience_transfer_failure::when_access_is_foreign::to_panics_naming_the_method",
+    "expect_convenience_transfer_failure::when_scope_is_closed::to_panics_naming_the_method",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "            .expect(\"Request::into_inner requires its live origin scope\")\n"
+replace = "            .expect(\"a live origin scope is required\")\n"

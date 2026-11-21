@@ -1,0 +1,11 @@
+about = "the drop of the last handle of a request on its origin removes its entry and forgets the native request instead of destroying it"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_panicking_destructor_outside_a_close::when_the_last_handle_drops_on_its_origin::to_destroys_the_request_once_and_keeps_the_scope_serving",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                drop_entries(entry);\n"
+replace = "                std::mem::forget(entry);\n"

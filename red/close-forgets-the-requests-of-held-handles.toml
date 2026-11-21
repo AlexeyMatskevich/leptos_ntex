@@ -1,0 +1,12 @@
+about = "closing a request scope forgets the native requests whose handles are still held instead of destroying them"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_request_retirement::when_scope_closes_first::to_releases_before_foreign_drop",
+    "expect_request_retirement::when_scope_closes_first::when_final_drop_is_on_origin::to_releases_before_the_drop",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                .map(|entry| Box::new(move || drop(entry)) as Box<dyn FnOnce()>),\n"
+replace = "                .map(|entry| Box::new(move || if entry.token.strong_count() == 0 { drop(entry) } else { std::mem::forget(entry) }) as Box<dyn FnOnce()>),\n"

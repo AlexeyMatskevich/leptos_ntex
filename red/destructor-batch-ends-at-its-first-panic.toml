@@ -1,0 +1,11 @@
+about = "a batch of destructor steps resumes its first panic at once on a thread that was not unwinding, so a second native destructor that panics while that panic unwinds aborts the process"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_a_request_scope_closed_over_two_native_requests_whose_destructors_panic::to_resumes_one_destructor_panic_after_the_whole_batch",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                Panics::Resume => {\n"
+replace = "                Panics::Resume => {\n                    if !unwinding {\n                        payload.resume();\n                    }\n"

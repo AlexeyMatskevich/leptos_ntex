@@ -1,0 +1,11 @@
+about = "RequestScope::collect keeps the entries of the scope borrowed while it destroys the retired native requests"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_reading_destructor_outside_a_handle_drop::to_reads_the_other_request_during_a_collection",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let entries = {\n            let mut live = self.entries.borrow_mut();\n"
+replace = "        let mut live = self.entries.borrow_mut();\n        let entries = {\n"

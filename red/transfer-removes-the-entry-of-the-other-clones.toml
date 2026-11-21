@@ -1,0 +1,11 @@
+about = "Request::try_into_inner removes the registry entry of its handle, so the other clones of that handle report Closed"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_native_transfer_beside_another_clone::to_keeps_the_access_of_the_other_clone",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        self.with(HttpRequest::clone)\n"
+replace = "        let native = self.with(HttpRequest::clone);\n        if let Some(registry) = registry(self.0.token.scope) {\n            let entry = registry.entries.borrow_mut().remove(&self.0.token.id);\n            drop_entries(entry);\n        }\n        native\n"

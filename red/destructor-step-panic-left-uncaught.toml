@@ -1,0 +1,13 @@
+about = "a batch of destructor steps runs each step without catching its panic, so a native destructor that panics while a panic unwinds aborts the process, and one that panics first leaves the rest of the batch to the unwind"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_a_request_scope_closed_while_a_panic_unwinds::to_lets_that_panic_go_on_past_a_panicking_native_destructor",
+    "expect_the_last_handle_of_a_request_dropped_while_a_panic_unwinds::to_lets_that_panic_go_on_past_a_panicking_native_destructor",
+    "expect_a_request_scope_closed_over_two_native_requests_whose_destructors_panic::to_resumes_one_destructor_panic_after_the_whole_batch",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {\n"
+replace = "        if let Err(payload) = Ok::<(), Box<dyn Any + Send>>(step()) {\n"

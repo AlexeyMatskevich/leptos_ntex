@@ -1,0 +1,11 @@
+about = "RequestScope::collect removes and destroys every entry of the scope, also those whose handles are still held"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_request_retirement::when_final_drop_is_foreign::when_another_request_is_still_held::to_collects_only_the_retired_request",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                .filter_map(|(id, entry)| (entry.token.strong_count() == 0).then_some(*id))\n"
+replace = "                .filter_map(|(id, _)| Some(*id))\n"

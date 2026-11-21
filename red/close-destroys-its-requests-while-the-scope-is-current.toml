@@ -1,0 +1,21 @@
+about = "closing a request scope leaves it among the scopes of its thread and removes its entries one by one as it destroys them, so a native destructor reads a request of the scope that is closing"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_reading_destructor_outside_a_handle_drop::when_the_scope_closes::to_finds_the_requests_of_the_scope_closed",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let _ = SCOPES.try_with(|scopes| {\n        scopes\n            .borrow_mut()\n            .retain(|scope| scope.as_ptr() != Rc::as_ptr(registry))\n    });\n"
+replace = ""
+
+[[edit]]
+file = "src/request.rs"
+find = "    let entries = std::mem::take(&mut *registry.entries.borrow_mut());\n"
+replace = "    let entries: Vec<usize> = registry.entries.borrow().keys().copied().collect();\n"
+
+[[edit]]
+file = "src/request.rs"
+find = "        Teardown::Destroy => steps.extend(\n            entries\n                .into_values()\n                .map(|entry| Box::new(move || drop(entry)) as Box<dyn FnOnce()>),\n        ),\n"
+replace = "        Teardown::Destroy => steps.extend(entries.into_iter().map(|id| {\n            let registry = registry.clone();\n            Box::new(move || {\n                let entry = registry.entries.borrow_mut().remove(&id);\n                drop(entry);\n            }) as Box<dyn FnOnce()>\n        })),\n"

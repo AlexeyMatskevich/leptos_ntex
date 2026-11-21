@@ -1,7 +1,10 @@
-about = "a batch of destructor steps resumes its first panic even when the thread is already unwinding, so a native request whose destructor panics while its request scope closes during an unwind aborts the process"
+about = "a batch of destructor steps resumes its first panic even when the thread is already unwinding, so a native request whose destructor panics while its request scope closes, or its last handle drops, during an unwind aborts the process"
 spec = "tests/owner_cleanup_unwind.rs"
 target = "owner_cleanup_unwind"
-fails = ["expect_a_request_scope_closed_while_a_panic_unwinds::to_lets_that_panic_go_on_past_a_panicking_native_destructor"]
+fails = [
+    "expect_a_request_scope_closed_while_a_panic_unwinds::to_lets_that_panic_go_on_past_a_panicking_native_destructor",
+    "expect_the_last_handle_of_a_request_dropped_while_a_panic_unwinds::to_lets_that_panic_go_on_past_a_panicking_native_destructor",
+]
 
 [[edit]]
 file = "src/owner.rs"

@@ -61,14 +61,74 @@ fn request(seen: &Seen) -> Request {
     let native = native(seen);
     Request::new(&native)
 }
-fn creation(active: bool) -> Result<String, AccessError> {
-    let _scope = active.then(RequestScope::new);
+/// The request scope of the thread that creates a request.
+#[derive(Clone, Copy)]
+enum ScopeHere {
+    /// A scope is open on this thread.
+    Open,
+    /// No scope was opened on this thread.
+    NeverOpened,
+    /// A scope was opened on this thread and has closed.
+    Closed,
+    /// A scope is open on another thread only.
+    OnAnotherThread,
+}
+/// Creates a request with `Request::try_new` on this thread and reads its path.
+fn created() -> Result<String, AccessError> {
     let native = TestRequest::with_uri("/managed").to_http_request();
     Request::try_new(&native).and_then(|request| request.with(|native| native.path().to_owned()))
 }
-fn missing_convenience() {
+fn creation(here: ScopeHere) -> Result<String, AccessError> {
+    match here {
+        ScopeHere::Open => {
+            let _scope = RequestScope::new();
+            created()
+        }
+        ScopeHere::NeverOpened => created(),
+        ScopeHere::Closed => {
+            drop(RequestScope::new());
+            created()
+        }
+        ScopeHere::OnAnotherThread => {
+            let _scope = RequestScope::new();
+            assert_eq!(
+                created(),
+                Ok("/managed".to_owned()),
+                "the scope of the leaf is open on its own thread"
+            );
+            thread::spawn(created).join().unwrap()
+        }
+    }
+}
+/// The text of a panic payload; a payload that is not text is described.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a payload that is not text".to_owned())
+}
+/// The text of the panic of `Request::new` on a thread without a scope;
+/// `None` when it returned.
+fn missing_convenience() -> Option<String> {
     let native = TestRequest::default().to_http_request();
-    let _ = Request::new(&native);
+    support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(Request::new(&native))))
+    })
+    .err()
+    .map(|payload| panic_text(&*payload))
+}
+/// Passes when a panic happened and its text names `method`.
+fn name_the_method(method: &'static str) -> impl Fn(&Option<String>) -> AssertionResult {
+    move |text| match text {
+        Some(text) if text.contains(method) => Ok(()),
+        Some(text) => Err(AssertionError::new(vec![format!(
+            "the panic {text:?} does not name {method}"
+        )])),
+        None => Err(AssertionError::new(vec![format!(
+            "the call returned; expected a panic that names {method}"
+        )])),
+    }
 }
 fn access(closed: bool, foreign: bool) -> Result<String, AccessError> {
     let scope = RequestScope::new();
@@ -105,6 +165,15 @@ enum Retirement {
     Foreign,
     Closed,
     Repeated,
+    /// The last handle drops on another thread, then the scope closes
+    /// without a collection.
+    ForeignThenClosed,
+    /// Three requests drop on another thread before one collection.
+    SeveralForeign,
+    /// One request drops on another thread while another one is held.
+    ForeignBesideAHeld,
+    /// The scope closes, then the last handle drops on its origin.
+    ClosedThenOrigin,
 }
 fn retirement(mode: Retirement) -> (usize, usize, usize, bool) {
     let scope = RequestScope::new();
@@ -144,6 +213,35 @@ fn retirement(mode: Retirement) -> (usize, usize, usize, bool) {
                 seen.all_on(origin),
             )
         }
+        Retirement::ForeignThenClosed => {
+            let request = request(&seen);
+            thread::spawn(move || drop(request)).join().unwrap();
+            let before = seen.count();
+            drop(scope);
+            (before, 0, seen.count(), seen.all_on(origin))
+        }
+        Retirement::SeveralForeign => {
+            let requests: Vec<_> = (0..3).map(|_| request(&seen)).collect();
+            thread::spawn(move || drop(requests)).join().unwrap();
+            let before = seen.count();
+            (before, scope.collect(), seen.count(), seen.all_on(origin))
+        }
+        Retirement::ForeignBesideAHeld => {
+            let held = request(&seen);
+            let retired = request(&seen);
+            thread::spawn(move || drop(retired)).join().unwrap();
+            let before = seen.count();
+            let observed = (before, scope.collect(), seen.count(), seen.all_on(origin));
+            drop(held);
+            observed
+        }
+        Retirement::ClosedThenOrigin => {
+            let request = request(&seen);
+            drop(scope);
+            let before = seen.count();
+            drop(request);
+            (before, 0, seen.count(), seen.all_on(origin))
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -168,17 +266,58 @@ fn transfer(mode: Transfer) -> (usize, String, usize, bool) {
     drop(native);
     (before, path, seen.count(), seen.all_on(origin))
 }
-fn failed_transfer(closed: bool) -> Result<(), AccessError> {
+/// What each handle of a request reads when one clone is transferred
+/// while another clone is held.
+#[derive(Debug, PartialEq)]
+struct BesideAnotherClone {
+    /// The path of the native request that `try_into_inner` returned.
+    transferred: Result<String, AccessError>,
+    /// The path that the other clone reads after the transfer.
+    other: Result<String, AccessError>,
+}
+/// Transfers one clone of a handle with `try_into_inner` while another clone
+/// is held, and reports what both of them read.
+fn transfer_beside_another_clone() -> BesideAnotherClone {
+    let _scope = RequestScope::new();
+    let request = request(&Seen::default());
+    let other = request.clone();
+    let transferred = request.try_into_inner();
+    let other = other.with(|native| native.path().to_owned());
+    BesideAnotherClone {
+        transferred: transferred.map(|native| native.path().to_owned()),
+        other,
+    }
+}
+fn failed_transfer(closed: bool, foreign: bool) -> Result<(), AccessError> {
     let scope = RequestScope::new();
     let request = request(&Seen::default());
-    if closed {
-        drop(scope);
-        request.try_into_inner().map(drop)
-    } else {
+    let _scope = (!closed).then_some(scope);
+    if foreign {
         thread::spawn(move || request.try_into_inner().map(drop))
             .join()
             .unwrap()
+    } else {
+        request.try_into_inner().map(drop)
     }
+}
+/// The text of the panic of `Request::into_inner` after the scope closed
+/// when `closed`, on another thread when `foreign`; `None` when it returned.
+fn refused_into_inner(closed: bool, foreign: bool) -> Option<String> {
+    let scope = RequestScope::new();
+    let request = request(&Seen::default());
+    let _scope = (!closed).then_some(scope);
+    let refused = if foreign {
+        thread::spawn(move || {
+            support::panics::quiet_until_the_thread_ends();
+            drop(request.into_inner());
+        })
+        .join()
+    } else {
+        support::panics::quiet(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(request.into_inner())))
+        })
+    };
+    refused.err().map(|payload| panic_text(&*payload))
 }
 fn nesting(parent_first: bool) -> (usize, usize, bool, bool) {
     let parent = RequestScope::new();
@@ -289,6 +428,141 @@ fn destructor_panic(unwinding: bool) -> (bool, usize, bool) {
             .iter()
             .all(|request| request.with(|_| ()) == Err(AccessError::Closed)),
     )
+}
+/// A native value whose destructor reads the path of another request and
+/// records what it read.
+struct ReadsWhenDropped {
+    request: Request,
+    read: Arc<Mutex<Vec<Result<String, AccessError>>>>,
+}
+impl Drop for ReadsWhenDropped {
+    fn drop(&mut self) {
+        let read = self.request.with(|native| native.path().to_owned());
+        self.read.lock().unwrap().push(read);
+    }
+}
+/// The cleanup of a scope that runs the destructors of native requests.
+#[derive(Clone, Copy)]
+enum ScopeCleanup {
+    /// `RequestScope::collect` after the last handle dropped on another
+    /// thread.
+    Collection,
+    /// The close of the scope.
+    Close,
+}
+#[derive(Debug, PartialEq)]
+struct Reads {
+    /// What the destructors read, one entry per destructor that recorded.
+    read: Vec<Result<String, AccessError>>,
+    /// What the cleanup returned: the count of a collection, `None` for the
+    /// close; `Err` with the text of a panic that left it.
+    returned: Result<Option<usize>, String>,
+}
+/// Registers a request whose native destructor reads `other`.
+fn reading(other: &Request, read: &Arc<Mutex<Vec<Result<String, AccessError>>>>) -> Request {
+    let native = TestRequest::with_uri("/managed").to_http_request();
+    native.extensions_mut().insert(ReadsWhenDropped {
+        request: other.clone(),
+        read: read.clone(),
+    });
+    Request::new(&native)
+}
+fn reading_destructor(cleanup: ScopeCleanup) -> Reads {
+    let scope = RequestScope::new();
+    let read = Arc::default();
+    let returned = match cleanup {
+        ScopeCleanup::Collection => {
+            let keeper = request(&Seen::default());
+            let reader = reading(&keeper, &read);
+            thread::spawn(move || drop(reader)).join().unwrap();
+            let collected = support::panics::quiet(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scope.collect()))
+            });
+            drop(keeper);
+            collected.map(Some)
+        }
+        ScopeCleanup::Close => {
+            let first = request(&Seen::default());
+            let second = reading(&first, &read);
+            // The native value of the first request reads the second; the
+            // handles of both live on in the native values only.
+            first
+                .with(|native| {
+                    native.extensions_mut().insert(ReadsWhenDropped {
+                        request: second.clone(),
+                        read: read.clone(),
+                    })
+                })
+                .unwrap();
+            drop((first, second));
+            support::panics::quiet(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(scope)))
+            })
+            .map(|()| None)
+        }
+    };
+    let read = std::mem::take(&mut *read.lock().unwrap());
+    Reads {
+        read,
+        returned: returned.map_err(|payload| panic_text(&*payload)),
+    }
+}
+/// The cleanup of a scope that runs a native destructor that panics.
+#[derive(Clone, Copy)]
+enum PanicCleanup {
+    /// `RequestScope::collect` after the last handles dropped on another
+    /// thread.
+    Collection,
+    /// The drop of the last handle on its origin.
+    LastHandleOnOrigin,
+}
+#[derive(Debug, PartialEq)]
+struct AfterAPanic {
+    /// The text of the panic that left the cleanup; `None` when it returned.
+    panic: Option<String>,
+    aftermath: Aftermath,
+}
+#[derive(Debug, PartialEq)]
+struct Aftermath {
+    /// The native requests of the cleanup that were destroyed.
+    destroyed: usize,
+    /// Whether each was destroyed on the thread of the scope.
+    on_origin: bool,
+    /// What a request of the scope that is still held reads after the
+    /// cleanup.
+    kept: Result<String, AccessError>,
+}
+fn panicking_destructor(cleanup: PanicCleanup) -> AfterAPanic {
+    let scope = RequestScope::new();
+    let seen = Seen::default();
+    let origin = thread::current().id();
+    let keeper = request(&Seen::default());
+    let native = TestRequest::with_uri("/managed").to_http_request();
+    native
+        .extensions_mut()
+        .insert(PanicsWhenDropped(seen.clone()));
+    let panicking = Request::new(&native);
+    drop(native);
+    let caught = match cleanup {
+        PanicCleanup::Collection => {
+            let plain = request(&seen);
+            thread::spawn(move || drop((panicking, plain)))
+                .join()
+                .unwrap();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scope.collect())).err()
+        }
+        PanicCleanup::LastHandleOnOrigin => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(panicking))).err()
+        }
+    };
+    AfterAPanic {
+        panic: caught.map(|payload| panic_text(&*payload)),
+        aftermath: Aftermath {
+            destroyed: seen.count(),
+            on_origin: seen.all_on(origin),
+            kept: keeper.with(|native| native.path().to_owned()),
+        },
+    }
 }
 async fn yield_once() {
     let mut yielded = false;
@@ -575,14 +849,22 @@ fn debug_is_private() -> bool {
     !text.contains("secret-session-value") && !text.contains("authorization")
 }
 
+// The managed handle of a request, for an application that holds a Request in its server code: it reads the
+// native ntex request on its origin thread while its scope is open, refuses that access elsewhere and later,
+// and destroys the native request once, on that thread.
 lets_expect! {
-    expect(creation(active)) as creation {
-        let active = true;
+    expect(creation(here)) as creation {
+        let here = ScopeHere::Open;
         to reads_owned_value { equal(Ok("/managed".to_owned())) }
-        when no_scope { let active = false; to reports_missing_scope { equal(Err(AccessError::MissingScope)) } }
+        when no_scope {
+            let here = ScopeHere::NeverOpened;
+            to reports_missing_scope { equal(Err(AccessError::MissingScope)) }
+            when the_scope_of_the_thread_has_closed { let here = ScopeHere::Closed; to reports_missing_scope { equal(Err(AccessError::MissingScope)) } }
+            when a_scope_is_open_only_on_another_thread { let here = ScopeHere::OnAnotherThread; to reports_missing_scope { equal(Err(AccessError::MissingScope)) } }
+        }
     }
     expect(missing_convenience()) as creation_without_scope {
-        when convenience_constructor_has_no_scope { to panic }
+        when convenience_constructor_has_no_scope { to panics_naming_the_constructor { name_the_method("Request::new") } }
     }
     expect(access(closed, foreign)) as request_access {
         let closed = false; let foreign = false;
@@ -602,8 +884,18 @@ lets_expect! {
     expect(retirement(mode)) as request_retirement {
         let mode = Retirement::Origin;
         to releases_on_origin { equal((1, 0, 1, true)) }
-        when final_drop_is_foreign { let mode = Retirement::Foreign; to releases_after_explicit_collection { equal((0, 1, 1, true)) } }
-        when scope_closes_first { let mode = Retirement::Closed; to releases_before_foreign_drop { equal((1, 0, 1, true)) } }
+        when final_drop_is_foreign {
+            let mode = Retirement::Foreign;
+            to releases_after_explicit_collection { equal((0, 1, 1, true)) }
+            when the_scope_closes_without_a_collection { let mode = Retirement::ForeignThenClosed; to releases_when_the_scope_closes { equal((0, 0, 1, true)) } }
+            when several_requests_retire { let mode = Retirement::SeveralForeign; to counts_each_collected_request { equal((0, 3, 3, true)) } }
+            when another_request_is_still_held { let mode = Retirement::ForeignBesideAHeld; to collects_only_the_retired_request { equal((0, 1, 1, true)) } }
+        }
+        when scope_closes_first {
+            let mode = Retirement::Closed;
+            to releases_before_foreign_drop { equal((1, 0, 1, true)) }
+            when final_drop_is_on_origin { let mode = Retirement::ClosedThenOrigin; to releases_before_the_drop { equal((1, 0, 1, true)) } }
+        }
         when requests_complete_repeatedly { let mode = Retirement::Repeated; to retains_no_completed_graphs { equal((64, 0, 64, true)) } }
     }
     expect(transfer(mode)) as native_transfer {
@@ -612,10 +904,26 @@ lets_expect! {
         when convenience_method_is_used { let mode = Transfer::Convenience; to transfers_with_into_inner { equal((0, "/managed".to_owned(), 1, true)) } }
         when callback_clones_native { let mode = Transfer::Callback; to preserves_external_native_owner { equal((0, "/managed".to_owned(), 1, true)) } }
     }
-    expect(failed_transfer(closed)) as native_transfer_failure {
-        let closed = false;
-        when access_is_foreign { to reports_wrong_thread { equal(Err(AccessError::WrongThread)) } }
-        when scope_is_closed { let closed = true; to reports_closed { equal(Err(AccessError::Closed)) } }
+    expect(transfer_beside_another_clone()) as native_transfer_beside_another_clone {
+        to returns_the_native_request { have(transferred) equal(Ok("/managed".to_owned())) }
+        to keeps_the_access_of_the_other_clone { have(other) equal(Ok("/managed".to_owned())) }
+    }
+    expect(failed_transfer(closed, foreign)) as native_transfer_failure {
+        let closed = false; let foreign = false;
+        // No leaf of the default: on the origin thread in an open scope the transfer succeeds, as native_transfer says.
+        when access_is_foreign { let foreign = true; to reports_wrong_thread { equal(Err(AccessError::WrongThread)) } }
+        when scope_is_closed {
+            let closed = true;
+            to reports_closed { equal(Err(AccessError::Closed)) }
+            when access_is_foreign { let foreign = true; to reports_wrong_thread { equal(Err(AccessError::WrongThread)) } }
+        }
+    }
+    expect(refused_into_inner(closed, foreign)) as convenience_transfer_failure {
+        let closed = false; let foreign = false;
+        // No leaf of the default: native_transfer::when_convenience_method_is_used. Another thread after the
+        // close is not opened: request_access and native_transfer_failure hold which refusal comes first.
+        when access_is_foreign { let foreign = true; to panics_naming_the_method { name_the_method("Request::into_inner") } }
+        when scope_is_closed { let closed = true; to panics_naming_the_method { name_the_method("Request::into_inner") } }
     }
     expect(nesting(parent_first)) as nested_scopes {
         let parent_first = false;
@@ -626,10 +934,39 @@ lets_expect! {
     expect(close_in_callback()) as callback_closes_scope { to pins_native_until_callback_returns { equal(("/managed".to_owned(), 0, 1, Err(AccessError::Closed))) } }
     expect(callback_panic()) as callback_panics { to preserves_registry { equal((true, "/managed".to_owned(), 1)) } }
     expect(reentrant_destructor()) as destructor_scope { to permits_reentrant_native_drop { equal((1, "/managed".to_owned())) } }
+    expect(reading_destructor(cleanup)) as reading_destructor_outside_a_handle_drop {
+        let cleanup = ScopeCleanup::Collection;
+        to reads_the_other_request_during_a_collection {
+            equal(Reads { read: vec![Ok("/managed".to_owned())], returned: Ok(Some(1)) })
+        }
+        when the_scope_closes {
+            let cleanup = ScopeCleanup::Close;
+            to finds_the_requests_of_the_scope_closed {
+                equal(Reads { read: vec![Err(AccessError::Closed), Err(AccessError::Closed)], returned: Ok(None) })
+            }
+        }
+    }
     expect(destructor_panic(unwinding)) as destructor_panic {
         let unwinding = false;
         to closes_all_entries_before_resuming { equal((true, 2, true)) }
         when scope_unwinds { let unwinding = true; to avoids_a_second_panic { equal((true, 2, true)) } }
+    }
+    expect(panicking_destructor(cleanup)) as panicking_destructor_outside_a_close {
+        let cleanup = PanicCleanup::Collection;
+        to resumes_the_panic_from_the_collection_after_destroying_every_retired_request {
+            equal(AfterAPanic {
+                panic: Some("controlled native destructor panic".to_owned()),
+                aftermath: Aftermath { destroyed: 2, on_origin: true, kept: Ok("/managed".to_owned()) },
+            })
+        }
+        when the_last_handle_drops_on_its_origin {
+            let cleanup = PanicCleanup::LastHandleOnOrigin;
+            // Whether the panic leaves the drop of the handle is not decided here.
+            to destroys_the_request_once_and_keeps_the_scope_serving {
+                have(aftermath) equal(Aftermath { destroyed: 1, on_origin: true, kept: Ok("/managed".to_owned()) })
+            }
+        }
+        // The collection of the root future of RequestRuntime: runtime_retirement_of_a_native_request_whose_destructor_panics.
     }
     expect(ENTRIES.map(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal([Some((1, true)), Some((1, true))]) } }
     expect(ENTRIES.map(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {

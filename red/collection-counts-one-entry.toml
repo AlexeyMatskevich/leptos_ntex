@@ -1,0 +1,11 @@
+about = "RequestScope::collect returns at most one however many entries it removed"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_request_retirement::when_final_drop_is_foreign::when_several_requests_retire::to_counts_each_collected_request",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let count = entries.len();\n"
+replace = "        let count = entries.len().min(1);\n"

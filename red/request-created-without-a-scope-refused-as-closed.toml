@@ -1,0 +1,13 @@
+about = "Request::try_new on a thread without an open request scope reports Closed instead of MissingScope"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_creation::when_no_scope::to_reports_missing_scope",
+    "expect_creation::when_no_scope::when_the_scope_of_the_thread_has_closed::to_reports_missing_scope",
+    "expect_creation::when_no_scope::when_a_scope_is_open_only_on_another_thread::to_reports_missing_scope",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        None => current_registry().ok_or(RequestAccessError::MissingScope)?,\n"
+replace = "        None => current_registry().ok_or(RequestAccessError::Closed)?,\n"

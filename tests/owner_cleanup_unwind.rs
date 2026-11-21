@@ -85,8 +85,17 @@ enum Child {
     /// The response of `handle_response_inner`, dropped before its end.
     Dropped(Step, Drop),
     /// A request scope whose native request panics with [`BODY_PANIC`]
-    /// when it is dropped, closed while a panic of the caller unwinds.
+    /// when it is dropped, closed while a panic of the caller unwinds and a
+    /// handle of that request is held.
     ScopeClosedWhileUnwinding,
+    /// The last handle of a native request that panics with [`BODY_PANIC`]
+    /// when it is dropped, dropped on its origin while a panic of the caller
+    /// unwinds and its scope is open.
+    LastHandleDroppedWhileUnwinding,
+    /// A request scope with two native requests that each panic with
+    /// [`BODY_PANIC`] when they are dropped, closed while their handles are
+    /// held and no panic unwinds.
+    ScopeClosedOverTwoPanickingRequests,
 }
 
 #[derive(Debug, PartialEq)]
@@ -156,6 +165,8 @@ fn child_of_the_environment() -> Child {
         Child::Dropped(Step::Hook, Drop::Plainly),
         Child::Dropped(Step::Hook, Drop::WhileUnwinding),
         Child::ScopeClosedWhileUnwinding,
+        Child::LastHandleDroppedWhileUnwinding,
+        Child::ScopeClosedOverTwoPanickingRequests,
     ]
     .into_iter()
     .find(|child| format!("{child:?}") == name)
@@ -181,6 +192,14 @@ fn run_child() -> ! {
         }
         Child::ScopeClosedWhileUnwinding => {
             closed_while_unwinding();
+            None
+        }
+        Child::LastHandleDroppedWhileUnwinding => {
+            last_handle_dropped_while_unwinding();
+            None
+        }
+        Child::ScopeClosedOverTwoPanickingRequests => {
+            closed_over_two_panicking_requests();
             None
         }
     }));
@@ -317,15 +336,39 @@ fn dropped(step: Step, drop: Drop) {
     });
 }
 
-/// Opens a request scope, registers a native request in it whose
-/// destruction panics, and panics while it holds the scope.
-fn closed_while_unwinding() {
-    let _scope = RequestScope::new();
+/// Registers in the current scope a native request whose destruction
+/// panics, and returns its handle.
+fn panicking_request() -> Request {
     let native = test::TestRequest::default().to_http_request();
     native.extensions_mut().insert(PanicsWhenDropped(true));
-    let _request = Request::new(&native);
-    std::mem::drop(native);
+    Request::new(&native)
+}
+
+/// Opens a request scope, registers a native request in it whose
+/// destruction panics, and panics while it holds the scope and the handle;
+/// the scope is declared after the handle, so the unwind closes it first.
+fn closed_while_unwinding() {
+    let scope = RequestScope::new();
+    let _request = panicking_request();
+    let _scope = scope;
     panic!("{CALLER_PANIC}");
+}
+
+/// Opens a request scope, registers a native request in it whose
+/// destruction panics, and panics while it holds the scope and the handle;
+/// the handle is declared after the scope, so the unwind drops it first.
+fn last_handle_dropped_while_unwinding() {
+    let _scope = RequestScope::new();
+    let _request = panicking_request();
+    panic!("{CALLER_PANIC}");
+}
+
+/// Opens a request scope, registers two native requests in it whose
+/// destruction panics, and closes the scope while it holds their handles.
+fn closed_over_two_panicking_requests() {
+    let scope = RequestScope::new();
+    let _requests = [panicking_request(), panicking_request()];
+    std::mem::drop(scope);
 }
 
 lets_expect! {
@@ -334,6 +377,24 @@ lets_expect! {
             equal(Observation {
                 exit_code: Some(0),
                 outcome: Some(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")),
+            })
+        }
+    }
+
+    expect(observe(Child::LastHandleDroppedWhileUnwinding)) as the_last_handle_of_a_request_dropped_while_a_panic_unwinds {
+        to lets_that_panic_go_on_past_a_panicking_native_destructor {
+            equal(Observation {
+                exit_code: Some(0),
+                outcome: Some(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")),
+            })
+        }
+    }
+
+    expect(observe(Child::ScopeClosedOverTwoPanickingRequests)) as a_request_scope_closed_over_two_native_requests_whose_destructors_panic {
+        to resumes_one_destructor_panic_after_the_whole_batch {
+            equal(Observation {
+                exit_code: Some(0),
+                outcome: Some(format!("escaped {BODY_PANIC}, 0 cleanup hook runs")),
             })
         }
     }
