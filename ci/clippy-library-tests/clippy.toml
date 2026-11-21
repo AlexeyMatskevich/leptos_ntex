@@ -10,6 +10,7 @@ disallowed-methods = [
     { path = "std::net::TcpStream::connect", reason = "the library tests connect to a server with support::wire::TcpPeer in tests/support/wire.rs, which bounds each read and write and reads responses with the readers of that module; a fixture whose observation is a connection that stalls allows the call and names why" },
     { path = "std::net::TcpStream::connect_timeout", reason = "the library tests connect to a server with support::wire::TcpPeer in tests/support/wire.rs, which bounds each read and write and reads responses with the readers of that module; a fixture whose observation is a connection that stalls allows the call and names why" },
     { path = "std::env::temp_dir", reason = "a test takes a temporary directory from support::root::TempRoot in tests/support/root.rs" },
+    { path = "std::os::unix::net::UnixListener::bind", reason = "a test makes a socket with make_socket in src/fs_boundary_specs.rs, which binds it to a path that fits in sun_path" },
 ]
 disallowed-macros = [
     { path = "ntex::main", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },

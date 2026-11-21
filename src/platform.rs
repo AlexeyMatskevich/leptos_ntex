@@ -58,6 +58,22 @@ mod imp {
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
     }
 
+    /// The error that an open for reading with `O_NONBLOCK` gives for a
+    /// socket: `ENXIO` on Linux and Android.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SOCKET_OPEN_ERROR: rustix::io::Errno = rustix::io::Errno::NXIO;
+
+    /// The error that an open for reading with `O_NONBLOCK` gives for a
+    /// socket: `EOPNOTSUPP` on the Unix targets other than Linux and Android.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const SOCKET_OPEN_ERROR: rustix::io::Errno = rustix::io::Errno::OPNOTSUPP;
+
+    /// Whether `error`, of an open for reading with `O_NONBLOCK`, is the one
+    /// that the open gives for a socket on this target: `SOCKET_OPEN_ERROR`.
+    pub(crate) fn names_no_regular_file(error: &io::Error) -> bool {
+        rustix::io::Errno::from_io_error(error) == Some(SOCKET_OPEN_ERROR)
+    }
+
     /// Sets `O_NOFOLLOW | O_NONBLOCK` on `options`.
     pub(crate) fn unfollowed(options: &mut cap_std::fs::OpenOptions) {
         use cap_std::fs::OpenOptionsExt;
@@ -306,6 +322,11 @@ mod imp {
 
     /// Leaves `options` as they are.
     pub(crate) fn nonblocking(_options: &mut cap_std::fs::OpenOptions) {}
+
+    /// `false`.
+    pub(crate) fn names_no_regular_file(_error: &io::Error) -> bool {
+        false
+    }
 
     /// Leaves `options` as they are.
     pub(crate) fn unfollowed(_options: &mut cap_std::fs::OpenOptions) {}

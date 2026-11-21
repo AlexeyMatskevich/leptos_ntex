@@ -1,4 +1,4 @@
-about = "an open that fails is not followed by a look at the entry, so a socket at the name, or a symlink to one, gives the error of the open in place of the error of an entry that is not a regular file"
+about = "the error of a failed open is not classified, so a socket at the name, or a symlink to one, gives the error of the open in place of the error of an entry that is not a regular file"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
@@ -9,9 +9,10 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                return Err(match dir.metadata(path) {
-                    Ok(status) if !status.is_file() => not_regular(),
-                    _ => error,
+                return Err(if crate::platform::names_no_regular_file(&error) {
+                    not_regular()
+                } else {
+                    error
                 });
 """
 replace = """

@@ -316,16 +316,27 @@ enum Since {
     Removed,
 }
 
+/// What becomes of the name `folder/file` when the open of the [`Located`]
+/// has failed and its error is not yet classified.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterTheFailedOpen {
+    /// Nothing.
+    Nothing,
+    /// The entry is removed.
+    Removed,
+    /// The entry is removed, and a directory takes its name.
+    ReplacedByADirectory,
+}
+
 /// What is read from the file that [`Located::open`] opens for the entry
 /// `folder/file`, which `since` says what becomes of after
-/// [`Directory::locate`] found it, or the class of its fault.
-fn opened(since: Since) -> Result<String, Fault> {
+/// [`Directory::locate`] found it and `after` when the open failed, or the
+/// class of its fault.
+fn opened(since: Since, after: AfterTheFailedOpen) -> Result<String, Fault> {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     use std::{
         io::Read,
-        os::unix::{
-            fs::{PermissionsExt, symlink},
-            net::UnixListener,
-        },
+        os::unix::fs::{PermissionsExt, symlink},
     };
     let parent = TempRoot::new("opened_entry");
     let site = parent.join("site");
@@ -380,17 +391,13 @@ fn opened(since: Since) -> Result<String, Fault> {
             fs::remove_file(&entry).unwrap();
             make_fifo(&entry);
         }
-        Since::ReplacedByASocket => {
-            fs::remove_file(&entry).unwrap();
-            _listener = Some(UnixListener::bind(&entry).expect("the socket of the site"));
-        }
+        Since::ReplacedByASocket => _listener = Some(make_socket(&parent, &entry)),
         Since::ReplacedByASymlinkOutOfTheRoot => {
             fs::remove_file(&entry).unwrap();
             symlink(parent.join("outside/file"), &entry).unwrap();
         }
         Since::ReplacedByASymlinkToASocket => {
-            let socket = folder.join("socket");
-            _listener = Some(UnixListener::bind(&socket).expect("the socket of the site"));
+            _listener = Some(make_socket(&parent, &folder.join("socket")));
             fs::remove_file(&entry).unwrap();
             symlink("socket", &entry).unwrap();
         }
@@ -420,9 +427,31 @@ fn opened(since: Since) -> Result<String, Fault> {
             "the path of the entry leads out of the site root"
         );
     }
+    let (changed, change_seen) = std::sync::mpsc::channel();
+    let _armed = (after != AfterTheFailedOpen::Nothing).then(|| {
+        arm_blocking(
+            BlockingStep::OpenFailed,
+            Key::address(located.dir()),
+            BlockingAction::Run(Box::new({
+                let entry = entry.clone();
+                move || {
+                    fs::remove_file(&entry)?;
+                    if after == AfterTheFailedOpen::ReplacedByADirectory {
+                        fs::create_dir(&entry)?;
+                    }
+                    changed.send(()).map_err(io::Error::other)
+                }
+            })),
+        )
+    });
+    let opened = located.open();
+    if after != AfterTheFailedOpen::Nothing {
+        change_seen
+            .try_recv()
+            .expect("the name changes after the open failed");
+    }
     let mut content = String::new();
-    located
-        .open()
+    opened
         .map_err(class)?
         .file
         .read_to_string(&mut content)
@@ -1064,10 +1093,7 @@ fn through_a_symlink_to(
             make_fifo(&site.join("target"));
             None
         }
-        NotAFile::Socket => Some(
-            std::os::unix::net::UnixListener::bind(site.join("target"))
-                .expect("the socket of the site"),
-        ),
+        NotAFile::Socket => Some(make_socket(&parent, &site.join("target"))),
         NotAFile::Directory => {
             fs::create_dir(site.join("target")).expect("the directory of the site");
             None
@@ -2826,11 +2852,16 @@ lets_expect! {
             to is_the_root_of_the_other_call { equal(Ok(true)) }
         }
     }
-    expect(support::blocking::bounded("the open of a located entry", move || opened(since))) as the_opened_located_entry {
+    expect(support::blocking::bounded("the open of a located entry", move || opened(since, after))) as the_opened_located_entry {
         let since = Since::Nothing;
+        let after = AfterTheFailedOpen::Nothing;
         to opens_the_file { equal(found("INSIDE")) }
         when another_regular_file_replaced_the_file { let since = Since::ReplacedByAnotherRegularFile; to opens_the_file_that_the_name_holds { equal(found("REPLACED")) } }
-        when the_file_can_no_longer_be_read { let since = Since::MadeUnreadable; to fails { equal(Err(Fault::Failed)) } }
+        when the_file_can_no_longer_be_read {
+            let since = Since::MadeUnreadable;
+            to fails { equal(Err(Fault::Failed)) }
+            when a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByADirectory; to fails { equal(Err(Fault::Failed)) } }
+        }
         when its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedWithinTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
         when its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedOutOfTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
         // Whether an absence is due, as the file is gone, or a refusal, as
@@ -2840,7 +2871,11 @@ lets_expect! {
         when its_directory_can_no_longer_be_searched { let since = Since::DirectoryMadeUnsearchable; to fails { equal(Err(Fault::Failed)) } }
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
         when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
-        when a_socket_replaced_the_file { let since = Since::ReplacedByASocket; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_socket_replaced_the_file {
+            let since = Since::ReplacedByASocket;
+            to is_refused { equal(Err(Fault::Refused)) }
+            when the_socket_is_removed_after_the_open_failed { let after = AfterTheFailedOpen::Removed; to is_refused { equal(Err(Fault::Refused)) } }
+        }
         when a_symlink_out_of_the_root_replaced_the_file { let since = Since::ReplacedByASymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
         when a_symlink_to_a_socket_replaced_the_file { let since = Since::ReplacedByASymlinkToASocket; to is_refused { equal(Err(Fault::Refused)) } }
         // Whether the target of a symlink to a file of the site root that
@@ -3036,6 +3071,20 @@ fn make_fifo(path: &Path) {
     );
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .expect("the permissions of the FIFO fixture");
+}
+
+/// A listening socket at `at`, bound to `s` right under `root` and renamed
+/// to `at`, so that the bound path fits in `sun_path` however deep `at` is.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the socket fixture binds its socket to a short path under its root"
+)]
+fn make_socket(root: &Path, at: &Path) -> std::os::unix::net::UnixListener {
+    let bound = root.join("s");
+    let listener =
+        std::os::unix::net::UnixListener::bind(&bound).expect("the socket of the fixture");
+    fs::rename(&bound, at).expect("the socket of the fixture takes its name");
+    listener
 }
 
 /// `not-regular`, or the kind of the error of `error`.
