@@ -1,0 +1,12 @@
+about = "a batch of destructor steps resumes the panic of a step at once on a thread that was not unwinding, so the steps after it do not run"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_batch_of_destructor_steps::when_one_step_panics::to_runs_the_steps_after_it_and_then_resumes_its_panic",
+    "owner::specs::expect_a_batch_of_destructor_steps::when_several_steps_panic::to_resumes_the_panic_of_the_first_after_the_last_step",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                Panics::Resume => {\n"
+replace = "                Panics::Resume => {\n                    if !unwinding {\n                        payload.resume();\n                    }\n"

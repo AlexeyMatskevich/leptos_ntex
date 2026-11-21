@@ -6,7 +6,9 @@
 //! drop, and the shell that [`spawn`] makes for a task on the ntex runtime
 //! destroys the task, when it is dropped before the task ends, in the place
 //! that [`spawn`] was given for the task, as [`Life::here`] says; and the
-//! close of the request scope of a life ends it as [`end_lives`] says.
+//! close of the request scope of a life ends it as [`end_lives`] says; and a
+//! batch of destructor steps runs each step and lets out at most one panic,
+//! as [`finish_all`] says.
 
 use super::*;
 use futures::{Stream, StreamExt};
@@ -954,7 +956,98 @@ fn place_of_a_dropped_task(place: PlaceOfTheTask) -> Option<Here> {
     seen.take()
 }
 
+/// The steps of the batch of [`a_batch_of_destructor_steps`], in order, each
+/// with the text of its panic.
+const STEPS: [(&str, &str); 3] = [
+    ("first", "the first step of a batch fails"),
+    ("second", "the second step of a batch fails"),
+    ("third", "the third step of a batch fails"),
+];
+
+/// The text of the panic that unwinds when the batch begins.
+const UNWIND: &str = "the panic that unwinds before the batch";
+
+/// What a batch of destructor steps did.
+#[derive(Debug, PartialEq)]
+struct Batch {
+    /// The names of the steps that ran, in order.
+    ran: Vec<&'static str>,
+    /// The text of the panic that left the batch, or that the thread
+    /// unwound with after it; `None` when the batch returned.
+    left: Option<String>,
+}
+
+/// Runs the three [`STEPS`] with [`finish_all`]; each step named in
+/// `panicking` panics after it records its name. With `unwinding`, the batch
+/// runs in a destructor while the thread unwinds with [`UNWIND`].
+fn a_batch_of_destructor_steps(panicking: &[&str], unwinding: bool) -> Batch {
+    /// Runs its batch with [`finish_all`] when it is dropped.
+    struct RunsWhenDropped(Vec<Box<dyn FnOnce()>>);
+    impl Drop for RunsWhenDropped {
+        fn drop(&mut self) {
+            finish_all(std::mem::take(&mut self.0));
+        }
+    }
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let steps: Vec<Box<dyn FnOnce()>> = STEPS
+        .into_iter()
+        .map(|(name, text)| {
+            let ran = ran.clone();
+            let panics = panicking.contains(&name);
+            Box::new(move || {
+                ran.borrow_mut().push(name);
+                if panics {
+                    std::panic::resume_unwind(Box::new(text));
+                }
+            }) as Box<dyn FnOnce()>
+        })
+        .collect();
+    let left = if unwinding {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _batch = RunsWhenDropped(steps);
+            std::panic::resume_unwind(Box::new(UNWIND))
+        }))
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish_all(steps)))
+    };
+    Batch {
+        ran: ran.take(),
+        left: left.err().map(|payload| {
+            payload
+                .downcast_ref::<&str>()
+                .map_or_else(String::new, |text| (*text).to_owned())
+        }),
+    }
+}
+
 lets_expect! {
+    expect(a_batch_of_destructor_steps(panicking, unwinding)) as a_batch_of_destructor_steps {
+        let panicking: &[&str] = &[];
+        let unwinding = false;
+        to runs_every_step_in_order_and_returns {
+            equal(Batch { ran: vec!["first", "second", "third"], left: None })
+        }
+        when one_step_panics {
+            let panicking: &[&str] = &["second"];
+            to runs_the_steps_after_it_and_then_resumes_its_panic {
+                equal(Batch { ran: vec!["first", "second", "third"], left: Some("the second step of a batch fails".to_owned()) })
+            }
+        }
+        when several_steps_panic {
+            let panicking: &[&str] = &["first", "second"];
+            to resumes_the_panic_of_the_first_after_the_last_step {
+                equal(Batch { ran: vec!["first", "second", "third"], left: Some("the first step of a batch fails".to_owned()) })
+            }
+            when the_thread_is_already_unwinding {
+                let unwinding = true;
+                to runs_every_step_and_lets_the_unwind_go_on {
+                    equal(Batch { ran: vec!["first", "second", "third"], left: Some("the panic that unwinds before the batch".to_owned()) })
+                }
+            }
+        }
+        // A panic resumed from a step while the thread unwinds aborts the process: tests/owner_cleanup_unwind.rs.
+    }
+
     expect(woken_by_a_stop(held, polled, stop, before)) as a_value_that_a_life_holds {
         let held = Held::Future;
         let polled = true;

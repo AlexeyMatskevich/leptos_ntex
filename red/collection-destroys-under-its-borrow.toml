@@ -3,6 +3,7 @@ spec = "tests/managed_request.rs"
 target = "managed_request"
 fails = [
     "expect_reading_destructor_outside_a_handle_drop::to_reads_the_other_request_during_a_collection",
+    "expect_a_native_destructor_that_registers_a_request::when_a_collection_runs_it::to_registers_the_request_in_the_open_scope",
 ]
 
 [[edit]]

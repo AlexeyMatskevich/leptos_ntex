@@ -1,0 +1,11 @@
+about = "a batch of destructor steps keeps the panic of each step in place of the one before, so it resumes its last panic"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_batch_of_destructor_steps::when_several_steps_panic::to_resumes_the_panic_of_the_first_after_the_last_step",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                    if first_panic.is_none() {\n                        first_panic = Some(payload);\n                    }\n"
+replace = "                    first_panic = Some(payload);\n"

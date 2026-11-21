@@ -1,0 +1,12 @@
+about = "closing a request scope leaves it among the scopes of its thread while the destructors of its requests run, so a request that such a destructor registers goes into the scope that is closing"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_a_native_destructor_that_registers_a_request::when_the_close_of_its_scope_runs_it::to_reports_missing_scope",
+    "expect_a_native_destructor_that_registers_a_request::when_the_close_of_its_scope_runs_it::when_a_scope_opened_before_it_is_open_on_the_thread::to_registers_the_request_in_that_scope",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let _ = SCOPES.try_with(|scopes| {\n        scopes\n            .borrow_mut()\n            .retain(|scope| scope.as_ptr() != Rc::as_ptr(registry))\n    });\n"
+replace = ""

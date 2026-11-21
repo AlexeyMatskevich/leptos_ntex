@@ -1,0 +1,11 @@
+about = "the drop of the last handle of a request on its origin keeps the entries of the scope borrowed while it destroys the native request"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_a_native_destructor_that_registers_a_request::to_registers_the_request_in_the_open_scope",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                let entry = registry.entries.borrow_mut().remove(&self.id);\n                drop_entries(entry);\n"
+replace = "                let mut entries = registry.entries.borrow_mut();\n                let entry = entries.remove(&self.id);\n                drop_entries(entry);\n"

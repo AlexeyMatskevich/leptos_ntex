@@ -4,7 +4,10 @@ target = "managed_request"
 fails = [
     "expect_retirement_wakeup::to_wakes_the_root_after_pending",
     "expect_retirement_wakeup::when_drop_occurs_during_inner_poll::to_wakes_the_next_collection",
+    "expect_runtime_retirement_while_the_root_future_waits::to_destroys_the_request_on_its_origin_without_another_wake",
+    "expect_runtime_retirement_while_the_root_future_waits::when_its_native_destructor_retires_another_request_during_the_collection::to_destroys_both_requests_on_their_origin",
 ]
+timeout = 300
 
 [[edit]]
 file = "src/request.rs"

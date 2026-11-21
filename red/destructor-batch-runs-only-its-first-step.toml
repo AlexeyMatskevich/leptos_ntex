@@ -1,0 +1,11 @@
+about = "a batch of destructor steps runs its first step only"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_batch_of_destructor_steps::to_runs_every_step_in_order_and_returns",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    for step in steps {\n"
+replace = "    for step in steps.into_iter().take(1) {\n"

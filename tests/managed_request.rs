@@ -13,7 +13,10 @@ use ntex::web::test::TestRequest;
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
     thread::{self, ThreadId},
 };
@@ -842,6 +845,332 @@ fn wakeup(window: DropWindow) -> (usize, usize, usize, bool) {
     ntex::rt::Runner::block_on(&runner, future).expect("controlled runtime completes successfully");
     fixture.result.lock().unwrap().take().unwrap()
 }
+/// A native value that drops the last handle of another request on another
+/// thread when it is dropped.
+struct RetiresAnotherWhenDropped(Option<Request>);
+impl Drop for RetiresAnotherWhenDropped {
+    fn drop(&mut self) {
+        let other = self.0.take();
+        thread::spawn(move || drop(other)).join().unwrap();
+    }
+}
+/// Sends on its channel when it is dropped.
+struct SignalsWhenDropped(std::sync::mpsc::Sender<()>);
+impl Drop for SignalsWhenDropped {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+/// The step deadline of the suite.
+fn step() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        support::runtime::limits_from(
+            std::env::var_os(support::runtime::DEADLINE_VARIABLE).as_deref(),
+        )
+        .step_ms,
+    )
+}
+/// The waker that [`PollsWhenWoken`] gives its future: a wake marks the
+/// future woken and wakes the runtime under that runner.
+#[derive(Default)]
+struct RootWake {
+    woken: AtomicBool,
+    runtime: Mutex<Option<std::task::Waker>>,
+}
+impl futures::task::ArcWake for RootWake {
+    fn wake_by_ref(arc: &Arc<Self>) {
+        arc.woken.store(true, Ordering::SeqCst);
+        if let Some(runtime) = arc.runtime.lock().unwrap().as_ref() {
+            runtime.wake_by_ref();
+        }
+    }
+}
+/// A runner over `ntex::rt::DefaultRuntime` that polls its future once and
+/// then only after a wake of the waker that it gave the future, and sends on
+/// `pending` after each poll of the future that returned `Pending`.
+struct PollsWhenWoken {
+    wake: Arc<RootWake>,
+    pending: std::sync::mpsc::Sender<()>,
+}
+impl ntex::rt::Runner for PollsWhenWoken {
+    fn block_on(&self, mut future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
+        let wake = self.wake.clone();
+        let pending = self.pending.clone();
+        let waker = futures::task::waker(wake.clone());
+        let mut first = true;
+        let polled = poll_fn(move |cx| {
+            // The waker of the runtime is kept before the mark is read, so a
+            // wake between the two polls the future again.
+            *wake.runtime.lock().unwrap() = Some(cx.waker().clone());
+            let woken = wake.woken.swap(false, Ordering::SeqCst);
+            if !std::mem::take(&mut first) && !woken {
+                return Poll::Pending;
+            }
+            let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+            if poll.is_pending() {
+                let _ = pending.send(());
+            }
+            poll
+        });
+        ntex::rt::Runner::block_on(&ntex::rt::DefaultRuntime, Box::pin(polled))
+    }
+}
+/// The retirement that the root future of [`retirement_while_the_root_waits`]
+/// waits for.
+#[derive(Clone, Copy)]
+enum RootRetirement {
+    /// The last handle of one request drops on another thread.
+    OfOneRequest,
+    /// The last handle of a request drops on another thread, and its native
+    /// destructor drops the last handle of a second request on another
+    /// thread while the root future collects the first.
+    OfAnotherDuringTheCollection,
+}
+/// Drops on another thread, after the root future of a runtime returned
+/// `Pending`, the last handle of a request, while that root future waits for
+/// nothing but the outcome of the fixture: whether the native request that
+/// `retirement` destroys last was destroyed within the step deadline. On
+/// success, how many native requests were destroyed and whether each on the
+/// thread of the runtime.
+fn retirement_while_the_root_waits(retirement: RootRetirement) -> Result<(usize, bool), String> {
+    let wake = Arc::new(RootWake::default());
+    let (pending, parked) = std::sync::mpsc::channel();
+    let (signal, destroyed) = std::sync::mpsc::channel();
+    let held = Arc::new(Mutex::new(None::<Request>));
+    let outcome = Arc::new(Mutex::new(None::<Result<(), String>>));
+    let foreign = thread::spawn({
+        let (wake, held, outcome) = (wake.clone(), held.clone(), outcome.clone());
+        move || {
+            let request = loop {
+                parked
+                    .recv_timeout(step())
+                    .expect("the root future returns Pending after it gives out its request");
+                if let Some(request) = held.lock().unwrap().take() {
+                    break request;
+                }
+            };
+            drop(request);
+            let destroyed = destroyed.recv_timeout(step()).map_err(|_| {
+                "the native request was not destroyed while the root future waited".to_owned()
+            });
+            *outcome.lock().unwrap() = Some(destroyed);
+            futures::task::ArcWake::wake_by_ref(&wake);
+        }
+    });
+    let runner = RequestRuntime::new(PollsWhenWoken { wake, pending });
+    let result = support::runtime::run_with(runner, move || async move {
+        let seen = Seen::default();
+        let origin = thread::current().id();
+        let last = native(&seen);
+        last.extensions_mut().insert(SignalsWhenDropped(signal));
+        let first = match retirement {
+            RootRetirement::OfOneRequest => last,
+            RootRetirement::OfAnotherDuringTheCollection => {
+                let second = Request::new(&last);
+                drop(last);
+                let first = native(&seen);
+                first
+                    .extensions_mut()
+                    .insert(RetiresAnotherWhenDropped(Some(second)));
+                first
+            }
+        };
+        *held.lock().unwrap() = Some(Request::new(&first));
+        drop(first);
+        // The wait registers no waker: only the fixture wakes the root for it.
+        poll_fn(|_| {
+            outcome
+                .lock()
+                .unwrap()
+                .take()
+                .map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+        .map(|()| (seen.count(), seen.all_on(origin)))
+    });
+    foreign.join().unwrap();
+    result
+}
+/// The cleanup of a scope that runs a native destructor that registers a
+/// request.
+#[derive(Clone, Copy)]
+enum RegisteringCleanup {
+    /// The drop of the last handle on its origin.
+    LastHandleOnOrigin,
+    /// `RequestScope::collect` after the last handle dropped on another
+    /// thread.
+    Collection,
+    /// The close of the scope.
+    Close,
+}
+#[derive(Debug, PartialEq)]
+struct Registered {
+    /// What each registration made by a destructor gave: the path read
+    /// through the new handle, or the error of the registration.
+    during: Vec<Result<String, AccessError>>,
+    /// What the registered handle reads after the cleanup returned; `None`
+    /// when no handle was registered.
+    afterwards: Option<Result<String, AccessError>>,
+    /// The text of a panic that left the cleanup; `None` when it returned.
+    left: Option<String>,
+}
+/// A native value whose destructor registers a request for `/late` with
+/// `Request::try_new`, records what the registration gave, and keeps the
+/// handle that it got.
+struct RegistersWhenDropped {
+    during: Arc<Mutex<Vec<Result<String, AccessError>>>>,
+    late: Arc<Mutex<Option<Request>>>,
+}
+impl Drop for RegistersWhenDropped {
+    fn drop(&mut self) {
+        let native = TestRequest::with_uri("/late").to_http_request();
+        let registered = Request::try_new(&native);
+        let read = registered
+            .as_ref()
+            .map_err(|error| *error)
+            .and_then(|late| late.with(|native| native.path().to_owned()));
+        self.during.lock().unwrap().push(read);
+        *self.late.lock().unwrap() = registered.ok();
+    }
+}
+/// Runs `cleanup` over a request whose native destructor registers a
+/// request; with `beside`, a scope opened before the scope of the request
+/// stays open until the fixture has read the registered handle.
+fn registering_destructor(cleanup: RegisteringCleanup, beside: bool) -> Registered {
+    let outer = beside.then(RequestScope::new);
+    let mut scope = Some(RequestScope::new());
+    let during = Arc::default();
+    let late = Arc::default();
+    let native = TestRequest::with_uri("/managed").to_http_request();
+    native.extensions_mut().insert(RegistersWhenDropped {
+        during: Arc::clone(&during),
+        late: Arc::clone(&late),
+    });
+    let mut held = Some(Request::new(&native));
+    drop(native);
+    let caught = support::panics::quiet(|| match cleanup {
+        RegisteringCleanup::LastHandleOnOrigin => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(held.take())))
+        }
+        RegisteringCleanup::Collection => {
+            let request = held.take();
+            thread::spawn(move || drop(request)).join().unwrap();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(scope) = &scope {
+                    scope.collect();
+                }
+            }))
+        }
+        RegisteringCleanup::Close => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(scope.take())))
+        }
+    });
+    let registered = Registered {
+        during: std::mem::take(&mut *during.lock().unwrap()),
+        afterwards: late
+            .lock()
+            .unwrap()
+            .take()
+            .map(|late: Request| late.with(|native| native.path().to_owned())),
+        left: caught.err().map(|payload| panic_text(&*payload)),
+    };
+    drop((held, scope, outer));
+    registered
+}
+/// What a runner of the root future observes of the waker that it gave the
+/// root, after the scope of the runtime closed while a handle of one of its
+/// requests is held.
+#[derive(Debug, PartialEq)]
+struct PastTheClose {
+    /// Whether nothing holds that waker any more.
+    waker_released: bool,
+    /// The wakes of that waker after the close, when the held handle drops
+    /// on another thread.
+    later_wakes: usize,
+    /// What the call of the runtime gave: `Ok(Ok(()))` when it returned
+    /// `Ok`, `Ok(Err(text))` when it returned an error, and `Err(text)` when
+    /// it unwound, with the text of the error or of the panic.
+    runner: Result<Result<(), String>, String>,
+}
+/// A waker that counts its wakes into a counter that outlives it.
+struct CountsWakes(Arc<AtomicUsize>);
+impl futures::task::ArcWake for CountsWakes {
+    fn wake_by_ref(arc: &Arc<Self>) {
+        arc.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+/// How [`OnePollRunner`] ends after its poll.
+#[derive(Clone, Copy)]
+enum RunnerEnd {
+    /// It returns `Ok(())`.
+    Returns,
+    /// It returns an error.
+    ReturnsAnError,
+    /// It unwinds.
+    Panics,
+}
+/// A runner that polls the root future once with a waker of [`CountsWakes`],
+/// keeps nothing of that waker, and ends as `end` says.
+struct OnePollRunner {
+    waker: Arc<Mutex<Weak<CountsWakes>>>,
+    wakes: Arc<AtomicUsize>,
+    end: RunnerEnd,
+}
+impl ntex::rt::Runner for OnePollRunner {
+    fn block_on(&self, mut future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
+        let counting = Arc::new(CountsWakes(self.wakes.clone()));
+        *self.waker.lock().unwrap() = Arc::downgrade(&counting);
+        let waker = futures::task::waker(counting);
+        assert!(
+            future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_ready()
+        );
+        drop(waker);
+        match self.end {
+            RunnerEnd::Returns => Ok(()),
+            RunnerEnd::ReturnsAnError => Err(Box::new("the runner fails")),
+            RunnerEnd::Panics => std::panic::resume_unwind(Box::new("the runner fails")),
+        }
+    }
+}
+/// Runs a root future that registers a request and gives its handle out on
+/// a runner that ends as `end` says, and drops that handle on another thread
+/// after the runtime returned or unwound.
+fn root_waker_past_the_close(end: RunnerEnd) -> PastTheClose {
+    let waker = Arc::new(Mutex::new(Weak::new()));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let held = Arc::new(Mutex::new(None));
+    let inside = held.clone();
+    let runner = RequestRuntime::new(OnePollRunner {
+        waker: waker.clone(),
+        wakes: wakes.clone(),
+        end,
+    });
+    // The Runner is the subject of the leaf, so it runs the future without a System.
+    let ended = support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ntex::rt::Runner::block_on(
+                &runner,
+                Box::pin(async move {
+                    *inside.lock().unwrap() = Some(request(&Seen::default()));
+                }),
+            )
+        }))
+    });
+    let waker_released = waker.lock().unwrap().upgrade().is_none();
+    let before = wakes.load(Ordering::SeqCst);
+    let request = held.lock().unwrap().take();
+    thread::spawn(move || drop(request)).join().unwrap();
+    PastTheClose {
+        waker_released,
+        later_wakes: wakes.load(Ordering::SeqCst) - before,
+        runner: ended
+            .map(|returned| returned.map_err(|error| panic_text(&*error)))
+            .map_err(|payload| panic_text(&*payload)),
+    }
+}
 fn debug_is_private() -> bool {
     let _scope = RequestScope::new();
     let request = request(&Seen::default());
@@ -968,7 +1297,44 @@ lets_expect! {
         }
         // The collection of the root future of RequestRuntime: runtime_retirement_of_a_native_request_whose_destructor_panics.
     }
+    expect(registering_destructor(cleanup, beside)) as a_native_destructor_that_registers_a_request {
+        let cleanup = RegisteringCleanup::LastHandleOnOrigin;
+        let beside = false;
+        to registers_the_request_in_the_open_scope {
+            equal(Registered { during: vec![Ok("/late".to_owned())], afterwards: Some(Ok("/late".to_owned())), left: None })
+        }
+        when a_collection_runs_it {
+            let cleanup = RegisteringCleanup::Collection;
+            to registers_the_request_in_the_open_scope {
+                equal(Registered { during: vec![Ok("/late".to_owned())], afterwards: Some(Ok("/late".to_owned())), left: None })
+            }
+        }
+        // The collection of the root future of RequestRuntime runs the same collection in the same open scope; its
+        // panic policy: runtime_retirement_of_a_native_request_whose_destructor_panics.
+        when the_close_of_its_scope_runs_it {
+            let cleanup = RegisteringCleanup::Close;
+            to reports_missing_scope {
+                equal(Registered { during: vec![Err(AccessError::MissingScope)], afterwards: None, left: None })
+            }
+            when a_scope_opened_before_it_is_open_on_the_thread {
+                let beside = true;
+                to registers_the_request_in_that_scope {
+                    equal(Registered { during: vec![Ok("/late".to_owned())], afterwards: Some(Ok("/late".to_owned())), left: None })
+                }
+            }
+            // A scope opened after it was the current scope before the close and stays it: nested_scopes.
+        }
+    }
     expect(ENTRIES.map(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal([Some((1, true)), Some((1, true))]) } }
+    expect(retirement_while_the_root_waits(retirement)) as runtime_retirement_while_the_root_future_waits {
+        let retirement = RootRetirement::OfOneRequest;
+        to destroys_the_request_on_its_origin_without_another_wake { equal(Ok((1, true))) }
+        when its_native_destructor_retires_another_request_during_the_collection {
+            let retirement = RootRetirement::OfAnotherDuringTheCollection;
+            to destroys_both_requests_on_their_origin { equal(Ok((2, true))) }
+        }
+        // The forms of starting the System: runtime_retirement.
+    }
     expect(ENTRIES.map(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {
         to keeps_the_panic_out_of_the_runtime { equal([(1, true, true), (1, true, true)]) }
     }
@@ -983,6 +1349,25 @@ lets_expect! {
         let window = DropWindow::AfterPending;
         to wakes_the_root_after_pending { equal((0, 1, 1, true)) }
         when drop_occurs_during_inner_poll { let window = DropWindow::DuringInnerPoll; to wakes_the_next_collection { equal((0, 1, 1, true)) } }
+        // A drop during the collection that the root makes: runtime_retirement_while_the_root_future_waits.
+    }
+    expect(root_waker_past_the_close(end)) as a_handle_held_past_the_close_of_the_scope_of_a_runtime {
+        let end = RunnerEnd::Returns;
+        to releases_the_waker_of_the_root_and_does_not_wake_it_later {
+            equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Ok(Ok(())) })
+        }
+        when the_runner_returns_an_error {
+            let end = RunnerEnd::ReturnsAnError;
+            to releases_the_waker_of_the_root_and_does_not_wake_it_later {
+                equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Ok(Err("the runner fails".to_owned())) })
+            }
+        }
+        when the_runner_panics {
+            let end = RunnerEnd::Panics;
+            to releases_the_waker_of_the_root_and_does_not_wake_it_later {
+                equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Err("the runner fails".to_owned()) })
+            }
+        }
     }
     expect(debug_is_private()) as request_debug { to omits_sensitive_headers { be_true } }
 }

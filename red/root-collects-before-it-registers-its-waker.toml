@@ -1,0 +1,12 @@
+about = "the root future of RequestRuntime registers its waker after it collects, so a request that retires on another thread during that collection does not wake the root"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_runtime_retirement_while_the_root_future_waits::when_its_native_destructor_retires_another_request_during_the_collection::to_destroys_both_requests_on_their_origin",
+]
+timeout = 300
+
+[[edit]]
+file = "src/request.rs"
+find = "            registry.wake.waker.register(cx.waker());\n            if registry.wake.dirty.swap(false, Ordering::AcqRel) {\n                // A panic of a native destructor is reported here and does\n                // not reach the runtime.\n                crate::owner::contained([|| {\n                    registry.collect();\n                }]);\n            }\n"
+replace = "            if registry.wake.dirty.swap(false, Ordering::AcqRel) {\n                crate::owner::contained([|| {\n                    registry.collect();\n                }]);\n            }\n            registry.wake.waker.register(cx.waker());\n"

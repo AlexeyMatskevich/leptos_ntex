@@ -1,0 +1,11 @@
+about = "a batch of destructor steps that starts while the thread unwinds stops at the first step that panics"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_batch_of_destructor_steps::when_several_steps_panic::when_the_thread_is_already_unwinding::to_runs_every_step_and_lets_the_unwind_go_on",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                Panics::Resume => {\n"
+replace = "                Panics::Resume => {\n                    if unwinding {\n                        break;\n                    }\n"

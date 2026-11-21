@@ -1,0 +1,13 @@
+about = "closing a request scope leaves the waker of the root future of its runtime registered, so a handle held past the close keeps that waker and wakes it when it drops on another thread"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_runner_returns_an_error::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_runner_panics::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    registry.wake.waker.take();\n"
+replace = ""
