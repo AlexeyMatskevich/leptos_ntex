@@ -572,9 +572,6 @@ fn committed_by(entry: Entry) -> Seen {
             .site_root(site.to_string_lossy().into_owned())
             .site_pkg_dir("")
             .build();
-        crate::register_explicit::<KeepsItsOptions>();
-        crate::register_explicit::<KeepsItsOptionsAndPanics>();
-        crate::register_explicit::<KeepsItsOptionsOverWebSocket>();
         let context = {
             let kept = kept.clone();
             move || provide_context(kept.clone())

@@ -729,32 +729,8 @@ fn redirect_parts(path: &'static str, accept: &[&[u8]]) -> (Option<StatusCode>, 
         )
     })
 }
-fn registration_count(repeat: bool) -> usize {
-    register_explicit::<EchoName>();
-    if repeat {
-        register_explicit::<EchoName>();
-        register_explicit::<EchoName>();
-    }
-    crate::server_fn_paths()
-        .filter(|(p, m)| *p == EchoName::PATH && *m == Method::POST)
-        .count()
-}
 fn lookup(path: &'static str, method: Method) -> bool {
-    register_explicit::<EchoName>();
     crate::get_server_fn_service(path, &method).is_some()
-}
-fn listed_paths() -> (bool, bool) {
-    register_explicit::<EchoName>();
-    register_explicit::<RedirectToAbout>();
-    let paths: Vec<_> = crate::server_fn_paths().collect();
-    (
-        paths
-            .iter()
-            .any(|(p, m)| *p == EchoName::PATH && *m == Method::POST),
-        paths
-            .iter()
-            .any(|(p, m)| *p == RedirectToAbout::PATH && *m == Method::POST),
-    )
 }
 
 /// A request body the catch-all cannot hand to any function.
@@ -797,7 +773,6 @@ async fn unused_body(
     flag: UpgradeFlag,
     mount: Mount,
 ) -> (StatusCode, Taken) {
-    register_explicit::<EchoName>();
     let limit = 64;
     let app = test::init_service(
         mount.on(NtexApp::new().with_config(
@@ -873,7 +848,6 @@ fn bodiless_post(path: &str) -> ntex::http::Request {
 /// on each mount answers two calls of [`Counted`], counted after the
 /// application was built.
 async fn factory_runs_for_two_calls() -> Vec<(Mount, usize)> {
-    register_explicit::<Counted>();
     let mut runs = Vec::new();
     for mount in Mount::ALL {
         let app = test::init_service(mount.on(NtexApp::new())).await;
@@ -892,7 +866,6 @@ async fn factory_runs_for_two_calls() -> Vec<(Mount, usize)> {
 /// `RequestScope` open while the application was built closed, with the runs
 /// of the middleware factory of [`Counted`] during that call.
 fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))> {
-    register_explicit::<Counted>();
     std::thread::spawn(|| {
         Mount::ALL
             .into_iter()
@@ -935,75 +908,66 @@ enum LateRegistration {
 /// with the methods of its `Allow` field in the order of their names.
 type LateAnswers = ((StatusCode, String), (StatusCode, Vec<String>));
 
+/// The answers of `app` to a call of `method` at `path` and to a `PUT` at
+/// `path`.
+async fn late_answers<E: std::fmt::Debug + 'static>(
+    app: &ntex::service::Pipeline<ntex::http::Request, ntex::http::Response, E>,
+    path: &str,
+    method: &Method,
+) -> LateAnswers {
+    let call = test::TestRequest::with_uri(path)
+        .method(method.clone())
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .to_request();
+    let response = test::call_service(app, call).await;
+    let status = response.status();
+    let body = test::read_body(response).await.to_vec();
+    let called = (status, String::from_utf8_lossy(&body).into_owned());
+    let put = test::TestRequest::with_uri(path)
+        .method(Method::PUT)
+        .to_request();
+    let response = test::call_service(app, put).await;
+    let mut allow = response
+        .headers()
+        .get(header::ALLOW)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
+        .unwrap_or_default();
+    allow.sort();
+    let refused = (response.status(), allow);
+    let _ = test::read_body(response).await;
+    (called, refused)
+}
+
 /// The answers, on each mount, of an application built before the one call
-/// of `register_explicit` that `late` names. The applications of all mounts
-/// are built before that call, since a method that the call adds stays in the
-/// registry for the rest of the process.
-///
-/// # Panics
-///
-/// When the registry holds the method that `late` adds before the call, so
-/// that the answers would not show what the call changed.
-async fn answers_after_a_late_registration(late: LateRegistration) -> Vec<(Mount, LateAnswers)> {
-    use crate::server_fn::registry::server_fn_methods;
-    match late {
-        LateRegistration::ReplacesTheFunctionOfAMethod => register_explicit::<Replaceable>(),
-        LateRegistration::AddsAMethodToAPath => register_explicit::<GainsAMethod>(),
-        LateRegistration::AddsAPath => {}
-    }
+/// of `register_explicit` that `late` names: before that call and after it.
+/// The applications of all mounts are built before that call, since a method
+/// that the call adds stays in the registry for the rest of the process.
+async fn answers_after_a_late_registration(
+    late: LateRegistration,
+) -> Vec<(Mount, (LateAnswers, LateAnswers))> {
     let mut apps = Vec::new();
     for mount in Mount::ALL {
         apps.push((mount, test::init_service(mount.on(NtexApp::new())).await));
     }
     let (path, method) = match late {
-        LateRegistration::ReplacesTheFunctionOfAMethod => {
-            register_explicit::<Replacement>();
-            (Replaceable::PATH, Method::POST)
-        }
-        LateRegistration::AddsAMethodToAPath => {
-            assert!(
-                !server_fn_methods(GainedGet::PATH).contains(&Method::GET),
-                "GET is registered at {} before the late registration",
-                GainedGet::PATH,
-            );
-            register_explicit::<GainedGet>();
-            (GainedGet::PATH, Method::GET)
-        }
-        LateRegistration::AddsAPath => {
-            assert!(
-                server_fn_methods(RegisteredLate::PATH).is_empty(),
-                "a function is registered at {} before the late registration",
-                RegisteredLate::PATH,
-            );
-            register_explicit::<RegisteredLate>();
-            (RegisteredLate::PATH, Method::POST)
-        }
+        LateRegistration::ReplacesTheFunctionOfAMethod => (Replaceable::PATH, Method::POST),
+        LateRegistration::AddsAMethodToAPath => (GainedGet::PATH, Method::GET),
+        LateRegistration::AddsAPath => (RegisteredLate::PATH, Method::POST),
     };
+    let mut before = Vec::new();
+    for (_, app) in &apps {
+        before.push(late_answers(app, path, &method).await);
+    }
+    match late {
+        LateRegistration::ReplacesTheFunctionOfAMethod => register_explicit::<Replacement>(),
+        LateRegistration::AddsAMethodToAPath => register_explicit::<GainedGet>(),
+        LateRegistration::AddsAPath => register_explicit::<RegisteredLate>(),
+    }
     let mut answers = Vec::new();
-    for (mount, app) in apps {
-        let call = test::TestRequest::with_uri(path)
-            .method(method.clone())
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::ACCEPT, "application/json")
-            .to_request();
-        let response = test::call_service(&app, call).await;
-        let status = response.status();
-        let body = test::read_body(response).await.to_vec();
-        let called = (status, String::from_utf8_lossy(&body).into_owned());
-        let put = test::TestRequest::with_uri(path)
-            .method(Method::PUT)
-            .to_request();
-        let response = test::call_service(&app, put).await;
-        let mut allow = response
-            .headers()
-            .get(header::ALLOW)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
-            .unwrap_or_default();
-        allow.sort();
-        let refused = (response.status(), allow);
-        let _ = test::read_body(response).await;
-        answers.push((mount, (called, refused)));
+    for ((mount, app), before) in apps.iter().zip(before) {
+        answers.push((*mount, (before, late_answers(app, path, &method).await)));
     }
     answers
 }
@@ -1012,7 +976,6 @@ async fn answers_after_a_late_registration(late: LateRegistration) -> Vec<(Mount
 /// application whose `web::scope("/v1")` registers the routes of
 /// `register_leptos_routes`.
 async fn answer_inside_a_scope() -> Snapshot {
-    register_explicit::<EchoName>();
     let routes = crate::generate_route_list(UnitApp);
     let app = test::init_service(NtexApp::new().service(ntex::web::scope("/v1").configure(
         move |cfg| {
@@ -1031,8 +994,6 @@ async fn answer_inside_a_scope() -> Snapshot {
 /// the path of [`TwoMethodsGet`] and [`TwoMethodsPost`], with the methods of
 /// its `Allow` field in the order of their names.
 async fn allowed_at_a_path_of_two_methods() -> Vec<(Mount, (StatusCode, Vec<String>))> {
-    register_explicit::<TwoMethodsGet>();
-    register_explicit::<TwoMethodsPost>();
     let mut answers = Vec::new();
     for mount in Mount::ALL {
         let app = test::init_service(mount.on(NtexApp::new())).await;
@@ -1079,7 +1040,6 @@ enum Alongside {
 /// is registered only through the `ServiceConfig`, so the answer is that of
 /// [`Mount::PerPathConfig`] alone.
 async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16)> {
-    register_explicit::<EchoName>();
     let (path, method) = match alongside {
         Alongside::TheSamePath => (EchoName::PATH, Method::GET),
         Alongside::ATailPattern => ("/api/{tail}*", Method::OPTIONS),
@@ -1125,8 +1085,7 @@ pub(super) const MISSING_DIAGNOSTIC: &str = "Could not find a server function at
 // function: the tree goes by the mount, the methods of the path and of the
 // request, the length, the chunks, the reading and a failure of the body,
 // the answer of the chain and the form redirect. The blocks `redirect_options`,
-// `explicit_registration`, `registered_service_lookup`,
-// `server_function_listing` and `a_middleware_factory` describe other
+// `registered_service_lookup` and `a_middleware_factory` describe other
 // subjects.
 lets_expect! {
     expect(support::runtime::run(move || on_every_mount_answer(spec))) as server_function_dispatch {
@@ -1308,18 +1267,18 @@ lets_expect! {
         let late = LateRegistration::ReplacesTheFunctionOfAMethod;
         to is_the_function_that_answers_on_every_mount {
             equal(vec![
-                (Mount::CatchAll, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
-                (Mount::PerPathConfig, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
-                (Mount::PerPathApp, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
+                (Mount::CatchAll, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
+                (Mount::PerPathConfig, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
+                (Mount::PerPathApp, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
             ])
         }
         when it_adds_a_method_to_the_path_of_a_function {
             let late = LateRegistration::AddsAMethodToAPath;
             to is_served_and_allowed_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
-                    (Mount::PerPathConfig, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
-                    (Mount::PerPathApp, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
+                    (Mount::CatchAll, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
+                    (Mount::PerPathConfig, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
+                    (Mount::PerPathApp, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
                 ])
             }
         }
@@ -1327,9 +1286,9 @@ lets_expect! {
             let late = LateRegistration::AddsAPath;
             to is_served_by_the_catch_all_alone {
                 equal(vec![
-                    (Mount::CatchAll, ((StatusCode::OK, "\"registered late\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
-                    (Mount::PerPathConfig, ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new()))),
-                    (Mount::PerPathApp, ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new()))),
+                    (Mount::CatchAll, (((StatusCode::BAD_REQUEST, MISSING_DIAGNOSTIC.replace("/api/does_not_exist", "/api/registered_late")), (StatusCode::BAD_REQUEST, Vec::new())), ((StatusCode::OK, "\"registered late\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
+                    (Mount::PerPathConfig, (((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())), ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())))),
+                    (Mount::PerPathApp, (((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())), ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())))),
                 ])
             }
         }
@@ -1658,11 +1617,6 @@ lets_expect! {
         when html_is_on_the_second_accept_line { let accept: &'static [&'static [u8]] = &[b"application/json", b"text/html"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
         when an_accept_line_holds_html_next_to_a_byte_that_is_not_utf8 { let accept: &'static [&'static [u8]] = &[b"text/html, \xff"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
     }
-    expect(registration_count(repeat)) as explicit_registration {
-        let repeat = false;
-        to contain_one_entry { equal(1) }
-        when registration_is_repeated { let repeat = true; to contain_one_entry { equal(1) } }
-    }
     expect(lookup(path, method)) as registered_service_lookup {
         let path = EchoName::PATH;
         let method = Method::POST;
@@ -1674,7 +1628,6 @@ lets_expect! {
             when method_is_get { let method = Method::GET; to find_no_service { be_false } }
         }
     }
-    expect(listed_paths()) as server_function_listing { to include_both_registered_methods { equal((true, true)) } }
 }
 
 /// A `GET` call of [`EchoNameGet`] with an `Accept` field line for each of
@@ -1871,8 +1824,6 @@ fn rejected_response_context() {
 
 async fn rejected_response(rejection: Rejection, per_path: bool) -> Snapshot {
     use crate::LeptosRoutes;
-    register_explicit::<EchoWebsocket>();
-    register_explicit::<EchoName>();
     let app = NtexApp::new().with_config(
         ntex::web::WebAppConfig::new()
             .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(1)),

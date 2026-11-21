@@ -241,7 +241,6 @@ async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObs
             "only an output that ends by itself, with no input to read, ends the exchange"
         );
     }
-    crate::register_explicit::<PendingConnection>();
     let (hint_tx, hint_rx) = mpsc::unbounded();
     let (acknowledged_tx, acknowledged_rx) = oneshot::channel();
     let (dropped_tx, dropped_rx) = oneshot::channel();

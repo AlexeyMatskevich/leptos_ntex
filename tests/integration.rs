@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
 use leptos_ntex_unofficial::{
     LeptosRoutes, file_and_error_handler, generate_route_list, handle_server_fns,
-    register_explicit, register_leptos_routes, site_pkg_dir_service,
+    register_leptos_routes, site_pkg_dir_service,
 };
 use leptos_router::{
     SsrMode,
@@ -221,7 +221,6 @@ async fn function_response(
     method: &'static str,
     path: &str,
 ) -> Snapshot {
-    register_explicit::<SumTwo>();
     let srv = WireServer::new(registration).await;
     srv.exchange(
         Call {
@@ -242,8 +241,6 @@ enum Codec {
 }
 
 async fn codec_response(codec: Codec) -> Snapshot {
-    register_explicit::<SumTwo>();
-    register_explicit::<SumCbor>();
     let srv = WireServer::new(Registration::Catchall).await;
     match codec {
         Codec::Json => srv.exchange(
@@ -415,7 +412,6 @@ lets_expect! {
             to report_allowed_method { have_status(405), have_header("allow", Some("POST")) }
         }
     }
-    // No code in this binary calls register_explicit::<MulTwo>().
     expect(support::runtime::run(move || function_response(Registration::Catchall, "POST", MulTwo::PATH))) as wire_inventory_function {
         to find_inventory_entry { have_status(200), have_body("12") }
     }

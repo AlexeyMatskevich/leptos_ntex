@@ -1,5 +1,5 @@
 use super::*;
-use crate::{LeptosServerFnConfig, NtexRequest, handle_server_fns, register_explicit};
+use crate::{LeptosServerFnConfig, NtexRequest, handle_server_fns};
 use futures::{SinkExt, StreamExt};
 use lets_expect::*;
 use ntex::{
@@ -302,7 +302,6 @@ struct Answer {
 /// memory, and whether the body of the function had run when it arrived.
 fn answer_head(shape: Shape) -> (Head, bool) {
     support::runtime::run(move || async move {
-        register_explicit::<ProbedWebsocket>();
         let ran = Arc::new(AtomicBool::new(false));
         let probe = BodyRan(Arc::clone(&ran));
         let mut peer = MemoryPeer::serve(App::new().route(
@@ -780,7 +779,6 @@ lets_expect! {
 /// of the connection to the handler as the body of the request.
 fn answered_while_settling(path: &'static str) -> Option<u16> {
     support::runtime::run(move || async move {
-        register_explicit::<EchoName>();
         let mut peer =
             MemoryPeer::serve(App::new().route("/api/{tail}*", handle_server_fns())).await;
         let call = support::ws::handshake(path);
@@ -862,7 +860,6 @@ fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
 }
 
 async fn echo_server(config: LeptosServerFnConfig) -> test::TestServer {
-    register_explicit::<EchoWebsocket>();
     test::server(move |_: &()| async move {
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(config))
@@ -904,7 +901,6 @@ fn exchanged(transport: Transport, exchange: Exchange) -> OnTheWire {
                     .2
             }
             Transport::Memory => {
-                register_explicit::<EchoWebsocket>();
                 let call = support::ws::handshake(EchoWebsocket::PATH);
                 let mut peer =
                     MemoryPeer::serve(App::new().route("/api/{tail}*", handle_server_fns())).await;
@@ -1326,8 +1322,6 @@ struct InputResponseObservation {
 }
 
 async fn input_response(path: &'static str, input: &'static str) -> InputResponseObservation {
-    register_explicit::<DrainStreamingInput>();
-    register_explicit::<MirrorResponse>();
     let server = test::server(async |_: &()| {
         App::new()
             .with_config(
@@ -1436,7 +1430,6 @@ struct ResponseObservation {
 }
 
 async fn streamed_response(overflows: bool) -> ResponseObservation {
-    register_explicit::<MirrorResponse>();
     let server = test::server(async |_: &()| {
         App::new()
             .with_config(
@@ -1544,8 +1537,6 @@ struct StreamedToHttp10 {
 
 /// [`StreamedToHttp10`] for the server function at `path`.
 async fn streamed_to_http_10(path: &'static str) -> StreamedToHttp10 {
-    register_explicit::<WholeStreamToHttp10>();
-    register_explicit::<FailingStreamToHttp10>();
     let server = test::server(async |_: &()| {
         App::new().route("/response-contract/{tail}*", handle_server_fns())
     });
@@ -1614,7 +1605,6 @@ async fn refused_with_a_body(
     path: &'static str,
     limit: usize,
 ) -> RefusedWithABody {
-    register_explicit::<EchoName>();
     let server = test::server(move |_: &()| async move {
         App::new()
             .with_config(

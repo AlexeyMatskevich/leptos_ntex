@@ -20,6 +20,7 @@ pub mod panics;
 pub mod process;
 pub mod root;
 pub mod runtime;
+pub mod server_fns;
 pub mod surface;
 pub mod thread_end;
 pub mod wire;

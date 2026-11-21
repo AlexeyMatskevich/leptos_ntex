@@ -1,0 +1,12 @@
+about = "the methods of the server functions of a path are what their first reading found"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_method_to_the_path_of_a_function::to_is_served_and_allowed_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_path::to_is_served_by_the_catch_all_alone",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    process_registry().methods(path)\n"
+replace = "    static SEEN: std::sync::Mutex<Vec<(String, Vec<HttpMethod>)>> = std::sync::Mutex::new(Vec::new());\n    let mut seen = SEEN.lock().unwrap();\n    if let Some((_, methods)) = seen.iter().find(|(p, _)| p == path) {\n        return methods.clone();\n    }\n    let methods = process_registry().methods(path);\n    seen.push((path.to_owned(), methods.clone()));\n    methods\n"

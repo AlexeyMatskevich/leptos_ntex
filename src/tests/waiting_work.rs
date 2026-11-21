@@ -274,8 +274,6 @@ async fn site(entry: Waiting) -> Site {
         }
         _ => Vec::new(),
     };
-    crate::register_explicit::<ReadsThenWaits>();
-    crate::register_explicit::<WaitsWithoutBodyInput>();
     Site {
         root,
         options,
@@ -1381,7 +1379,6 @@ fn counted_after_the_head(framing: Framing) -> Result<Vec<u8>, String> {
         .map_or(0, |at| at + 4);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         support::runtime::run(move || async move {
-            crate::register_explicit::<CountsItsInput>();
             let (mut gate, pass) = gate();
             MIDDLEWARE_PASS.with(|held| *held.borrow_mut() = Some(pass));
             let app =

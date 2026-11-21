@@ -757,14 +757,6 @@ async fn site(entry: Entry) -> Site {
     } else {
         Vec::new()
     };
-    crate::register_explicit::<EchoName>();
-    crate::register_explicit::<StreamedReply>();
-    crate::register_explicit::<AlwaysErr>();
-    crate::register_explicit::<GuardedByRedirect>();
-    crate::register_explicit::<FramedByItsMiddleware>();
-    crate::register_explicit::<UnchunkedByItsMiddleware>();
-    crate::register_explicit::<SwitchedByItsMiddleware>();
-    crate::register_explicit::<EchoWebsocket>();
     Site {
         root,
         options,
@@ -4353,7 +4345,6 @@ fn responses_after_a_function_that_took_a_part(
     bodies: &[GivenBody],
     layer: Option<Layer>,
 ) -> Vec<(GivenBody, Result<usize, String>)> {
-    crate::register_explicit::<TakesAPartOfItsInput>();
     let call = Call::post(TakesAPartOfItsInput::PATH)
         .header("host", "example.test")
         .header("content-type", "text/plain")
@@ -4377,7 +4368,6 @@ fn responses_after_the_service_of_a_function_that_took_a_part(
     method: &'static str,
     body: GivenBody,
 ) -> Result<usize, String> {
-    crate::register_explicit::<TakesAPartOfItsInput>();
     let call = Call {
         method,
         ..Call::post(TakesAPartOfItsInput::PATH)

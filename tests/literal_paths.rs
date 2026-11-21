@@ -14,9 +14,7 @@ use leptos_ntex_unofficial as adapter;
 use futures::FutureExt;
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{
-    LeptosRoutes, leptos_routes_service, register_explicit, site_pkg_dir_service,
-};
+use leptos_ntex_unofficial::{LeptosRoutes, leptos_routes_service, site_pkg_dir_service};
 use lets_expect::*;
 use ntex::http::{Method, header};
 use ntex::web::{App, HttpResponse, test};
@@ -493,24 +491,6 @@ fn function_answers(
     paths: &'static [&'static str],
     excluded: &'static [&'static str],
 ) -> Vec<(String, Answer)> {
-    register_explicit::<TailStar>();
-    register_explicit::<DotStar>();
-    register_explicit::<BracedSegment>();
-    register_explicit::<OpenBrace>();
-    register_explicit::<BracedTail>();
-    register_explicit::<TwoBraces>();
-    register_explicit::<WithoutALeadingSlash>();
-    register_explicit::<EncodedSpace>();
-    register_explicit::<EncodedSlash>();
-    register_explicit::<EncodedPercentSign>();
-    register_explicit::<EncodedBrace>();
-    register_explicit::<EncodedLastStar>();
-    register_explicit::<EncodedBeyondAscii>();
-    register_explicit::<LastPercentSign>();
-    register_explicit::<EncodedNonUtf8>();
-    register_explicit::<EncodedPercentSignBeforeHexDigits>();
-    register_explicit::<EncodedLetter>();
-    register_explicit::<DecodedLetter>();
     let answers = built(
         async move {
             let listings = adapter::generate_route_list_with_exclusions(

@@ -94,7 +94,6 @@ fn answer(when: When) -> u16 {
         matches!(when, When::BeforeTheFunctionReturns),
         std::sync::atomic::Ordering::SeqCst,
     );
-    adapter::register_explicit::<KeepsItsOptions>();
     let options = LeptosOptions::builder()
         .output_name("response_options_late_write")
         .build();

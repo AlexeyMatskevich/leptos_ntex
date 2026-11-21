@@ -2317,7 +2317,6 @@ async fn a_walk_beside_the_end_of_a_holder(first: First, holder: Holder) -> bool
                 }
                 Holder::TheServiceOfAServerFunction
                 | Holder::TheServiceOfAServerFunctionOnAnotherThread => {
-                    crate::register_explicit::<HeldByItsMiddleware>();
                     *MIDDLEWARE_VALUE.lock().unwrap() = Some(value);
                     let mut service = crate::get_server_fn_service(
                         <HeldByItsMiddleware as server_fn::ServerFn>::PATH,

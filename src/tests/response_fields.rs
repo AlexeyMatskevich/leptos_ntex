@@ -109,7 +109,6 @@ fn two_calls_on_one_connection(answerer: Answerer, close: bool) -> Result<Vec<u1
             let options = LeptosOptions::builder()
                 .output_name("response_fields")
                 .build();
-            crate::register_explicit::<CloseConnection>();
             let mut peer = MemoryPeer::serve(
                 App::new()
                     .with_config(ntex::web::WebAppConfig::new().set_value(options))

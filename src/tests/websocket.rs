@@ -1,5 +1,5 @@
 use super::*;
-use crate::{NtexRequest, NtexServerResponse, handle_server_fns, register_explicit};
+use crate::{NtexRequest, NtexServerResponse, handle_server_fns};
 use lets_expect::*;
 use ntex::web::{App as NtexApp, test, ws};
 use ntex::ws::Item;
@@ -73,7 +73,6 @@ async fn receive<E: std::fmt::Debug>(
     }
 }
 async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
-    register_explicit::<EchoWebsocket>();
     let server = test::server(move |_: &()| async move {
         NtexApp::new()
             .with_config(
@@ -112,7 +111,6 @@ async fn selected_protocol(
     configured: Option<&'static str>,
     offers: Vec<&'static str>,
 ) -> Option<String> {
-    register_explicit::<EchoWebsocket>();
     let server = test::server(move |_: &()| async move {
         NtexApp::new()
             .with_config(
@@ -303,8 +301,6 @@ fn expected_sequence(count: usize) -> Vec<Observation> {
         .collect()
 }
 async fn ordered_delivery(paced: bool) -> Vec<Observation> {
-    register_explicit::<EchoWebsocket>();
-    register_explicit::<PacedEchoWebsocket>();
     let (permits, permitted) = futures::channel::mpsc::unbounded();
     let permitted = Permits(Arc::new(Mutex::new(Some(permitted))));
     let server = test::server(move |_: &()| {
@@ -350,7 +346,6 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     received
 }
 async fn finite_output() -> Vec<Observation> {
-    register_explicit::<FiniteEchoWebsocket>();
     let server =
         test::server(async |_: &()| NtexApp::new().route("/api/{tail}*", handle_server_fns()));
     let connection = server.ws_at(FiniteEchoWebsocket::PATH).await.unwrap();
@@ -924,7 +919,6 @@ async fn shaped_peer<T: Serving>(
     cleanups: futures::channel::mpsc::UnboundedSender<()>,
 ) -> T::Peer {
     use crate::LeptosRoutes;
-    register_explicit::<ShapedWebsocket>();
     let context = {
         let fixture = fixture.clone();
         move || {
@@ -2167,9 +2161,6 @@ struct Answer {
 fn nested_handshake(depth: Depth, outermost: Outermost, answerer: Answerer) -> Answer {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
-        register_explicit::<NestedEcho>();
-        register_explicit::<NestingOnce>();
-        register_explicit::<NestingTwice>();
         let (dropped, dropped_rx) = futures::channel::oneshot::channel();
         let nesting = Nesting {
             outermost,
@@ -2246,9 +2237,6 @@ struct NestedLeft {
 fn nested_left(depth: Depth) -> NestedLeft {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
-        register_explicit::<NestedEcho>();
-        register_explicit::<NestingOnce>();
-        register_explicit::<NestingTwice>();
         let (dropped, dropped_rx) = futures::channel::oneshot::channel();
         let (waits, waits_rx) = futures::channel::oneshot::channel();
         let nesting = Nesting {
@@ -2571,9 +2559,6 @@ struct Repeated {
 fn prepared_again(again: Again) -> Repeated {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
-        register_explicit::<RetriedEcho>();
-        register_explicit::<NestedEcho>();
-        register_explicit::<ReportsAndWaits>();
         let (dropped, _dropped_rx) = futures::channel::oneshot::channel();
         let nesting = Nesting {
             outermost: Outermost::Passes,
@@ -2846,7 +2831,6 @@ async fn a_recorded_connection(
     futures::channel::oneshot::Receiver<()>,
 ) {
     use support::wire::{self, Framing, MemoryPeer, Version};
-    register_explicit::<RecordingWebsocket>();
     let read = ReadByTheFunction::default();
     let (cleaned, cleaned_rx) = futures::channel::oneshot::channel();
     let cleaned = Arc::new(Mutex::new(Some(cleaned)));
@@ -3457,7 +3441,6 @@ fn the_close_after(end: OutputEnd, earlier: Earlier) -> (bool, Vec<support::ws::
         let scope = end
             .scope_closer()
             .map(|closer| (closer, crate::RequestScope::new()));
-        register_explicit::<EndingWebsocket>();
         let mut peer = MemoryPeer::serve(NtexApp::new().route(
             "/api/{tail}*",
             crate::handle_server_fns_with_context(move || provide_context(end)),

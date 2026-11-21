@@ -1577,8 +1577,6 @@ mod server_fn_values {
 
     /// The service of [`function::Answers`].
     fn service() -> BoxedService<NtexRequest, NtexServerResponse> {
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        REGISTERED.call_once(adapter::register_explicit::<function::Answers>);
         adapter::get_server_fn_service(function::Answers::PATH, &ntex::http::Method::GET)
             .expect("the function is registered")
     }

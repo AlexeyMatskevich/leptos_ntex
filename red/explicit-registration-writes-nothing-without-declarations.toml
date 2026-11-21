@@ -1,0 +1,11 @@
+about = "register_explicit writes nothing in a process that declares no server function"
+spec = "tests/explicit_registration_without_declarations.rs"
+target = "explicit_registration_without_declarations"
+fails = [
+    "expect_a_function_registered_explicitly_in_a_process_without_declarations::to_is_the_one_listed_and_served",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    process_registry().register::<T>();\n"
+replace = "    if !process_registry().paths().is_empty() {\n        process_registry().register::<T>();\n    }\n"

@@ -460,8 +460,6 @@ fn teapot(calls: Arc<AtomicUsize>) -> crate::PanicResponse {
 /// What the request of `entry` of `length` whose payload panics where
 /// `panic` says, and the next request, read.
 fn answered(entry: Entry, length: Length, panic: Panic) -> Answered {
-    crate::register_explicit::<ReadsItsBody>();
-    crate::register_explicit::<TakesNoBody>();
     support::runtime::run(move || async move {
         let root = crate::tests::support::root::TempRoot::new("request_body_panics");
         std::fs::write(root.join("hello.txt"), "world").expect("the site takes a file");

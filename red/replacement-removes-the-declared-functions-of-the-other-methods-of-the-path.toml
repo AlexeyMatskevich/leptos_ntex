@@ -1,0 +1,18 @@
+about = "a function that replaces the entry of its path and method also removes the declared functions of the other methods of that path"
+spec = "tests/explicit_registration.rs"
+target = "explicit_registration"
+fails = [
+    "expect_a_function_registered_explicitly::when_another_declared_function_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_declared_function_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_it_is_the_declared_function_itself::when_the_path_has_a_declared_function_of_another_method::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_it_is_the_declared_function_itself::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_its_type_was_registered_before::when_the_path_has_a_declared_function_of_another_method::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_its_type_was_registered_before::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            *held = entry;\n"
+replace = "            *held = entry;\n            let kept = held.method.clone();\n            entries.retain(|other| other.method == kept || other.origin != Origin::Collected);\n"

@@ -331,7 +331,6 @@ fn service_response() -> HttpResponse {
 /// The future of the service of [`DestroyedService`] for a request that
 /// carries no connection.
 fn service_future() -> Pin<Box<dyn Future<Output = crate::NtexServerResponse> + Send>> {
-    crate::register_explicit::<DestroyedService>();
     let req = TestRequest::post()
         .uri(DestroyedService::PATH)
         .to_http_request();

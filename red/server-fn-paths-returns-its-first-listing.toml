@@ -1,0 +1,13 @@
+about = "server_fn_paths returns what its first call listed"
+spec = "tests/explicit_registration.rs"
+target = "explicit_registration"
+fails = [
+    "expect_a_function_registered_explicitly::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_is_listed_and_served_beside_it",
+    "expect_a_function_registered_explicitly::when_the_path_has_a_registered_function_of_another_method::when_the_registry_was_read_before_the_call::to_is_listed_and_served_beside_it",
+    "expect_a_function_registered_explicitly::when_the_registry_was_read_before_the_call::to_is_listed_once_and_served_beside_the_declared_function",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    process_registry().paths().into_iter()\n"
+replace = "    static FIRST: std::sync::OnceLock<Vec<(&'static str, HttpMethod)>> = std::sync::OnceLock::new();\n    FIRST.get_or_init(|| process_registry().paths()).clone().into_iter()\n"

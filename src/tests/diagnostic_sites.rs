@@ -146,7 +146,6 @@ async fn changed_elsewhere() -> Result<(), leptos::prelude::ServerFnError> {
 /// server functions to a call of [`ChangedElsewhere`].
 fn changed_elsewhere_answer() -> String {
     use server_fn::ServerFn;
-    crate::register_explicit::<ChangedElsewhere>();
     let (status, cache_control, body) = run(|| async {
         let app = test::init_service(
             App::new().route("/diagnostic_sites/{tail}*", crate::handle_server_fns()),

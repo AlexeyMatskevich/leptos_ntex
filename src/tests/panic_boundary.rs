@@ -1430,24 +1430,6 @@ struct Served {
 }
 
 fn serve(case: PanicCase, answering: Answering) -> Served {
-    crate::register_explicit::<PanicBoundaryBody>();
-    crate::register_explicit::<PanicBoundaryTask>();
-    crate::register_explicit::<PanicBoundaryKept>();
-    crate::register_explicit::<PanicBoundaryStreamTask>();
-    crate::register_explicit::<PanicBoundaryStreamKept>();
-    crate::register_explicit::<PanicBoundaryRun>();
-    crate::register_explicit::<PanicBoundaryLayer>();
-    crate::register_explicit::<PanicBoundarySizePost>();
-    crate::register_explicit::<PanicBoundarySizeGet>();
-    crate::register_explicit::<PanicBoundarySizeHead>();
-    crate::register_explicit::<PanicResponseFunction>();
-    crate::register_explicit::<PanicResponseLayer>();
-    crate::register_explicit::<PanicResponseRun>();
-    crate::register_explicit::<PanicResponseSize>();
-    crate::register_explicit::<PanicResponseStream>();
-    crate::register_explicit::<PanicResponseFailingStream>();
-    crate::register_explicit::<PanicResponseFailingAtOnce>();
-    crate::register_explicit::<PanicBoundaryNested>();
     support::runtime::run(move || async move {
         let root = support::root::TempRoot::new("panic_boundary");
         std::fs::write(root.path().join("hello.txt"), "world").unwrap();

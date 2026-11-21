@@ -168,8 +168,6 @@ async fn own_service(
 /// application code panics at `place`, when the `PanicResponse` of the
 /// application answers with `status` and the body [`PANIC_RESPONSE_BODY`].
 fn panic_answers(place: Place, status: u16) -> Vec<(u16, String)> {
-    adapter::register_explicit::<PanicsInFunction>();
-    adapter::register_explicit::<AnswersWithABodyWhoseSizePanics>();
     let options = LeptosOptions::builder()
         .output_name("transport_field_report")
         .build();

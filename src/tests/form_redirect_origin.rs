@@ -191,7 +191,6 @@ type Kept = Vec<(String, Vec<String>)>;
 /// `candidates`. An answer that is neither `302` with `Location: /next` nor
 /// `200` without a `Location` is listed as `<candidate> -> <answer>`.
 async fn kept(requests: Requests, candidates: &'static [&'static str]) -> Kept {
-    crate::register_explicit::<FormRedirectOrigin>();
     let mut kept = Vec::new();
     for (field, configuration) in requests.forwarding {
         for wiring in requests.wirings {

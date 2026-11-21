@@ -1,0 +1,13 @@
+about = "the lookup of a server function returns what its first call found for the path and method, so an application answers a pair as it did before a later registration"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::to_is_the_function_that_answers_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_method_to_the_path_of_a_function::to_is_served_and_allowed_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_path::to_is_served_by_the_catch_all_alone",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    process_registry().lookup(path, method)\n"
+replace = "    static SEEN: std::sync::Mutex<Vec<(String, HttpMethod, Option<Function>)>> =\n        std::sync::Mutex::new(Vec::new());\n    let mut seen = SEEN.lock().unwrap();\n    if let Some((_, _, found)) = seen.iter().find(|(p, m, _)| p == path && m == method) {\n        return found.clone();\n    }\n    let found = process_registry().lookup(path, method);\n    seen.push((path.to_owned(), method.clone(), found.clone()));\n    found\n"

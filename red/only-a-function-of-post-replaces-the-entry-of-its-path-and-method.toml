@@ -1,0 +1,12 @@
+about = "only a function of POST replaces the entry of its path and method"
+spec = "tests/explicit_registration.rs"
+target = "explicit_registration"
+fails = [
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_it_takes_get::to_is_the_one_listed_and_served_there",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_it_takes_get::when_the_registry_was_read_before_the_call::to_is_the_one_listed_and_served_there",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            *held = entry;\n"
+replace = "            if held.method == HttpMethod::POST {\n                *held = entry;\n            }\n"

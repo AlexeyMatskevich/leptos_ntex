@@ -1,0 +1,17 @@
+about = "the lookup of a server function returns what its first call found for the path and method"
+spec = "tests/explicit_registration.rs"
+target = "explicit_registration"
+fails = [
+    "expect_a_function_registered_explicitly::when_another_declared_function_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_declared_function_takes_its_path_and_method::when_the_path_has_a_registered_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_declared_function_takes_its_path_and_method::when_the_registry_was_read_before_the_call::to_is_the_one_listed_and_served_there",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_it_takes_get::when_the_registry_was_read_before_the_call::to_is_the_one_listed_and_served_there",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_the_path_has_a_declared_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_the_path_has_a_registered_function_of_another_method::when_the_registry_was_read_before_the_call::to_leaves_the_function_of_the_other_method",
+    "expect_a_function_registered_explicitly::when_another_registered_type_takes_its_path_and_method::when_the_registry_was_read_before_the_call::to_is_the_one_listed_and_served_there",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    process_registry().lookup(path, method)\n"
+replace = "    static SEEN: std::sync::Mutex<Vec<(String, HttpMethod, Option<Function>)>> =\n        std::sync::Mutex::new(Vec::new());\n    let mut seen = SEEN.lock().unwrap();\n    if let Some((_, _, found)) = seen.iter().find(|(p, m, _)| p == path && m == method) {\n        return found.clone();\n    }\n    let found = process_registry().lookup(path, method);\n    seen.push((path.to_owned(), method.clone(), found.clone()));\n    found\n"
