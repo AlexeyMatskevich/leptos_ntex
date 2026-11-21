@@ -1,0 +1,17 @@
+about = "the exchange of a WebSocket connection, once the transport pressed back on writes, waits for all of its output to reach the client instead of the half of the watermark at which ntex IO takes writes again, so a client that reads a part of the answers gets no more of them"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_again_once_the_client_takes_its_answers_down_to_half_the_watermark",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        match io.poll_flush(cx, false) {
+            Poll::Ready(Ok(())) => Self::Open,
+"""
+replace = """
+        match io.poll_flush(cx, io.is_wr_backpressure()) {
+            Poll::Ready(Ok(())) => Self::Open,
+"""

@@ -1,0 +1,26 @@
+about = "a poll of the exchange of a WebSocket connection that used up its passes yields without waking its task, so the rest of a burst, or of the Pings of a client, waits for another event of the connection"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_burst_that_its_receiver_has_room_for::to_gives_the_input_every_message_in_order",
+    "server_fn::websocket::flow_specs::expect_a_burst_that_its_receiver_has_room_for::when_the_function_sends_it::to_writes_the_client_every_message_in_order",
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_until_the_transport_presses_back",
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_again_once_the_client_takes_its_answers_down_to_half_the_watermark",
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_every_ping_in_order_once_the_client_reads",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+"""
+replace = """
+        }
+        Poll::Pending
+    })
+    .await;
+"""

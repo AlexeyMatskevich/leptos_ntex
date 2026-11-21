@@ -4084,3 +4084,219 @@ lets_expect! {
         to ends_once_the_input_is_read_to_its_end { have(ended_after_reading) be_true }
     }
 }
+
+/// How long the scenarios below wait for one answer of a connection
+/// before they return what came: below the step deadline of the stand.
+const ANSWER_CEILING: ntex::time::Millis = ntex::time::Millis(5_000);
+
+/// The number of messages of a burst in [`a_burst`]: three times the
+/// passes of one poll of the task of a connection, so that even a burst of
+/// the function, while the task reads no frame of the client, uses up a
+/// poll that the task woke itself for.
+const BURST: u32 = 3 * PASSES_PER_POLL as u32;
+
+/// The side of a connection that gives a burst at once.
+#[derive(Clone, Copy, Debug)]
+enum Burst {
+    /// The client, with the frames of the burst in one write.
+    FromTheClient,
+    /// The server function, with the messages of the burst in its output.
+    FromTheFunction,
+}
+
+/// The index that `frame` carries when it is a final binary frame of four
+/// bytes, and `u32::MAX` otherwise.
+fn binary_index(frame: &client::Frame) -> u32 {
+    match <[u8; 4]>::try_from(frame.payload.as_slice()) {
+        Ok(index) if frame.fin && frame.opcode == ws::OpCode::Binary => u32::from_be_bytes(index),
+        _ => u32::MAX,
+    }
+}
+
+/// Gives [`BURST`] messages, each carrying its index, at once from the side
+/// that `from` names over a [`flow`] with [`BURST`] as `ws_channel_buffer`,
+/// before the task of the connection first runs, and returns the index
+/// that each message the other side received carried, in order, waiting
+/// for each at most [`ANSWER_CEILING`]; `u32::MAX` for anything else.
+fn a_burst(from: Burst) -> Vec<u32> {
+    runtime::run(move || async move {
+        let Flow {
+            mut peer,
+            mut input,
+            mut output,
+            ended: _ended,
+            ..
+        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(BURST as usize));
+        let mut received = Vec::new();
+        match from {
+            Burst::FromTheClient => {
+                peer.send(&(0..BURST).flat_map(message).collect::<Vec<_>>());
+                while received.len() < BURST as usize {
+                    match ntex::time::timeout(ANSWER_CEILING, input.next()).await {
+                        Ok(Some(delivered)) => received.push(index_of(&delivered)),
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+            }
+            Burst::FromTheFunction => {
+                for index in 0..BURST {
+                    output
+                        .try_send(Bytes::copy_from_slice(&index.to_be_bytes()))
+                        .expect("the output has room for the burst");
+                }
+                while received.len() < BURST as usize {
+                    let Ok(frames) = ntex::time::timeout(ANSWER_CEILING, peer.frames(1)).await
+                    else {
+                        break;
+                    };
+                    received.extend(frames.iter().map(binary_index));
+                }
+            }
+        }
+        received
+    })
+}
+
+// The connection delivers each message of a burst that its receiver has
+// room for, in order, for the application that serves the function.
+lets_expect! {
+    expect(a_burst(from)) as a_burst_that_its_receiver_has_room_for {
+        let from = Burst::FromTheClient;
+        to gives_the_input_every_message_in_order { equal((0..BURST).collect::<Vec<_>>()) }
+        when the_function_sends_it {
+            let from = Burst::FromTheFunction;
+            to writes_the_client_every_message_in_order { equal((0..BURST).collect::<Vec<_>>()) }
+        }
+    }
+}
+
+/// The number of Pings of [`a_client_that_pings_without_reading`].
+const PINGED: u32 = 192;
+
+/// The payload size of each of those Pings, the most that RFC 6455 allows
+/// for a control frame.
+const PING_PAYLOAD: usize = 125;
+
+/// The length of the Pong of a server for one of them: two header bytes
+/// and the payload.
+const PONG_FRAME: usize = PING_PAYLOAD + 2;
+const _: () = assert!(PINGED as usize * PONG_FRAME > 2 * WRITE_WATERMARK);
+
+/// The payload of the Ping of `index`: the index in the first four bytes,
+/// zeros after them.
+fn ping_payload(index: u32) -> Vec<u8> {
+    let mut bytes = vec![0; PING_PAYLOAD];
+    bytes[..4].copy_from_slice(&index.to_be_bytes());
+    bytes
+}
+
+/// What a connection did with the Pings of a client that read nothing,
+/// and what the client read once it did.
+#[derive(Debug)]
+struct UnreadPings {
+    /// The number of bytes in the write buffer of the server half once the
+    /// transport pressed back on writes, or [`ANSWER_CEILING`] passed, and
+    /// the runtime settled.
+    encoded: usize,
+    /// The number of bytes in that write buffer once the client took as
+    /// many bytes as leave half of [`WRITE_WATERMARK`] in it, and the
+    /// buffer held the watermark again, or [`ANSWER_CEILING`] passed, and
+    /// the runtime settled.
+    resumed: usize,
+    /// The index of the Ping that each frame the client read answered, in
+    /// order; `u32::MAX` for a frame that is not a final Pong with the
+    /// payload of that Ping.
+    answers: Vec<u32>,
+}
+
+/// Sends [`PINGED`] Pings of [`ping_payload`] in one write over a
+/// [`pressing_flow`] whose client reads nothing until the transport presses
+/// back on writes, then takes as many of the answers as leave half of
+/// [`WRITE_WATERMARK`] in the write buffer, and then reads the answers,
+/// waiting for each at most [`ANSWER_CEILING`].
+fn a_client_that_pings_without_reading() -> UnreadPings {
+    runtime::run(|| async {
+        let (client, server) = IoTest::create();
+        let watch = client.clone();
+        let Flow {
+            mut peer,
+            io,
+            input: _input,
+            output: _output,
+            ended: _ended,
+            stop: _,
+        } = flow_over(
+            client,
+            server,
+            &LeptosServerFnConfig::new(),
+            None,
+            pressing(),
+        );
+        peer.send(
+            &(0..PINGED)
+                .flat_map(|index| client::client_frame(0x89, &ping_payload(index)))
+                .collect::<Vec<_>>(),
+        );
+        let _ = ntex::time::timeout(
+            ANSWER_CEILING,
+            reached("the transport pressing back on writes", || {
+                io.is_wr_backpressure()
+            }),
+        )
+        .await;
+        runtime::settle().await;
+        let encoded = io
+            .with_write_src(|buffer| buffer.len())
+            .expect("the transport is open");
+        let allowance = encoded.saturating_sub(WRITE_WATERMARK / 2);
+        watch.remote_buffer_cap(allowance);
+        let _ = ntex::time::timeout(
+            ANSWER_CEILING,
+            reached("the write buffer holding the watermark again", || {
+                watch.local_buffer(|bytes| bytes.len()) >= allowance
+                    && io
+                        .with_write_src(|buffer| buffer.len())
+                        .is_ok_and(|length| length >= WRITE_WATERMARK)
+            }),
+        )
+        .await;
+        runtime::settle().await;
+        let resumed = io
+            .with_write_src(|buffer| buffer.len())
+            .expect("the transport is open");
+        let mut answers = Vec::new();
+        while answers.len() < PINGED as usize {
+            let Ok(frames) = ntex::time::timeout(ANSWER_CEILING, peer.frames(1)).await else {
+                break;
+            };
+            answers.extend(frames.iter().map(|frame| {
+                let index = frame.payload.get(..4).map_or(u32::MAX, |prefix| {
+                    u32::from_be_bytes(prefix.try_into().expect("four bytes"))
+                });
+                let answered = frame.fin
+                    && frame.opcode == ws::OpCode::Pong
+                    && frame.payload == ping_payload(index);
+                if answered { index } else { u32::MAX }
+            }));
+        }
+        UnreadPings {
+            encoded,
+            resumed,
+            answers,
+        }
+    })
+}
+
+// The connection holds back its answers to a client that does not read,
+// for the application that serves the function: it answers each Ping
+// while the transport takes writes, leaves the other Pings unread, answers
+// again once the client took its answers down to half of the watermark,
+// and answers the rest once the client reads.
+lets_expect! {
+    expect(a_client_that_pings_without_reading()) as a_client_that_pings_without_reading {
+        to answers_until_the_transport_presses_back { have(encoded) be_greater_or_equal_to(WRITE_WATERMARK) }
+        to holds_less_than_the_write_watermark_and_one_pong { have(encoded) be_less_or_equal_to(WRITE_WATERMARK - 1 + PONG_FRAME) }
+        to answers_again_once_the_client_takes_its_answers_down_to_half_the_watermark { have(resumed) be_greater_or_equal_to(WRITE_WATERMARK) }
+        to answers_every_ping_in_order_once_the_client_reads { have(answers) equal((0..PINGED).collect::<Vec<_>>()) }
+    }
+}

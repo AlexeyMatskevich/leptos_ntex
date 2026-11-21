@@ -442,8 +442,9 @@ where
     /// stops reading the transport once a read has filled its read buffer to
     /// the read backpressure watermark of the `IoConfig` of the server, so
     /// that buffer holds up to that watermark and one read past it; for
-    /// writes, it adds the write backpressure watermark and at most one
-    /// encoded outgoing message; applications control outgoing sizes.
+    /// writes, it adds the write backpressure watermark, at most one encoded
+    /// outgoing message or one Pong, and the Close frame of the connection;
+    /// applications control outgoing sizes.
     ///
     /// The refusal of a frame by the reading step of a pass has the close
     /// code of the check that refused the frame: 1009 for a check of size,

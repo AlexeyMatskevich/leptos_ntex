@@ -1,0 +1,20 @@
+about = "the exchange of a WebSocket connection reads a Ping of the client and writes no Pong for it"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_until_the_transport_presses_back",
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_answers_every_ping_in_order_once_the_client_reads",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                            Frame::Ping(bytes) => {
+                                if write == Write::Open {
+                                    let _ = io.encode(Message::Pong(bytes), codec);
+                                }
+                            }
+"""
+replace = """
+                            Frame::Ping(_) => {}
+"""

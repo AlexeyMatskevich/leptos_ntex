@@ -1,0 +1,36 @@
+about = "the exchange of a WebSocket connection takes a transport that presses back on writes for one that takes them and reads the buffered frames of the client, so it encodes a Pong for each Ping of a client that reads nothing"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_client_that_pings_without_reading::to_holds_less_than_the_write_watermark_and_one_pong",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Poll::Pending => Self::Full,
+"""
+replace = """
+            Poll::Pending => Self::Open,
+"""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Poll::Ready(Err(RecvError::WriteBackpressure)) => match io.poll_flush(cx, false) {
+            Poll::Ready(Ok(())) => Poll::Ready(Recv::Again),
+            Poll::Ready(Err(_)) => Poll::Ready(Recv::Gone),
+            Poll::Pending => Poll::Pending,
+        },
+"""
+replace = """
+        Poll::Ready(Err(RecvError::WriteBackpressure)) => match io.decode(codec) {
+            Ok(Some(item)) => Poll::Ready(Recv::Item(item)),
+            Err(error) => Poll::Ready(Recv::Invalid(error)),
+            Ok(None) => match io.poll_flush(cx, false) {
+                Poll::Ready(Ok(())) => Poll::Ready(Recv::Again),
+                Poll::Ready(Err(_)) => Poll::Ready(Recv::Gone),
+                Poll::Pending => Poll::Pending,
+            },
+        },
+"""

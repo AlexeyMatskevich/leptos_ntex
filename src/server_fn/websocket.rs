@@ -1188,6 +1188,10 @@ struct Remainder {
     output: mpsc::Receiver<Bytes>,
 }
 
+/// The number of passes of [`pump`], or of reads of [`poll_wait`], after
+/// which a poll of the task of a connection wakes the task and yields.
+const PASSES_PER_POLL: usize = 32;
+
 /// Exchanges messages between the peer over `io`, whose frames `codec`
 /// decodes, and the function, through `input` and `output`, until a pass
 /// ends the exchange, and returns why it ended and what it leaves of the
@@ -1211,7 +1215,7 @@ async fn pump(
         // read/flush, which ntex IO also wakes when it reads the end of the
         // stream of the client and at a failure of the transport.
         io.register_dispatch(cx);
-        for _ in 0..32 {
+        for _ in 0..PASSES_PER_POLL {
             let mut progress = false;
             if let Some(message) = held.take() {
                 held = offer(&mut input, message, cx);
@@ -1404,8 +1408,7 @@ fn poll_wait(
     wait: &mut Wait,
     cx: &mut Context<'_>,
 ) -> Poll<()> {
-    // As a pass of `pump`, a call yields after a bounded number of reads.
-    for _ in 0..32 {
+    for _ in 0..PASSES_PER_POLL {
         let read = match *wait {
             Wait::Nothing => return Poll::Ready(()),
             Wait::PeerClose => poll_discarded(io, codec, cx).map(|read| match read {
