@@ -1,0 +1,21 @@
+about = "an open that fails with an error other than the one of a socket gives that error whatever its name holds, so a directory without permissions at the name gives a failure in place of the error of an entry that is not a regular file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_directory_without_permissions_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_symlink_to_a_directory_without_permissions_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_a_directory_takes_its_name_after_the_open_failed::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_a_fifo_takes_its_name_after_the_open_failed::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_a_symlink_to_a_directory_takes_its_name_after_the_open_failed::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::when_a_directory_takes_its_name_after_the_open_failed::to_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+"""
+replace = """
+                    if crate::platform::names_no_regular_file(&error)
+"""

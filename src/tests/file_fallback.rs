@@ -2747,6 +2747,9 @@ mod lookup {
         /// The request names `own.html`, and a directory is at the name
         /// `.leptos-static-metadata/own.html`.
         DirectoryAtTheNameOfTheRecord,
+        /// [`Storage::DirectoryAtTheNameOfTheRecord`], and that directory has
+        /// no permissions.
+        DirectoryWithoutPermissionsAtTheNameOfTheRecord,
         /// The request names `own.html`, and a symlink to the missing entry
         /// `missing` is at the name `.leptos-static-metadata/own.html`.
         DanglingLinkAtTheNameOfTheRecord,
@@ -2830,6 +2833,7 @@ mod lookup {
                 | Sibling::LinkToAFifo,
             )
             | Storage::DirectoryAtTheNameOfTheRecord
+            | Storage::DirectoryWithoutPermissionsAtTheNameOfTheRecord
             | Storage::DanglingLinkAtTheNameOfTheRecord
             | Storage::FileAtTheNameOfTheMetadataDirectory(_) => &[],
         }
@@ -3059,6 +3063,12 @@ mod lookup {
             Storage::DirectoryAtTheNameOfTheRecord => {
                 std::fs::write(served.join("own.html"), "own").unwrap();
                 std::fs::create_dir_all(metadata.join("own.html")).unwrap();
+                "own.html"
+            }
+            Storage::DirectoryWithoutPermissionsAtTheNameOfTheRecord => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                std::fs::create_dir_all(metadata.join("own.html")).unwrap();
+                restore.push(without_permissions(&metadata.join("own.html")));
                 "own.html"
             }
             Storage::DanglingLinkAtTheNameOfTheRecord => {
@@ -3409,6 +3419,10 @@ mod lookup {
             when a_directory_is_at_the_name_of_the_metadata_record {
                 let storage = Storage::DirectoryAtTheNameOfTheRecord;
                 to renders_the_shell { equal(shell()) }
+                when the_directory_has_no_permissions {
+                    let storage = Storage::DirectoryWithoutPermissionsAtTheNameOfTheRecord;
+                    to renders_the_shell { equal(shell()) }
+                }
             }
             when a_dangling_link_is_at_the_name_of_the_metadata_record {
                 let storage = Storage::DanglingLinkAtTheNameOfTheRecord;

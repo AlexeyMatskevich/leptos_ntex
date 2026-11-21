@@ -1049,8 +1049,10 @@ impl Opened {
     /// The file at `path` in `dir`, opened for reading, and its status, read
     /// once; the error of [`not_regular`] when that status is not the one of
     /// a regular file, and when the open fails with an error for which
-    /// [`crate::platform::names_no_regular_file`] holds; any other error of
-    /// the open as it is.
+    /// [`crate::platform::names_no_regular_file`] holds or the status of the
+    /// entry, read through `dir` after that with symlinks followed, is read
+    /// and is not the one of a regular file; any other error of the open as
+    /// it is.
     pub(crate) fn regular(dir: &Dir, path: &Path) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true);
@@ -1063,11 +1065,15 @@ impl Opened {
                     crate::checkpoint::BlockingStep::OpenFailed,
                     crate::checkpoint::Key::address(dir),
                 )?;
-                return Err(if crate::platform::names_no_regular_file(&error) {
-                    not_regular()
-                } else {
-                    error
-                });
+                return Err(
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+                    {
+                        not_regular()
+                    } else {
+                        error
+                    },
+                );
             }
         };
         let metadata = file.metadata()?;

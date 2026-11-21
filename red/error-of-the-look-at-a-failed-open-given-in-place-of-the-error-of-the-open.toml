@@ -1,0 +1,28 @@
+about = "an open that fails gives the error of the look at its name when that look fails with an error other than the one of a missing entry, so the open of a removed file whose directory can no longer be searched after the failure gives a failure in place of an absence"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::when_its_directory_can_no_longer_be_searched_after_the_open_failed::to_is_absent",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                return Err(
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+                    {
+                        not_regular()
+                    } else {
+                        error
+                    },
+                );
+"""
+replace = """
+                return Err(match dir.metadata(path) {
+                    _ if crate::platform::names_no_regular_file(&error) => not_regular(),
+                    Ok(status) if !status.is_file() => not_regular(),
+                    Err(look) if look.kind() != io::ErrorKind::NotFound => look,
+                    _ => error,
+                });
+"""

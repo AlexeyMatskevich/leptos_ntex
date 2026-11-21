@@ -295,6 +295,11 @@ enum Since {
     DirectoryMadeUnsearchable,
     /// A directory takes the name of the entry.
     ReplacedByADirectory,
+    /// A directory whose mode is `000` takes the name of the entry.
+    ReplacedByADirectoryWithoutPermissions,
+    /// A symlink to `locked`, a directory of `folder` whose mode is `000`,
+    /// takes the name of the entry.
+    ReplacedByASymlinkToADirectoryWithoutPermissions,
     /// A FIFO takes the name of the entry.
     ReplacedByAFifo,
     /// A listening socket takes the name of the entry.
@@ -317,15 +322,26 @@ enum Since {
 }
 
 /// What becomes of the name `folder/file` when the open of the [`Located`]
-/// has failed and its error is not yet classified.
+/// has failed and its error is not yet classified: each value other than
+/// `Nothing` removes what the name holds, if anything, and then puts what
+/// it says at the name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterTheFailedOpen {
     /// Nothing.
     Nothing,
-    /// The entry is removed.
+    /// Nothing is put at the name.
     Removed,
-    /// The entry is removed, and a directory takes its name.
+    /// A directory.
     ReplacedByADirectory,
+    /// A FIFO.
+    ReplacedByAFifo,
+    /// A symlink to `inner`, a directory that is made in `folder` with it.
+    ReplacedByASymlinkToADirectory,
+    /// A symlink to `target`, the readable regular file `folder/target`.
+    ReplacedByASymlinkToARegularFile,
+    /// Nothing is put at the name, and then `folder` loses the permission
+    /// to be searched.
+    DirectoryMadeUnsearchable,
 }
 
 /// What is read from the file that [`Located::open`] opens for the entry
@@ -387,6 +403,20 @@ fn opened(since: Since, after: AfterTheFailedOpen) -> Result<String, Fault> {
             fs::remove_file(&entry).unwrap();
             fs::create_dir(&entry).unwrap();
         }
+        Since::ReplacedByADirectoryWithoutPermissions => {
+            fs::remove_file(&entry).unwrap();
+            fs::create_dir(&entry).unwrap();
+            _restore = Some(RestoreMode(entry.clone()));
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o0)).unwrap();
+        }
+        Since::ReplacedByASymlinkToADirectoryWithoutPermissions => {
+            let locked = folder.join("locked");
+            fs::create_dir(&locked).unwrap();
+            _restore = Some(RestoreMode(locked.clone()));
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+            fs::remove_file(&entry).unwrap();
+            symlink("locked", &entry).unwrap();
+        }
         Since::ReplacedByAFifo => {
             fs::remove_file(&entry).unwrap();
             make_fifo(&entry);
@@ -427,6 +457,8 @@ fn opened(since: Since, after: AfterTheFailedOpen) -> Result<String, Fault> {
             "the path of the entry leads out of the site root"
         );
     }
+    let _unsearchable = (after == AfterTheFailedOpen::DirectoryMadeUnsearchable)
+        .then(|| RestoreMode(folder.clone()));
     let (changed, change_seen) = std::sync::mpsc::channel();
     let _armed = (after != AfterTheFailedOpen::Nothing).then(|| {
         arm_blocking(
@@ -434,10 +466,26 @@ fn opened(since: Since, after: AfterTheFailedOpen) -> Result<String, Fault> {
             Key::address(located.dir()),
             BlockingAction::Run(Box::new({
                 let entry = entry.clone();
+                let folder = folder.clone();
                 move || {
-                    fs::remove_file(&entry)?;
-                    if after == AfterTheFailedOpen::ReplacedByADirectory {
-                        fs::create_dir(&entry)?;
+                    match fs::remove_file(&entry) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                        _ => {}
+                    }
+                    match after {
+                        AfterTheFailedOpen::Nothing | AfterTheFailedOpen::Removed => {}
+                        AfterTheFailedOpen::ReplacedByADirectory => fs::create_dir(&entry)?,
+                        AfterTheFailedOpen::ReplacedByAFifo => make_fifo(&entry),
+                        AfterTheFailedOpen::ReplacedByASymlinkToADirectory => {
+                            fs::create_dir(entry.with_file_name("inner"))?;
+                            symlink("inner", &entry)?
+                        }
+                        AfterTheFailedOpen::ReplacedByASymlinkToARegularFile => {
+                            symlink("target", &entry)?
+                        }
+                        AfterTheFailedOpen::DirectoryMadeUnsearchable => {
+                            fs::set_permissions(&folder, fs::Permissions::from_mode(0o0))?
+                        }
                     }
                     changed.send(()).map_err(io::Error::other)
                 }
@@ -2860,7 +2908,14 @@ lets_expect! {
         when the_file_can_no_longer_be_read {
             let since = Since::MadeUnreadable;
             to fails { equal(Err(Fault::Failed)) }
-            when a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByADirectory; to fails { equal(Err(Fault::Failed)) } }
+            when it_is_removed_after_the_open_failed { let after = AfterTheFailedOpen::Removed; to fails { equal(Err(Fault::Failed)) } }
+            // Without a second open, a directory that takes the name after
+            // the open failed cannot be told from a directory without
+            // permissions that was there.
+            when a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+            when a_fifo_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByAFifo; to is_refused { equal(Err(Fault::Refused)) } }
+            when a_symlink_to_a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByASymlinkToADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+            when a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByASymlinkToARegularFile; to fails { equal(Err(Fault::Failed)) } }
         }
         when its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedWithinTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
         when its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedOutOfTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
@@ -2870,6 +2925,8 @@ lets_expect! {
         when its_directory_was_removed_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryRemoved; to is_absent_or_refused { be_an_absence_or_a_refusal } }
         when its_directory_can_no_longer_be_searched { let since = Since::DirectoryMadeUnsearchable; to fails { equal(Err(Fault::Failed)) } }
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_directory_without_permissions_replaced_the_file { let since = Since::ReplacedByADirectoryWithoutPermissions; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_symlink_to_a_directory_without_permissions_replaced_the_file { let since = Since::ReplacedByASymlinkToADirectoryWithoutPermissions; to is_refused { equal(Err(Fault::Refused)) } }
         when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
         when a_socket_replaced_the_file {
             let since = Since::ReplacedByASocket;
@@ -2884,7 +2941,13 @@ lets_expect! {
         when a_relative_symlink_to_a_file_of_its_directory_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfItsDirectory; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
         when a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfAnotherDirectory; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
         when an_absolute_symlink_to_a_file_of_the_root_replaced_the_file { let since = Since::ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot; to opens_the_target_or_is_refused { be_the_target_or_a_refusal } }
-        when the_file_was_removed { let since = Since::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_file_was_removed {
+            let since = Since::Removed;
+            to is_absent { equal(Err(Fault::Absent)) }
+            when a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+            when a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByASymlinkToARegularFile; to is_absent { equal(Err(Fault::Absent)) } }
+            when its_directory_can_no_longer_be_searched_after_the_open_failed { let after = AfterTheFailedOpen::DirectoryMadeUnsearchable; to is_absent { equal(Err(Fault::Absent)) } }
+        }
     }
     expect(support::blocking::bounded("the lookups through a symlink", move || unrefused_lookups(target))) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
         when it_leads_to_a_fifo { let target = NotAFile::Fifo; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }

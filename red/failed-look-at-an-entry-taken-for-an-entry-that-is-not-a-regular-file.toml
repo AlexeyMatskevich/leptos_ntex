@@ -1,0 +1,18 @@
+about = "an open that fails gives the error of an entry that is not a regular file unless a look at its name after the failure sees a regular file, so a look that fails or finds nothing turns the error of the open into a refusal"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_its_directory_can_no_longer_be_searched::to_fails",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::to_is_absent",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_it_is_removed_after_the_open_failed::to_fails",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::when_its_directory_can_no_longer_be_searched_after_the_open_failed::to_is_absent",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+"""
+replace = """
+                        || !dir.metadata(path).is_ok_and(|status| status.is_file())
+"""

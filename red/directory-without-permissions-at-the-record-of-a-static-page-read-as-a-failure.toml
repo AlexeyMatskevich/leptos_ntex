@@ -1,0 +1,16 @@
+about = "an open that fails with an error other than the one of a socket gives that error whatever its name holds, so the handler of a static route answers 500 without a render when a directory without permissions is at the name of the metadata record of the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_directory_is_at_the_name_of_the_metadata_record::when_the_directory_has_no_permissions::to_renders_and_publishes_the_page_over_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+"""
+replace = """
+                    if crate::platform::names_no_regular_file(&error)
+"""

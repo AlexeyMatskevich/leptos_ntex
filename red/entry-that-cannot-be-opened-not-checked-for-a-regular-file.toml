@@ -1,19 +1,24 @@
-about = "the error of a failed open is not classified, so a socket at the name, or a symlink to one, gives the error of the open in place of the error of an entry that is not a regular file"
+about = "the error of a failed open is not classified, so a socket at the name, a symlink to one, or a directory without permissions gives the error of the open in place of the error of an entry that is not a regular file"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
     "fs_boundary::specs::expect_the_opened_located_entry::when_a_socket_replaced_the_file::to_is_refused",
     "fs_boundary::specs::expect_the_opened_located_entry::when_a_symlink_to_a_socket_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_directory_without_permissions_replaced_the_file::to_is_refused",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                return Err(if crate::platform::names_no_regular_file(&error) {
-                    not_regular()
-                } else {
-                    error
-                });
+                return Err(
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
+                    {
+                        not_regular()
+                    } else {
+                        error
+                    },
+                );
 """
 replace = """
                 return Err(error);

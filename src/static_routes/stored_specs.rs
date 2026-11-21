@@ -106,6 +106,12 @@ mod outcome {
         AMetadataRecordPaddedTo(u64),
         /// An empty directory at the name of the HTML.
         ADirectoryAtTheHtml,
+        /// [`Planted::ThePair`], with an empty directory in place of its
+        /// metadata record.
+        ADirectoryAtTheMetadataRecord,
+        /// [`Planted::ADirectoryAtTheMetadataRecord`], with the mode of that
+        /// directory `000`.
+        ADirectoryWithoutPermissionsAtTheMetadataRecord,
         /// [`Planted::ThePair`], with the mode of its HTML `000`.
         ThePairWithAnHtmlWithoutPermissions,
         /// [`Planted::ThePair`], with the mode of its metadata record `000`.
@@ -339,6 +345,17 @@ mod outcome {
                 assert_eq!(fs::metadata(&metadata).unwrap().len(), length);
             }
             Planted::ADirectoryAtTheHtml => fs::create_dir_all(&live).unwrap(),
+            Planted::ADirectoryAtTheMetadataRecord => {
+                pair().await;
+                fs::remove_file(&metadata).unwrap();
+                fs::create_dir(&metadata).unwrap();
+            }
+            Planted::ADirectoryWithoutPermissionsAtTheMetadataRecord => {
+                pair().await;
+                fs::remove_file(&metadata).unwrap();
+                fs::create_dir(&metadata).unwrap();
+                deny(&metadata, &mut permitted);
+            }
             Planted::ThePairWithAnHtmlWithoutPermissions => {
                 pair().await;
                 deny(&live, &mut permitted);
@@ -614,6 +631,18 @@ mod outcome {
                 let planted = Planted::ADirectoryAtTheHtml;
                 to renders_the_page_and_fails_its_publication {
                     equal(a_500_after_a_render(&["static page /pages/live could not be served: not a regular file", "static generation of /pages/live failed: a directory is at the name of the static page live.html"]))
+                }
+            }
+            when a_directory_is_at_the_name_of_the_metadata_record {
+                let planted = Planted::ADirectoryAtTheMetadataRecord;
+                to renders_and_publishes_the_page_over_it {
+                    equal(a_published_render(&["static page /pages/live could not be served: not a regular file"]))
+                }
+                when the_directory_has_no_permissions {
+                    let planted = Planted::ADirectoryWithoutPermissionsAtTheMetadataRecord;
+                    to renders_and_publishes_the_page_over_it {
+                        equal(a_published_render(&["static page /pages/live could not be served: not a regular file"]))
+                    }
                 }
             }
             when the_html_has_no_permissions {

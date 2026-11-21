@@ -1,23 +1,16 @@
-about = "an open that fails is classified by a second look at its name, so the answer follows what the name holds after the failure in place of the entry that the open failed on"
+about = "an open that fails is classified only by a look at its name after the failure, so a socket at the name that is gone before the look gives the error of the open in place of the error of an entry that is not a regular file"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
     "fs_boundary::specs::expect_the_opened_located_entry::when_a_socket_replaced_the_file::when_the_socket_is_removed_after_the_open_failed::to_is_refused",
-    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_a_directory_takes_its_name_after_the_open_failed::to_fails",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                return Err(if crate::platform::names_no_regular_file(&error) {
-                    not_regular()
-                } else {
-                    error
-                });
+                    if crate::platform::names_no_regular_file(&error)
+                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
 """
 replace = """
-                return Err(match dir.metadata(path) {
-                    Ok(status) if !status.is_file() => not_regular(),
-                    _ => error,
-                });
+                    if dir.metadata(path).is_ok_and(|status| !status.is_file())
 """
