@@ -1,0 +1,11 @@
+about = "the weight of identity is compared only with the top weight among the accepted codings, so a stored sibling below identity is served when a sibling above it is not stored"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_has_a_weight_between_those_of_the_codings::when_the_file_has_no_gzip_sibling::to_serves_identity_rather_than_the_coding_below_it",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        if accepted_encodings\n            .identity_q\n            .is_some_and(|identity| identity > weight)\n"
+replace = "        let _ = weight;\n        if accepted_encodings.identity_q.is_some_and(|identity| {\n            precompressed_preference(accepted_encodings)\n                .first()\n                .is_some_and(|&(_, top)| identity > top)\n        })\n"

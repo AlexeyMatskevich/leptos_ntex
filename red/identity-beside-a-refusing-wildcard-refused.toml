@@ -1,0 +1,11 @@
+about = "an identity member of Accept-Encoding is not read when the request has a wildcard of weight 0, so identity;q=0.5, *;q=0 is answered 406"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_is_named_beside_a_wildcard_that_refuses_the_rest::to_serves_identity",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses()),"
+replace = "identity: !wildcard_q.is_some_and(Qvalue::refuses),"

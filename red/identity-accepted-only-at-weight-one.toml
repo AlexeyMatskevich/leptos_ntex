@@ -1,0 +1,12 @@
+about = "an identity member of Accept-Encoding accepts the file only with weight 1, so identity;q=0.5 beside *;q=0 or beside a coding of lower weight is answered 406"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_is_named_beside_a_wildcard_that_refuses_the_rest::to_serves_identity",
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_has_a_weight_between_those_of_the_codings::when_the_file_has_no_gzip_sibling::to_serves_identity_rather_than_the_coding_below_it",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses()),"
+replace = "identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| q == Qvalue::ONE),"

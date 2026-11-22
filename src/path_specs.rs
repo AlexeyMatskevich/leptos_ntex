@@ -242,6 +242,11 @@ lets_expect! {
             to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
         }
 
+        when a_parent_segment_is_percent_encoded_twice {
+            let raw_tail = "/%252e%252e/hello.txt";
+            to names_the_file_below_the_directory_of_that_name { equal(Ok(PathBuf::from("%2e%2e/hello.txt"))) }
+        }
+
         when a_segment_is_not_utf8_after_decoding {
             let raw_tail = "/%80";
             to is_refused_as_not_utf8 { equal(Err(PathRefusal::NotUtf8)) }

@@ -1,0 +1,11 @@
+about = "a stored sibling whose coding has the weight of identity is skipped, so identity;q=0.5, br;q=0.5 is served the file instead of its brotli sibling"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_and_brotli_have_one_weight::to_serves_brotli",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            .is_some_and(|identity| identity > weight)\n"
+replace = "            .is_some_and(|identity| identity >= weight)\n"

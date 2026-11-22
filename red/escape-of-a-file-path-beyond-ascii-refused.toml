@@ -1,0 +1,12 @@
+about = "a segment of the path of a file whose escapes decode to UTF-8 outside ASCII is refused, so /caf%C3%A9/plain.txt is not served the file below the directory whose name ends in U+00E9"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_named_file_request::when_an_escape_of_the_path_is_utf8_beyond_ascii::to_serves_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_an_escape_of_the_path_is_utf8_beyond_ascii::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "        .decode_utf8()\n        .map(Cow::into_owned)\n        .map_err(|_| PathRefusal::NotUtf8)\n"
+replace = "        .decode_utf8()\n        .ok()\n        .map(Cow::into_owned)\n        .filter(|name| name.is_ascii())\n        .ok_or(PathRefusal::NotUtf8)\n"

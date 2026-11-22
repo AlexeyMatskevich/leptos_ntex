@@ -1,0 +1,11 @@
+about = "a wildcard of weight 0 without an identity member of Accept-Encoding does not refuse the file itself, so *;q=0 is served the file instead of 406"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_a_wildcard_alone_refuses_every_coding::to_reports_no_acceptable_representation",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses())"
+replace = "identity_q.map_or(true, |q| !q.refuses())"

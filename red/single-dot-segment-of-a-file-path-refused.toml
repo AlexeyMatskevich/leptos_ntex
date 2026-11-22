@@ -1,0 +1,12 @@
+about = "the rule for the path of a served file refuses a segment . as it refuses .., so /assets/./plain.txt is not served the file of the package directory"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_single_dot_segment_comes_before_the_file::to_serves_the_file",
+    "tests::file_fallback::expect_the_fallback_response::when_a_single_dot_segment_comes_before_the_file::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "                \".\" => {}\n"
+replace = "                \".\" => return Err(PathRefusal::DotSegment),\n"

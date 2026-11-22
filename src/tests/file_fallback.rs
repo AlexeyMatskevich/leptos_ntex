@@ -140,6 +140,8 @@ async fn file_request(request: FileRequest) -> FileObservation {
     std::fs::write(root.join("app.js"), "console.log('plain');").unwrap();
     std::fs::write(root.join("app.js.br"), "br-bytes").unwrap();
     std::fs::write(root.join("app.js.gz"), "gzip-bytes").unwrap();
+    std::fs::write(root.join("brotli-only.js"), "console.log('brotli only');").unwrap();
+    std::fs::write(root.join("brotli-only.js.br"), "brotli-only-br-bytes").unwrap();
     #[cfg(all(test, unix))]
     std::os::unix::fs::symlink(parent.join("secret.txt"), root.join("escape.txt")).unwrap();
     let options = LeptosOptions::builder()
@@ -395,6 +397,8 @@ lets_expect! {
     }
 }
 
+// A request for a file whose precompressed siblings are stored is served the
+// one of the stored codings that its Accept-Encoding selects.
 lets_expect! {
     expect(support::runtime::run(move || file_request(request))) as the_negotiated_file_response {
         let encodings = "";
@@ -452,6 +456,30 @@ lets_expect! {
         when identity_has_an_explicit_higher_weight {
             let encodings = "identity;q=1,br;q=0.1,gzip;q=0.2";
             to prefers_identity { have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+        }
+        when identity_and_brotli_have_one_weight {
+            let encodings = "identity;q=0.5, br;q=0.5";
+            to serves_brotli { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+        }
+        when identity_has_a_weight_between_those_of_the_codings {
+            let encodings = "identity;q=0.5, br;q=0.1, gzip;q=0.9";
+            to serves_the_coding_above_identity { have(status) equal(StatusCode::OK), have(body) equal("gzip-bytes".to_owned()), have(encoding) equal(Some("gzip".to_owned())) }
+            when the_file_has_no_gzip_sibling {
+                let request = {
+                    let mut brotli_only = negotiated_request(encodings, package);
+                    brotli_only.uri = "/brotli-only.js".into();
+                    brotli_only
+                };
+                to serves_identity_rather_than_the_coding_below_it { have(status) equal(StatusCode::OK), have(body) equal("console.log('brotli only');".to_owned()), have(encoding) be_none }
+            }
+        }
+        when identity_is_named_beside_a_wildcard_that_refuses_the_rest {
+            let encodings = "identity;q=0.5, *;q=0";
+            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+        }
+        when a_wildcard_alone_refuses_every_coding {
+            let encodings = "*;q=0";
+            to reports_no_acceptable_representation { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal("".to_owned()) }
         }
         when its_accept_encoding_has_a_character_outside_ascii {
             let encodings = "br, \u{e9}";
@@ -1276,7 +1304,8 @@ struct NamedFileResponse {
 }
 
 /// Serves `uri` from a site root whose files are named by the names that the
-/// rule for path components accepts or refuses: the package service of its
+/// rule for path components accepts or refuses, and by the names that a
+/// wrong reading of a request path would give: the package service of its
 /// `assets` directory when `package` is set, else the file fallback of the
 /// site root.
 async fn named_file_response(uri: &'static str, package: bool) -> NamedFileResponse {
@@ -1288,9 +1317,31 @@ async fn named_file_response(uri: &'static str, package: bool) -> NamedFileRespo
         ("a\u{1b}b.txt", "FILE escape"),
         ("a\u{7f}b.txt", "FILE delete"),
         ("a\u{85}b.txt", "FILE next line"),
+        ("%2e%2e/plain.txt", "FILE below the directory named %2e%2e"),
+        (
+            "caf\u{e9}/plain.txt",
+            "FILE below the directory whose name ends in U+00E9",
+        ),
+        (
+            "caf\u{fffd}/plain.txt",
+            "FILE below the directory whose name ends in U+FFFD",
+        ),
+        ("caf%E9/plain.txt", "FILE below the directory named caf%E9"),
         ("assets/plain.txt", "FILE package plain"),
         ("assets/.well-known/x", "FILE package well-known"),
         ("assets/a\u{1b}b.txt", "FILE package escape"),
+        (
+            "assets/caf\u{e9}/plain.txt",
+            "FILE package below the directory whose name ends in U+00E9",
+        ),
+        (
+            "assets/caf\u{fffd}/plain.txt",
+            "FILE package below the directory whose name ends in U+FFFD",
+        ),
+        (
+            "assets/caf%E9/plain.txt",
+            "FILE package below the directory named caf%E9",
+        ),
     ] {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1323,6 +1374,8 @@ async fn named_file_response(uri: &'static str, package: bool) -> NamedFileRespo
     NamedFileResponse { status, body }
 }
 
+// A GET request for a file of the site or of the package directory is served
+// the file that its path names, and no other file.
 lets_expect! {
     expect(support::runtime::run(move || named_file_response(uri, package))) as the_named_file_request {
         let uri = "/plain.txt";
@@ -1333,6 +1386,11 @@ lets_expect! {
             let uri = "/.well-known/x";
             let content = "FILE well-known at the root";
             to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+        }
+        when a_segment_is_percent_encoded_twice {
+            let uri = "/%252e%252e/plain.txt";
+            let content = "FILE below the directory named %2e%2e";
+            to serves_the_file_whose_directory_has_the_name_decoded_once { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
         }
         when the_well_known_directory_is_below_the_first_segment {
             let uri = "/a/.well-known/x";
@@ -1354,11 +1412,24 @@ lets_expect! {
             let content = "FILE next line";
             to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
         }
+        when an_escape_of_the_path_is_not_utf8 {
+            let uri = "/caf%E9/plain.txt";
+            to renders_the_shell_without_a_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("FILE ") }
+        }
+        when an_escape_of_the_path_is_utf8_beyond_ascii {
+            let uri = "/caf%C3%A9/plain.txt";
+            let content = "FILE below the directory whose name ends in U+00E9";
+            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+        }
         when the_request_reaches_the_package_service {
             let package = true;
             let uri = "/assets/plain.txt";
             let content = "FILE package plain";
             to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            when a_single_dot_segment_comes_before_the_file {
+                let uri = "/assets/./plain.txt";
+                to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            }
             when the_well_known_directory_is_the_first_segment_of_the_package_directory {
                 let uri = "/assets/.well-known/x";
                 let content = "FILE package well-known";
@@ -1368,6 +1439,15 @@ lets_expect! {
                 let uri = "/assets/a%1Bb.txt";
                 let content = "FILE package escape";
                 to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            }
+            when an_escape_of_the_path_is_not_utf8 {
+                let uri = "/assets/caf%E9/plain.txt";
+                to serves_no_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text("FILE ") }
+            }
+            when an_escape_of_the_path_is_utf8_beyond_ascii {
+                let uri = "/assets/caf%C3%A9/plain.txt";
+                let content = "FILE package below the directory whose name ends in U+00E9";
+                to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
             }
         }
     }

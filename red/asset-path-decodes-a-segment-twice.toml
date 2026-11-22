@@ -1,0 +1,11 @@
+about = "the rule for the path of a served file percent-decodes each segment twice, so /%252e%252e/hello.txt is refused as a parent segment instead of naming the directory %2e%2e"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_asset_path::when_a_parent_segment_is_percent_encoded_twice::to_names_the_file_below_the_directory_of_that_name",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "pub(crate) fn decoded(segment: &str) -> Result<String, PathRefusal> {\n    percent_encoding::percent_decode_str(segment)\n"
+replace = "pub(crate) fn decoded(segment: &str) -> Result<String, PathRefusal> {\n    let segment: &str = &percent_encoding::percent_decode_str(segment)\n        .decode_utf8_lossy()\n        .into_owned();\n    percent_encoding::percent_decode_str(segment)\n"

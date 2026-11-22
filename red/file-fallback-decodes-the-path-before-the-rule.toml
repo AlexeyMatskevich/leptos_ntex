@@ -1,0 +1,11 @@
+about = "the file fallback percent-decodes the path of the request before the rule for the path of a file decodes its segments, so /%252e%252e/plain.txt is not served the file below the directory %2e%2e"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_named_file_request::when_a_segment_is_percent_encoded_twice::to_serves_the_file_whose_directory_has_the_name_decoded_once",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        req.uri().path().as_str().to_owned(),\n"
+replace = "        percent_encoding::percent_decode_str(req.uri().path().as_str())\n            .decode_utf8_lossy()\n            .into_owned(),\n"

@@ -1,0 +1,12 @@
+about = "a segment of the path of a file whose escapes decode to bytes that are not UTF-8 is skipped instead of refusing the path, so /caf%E9/plain.txt is served plain.txt"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_named_file_request::when_an_escape_of_the_path_is_not_utf8::to_renders_the_shell_without_a_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_an_escape_of_the_path_is_not_utf8::to_serves_no_file",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "            let name = decoded(segment)?;\n"
+replace = "            let Ok(name) = decoded(segment) else { continue };\n"

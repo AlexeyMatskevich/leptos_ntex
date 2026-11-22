@@ -1,0 +1,11 @@
+about = "the rule for the path of a served file skips a segment whose escapes decode to bytes that are not UTF-8 instead of refusing the path, so /%80 is refused as empty instead of as not UTF-8"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_asset_path::when_a_segment_is_not_utf8_after_decoding::to_is_refused_as_not_utf8",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "            let name = decoded(segment)?;\n"
+replace = "            let Ok(name) = decoded(segment) else { continue };\n"

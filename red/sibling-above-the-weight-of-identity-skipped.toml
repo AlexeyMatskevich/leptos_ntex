@@ -1,0 +1,11 @@
+about = "a stored sibling whose coding has a weight above that of identity is skipped as one below it is, so identity;q=0.5, br;q=0.1, gzip;q=0.9 is served the file instead of its gzip sibling"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_has_a_weight_between_those_of_the_codings::to_serves_the_coding_above_identity",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            .is_some_and(|identity| identity > weight)\n"
+replace = "            .is_some_and(|identity| identity != weight)\n"
