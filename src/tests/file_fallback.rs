@@ -937,6 +937,16 @@ lets_expect! {
             let headers = vec![("range", "bytes=-5")];
             to serves_the_empty_representation { have(status) equal(StatusCode::OK), have(body) equal(String::new()), have(content_range) be_none }
         }
+        when an_empty_file_with_a_range_from_its_first_byte {
+            let uri = "/empty.txt";
+            let headers = vec![("range", "bytes=0-")];
+            to is_not_satisfiable_with_the_length_zero { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal(String::new()), have(content_range) equal(Some("bytes */0".to_owned())) }
+        }
+        when a_range_from_past_the_end_of_the_precompressed_file_that_is_selected {
+            let uri = "/app.js";
+            let headers = vec![("accept-encoding", "br"), ("range", "bytes=9-")];
+            to is_not_satisfiable_with_the_length_of_that_file { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal(String::new()), have(content_range) equal(Some("bytes */8".to_owned())) }
+        }
         when a_range_with_a_character_outside_ascii {
             let headers = vec![("range", "bytes=1-2\u{a0}")];
             to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(content_range) equal(Some("bytes */6".to_owned())) }

@@ -1,0 +1,11 @@
+about = "a range of an empty file that starts at its first byte is answered with the whole file rather than refused as not satisfiable"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_an_empty_file_with_a_range_from_its_first_byte::to_is_not_satisfiable_with_the_length_zero",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let satisfiable = specs.iter().find_map(|spec| match *spec {\n"
+replace = "    if len == 0 {\n        return Decision::Full;\n    }\n    let satisfiable = specs.iter().find_map(|spec| match *spec {\n"
