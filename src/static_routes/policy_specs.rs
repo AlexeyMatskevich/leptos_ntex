@@ -1481,6 +1481,16 @@ fn repeating<E: std::error::Error + 'static>(errors: Vec<E>) -> Vec<String> {
         .collect()
 }
 
+/// The errors, as `Debug` writes them, that clear on their own by
+/// [`StaticPolicyError::is_admission`].
+fn clearing_on_their_own(errors: Vec<StaticPolicyError>) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| error.is_admission())
+        .map(|error| format!("{error:?}"))
+        .collect()
+}
+
 /// The errors, as `Debug` writes them, that are not equal to themselves.
 fn unequal_to_themselves(errors: Vec<StaticStorageError>) -> Vec<String> {
     errors
@@ -1575,6 +1585,20 @@ lets_expect! {
         when it_is_an_error_of_the_storage {
             let errors = storage_errors();
             to repeats_no_text { equal(Vec::<String>::new()) }
+        }
+    }
+
+    // For the handler of a static route, which answers 503 to it and 500
+    // otherwise: whether an error of static work is the refusal of a
+    // configured limit, which clears on its own.
+    expect(clearing_on_their_own(errors)) as the_static_errors_that_clear_on_their_own {
+        let errors = policy_errors();
+
+        to are_the_refusals_of_a_limit_of_the_policy {
+            equal(vec![
+                "Storage(LimitExceeded { resource: \"bytes\", limit: 8, required: 9 })".to_owned(),
+                "WorkCapacity { resource: \"renders\", limit: 1 }".to_owned(),
+            ])
         }
     }
 

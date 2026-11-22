@@ -1,0 +1,11 @@
+about = "a storage error for an exceeded limit of namespace entries does not count as a refusal of a limit that clears on its own"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_publication_exceeds_storage_capacity::when_the_limit_is_of_namespace_entries::to_refuses_and_preserves_existing_data",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Self::LimitExceeded { .. } => true,\n"
+replace = "            Self::LimitExceeded { resource, .. } => *resource != \"namespace entries\",\n"

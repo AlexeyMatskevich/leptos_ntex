@@ -116,7 +116,19 @@ pub enum StaticStorageError {
 impl StaticStorageError {
     /// Whether the failure is a capacity condition that later work can clear.
     pub(super) fn is_capacity(&self) -> bool {
-        matches!(self, Self::Busy | Self::LimitExceeded { .. })
+        match self {
+            Self::LimitExceeded { .. } => true,
+            Self::Busy
+            | Self::PolicyMismatch
+            | Self::PolicyNotInstalled
+            | Self::BindingRequired
+            | Self::InvalidPolicy
+            | Self::UnsupportedRoot
+            | Self::UnsupportedPlatform
+            | Self::Io(_)
+            | Self::Overflow
+            | Self::MetadataTooLarge { .. } => false,
+        }
     }
 }
 impl fmt::Display for StaticStorageError {

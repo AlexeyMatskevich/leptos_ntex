@@ -1,0 +1,11 @@
+about = "a storage error for a root whose record holds other limits counts as a refusal of a limit that clears on its own"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_the_record_of_the_root_was_lost_and_installed_again::when_it_was_installed_with_other_limits::to_answers_500_and_preserves_existing_data",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Self::Busy\n            | Self::PolicyMismatch\n            | Self::PolicyNotInstalled\n"
+replace = "            Self::PolicyMismatch => true,\n            Self::Busy\n            | Self::PolicyNotInstalled\n"

@@ -1,0 +1,11 @@
+about = "a bound publisher refuses a page when the storage keeps no inventory of the root at the version of its record, instead of taking one"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_the_record_of_the_root_was_lost_and_installed_again::to_answers_200_to_the_misses",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "let usage = inventory(self.root.directory().dir())?;\n                managed.storage.remember"
+replace = "let usage = Err::<Usage, _>(StaticStorageError::UnsupportedRoot)?;\n                managed.storage.remember"

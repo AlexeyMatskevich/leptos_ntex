@@ -119,7 +119,18 @@ enum RequestCase {
     SubscriptionFull,
     Cached,
     StorageFull,
+    /// The policy allows the entries that the root holds once the policy is
+    /// installed, and no more.
+    EntriesFull,
     Unbound,
+    /// After the binding, the record of the root is removed and the policy
+    /// is installed again with the same limits.
+    Reinstalled,
+    /// As `Reinstalled`, with other limits.
+    ReinstalledWithOtherLimits,
+    /// As `Reinstalled`, and then a directory with a policy of its own is
+    /// moved into the root.
+    ManagedInside,
 }
 async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
     let root = crate::tests::support::root::TempRoot::new("static_policy_requests");
@@ -144,10 +155,10 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
             .with_subscriptions(0),
         _ => StaticWorkLimits::new().with_renders(1).with_waiters(1),
     };
-    let storage = if matches!(case, RequestCase::StorageFull) {
-        StaticStorageLimits::new().with_logical_file_bytes(1024)
-    } else {
-        StaticStorageLimits::new()
+    let storage = match case {
+        RequestCase::StorageFull => StaticStorageLimits::new().with_logical_file_bytes(1024),
+        RequestCase::EntriesFull => StaticStorageLimits::new().with_namespace_entries(2),
+        _ => StaticStorageLimits::new(),
     };
     let policy = StaticRoutePolicy::open(&*root, storage, work)
         .await
@@ -183,6 +194,33 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
     .await;
     if late {
         policy.configure_routes(&listed).unwrap();
+    }
+    if matches!(
+        case,
+        RequestCase::Reinstalled
+            | RequestCase::ReinstalledWithOtherLimits
+            | RequestCase::ManagedInside
+    ) {
+        fs::remove_file(root.join(".leptos-static-policy.lock")).unwrap();
+        let limits = if matches!(case, RequestCase::ReinstalledWithOtherLimits) {
+            StaticStorageLimits::new().with_logical_file_bytes(1 << 20)
+        } else {
+            StaticStorageLimits::new()
+        };
+        StaticRoutePolicy::open(&*root, limits, StaticWorkLimits::new())
+            .await
+            .unwrap();
+    }
+    if matches!(case, RequestCase::ManagedInside) {
+        let outside = crate::tests::support::root::TempRoot::new("static_policy_requests_managed");
+        StaticRoutePolicy::open(
+            outside.join("managed"),
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new(),
+        )
+        .await
+        .unwrap();
+        fs::rename(outside.join("managed"), root.join("managed")).unwrap();
     }
     let mut statuses = Vec::new();
     for path in ["/pages/one", "/pages/two"] {
@@ -592,6 +630,9 @@ lets_expect! {
 }
 
 lets_expect! {
+    // For the HTTP client of a page of a static route under a policy: a
+    // cache miss is answered with the page, or with a refusal whose status
+    // says whether it clears on its own.
     expect(run(move || requests(case))) as managed_static_request {
         let case = RequestCase::Admitted;
         to publishes_successive_misses_with_reusable_capacity { equal((vec![StatusCode::OK; 2], 2, true, 0)) }
@@ -618,10 +659,35 @@ lets_expect! {
         when publication_exceeds_storage_capacity {
             let case = RequestCase::StorageFull;
             to refuses_and_preserves_existing_data { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 2, true, 0)) }
+            when the_limit_is_of_namespace_entries {
+                let case = RequestCase::EntriesFull;
+                to refuses_and_preserves_existing_data {
+                    have(0) equal(vec![StatusCode::SERVICE_UNAVAILABLE; 2]),
+                    have(2) be_true
+                }
+            }
         }
         when the_publisher_is_not_bound_to_the_stored_policy {
             let case = RequestCase::Unbound;
             to reports_the_configuration_fault { equal((vec![StatusCode::INTERNAL_SERVER_ERROR; 2], 2, true, 0)) }
+        }
+        when the_record_of_the_root_was_lost_and_installed_again {
+            let case = RequestCase::Reinstalled;
+            to answers_200_to_the_misses { have(0) equal(vec![StatusCode::OK; 2]), have(2) be_true }
+            when it_was_installed_with_other_limits {
+                let case = RequestCase::ReinstalledWithOtherLimits;
+                to answers_500_and_preserves_existing_data {
+                    have(0) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
+                    have(2) be_true
+                }
+            }
+            when a_managed_directory_was_moved_into_the_root {
+                let case = RequestCase::ManagedInside;
+                to answers_500_and_preserves_existing_data {
+                    have(0) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
+                    have(2) be_true
+                }
+            }
         }
     }
     expect(run(miss_while_the_slot_is_held)) as a_managed_cache_miss_while_the_render_slot_is_held {

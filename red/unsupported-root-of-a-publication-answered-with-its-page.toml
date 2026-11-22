@@ -1,0 +1,11 @@
+about = "a publication refused for a managed directory inside the root answers with the rendered page"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_the_record_of_the_root_was_lost_and_installed_again::when_a_managed_directory_was_moved_into_the_root::to_answers_500_and_preserves_existing_data",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            published => published.map_err(Failure::from),\n"
+replace = "            Err(error @ StaticStorageError::UnsupportedRoot) => {\n                let status = snapshot.status.unwrap_or(StatusCode::OK);\n                Err(Failure {\n                    error: error.into(),\n                    carries: Carries::Page(Box::new(RenderedPage::new(html, status, snapshot))),\n                })\n            }\n            published => published.map_err(Failure::from),\n"

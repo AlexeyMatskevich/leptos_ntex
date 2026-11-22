@@ -1,0 +1,11 @@
+about = "a storage error for a control file locked during an installation counts as a refusal of a limit that clears on its own"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_static_errors_that_clear_on_their_own::to_are_the_refusals_of_a_limit_of_the_policy",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Self::LimitExceeded { .. } => true,\n            Self::Busy\n            | Self::PolicyMismatch\n"
+replace = "            Self::LimitExceeded { .. } | Self::Busy => true,\n            Self::PolicyMismatch\n"
