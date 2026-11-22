@@ -37,9 +37,9 @@ Places where the axum integration has a better primitive than actix
 does; all of them adapted to ntex types:
 
 - **`file_and_error_handler` / `file_and_error_handler_with_context`.** A route
-  that serves a file from `options.site_root`, renders the shell with
-  `404 Not Found` or answers otherwise, as the documentation of
-  `file_and_error_handler_with_context` gives for each request; the
+  that serves a file from `options.site_root`, renders the shell or answers
+  otherwise, as the documentation of `file_and_error_handler_with_context`
+  gives for each request; the
   documentation of `file_and_error_handler` names the methods that it takes. Serves the hit path with
   `ntex_files::NamedFile`; the sections "Status" and "Header fields" of the
   rustdoc of `ResponseOptions` say what the context of

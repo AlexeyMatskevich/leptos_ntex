@@ -127,8 +127,9 @@ let _app = NtexApp::default()
 CSS, and their precompressed `.br` / `.gz` siblings. `file_and_error_handler`
 is the catch-all fallback: the documentation of
 `file_and_error_handler_with_context` gives to which request it answers with a
-safe file hit from `site_root`, to which it renders the Leptos shell with
-`404 Not Found`, and to which it answers otherwise.
+safe file hit from `site_root`, to which it renders the Leptos shell, with
+`404 Not Found` unless the application sets a status other than `200`
+through `ResponseOptions`, and to which it answers otherwise.
 
 The documentation of `file_and_error_handler` names the methods that its
 route takes. In ntex 4.8.0, a request that no service of an `App` takes goes

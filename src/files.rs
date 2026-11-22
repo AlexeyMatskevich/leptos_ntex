@@ -172,8 +172,11 @@ fn package_tail(req: &HttpRequest) -> &str {
 /// the one matching the request URI in the directory of `options.site_root`,
 /// which it opens as the section "Static routes and deployment" of [the crate
 /// documentation](crate) says, and the shell that it renders is `shell`, with
-/// a `404 Not Found` status, other than to a request to which that section
-/// gives the answer without the shell. That section also gives the path that
+/// a `404 Not Found` status unless the application sets a status other than
+/// `200`, which then applies as the section "Status" of the documentation of
+/// [`ResponseOptions`](crate::ResponseOptions) gives, other than to a request
+/// to which the section "Static routes and deployment" gives the answer
+/// without the shell. That section also gives the path that
 /// the Leptos router of the shell reads. The section "Methods" of the
 /// documentation of [`file_and_error_handler_with_context`] gives to which
 /// request it answers for the file, to which with the shell and to which

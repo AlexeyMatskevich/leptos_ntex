@@ -337,6 +337,165 @@ lets_expect! {
     }
 }
 
+/// The content that the shell of [`shell_setting_a_status_once_loaded`]
+/// renders before its `Suspense`.
+const BEFORE_SUSPENSE: &str = "Before Suspense";
+
+/// What the shell of [`shell_setting_a_status_once_loaded`] renders once its
+/// resource is loaded.
+const LOADED_SHELL: &str = "Loaded Shell";
+
+#[derive(Debug)]
+struct ShellAnswer {
+    status: StatusCode,
+    body: String,
+}
+
+/// What `file_and_error_handler` at `/{tail}*` answers to `GET /missing` over
+/// an empty site root when its shell renders [`BEFORE_SUSPENSE`], then waits
+/// under a `Suspense` with a fallback for a resource and sets `status` once
+/// the resource is loaded, so a shell streamed in order or out of order would
+/// begin its answer before the resource loads. The resource loads once the
+/// shell reads it and the other tasks of the run settled.
+async fn shell_setting_a_status_once_loaded(status: StatusCode) -> ShellAnswer {
+    use std::sync::{Arc, Mutex};
+    let root = crate::tests::support::root::TempRoot::new("shell_status");
+    let options = LeptosOptions::builder()
+        .output_name("shell_status")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("")
+        .build();
+    let (mut gate, pass) = support::gate::gate();
+    let slot = Arc::new(Mutex::new(Some(pass)));
+    let shell = move |_: LeptosOptions| {
+        let slot = Arc::clone(&slot);
+        let data = Resource::new(
+            || (),
+            move |()| {
+                let pass = slot
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("the specification hands the resource of the shell one pass");
+                pass.through()
+            },
+        );
+        view! {
+            <p>{BEFORE_SUSPENSE}</p>
+            <Suspense fallback=|| view! { <p>"Waiting Shell"</p> }>
+                {move || Suspend::new(async move {
+                    data.await;
+                    expect_context::<crate::ResponseOptions>().set_status(status);
+                    view! { <h1>{LOADED_SHELL}</h1> }
+                })}
+            </Suspense>
+        }
+    };
+    let app = test::init_service(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .default_service(ntex::web::to(untaken))
+            .route("/{tail}*", crate::file_and_error_handler(shell)),
+    )
+    .await;
+    let answer = async {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri("/missing").to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        ShellAnswer { status, body }
+    };
+    let lets_load = async move {
+        gate.reached("the shell reads its resource").await;
+        support::runtime::settle().await;
+        gate.open();
+    };
+    let (answer, ()) = futures::join!(
+        support::runtime::within("the shell answers", answer),
+        lets_load
+    );
+    answer
+}
+
+// The status that the shell of the file fallback sets once a resource that it
+// waits for is loaded is the status of the answer: the shell is rendered whole
+// before it is answered. The status that the context of the fallback sets is
+// specified by `the_shell_whose_context_sets_a_status_that_leaves_it_its_content`
+// below and by `the_shell_of_the_file_fallback` of `reply_contract`.
+lets_expect! {
+    expect(support::runtime::run(move || shell_setting_a_status_once_loaded(status))) as the_shell_that_sets_a_status_once_its_resource_is_loaded {
+        let status = StatusCode::FOUND;
+        to answers_with_that_status { have(status) equal(StatusCode::FOUND), have(body.clone()) contains_text(LOADED_SHELL) }
+    }
+}
+
+/// Each status from 200 to 999 other than 200, 204, 205 and 304 that the
+/// context of `file_and_error_handler_with_context` at `/{tail}*` over an
+/// empty site root sets for `GET /missing`, whose answer either does not have
+/// that status or does not carry the shell, with the status of that answer
+/// and whether it carries the shell. The shell answers `200` with `404`, and
+/// `204`, `205` and `304` leave the answer without content, as
+/// `the_shell_of_the_file_fallback` and
+/// `the_responses_whose_status_leaves_them_without_content` of
+/// `reply_contract` specify; an informational status is below the range.
+async fn shell_answers_unlike_the_status_set() -> Vec<(u16, u16, bool)> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    };
+    let root = crate::tests::support::root::TempRoot::new("shell_statuses");
+    let options = LeptosOptions::builder()
+        .output_name("shell_statuses")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("")
+        .build();
+    let set = Arc::new(AtomicU16::new(0));
+    let read = Arc::clone(&set);
+    let fallback = crate::file_and_error_handler_with_context(
+        move || {
+            let status = StatusCode::from_u16(read.load(Ordering::SeqCst))
+                .expect("the specification sets a status from 200 to 999");
+            use_context::<crate::ResponseOptions>()
+                .unwrap()
+                .set_status(status);
+        },
+        |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
+    );
+    let app = test::init_service(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .default_service(ntex::web::to(untaken))
+            .route("/{tail}*", fallback),
+    )
+    .await;
+    let mut unlike = Vec::new();
+    for code in (200..=999u16).filter(|code| ![200, 204, 205, 304].contains(code)) {
+        set.store(code, Ordering::SeqCst);
+        let (status, shell) = support::runtime::within("the shell answers", async {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/missing").to_request())
+                    .await;
+            let status = response.status().as_u16();
+            let body = test::read_body(response).await;
+            (
+                status,
+                String::from_utf8_lossy(&body).contains("Not Found Shell"),
+            )
+        })
+        .await;
+        if status != code || !shell {
+            unlike.push((code, status, shell));
+        }
+    }
+    unlike
+}
+
+lets_expect! {
+    expect(support::runtime::run(shell_answers_unlike_the_status_set)) as the_shell_whose_context_sets_a_status_that_leaves_it_its_content {
+        to answers_with_that_status_and_the_shell { equal(Vec::<(u16, u16, bool)>::new()) }
+    }
+}
+
 lets_expect! {
     expect(support::runtime::run(move || file_request(request))) as the_rejected_file_path_response {
         let uri = "/../secret.txt";

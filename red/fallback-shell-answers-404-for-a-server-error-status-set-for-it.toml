@@ -1,0 +1,11 @@
+about = "the shell of the file fallback answers 404 in place of a server error status that its context set through ResponseOptions"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_shell_whose_context_sets_a_status_that_leaves_it_its_content::to_answers_with_that_status_and_the_shell",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            Some(status) => Some(status),\n"
+replace = "            Some(status) if status.is_server_error() => Some(StatusCode::NOT_FOUND),\n            Some(status) => Some(status),\n"

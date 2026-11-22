@@ -1,0 +1,16 @@
+about = "the shell of the file fallback is streamed in order, so its answer begins with the content before a Suspense whose resource is not loaded yet and a status set once it is loaded is lost"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_shell_that_sets_a_status_once_its_resource_is_loaded::to_answers_with_that_status",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "\nfn in_order_stream_builder<IV>(\n"
+replace = "\npub(crate) fn in_order_stream_builder<IV>(\n"
+
+[[edit]]
+file = "src/files.rs"
+find = "        async_stream_builder,\n"
+replace = "        crate::render::in_order_stream_builder,\n"
