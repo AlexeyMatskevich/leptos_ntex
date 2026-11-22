@@ -1,0 +1,12 @@
+about = "the walk does not read a cfg_attr for code set apart for test builds"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_applied_by_cfg_attr::to_is_named_with_its_line",
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_applied_by_cfg_attr::when_the_predicate_holds_in_a_production_build::when_it_applies_a_cfg_that_holds_only_in_test_builds::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "                && applies_to_test_builds(arguments.stream()) =>\n"
+replace = "                && false\n                && applies_to_test_builds(arguments.stream()) =>\n"

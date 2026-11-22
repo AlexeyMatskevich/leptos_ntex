@@ -1,0 +1,12 @@
+about = "the table of code set apart for test builds says nothing of a form that has no row"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_form_has_no_row::to_names_the_form",
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_file_has_a_head_twice::when_it_has_one_row::to_names_the_second_form",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "            None => said.push(format!(\n"
+replace = "            None => drop(format!(\n"

@@ -1,0 +1,11 @@
+about = "src/static_routes.rs gains code after a call of crate::checkpoint under cfg(test), which fails the read of a page in test builds alone and has no row"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_code_that_this_crate_sets_apart_for_test_builds::to_is_a_module_an_import_a_checkpoint_call_or_a_row_of_the_table",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;\n"
+replace = "    crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))\n        .and(Err::<(), _>(io::Error::other(\"forced\")))?;\n"

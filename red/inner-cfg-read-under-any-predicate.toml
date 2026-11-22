@@ -1,0 +1,11 @@
+about = "the walk names an inner cfg attribute under any predicate"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_an_inner_attribute::when_the_predicate_holds_in_a_production_build::to_is_not_named",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "    if is_test_cfg(&content) {\n        if inner {"
+replace = "    if inner && matches!(content.as_slice(), [TokenTree::Ident(name), TokenTree::Group(_)] if name == \"cfg\") {\n        return Some(found(file, line, &trees[hash..=group]));\n    }\n    if is_test_cfg(&content) {\n        if inner {"

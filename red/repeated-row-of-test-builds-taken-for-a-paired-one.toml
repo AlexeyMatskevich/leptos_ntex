@@ -1,0 +1,11 @@
+about = "the table of code set apart for test builds takes a row for paired when its file holds a form of its head"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_row_is_repeated::to_names_the_repeated_row",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "        if !paired {\n"
+replace = "        if !paired && !found.iter().any(|form| form.file == *file && form.head == *head) {\n"

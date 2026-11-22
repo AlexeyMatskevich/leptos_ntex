@@ -1,0 +1,11 @@
+about = "the walk names each cfg_attr whose text holds the word test anywhere"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_applied_by_cfg_attr::when_the_predicate_holds_in_a_production_build::to_is_not_named",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "fn applies_to_test_builds(arguments: TokenStream) -> bool {\n"
+replace = "fn applies_to_test_builds(arguments: TokenStream) -> bool {\n    if arguments.to_string().contains(\"test\") {\n        return true;\n    }\n"

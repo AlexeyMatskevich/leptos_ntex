@@ -1,0 +1,11 @@
+about = "the walk takes any path under crate:: set apart for test builds for a call of crate::checkpoint"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = " && word(3, \"checkpoint\")"
+replace = ""

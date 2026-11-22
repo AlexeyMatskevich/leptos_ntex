@@ -1,0 +1,11 @@
+about = "the walk takes code set apart for test builds for a module, an import or a checkpoint call when its words only start with mod, use, crate or checkpoint"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "    matches!(tree, Some(TokenTree::Ident(ident)) if ident == text)\n"
+replace = "    matches!(tree, Some(TokenTree::Ident(ident)) if ident.to_string().starts_with(text))\n"

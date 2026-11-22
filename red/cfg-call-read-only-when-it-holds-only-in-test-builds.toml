@@ -1,0 +1,11 @@
+about = "the walk names a cfg! call only when its predicate holds only in test builds, not when it otherwise names test"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_a_call_of_cfg::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "    names_a_test_build(arguments.stream()).then("
+replace = "    syn::parse2::<Meta>(arguments.stream()).is_ok_and(|predicate| excludes_production(&predicate)).then("

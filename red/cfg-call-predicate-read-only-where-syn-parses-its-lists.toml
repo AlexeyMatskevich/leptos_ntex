@@ -1,0 +1,11 @@
+about = "the walk reads the predicate of a cfg! call only in lists whose arguments syn parses as meta items, so a list with a boolean literal hides test"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_a_call_of_cfg::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "        TokenTree::Group(group) => names_a_test_build(group.stream()),\n"
+replace = "        TokenTree::Group(group) => {\n            syn::parse::Parser::parse2(\n                syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,\n                group.stream(),\n            )\n            .is_ok()\n                && names_a_test_build(group.stream())\n        }\n"

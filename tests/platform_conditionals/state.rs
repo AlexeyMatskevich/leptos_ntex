@@ -208,7 +208,7 @@ impl Level {
     }
 }
 
-fn is_punct(tree: Option<&TokenTree>, char: char) -> bool {
+pub(super) fn is_punct(tree: Option<&TokenTree>, char: char) -> bool {
     matches!(tree, Some(TokenTree::Punct(punct)) if punct.as_char() == char)
 }
 

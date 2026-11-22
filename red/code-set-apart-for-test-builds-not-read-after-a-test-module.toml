@@ -1,0 +1,11 @@
+about = "the walk stops naming code set apart for test builds at a level after a module or a path under crate:: there"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_follows_a_test_module::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "    let inner = group == hash + 2;\n"
+replace = "    if trees[..hash]\n        .iter()\n        .any(|tree| is_word(Some(tree), \"mod\") || is_word(Some(tree), \"crate\"))\n    {\n        return None;\n    }\n    let inner = group == hash + 2;\n"

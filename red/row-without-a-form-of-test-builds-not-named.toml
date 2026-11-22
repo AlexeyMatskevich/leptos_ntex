@@ -1,0 +1,12 @@
+about = "the table of code set apart for test builds says nothing of a row that pairs with no form"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_row_names_no_form::to_names_the_row",
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_row_is_repeated::to_names_the_repeated_row",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "            said.push(format!(\"{file} `{head}` has a row and is not found\"));"
+replace = "            drop(format!(\"{file} `{head}` has a row and is not found\"));"

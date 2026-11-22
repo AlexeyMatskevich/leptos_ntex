@@ -1,0 +1,11 @@
+about = "the walk names an item under two attributes of test builds once, at its last attribute"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_carries_two_attributes_of_test_builds::to_is_named_once_for_each_attribute",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "        let code = &trees[item_start(trees, group + 1)..];\n"
+replace = "        if is_punct(trees.get(group + 1), '#')\n            && of_attribute(file, trees, group + 1, group + 2).is_some()\n        {\n            return None;\n        }\n        let code = &trees[item_start(trees, group + 1)..];\n"

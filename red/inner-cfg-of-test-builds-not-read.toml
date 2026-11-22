@@ -1,0 +1,11 @@
+about = "the walk does not name an inner cfg attribute of test builds"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_an_inner_attribute::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "            return Some(found(file, line, &trees[hash..=group]));\n"
+replace = "            return None;\n"

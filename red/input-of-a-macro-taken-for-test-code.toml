@@ -1,0 +1,16 @@
+about = "the walk takes the input of a macro, a call, a macro_rules! body or the arguments of an attribute, for test code"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_stands_in_the_input_of_a_macro::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            test_code: self.test_code,\n"
+replace = "            test_code: true,\n"
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            test_code: self.test_code || (test_module && self.place == Place::Code),"
+replace = "            test_code: self.test_code\n                || place == Place::Macro\n                || (test_module && self.place == Place::Code),"

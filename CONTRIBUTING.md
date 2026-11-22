@@ -81,6 +81,13 @@ separate from behavior changes when practical.
   `src/`, including one in a `thread_local!` call, also changes its row of
   `PROCESS_WIDE` in `tests/platform_conditionals.rs`, which gives how the
   specifications keep the leaves of one test binary apart at it.
+- Code under `#[cfg(test)]` or another `cfg` of test builds that you add to
+  or remove from the production code of `src/`, outside the body of a test
+  module, also changes its row of `TEST_ONLY` in
+  `tests/platform_conditionals/test_only.rs`, unless the code is a module,
+  an import or a statement that is only a call of `crate::checkpoint`. No
+  row names a `cfg!(test)` call, a `cfg_attr(test, ..)` or a
+  `#![cfg(test)]`; give the reason for one in review.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
 

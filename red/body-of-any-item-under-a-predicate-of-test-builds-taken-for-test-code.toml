@@ -1,0 +1,11 @@
+about = "the walk takes the braced body of any item after a cfg(test) attribute, not only of a module, for test code"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_stands_inside_an_item_compiled_only_for_tests::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            test_code: self.test_code || (test_module && self.place == Place::Code),"
+replace = "            test_code: self.test_code\n                || (test_module && self.place == Place::Code)\n                || (matches!(&trees[index], TokenTree::Group(body) if body.delimiter() == Delimiter::Brace)\n                    && trees[..index].iter().any(|tree| {\n                        matches!(tree, TokenTree::Group(attribute) if attribute.delimiter() == Delimiter::Bracket\n                            && attribute.stream().to_string().replace(' ', \"\") == \"cfg(test)\")\n                    })),"

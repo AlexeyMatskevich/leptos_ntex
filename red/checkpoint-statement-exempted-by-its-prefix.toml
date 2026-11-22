@@ -1,0 +1,11 @@
+about = "the walk takes any statement that starts with crate::checkpoint:: for a call of crate::checkpoint, whatever follows the path"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_is_a_call_of_the_checkpoint_module::when_the_statement_holds_more_than_the_call::to_is_named_with_its_line",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "\n        && is_only_a_call(&code[6..])"
+replace = ""

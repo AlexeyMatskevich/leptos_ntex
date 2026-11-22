@@ -1,0 +1,11 @@
+about = "the table of code set apart for test builds pairs a row with a form of its head in any file"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_table_of_code_set_apart_for_test_builds::when_a_row_names_no_form::when_its_head_is_found_in_another_file::to_names_the_form_and_the_row",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/test_only.rs"
+find = "!**paired && *file == form.file && *head == form.head"
+replace = "!**paired && *head == form.head"

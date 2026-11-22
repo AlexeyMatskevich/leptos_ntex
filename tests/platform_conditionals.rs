@@ -1,5 +1,6 @@
 //! What the library sources compile conditionally, where they name an
-//! output function, and which state they keep for a process or a thread.
+//! output function, which state they keep for a process or a thread, and
+//! which code they set apart for test builds.
 //!
 //! The area of the rules on conditionals and output functions is the `.rs`
 //! files under src/ ([`library_sources`]), read as tokens with
@@ -23,8 +24,9 @@
 //! when one appears: a predicate that `syn` does not parse as a meta item,
 //! such as one that a macro builds from its arguments, a `cfg_attr` without
 //! arguments, a `cfg_attr` whose arguments `syn` does not parse, a `path`
-//! attribute without a string value, and an `include!` call. A module file that a `#[path]` attribute names outside src/ is not
-//! walked; [`Walk::modules_outside`] lists them.
+//! attribute without a string value, an `include!` call and the name
+//! `cfg_select`. A module file that a `#[path]` attribute names outside
+//! src/ is not walked; [`Walk::modules_outside`] lists them.
 //!
 //! The area of the rule on state is the files that [`production_files`]
 //! reaches from src/lib.rs. In them the walk reads each `static` outside the
@@ -39,10 +41,26 @@
 //! `static NAME:`, a `static` in the body of a macro other than at the
 //! level of the body of a `thread_local!` call, the name `thread_local`
 //! outside a call, and a raw identifier.
+//!
+//! The rule on code for test builds reads the same files outside the body
+//! of a test module; the body of another item under a `cfg` of test builds
+//! is read, and a file under such an inner `cfg` is not reached. There
+//! [`test_only::of_attribute`] and [`test_only::of_call`] name each outer
+//! `cfg` whose predicate [`excludes_production`] over code that is not a
+//! module, an import or a statement that is one call of
+//! `crate::checkpoint`, with `.await` or `?` and nothing else after its
+//! arguments, which are not read, each such inner `cfg`, each `cfg_attr`
+//! that holds only in test builds or applies such a `cfg`, and each `cfg!`
+//! call that names `test` or `doctest`; [`unlisted`] names each that has
+//! no row in [`TEST_ONLY`] and each row without its form. A row names its
+//! form by file and head, so the table tells two forms with one head in a
+//! file apart only by their count.
 
 #[path = "platform_conditionals/state.rs"]
 mod state;
 mod support;
+#[path = "platform_conditionals/test_only.rs"]
+mod test_only;
 
 use leptos_ntex_unofficial as adapter;
 
@@ -52,6 +70,7 @@ use serde::Deserialize;
 use state::{Declared, Isolation, Reach, Width, disagreements, production_files};
 use std::path::{Path, PathBuf};
 use syn::{Meta, MetaList, MetaNameValue, Token, parse::ParseStream, punctuated::Punctuated};
+use test_only::{Found, TEST_ONLY, unlisted};
 
 /// The atoms of a predicate, besides `feature = ".."`, that name how the
 /// library is built rather than the target it is built for.
@@ -101,6 +120,9 @@ struct Walk {
     modules_outside: Vec<String>,
     /// What the rule on state reads outside test code.
     statics: state::Statics,
+    /// The code set apart for test builds outside test code, in the order of
+    /// the text.
+    test_only: Vec<Found>,
 }
 
 /// Each `static` of the production files of src/, as `(<file>, <name>,
@@ -462,24 +484,45 @@ fn cfg_attr_arguments(input: ParseStream) -> syn::Result<Vec<TokenStream>> {
 }
 
 /// The body of the module that the outer attribute `group` at `trees[start]`
-/// declares, when the attribute is a `cfg` whose predicate
-/// [`excludes_production`]: other attributes, an optional `pub` with an
-/// optional parenthesized group, `mod`, a name, then the braced body.
+/// declares, when [`is_test_cfg`] takes the attribute: from
+/// [`item_start`], `mod`, a name, then the braced body.
 fn test_module_body(
     trees: &[TokenTree],
     group: &proc_macro2::Group,
     start: usize,
 ) -> Option<usize> {
     let attribute: Vec<TokenTree> = group.stream().into_iter().collect();
-    let [TokenTree::Ident(name), TokenTree::Group(predicate)] = attribute.as_slice() else {
-        return None;
-    };
-    if name != "cfg"
-        || predicate.delimiter() != Delimiter::Parenthesis
-        || !syn::parse2::<Meta>(predicate.stream()).is_ok_and(|meta| excludes_production(&meta))
-    {
+    if !is_test_cfg(&attribute) {
         return None;
     }
+    let index = item_start(trees, start);
+    match (trees.get(index), trees.get(index + 1), trees.get(index + 2)) {
+        (Some(TokenTree::Ident(word)), Some(TokenTree::Ident(_)), Some(TokenTree::Group(body)))
+            if word == "mod" && body.delimiter() == Delimiter::Brace =>
+        {
+            Some(index + 2)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the content of an attribute is `cfg(..)` whose predicate
+/// [`excludes_production`].
+fn is_test_cfg(content: &[TokenTree]) -> bool {
+    matches!(
+        content,
+        [TokenTree::Ident(name), TokenTree::Group(predicate)]
+            if name == "cfg"
+                && predicate.delimiter() == Delimiter::Parenthesis
+                && syn::parse2::<Meta>(predicate.stream())
+                    .is_ok_and(|meta| excludes_production(&meta))
+    )
+}
+
+/// The index of the item that starts at `trees[start]` or after the outer
+/// attributes `#[..]` there, past `pub` with an optional parenthesized
+/// group.
+fn item_start(trees: &[TokenTree], start: usize) -> usize {
     let mut index = start;
     while let (Some(TokenTree::Punct(hash)), Some(TokenTree::Group(next))) =
         (trees.get(index), trees.get(index + 1))
@@ -498,14 +541,7 @@ fn test_module_body(
             index += 1;
         }
     }
-    match (trees.get(index), trees.get(index + 1), trees.get(index + 2)) {
-        (Some(TokenTree::Ident(word)), Some(TokenTree::Ident(_)), Some(TokenTree::Group(body)))
-            if word == "mod" && body.delimiter() == Delimiter::Brace =>
-        {
-            Some(index + 2)
-        }
-        _ => None,
-    }
+    index
 }
 
 impl Walk {
@@ -549,6 +585,11 @@ impl Walk {
                         if !inner && test_body.is_none() {
                             test_body = test_module_body(&trees, group, next + 1);
                         }
+                        if !level.test_code()
+                            && let Some(found) = test_only::of_attribute(file, &trees, index, next)
+                        {
+                            self.test_only.push(found);
+                        }
                         self.attribute(file, line, group.stream(), &level);
                         index = next + 1;
                         continue;
@@ -559,10 +600,19 @@ impl Walk {
                         (trees.get(index + 1), trees.get(index + 2))
                         && bang.as_char() == '!'
                     {
+                        if !level.test_code()
+                            && let Some(found) = test_only::of_call(file, &trees, index)
+                        {
+                            self.test_only.push(found);
+                        }
                         self.predicate(file, line, group.stream(), Site::Call);
                         index += 3;
                         continue;
                     }
+                }
+                TokenTree::Ident(ident) if ident == "cfg_select" => {
+                    self.outside
+                        .push(format!("{file}:{line} the name `cfg_select`"));
                 }
                 TokenTree::Ident(ident) if ident == "include" => {
                     if let Some(TokenTree::Punct(bang)) = trees.get(index + 1)
@@ -735,11 +785,56 @@ fn disagreements_of_this_crate() -> Vec<String> {
     )
 }
 
+fn test_only_code_of_this_crate() -> Vec<String> {
+    unlisted(&walk_production_files().1.test_only, TEST_ONLY)
+}
+
+/// For each of `texts`, its code set apart for test builds as
+/// ``line <line>: `<head>` ``, joined by `, `.
+fn test_only_code_in(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| {
+            let forms: Vec<String> = walk_of(text)
+                .test_only
+                .iter()
+                .map(|form| format!("line {}: `{}`", form.line, form.head))
+                .collect();
+            forms.join(", ")
+        })
+        .collect()
+}
+
+/// A form with `head` in `file` at `line`.
+fn found_at(file: &str, line: usize, head: &str) -> Found {
+    Found {
+        file: file.to_owned(),
+        line,
+        head: head.to_owned(),
+    }
+}
+
 fn state_shapes_outside_the_area() -> Vec<String> {
     let (reach, walk) = walk_production_files();
     let mut found = reach.outside;
     found.extend(walk.statics.outside);
     found
+}
+
+/// [`Walk::outside`] of each of `texts`, one after another, each as
+/// `line <line>: <shape>`.
+fn outside_in(texts: &[&str]) -> Vec<String> {
+    texts
+        .iter()
+        .flat_map(|text| walk_of(text).outside)
+        .map(|place| {
+            let (line, shape) = place
+                .strip_prefix("src/example.rs:")
+                .and_then(|rest| rest.split_once(' '))
+                .expect("a place in src/example.rs");
+            format!("line {line}: {shape}")
+        })
+        .collect()
 }
 
 /// The walk of `text` as src/example.rs.
@@ -1064,6 +1159,8 @@ lets_expect! {
                     "not(debug_assertions)",
                     "feature = \"cookie\"",
                     "unix",
+                    "not(test)",
+                    "all(feature = \"tracing\", not(test))",
                 ];
                 to is_refused {
                     equal(vec![
@@ -1071,6 +1168,8 @@ lets_expect! {
                         "not(debug_assertions)",
                         "feature = \"cookie\"",
                         "unix",
+                        "not(test)",
+                        "all(feature = \"tracing\", not(test))",
                     ])
                 }
             }
@@ -1096,6 +1195,9 @@ lets_expect! {
                     "debug_assertions",
                     "feature = \"tracing\"",
                     "panic = \"abort\"",
+                    "not(test)",
+                    "all(unix, not(test))",
+                    "any(test, unix)",
                 ];
                 to is_refused {
                     equal(vec![
@@ -1103,6 +1205,9 @@ lets_expect! {
                         "debug_assertions",
                         "feature = \"tracing\"",
                         "panic = \"abort\"",
+                        "not(test)",
+                        "all(unix, not(test))",
+                        "any(test, unix)",
                     ])
                 }
             }
@@ -1111,6 +1216,26 @@ lets_expect! {
 
     expect(shapes_outside_the_area()) as the_walk_of_the_library_sources {
         to meets_no_conditional_outside_its_area { equal(Vec::<String>::new()) }
+    }
+
+    expect(outside_in(&texts)) as the_name_cfg_select {
+        let texts = [
+            "const A: u8 = cfg_select! { test => 1, _ => 2 };",
+            "fn f() {\n    core::cfg_select! { unix => { a() } _ => { b() } }\n}",
+            "use core::cfg_select as pick;",
+        ];
+        to is_reported_with_its_line {
+            equal(owned(&[
+                "line 1: the name `cfg_select`",
+                "line 2: the name `cfg_select`",
+                "line 1: the name `cfg_select`",
+            ]))
+        }
+
+        when it_is_another_name {
+            let texts = ["fn f() { cfg_selected!() }", "fn f() { select!() }"];
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
     }
 
     expect(modules_outside_src()) as the_module_files_outside_src {
@@ -1877,5 +2002,359 @@ lets_expect! {
                 ])
             }
         }
+    }
+
+    // For a contributor who reviews the form of production code: each place
+    // outside the body of a test module where a source sets code apart for
+    // test builds is named with its line, unless the code is a module, an
+    // import or a statement that is only a call of `crate::checkpoint`.
+    expect(test_only_code_in(&texts)) as code_that_a_source_sets_apart_for_test_builds {
+        let texts = [
+            "#[cfg(test)] fn f() {}",
+            "#[cfg(all(test, unix))]\npub(crate) async fn f() {}",
+            "#[cfg(doctest)] pub struct S;",
+            "#[cfg(test)] #[derive(Debug)] pub(super) struct S { a: u8 }",
+            "#[derive(Debug)] #[cfg(test)] struct S;",
+            "#[cfg(test)] #[cfg(unix)] fn f() {}",
+            "#[cfg(test)]\nimpl\n    From<&str>\n    for S {}",
+            "#[cfg(test)] fn with<R>(a: R) {}",
+            "#[cfg(test)] impl<A, B> T for S {}",
+            "#[cfg(test)] const A: bool = true;",
+            "struct S { #[cfg(test)] a: u8, b: u8 }",
+            "enum E { A, #[cfg(test)] B }",
+            "fn f() { #[cfg(test)] let a = g(); }",
+            "fn f() { #[cfg(test)] hooks::record(1); }",
+            "fn f() { S { #[cfg(test)] a: A::new(), b } }",
+            "#[cfg(test)] m! { }",
+            "fn f() {\n    #[cfg(test)]\n    { g(); }\n}",
+            "fn f() { #[cfg(test)] module::record(); }",
+            "fn f() { #[cfg(test)] used::x(); }",
+            "fn f() { #[cfg(test)] checkpoint::blocking(a)?; }",
+            "fn f() { #[cfg(test)] crate::checkpoints::x(); }",
+            "fn f() { #[cfg(test)] crate::a::checkpoint::x(); }",
+            "fn f() { #[cfg(test)] let _ = crate::checkpoint::blocking(a); }",
+            "fn f() { #[cfg(test)] if let Some(a) = b { crate::checkpoint::observed(a); } }",
+            "#[cfg(test)] fn read_page() -> u8 { read_paired() }",
+        ];
+
+        to is_named_with_its_line {
+            equal(owned(&[
+                "line 1: `fn f`",
+                "line 2: `async fn f`",
+                "line 1: `struct S`",
+                "line 1: `struct S`",
+                "line 1: `struct S`",
+                "line 1: `fn f`",
+                "line 2: `impl From<&str> for S`",
+                "line 1: `fn with<R>`",
+                "line 1: `impl<A`",
+                "line 1: `const A: bool`",
+                "line 1: `a: u8`",
+                "line 1: `B`",
+                "line 1: `let a`",
+                "line 1: `hooks::record`",
+                "line 1: `a: A::new`",
+                "line 1: `m!`",
+                "line 2: ``",
+                "line 1: `module::record`",
+                "line 1: `used::x`",
+                "line 1: `checkpoint::blocking`",
+                "line 1: `crate::checkpoints::x`",
+                "line 1: `crate::a::checkpoint::x`",
+                "line 1: `let _`",
+                "line 1: `if let Some`",
+                "line 1: `fn read_page`",
+            ]))
+        }
+
+        when it_carries_two_attributes_of_test_builds {
+            let texts = [
+                "#[cfg(test)] #[cfg(all(test, unix))] fn f() {}",
+                "#[cfg(test)]\n#[cfg(doctest)]\nstruct S;",
+            ];
+            to is_named_once_for_each_attribute {
+                equal(owned(&["line 1: `fn f`, line 1: `fn f`", "line 3: `struct S`, line 3: `struct S`"]))
+            }
+        }
+
+        when it_is_a_module {
+            let texts = [
+                "#[cfg(test)] mod specs;",
+                "#[cfg(test)] pub(crate) mod m { fn f() {} }",
+                "#[cfg(test)] #[allow(dead_code)] mod specs;",
+                "#[cfg(all(test, unix))] mod b;",
+            ];
+            to is_not_named { equal(vec![String::new(); 4]) }
+        }
+
+        when it_is_an_import {
+            let texts = [
+                "#[cfg(test)] use crate::checkpoint::{Key, Observed};",
+                "#[cfg(test)] pub(crate) use reply::Idle;",
+                "fn f() { #[cfg(test)] use a::B; }",
+            ];
+            to is_not_named { equal(vec![String::new(); 3]) }
+        }
+
+        when it_is_a_call_of_the_checkpoint_module {
+            let texts = [
+                "fn f() { #[cfg(test)] crate::checkpoint::blocking(A, b)?; }",
+                "async fn f() { #[cfg(test)] crate::checkpoint::suspended(A, b).await; }",
+                "fn f() {\n    #[cfg(test)]\n    crate::checkpoint::noted(\n        A,\n        b,\n    );\n}",
+                "async fn f() { #[cfg(test)] crate::checkpoint::suspended(A, b).await?; }",
+            ];
+            to is_not_named { equal(vec![String::new(); 4]) }
+
+            when the_statement_holds_more_than_the_call {
+                let texts = [
+                    "fn f() { #[cfg(test)] crate::checkpoint::blocking(A, b).and(Err::<(), _>(e))?; }",
+                    "fn f() { #[cfg(test)] crate::checkpoint::blocking(A, b).map_err(E::from)?; }",
+                    "fn f() { #[cfg(test)] crate::checkpoint::observed(A, b) || g(); }",
+                    "fn f() { #[cfg(test)] crate::checkpoint::STEPS.push(a); }",
+                ];
+                to is_named_with_its_line {
+                    equal(owned(&[
+                        "line 1: `crate::checkpoint::blocking`",
+                        "line 1: `crate::checkpoint::blocking`",
+                        "line 1: `crate::checkpoint::observed`",
+                        "line 1: `crate::checkpoint::STEPS.push`",
+                    ]))
+                }
+            }
+        }
+
+        // The form is not read; the rule on conditional attributes answers
+        // for these predicates.
+        when the_predicate_holds_in_a_production_build {
+            let texts = [
+                "#[cfg(unix)] fn f() {}",
+                "#[cfg(feature = \"x\")] fn f() {}",
+                "#[cfg(not(test))] fn f() {}",
+                "#[cfg(any(test, unix))] fn f() {}",
+                "fn f() { #[cfg(debug_assertions)] g(); }",
+                "#[cfg(not(test))] mod m;",
+            ];
+            to is_not_named { equal(vec![String::new(); 6]) }
+        }
+
+        when it_stands_in_the_body_of_a_test_module {
+            let texts = [
+                "#[cfg(test)] mod m { #[cfg(test)] fn f() {} #[cfg(all(test, unix))] fn g() { #[cfg(test)] let a = 1; } }",
+                "#[cfg(test)] mod m { fn f() -> bool { cfg!(test) } }",
+                "#[cfg(all(test, unix))] mod m { #[cfg_attr(test, derive(Debug))] struct S; mod n { #![cfg(test)] } }",
+                "#[cfg(test)] mod m { m! { #[cfg(test)] fn f() {} } }",
+            ];
+            to is_not_named { equal(vec![String::new(); 4]) }
+        }
+
+        when it_follows_a_test_module {
+            let texts = [
+                "#[cfg(test)] mod m { fn g() {} }\n#[cfg(test)] fn f() {}",
+                "#[cfg(test)] mod specs;\n#[cfg(test)] use a::B;\n#[cfg(test)] fn f() {}",
+                "fn h() { #[cfg(test)] crate::checkpoint::noted(A, b); #[cfg(test)] hooks::x(); }",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&["line 2: `fn f`", "line 3: `fn f`", "line 1: `hooks::x`"]))
+            }
+        }
+
+        when it_stands_inside_an_item_compiled_only_for_tests {
+            let texts = [
+                "#[cfg(test)] impl S { #[cfg(test)] fn f() {} }",
+                "#[cfg(test)] fn f() -> bool { cfg!(test) }",
+                "mod m { #![cfg(test)] #[cfg(test)] fn f() {} }",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&[
+                    "line 1: `impl S`, line 1: `fn f`",
+                    "line 1: `fn f`, line 1: `cfg!(test)`",
+                    "line 1: `#![cfg(test)]`, line 1: `fn f`",
+                ]))
+            }
+        }
+
+        // The body of a module in the input of a macro is not test code.
+        when it_stands_in_the_input_of_a_macro {
+            let texts = [
+                "macro_rules! m { ($name:ident) => { #[cfg(test)] impl $name {} }; }",
+                "m! { #[cfg(test)] fn f() {} }",
+                "m! { #[cfg(test)] mod t { #[cfg(test)] fn f() {} } }",
+                "#[m(#[cfg(test)] fn g() {})] fn f() {}",
+                "m! { if cfg!(test) { a } }",
+                "m! { #[cfg_attr(test, derive(Debug))] struct S; }",
+                "m! { #[cfg(test)] }",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&[
+                    "line 1: `impl $name`",
+                    "line 1: `fn f`",
+                    "line 1: `fn f`",
+                    "line 1: `fn g`",
+                    "line 1: `cfg!(test)`",
+                    "line 1: `cfg_attr(test, derive(Debug))`",
+                    "line 1: ``",
+                ]))
+            }
+        }
+
+        when it_is_applied_by_cfg_attr {
+            let texts = [
+                "#[cfg_attr(test, derive(Debug))] struct S;",
+                "#[cfg_attr(all(test, unix), allow(dead_code))] fn f() {}",
+                "#![cfg_attr(test, allow(unused))]",
+                "#[cfg_attr(test, cfg(test))] fn f() {}",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&[
+                    "line 1: `cfg_attr(test, derive(Debug))`",
+                    "line 1: `cfg_attr(all(test, unix), allow(dead_code))`",
+                    "line 1: `cfg_attr(test, allow(unused))`",
+                    "line 1: `cfg_attr(test, cfg(test))`",
+                ]))
+            }
+
+            when the_predicate_holds_in_a_production_build {
+                // `cfg(test)` of the last is an argument of another
+                // attribute, which the `cfg_attr` applies.
+                let texts = [
+                    "#[cfg_attr(feature = \"x\", derive(Debug))] struct S;",
+                    "#[cfg_attr(not(test), inline)] fn f() {}",
+                    "#[cfg_attr(unix, cfg(windows))] fn f() {}",
+                    "#[cfg_attr(unix, m(cfg(test)))] fn f() {}",
+                ];
+                to is_not_named { equal(vec![String::new(); 4]) }
+
+                when it_applies_a_cfg_that_holds_only_in_test_builds {
+                    let texts = [
+                        "#[cfg_attr(unix, cfg(test))] fn f() {}",
+                        "#[cfg_attr(unix, cfg_attr(test, derive(Debug)))] struct S;",
+                        "#[cfg_attr(feature = \"tracing\", derive(Debug), cfg(all(test, unix)))] struct S;",
+                        "#[cfg_attr(unix, cfg(test))] mod specs;",
+                    ];
+                    to is_named_with_its_line {
+                        equal(owned(&[
+                            "line 1: `cfg_attr(unix, cfg(test))`",
+                            "line 1: `cfg_attr(unix, cfg_attr(test, derive(Debug)))`",
+                            "line 1: `cfg_attr(feature = \"tracing\", derive(Debug), cfg(all(test, unix)))`",
+                            "line 1: `cfg_attr(unix, cfg(test))`",
+                        ]))
+                    }
+                }
+            }
+        }
+
+        when it_is_a_call_of_cfg {
+            let texts = [
+                "fn f() -> bool { cfg!(test) }",
+                "fn f() {\n    if cfg!(not(test)) { g() }\n}",
+                "fn f() -> bool { cfg!(any(test, unix)) }",
+                "fn f() -> bool { cfg!(all(test, unix)) }",
+                "fn f() -> bool { cfg!(doctest) }",
+                "fn f() -> bool { cfg!(all(test, true)) }",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&[
+                    "line 1: `cfg!(test)`",
+                    "line 2: `cfg!(not(test))`",
+                    "line 1: `cfg!(any(test, unix))`",
+                    "line 1: `cfg!(all(test, unix))`",
+                    "line 1: `cfg!(doctest)`",
+                    "line 1: `cfg!(all(test, true))`",
+                ]))
+            }
+
+            // `feature = "test"` is a value and `testing` another atom.
+            when the_predicate_does_not_name_test_builds {
+                let texts = [
+                    "fn f() -> bool { cfg!(feature = \"x\") }",
+                    "fn f() -> bool { cfg!(unix) }",
+                    "fn f() -> bool { cfg!(debug_assertions) }",
+                    "fn f() -> bool { cfg!(feature = \"test\") }",
+                    "fn f() -> bool { cfg!(testing) }",
+                    "fn f() -> bool { cfg!(all(unix, true)) }",
+                ];
+                to is_not_named { equal(vec![String::new(); 6]) }
+            }
+        }
+
+        when it_is_an_inner_attribute {
+            // The last stands at the top of a file, which the table of this
+            // crate does not read.
+            let texts = [
+                "mod m { #![cfg(test)] fn f() {} }",
+                "fn f() { #![cfg(all(test, unix))] }",
+                "#![cfg(test)]\nfn f() {}",
+            ];
+            to is_named_with_its_line {
+                equal(owned(&[
+                    "line 1: `#![cfg(test)]`",
+                    "line 1: `#![cfg(all(test, unix))]`",
+                    "line 1: `#![cfg(test)]`",
+                ]))
+            }
+
+            when the_predicate_holds_in_a_production_build {
+                let texts = ["mod m { #![cfg(unix)] }", "mod m { #![cfg(not(test))] }"];
+                to is_not_named { equal(vec![String::new(); 2]) }
+            }
+        }
+    }
+
+    expect(unlisted(&found, &rows)) as the_table_of_code_set_apart_for_test_builds {
+        let found = vec![found_at("src/a.rs", 3, "fn f"), found_at("src/a.rs", 5, "let a")];
+        let rows = vec![("src/a.rs", "fn f"), ("src/a.rs", "let a")];
+
+        to agrees_with_the_sources { equal(Vec::<String>::new()) }
+
+        when a_form_has_no_row {
+            let rows = vec![("src/a.rs", "let a")];
+            to names_the_form {
+                equal(owned(&["src/a.rs, line 3: `fn f` is conditional on test builds and has no row"]))
+            }
+        }
+
+        when a_row_names_no_form {
+            let found = vec![found_at("src/a.rs", 5, "let a")];
+            to names_the_row { equal(owned(&["src/a.rs `fn f` has a row and is not found"])) }
+
+            when its_head_is_found_in_another_file {
+                let found = vec![found_at("src/a.rs", 3, "fn f")];
+                let rows = vec![("src/b.rs", "fn f")];
+                to names_the_form_and_the_row {
+                    equal(owned(&[
+                        "src/a.rs, line 3: `fn f` is conditional on test builds and has no row",
+                        "src/b.rs `fn f` has a row and is not found",
+                    ]))
+                }
+            }
+        }
+
+        when a_file_has_a_head_twice {
+            let found = vec![found_at("src/a.rs", 3, "fn f"), found_at("src/a.rs", 7, "fn f")];
+
+            when it_has_a_row_for_each {
+                let rows = vec![("src/a.rs", "fn f"), ("src/a.rs", "fn f")];
+                to agrees_with_the_sources { equal(Vec::<String>::new()) }
+            }
+
+            when it_has_one_row {
+                let rows = vec![("src/a.rs", "fn f")];
+                to names_the_second_form {
+                    equal(owned(&["src/a.rs, line 7: `fn f` is conditional on test builds and has no row"]))
+                }
+            }
+        }
+
+        when a_row_is_repeated {
+            let found = vec![found_at("src/a.rs", 3, "fn f")];
+            let rows = vec![("src/a.rs", "fn f"), ("src/a.rs", "fn f")];
+            to names_the_repeated_row { equal(owned(&["src/a.rs `fn f` has a row and is not found"])) }
+        }
+    }
+
+    // For the same contributor: every such place in the production files of
+    // src/ has a row of TEST_ONLY, and every row its place.
+    expect(test_only_code_of_this_crate()) as the_code_that_this_crate_sets_apart_for_test_builds {
+        to is_a_module_an_import_a_checkpoint_call_or_a_row_of_the_table { equal(Vec::<String>::new()) }
     }
 }

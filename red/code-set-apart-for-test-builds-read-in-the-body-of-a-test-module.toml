@@ -1,0 +1,11 @@
+about = "the walk takes the body of no test module for test code, so it names the code set apart for test builds there"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_code_that_a_source_sets_apart_for_test_builds::when_it_stands_in_the_body_of_a_test_module::to_is_not_named",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            test_code: self.test_code || (test_module && self.place == Place::Code),"
+replace = "            test_code: self.test_code,"

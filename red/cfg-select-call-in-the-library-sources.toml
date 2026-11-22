@@ -1,0 +1,11 @@
+about = "src/config.rs gains a cfg_select! call that branches on test builds, a shape whose predicates the walk of the library sources does not read"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_library_sources::to_meets_no_conditional_outside_its_area",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "pub const DEFAULT_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;"
+replace = "pub const DEFAULT_PAYLOAD_LIMIT: usize = cfg_select! { test => 2 * 1024 * 1024, _ => 1 };"
