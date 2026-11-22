@@ -1,0 +1,26 @@
+about = "a lazy entry stays silent about another executor when its own thread called try_init_executor rather than when another call made the installation attempt, so a lazy entry on another thread writes the warning"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_several_threads_enter_at_once_explicitly_first::to_refuses_each_explicit_installation_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "pub(crate) fn install() -> Result<(), any_spawner::ExecutorError> {\n    match installed().0 {\n"
+replace = "pub(crate) fn install() -> Result<(), any_spawner::ExecutorError> {\n    CALLED.with(|called| called.set(true));\n    match installed().0 {\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "/// The precondition of running application code in this process: the\n"
+replace = "thread_local! {\n    static CALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };\n}\n\n/// The precondition of running application code in this process: the\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "pub(crate) fn process() {\n    match installed() {\n        (Installed::Foreign, Attempt::Made) => {\n            crate::diag::report_to_both(crate::diag::Level::Warn, || {\n"
+replace = "pub(crate) fn process() {\n    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n    match installed() {\n        (Installed::Foreign, attempt)\n            if matches!(attempt, Attempt::Made) || !CALLED.with(std::cell::Cell::get) =>\n        {\n            FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}\n"
+replace = "        (Installed::Foreign, _) | (Installed::Ours, _) => {}\n"

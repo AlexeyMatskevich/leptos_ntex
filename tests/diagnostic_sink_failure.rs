@@ -75,6 +75,10 @@ enum Start {
     /// two requests with it.
     #[cfg(feature = "tracing")]
     PageRoute,
+    /// Installs an executor first, then calls `try_init_executor`, then
+    /// lists the routes twice.
+    #[cfg(feature = "tracing")]
+    RouteListingAfterRefusedExplicitInstallation,
 }
 
 /// Where the child's diagnostics go.
@@ -270,6 +274,10 @@ fn child() -> ! {
         "StaticPathNeverAdmitted" => static_path_never_admitted(),
         #[cfg(feature = "tracing")]
         "PageRoute" => page_route(),
+        #[cfg(feature = "tracing")]
+        "RouteListingAfterRefusedExplicitInstallation" => {
+            route_listing_after_refused_explicit_installation()
+        }
         other => panic!("this spec has no start named {other}"),
     };
     let _ = writeln!(std::io::stderr(), "{RETURNED}");
@@ -363,6 +371,19 @@ fn route_listing_after_foreign_executor() -> String {
     let first = generate_route_list(two_static_paths).len();
     let second = generate_route_list(two_static_paths).len();
     format!("{first} and {second} routes listed")
+}
+
+#[cfg(feature = "tracing")]
+fn route_listing_after_refused_explicit_installation() -> String {
+    any_spawner::Executor::init_custom_executor(OnNtexRuntime)
+        .expect("the first executor installs");
+    let explicit = match leptos_ntex_unofficial::try_init_executor() {
+        Ok(()) => "Installed".to_owned(),
+        Err(error) => format!("{error:?}"),
+    };
+    let first = generate_route_list(two_static_paths).len();
+    let second = generate_route_list(two_static_paths).len();
+    format!("{explicit}, then {first} and {second} routes listed")
 }
 
 #[allow(
@@ -780,7 +801,8 @@ mod with_a_tracing_subscriber {
             }
         }
 
-        expect(observe(Start::RouteListingAfterForeignExecutor, sink)) as the_foreign_executor_warning {
+        expect(observe(start, sink)) as the_foreign_executor_warning {
+            let start = Start::RouteListingAfterForeignExecutor;
             let sink = Sink::RecordingSubscriber;
 
             to is_recorded_once_as_a_warning_event_with_only_a_message {
@@ -798,6 +820,15 @@ mod with_a_tracing_subscriber {
                 let sink = Sink::PanickingSubscriber;
                 to still_lets_both_route_listings_finish {
                     have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+                }
+            }
+
+            when try_init_executor_returned_already_set_first {
+                let start = Start::RouteListingAfterRefusedExplicitInstallation;
+                to is_neither_recorded_nor_written_to_stderr {
+                    have(events) equal(Vec::<String>::new()),
+                    have(stderr) equal(Vec::<String>::new()),
+                    have(outcome) equal(Some("AlreadySet, then 2 and 2 routes listed".to_owned())),
                 }
             }
         }

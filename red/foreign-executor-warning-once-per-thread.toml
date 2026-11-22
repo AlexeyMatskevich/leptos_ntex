@@ -7,10 +7,15 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n    if let Err(err) = install() {\n        FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {\n"
-replace = "    thread_local! {\n        static FOREIGN_EXECUTOR: crate::diag::ReportOnce = const { crate::diag::ReportOnce::new() };\n    }\n    if let Err(err) = install() {\n        FOREIGN_EXECUTOR.with(|once| once.report(crate::diag::Level::Warn, || {\n"
+find = "        (Installed::Foreign, Attempt::Made) => {\n            crate::diag::report_to_both(crate::diag::Level::Warn, || {\n"
+replace = "        (Installed::Foreign, _) => {\n            thread_local! {\n                static FOREIGN_EXECUTOR: crate::diag::ReportOnce = const { crate::diag::ReportOnce::new() };\n            }\n            FOREIGN_EXECUTOR.with(|warning| warning.report(crate::diag::Level::Warn, || {\n"
 
 [[edit]]
 file = "src/entry.rs"
-find = "                 cross-thread-drop caveats.\"\n            )\n        });\n"
-replace = "                 cross-thread-drop caveats.\"\n            )\n        }));\n"
+find = "                )\n            });\n        }\n"
+replace = "                )\n            }));\n        }\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}\n"
+replace = "        (Installed::Ours, _) => {}\n"

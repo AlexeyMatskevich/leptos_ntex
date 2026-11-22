@@ -11,7 +11,7 @@ use super::adapter;
 
 /// The class of a public name, by two things that the code of the adapter
 /// does through it: whether it installs the executor of the adapter, that
-/// is calls `entry::install`, directly or through `entry::process`, and
+/// is calls `entry::install` or `entry::process`, and
 /// whether a request is answered through `entry::serve`, in a route built by
 /// `entry::route` or otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

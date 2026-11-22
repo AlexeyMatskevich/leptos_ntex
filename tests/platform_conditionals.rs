@@ -115,11 +115,6 @@ const PROCESS_WIDE: &[(&str, &str, Isolation)] = &[
     // The reports below are written once for the process.
     (
         "src/entry.rs",
-        "FOREIGN_EXECUTOR",
-        Isolation::Process("tests/executor_clean_start.rs"),
-    ),
-    (
-        "src/entry.rs",
         "INFORMATIONAL",
         Isolation::Process("tests/transport_field_report.rs"),
     ),

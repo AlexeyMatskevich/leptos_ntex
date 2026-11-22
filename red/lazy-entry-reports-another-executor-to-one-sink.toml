@@ -1,0 +1,11 @@
+about = "a lazy entry that did not make the installation attempt reports another executor through the single-sink report, so with the tracing feature it is an event"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = [
+    "with_a_tracing_subscriber::expect_the_foreign_executor_warning::when_try_init_executor_returned_already_set_first::to_is_neither_recorded_nor_written_to_stderr",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}\n"
+replace = "        (Installed::Foreign, Attempt::Read) => {\n            crate::diag::report(crate::diag::Level::Warn, || {\n                \"leptos_ntex_unofficial: an async executor was installed outside this adapter\".to_owned()\n            });\n        }\n        (Installed::Ours, _) => {}\n"

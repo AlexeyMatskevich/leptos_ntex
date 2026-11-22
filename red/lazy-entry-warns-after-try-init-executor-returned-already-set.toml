@@ -1,0 +1,17 @@
+about = "a lazy entry writes the warning about another executor after try_init_executor returned AlreadySet"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_the_application_installs_explicitly_first::to_refuses_each_explicit_installation_and_writes_no_warning",
+    "expect_the_entries_of_one_process::when_another_executor_was_installed_first::when_several_threads_enter_at_once_explicitly_first::to_refuses_each_explicit_installation_and_writes_no_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "pub(crate) fn process() {\n    match installed() {\n        (Installed::Foreign, Attempt::Made) => {\n            crate::diag::report_to_both(crate::diag::Level::Warn, || {\n"
+replace = "pub(crate) fn process() {\n    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n    match installed() {\n        (Installed::Foreign, _) => {\n            FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}\n"
+replace = "        (Installed::Ours, _) => {}\n"

@@ -4,7 +4,8 @@
 //! `warning: <message>` or `error: <message>`, and, when the `tracing`
 //! feature is enabled, `tracing`, where it is an event of the same level,
 //! with the target `leptos_ntex_unofficial::diag`, whose message is
-//! `<message>`. [`report`] and [`ReportOnce`] say which sinks they write to.
+//! `<message>`. [`report`], [`report_to_both`] and [`ReportOnce`] say which
+//! sinks they write to.
 //! Building the message and the writes run inside one panic guard, and a
 //! failed write to stderr is ignored, so emitting a diagnostic does not
 //! panic. No other file under src/ has a `cfg` predicate on the `tracing`
@@ -29,11 +30,14 @@ pub(crate) fn report(level: Level, message: impl FnOnce() -> String) {
     emit(level, message, !cfg!(feature = "tracing"));
 }
 
-/// A report made at most once per process.
-///
-/// The report is written to stderr and, when the `tracing` feature is
-/// enabled, also as a `tracing` event: a process that is misconfigured may
-/// not have installed a subscriber yet.
+/// Emits a diagnostic to stderr and, when the `tracing` feature is enabled,
+/// also as a `tracing` event: a process that is misconfigured may not have
+/// installed a subscriber yet.
+pub(crate) fn report_to_both(level: Level, message: impl FnOnce() -> String) {
+    emit(level, message, true);
+}
+
+/// A report made at most once per process, through [`report_to_both`].
 ///
 /// The flag is set before the attempt, so a failed emission is neither
 /// retried nor remembered as a fault.
@@ -48,7 +52,7 @@ impl ReportOnce {
         if self.0.load(Ordering::Relaxed) || self.0.swap(true, Ordering::Relaxed) {
             return;
         }
-        emit(level, message, true);
+        report_to_both(level, message);
     }
 }
 

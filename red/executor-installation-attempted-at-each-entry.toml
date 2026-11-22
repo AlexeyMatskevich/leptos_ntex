@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    let installed = EXECUTOR.get().unwrap_or_else(|| {\n        EXECUTOR.get_or_init(\n            || match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n                Ok(()) => Installed::Ours,\n                Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,\n            },\n        )\n    });\n"
-replace = "    let installed = &match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        Ok(()) => Installed::Ours,\n        Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,\n    };\n"
+find = "    let installed = EXECUTOR.get_or_init(|| {\n        attempt = Attempt::Made;\n        match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n            Ok(()) => Installed::Ours,\n            Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,\n        }\n    });\n"
+replace = "    attempt = Attempt::Made;\n    let installed = match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        Ok(()) => &Installed::Ours,\n        Err(any_spawner::ExecutorError::AlreadySet) => &Installed::Foreign,\n    };\n"

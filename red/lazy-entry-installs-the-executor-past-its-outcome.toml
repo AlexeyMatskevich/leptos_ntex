@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    if let Err(err) = install() {\n        FOREIGN_EXECUTOR"
-replace = "    if let Err(err) = any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        FOREIGN_EXECUTOR"
+find = "pub(crate) fn process() {\n    match installed() {\n"
+replace = "pub(crate) fn process() {\n    let installed = match any_spawner::Executor::init_custom_executor(NtexExecutor) {\n        Ok(()) => &Installed::Ours,\n        Err(any_spawner::ExecutorError::AlreadySet) => &Installed::Foreign,\n    };\n    match (installed, Attempt::Made) {\n"

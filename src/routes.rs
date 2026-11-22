@@ -983,9 +983,9 @@ where
 ///
 /// Safe to call repeatedly: once this crate has installed its own
 /// executor, later calls return `Ok(())` without touching
-/// `any_spawner` again. If a foreign executor was already installed, the
-/// `AlreadySet` result is cached so later lazy initialization does not
-/// emit misleading diagnostics.
+/// `any_spawner` again. If a foreign executor was already installed, a lazy
+/// installation writes a warning about it only when it, and not a call of
+/// this function, made the one installation attempt of the process.
 ///
 /// # Errors
 ///

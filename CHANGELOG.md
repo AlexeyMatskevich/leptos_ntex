@@ -1291,6 +1291,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `/blog/:page?`, as the rustdoc of
   `StaticRouteGenerator::try_generate` gives. In 0.8.0, `try_generate`
   panicked with `not yet implemented` for such a route.
+- Write no warning about an executor installed outside the adapter from a
+  lazy installation after `try_init_executor()` returned `AlreadySet`, as its
+  rustdoc says. In 0.8.0, the first lazy installation wrote it then too.
 
 ### Changed
 

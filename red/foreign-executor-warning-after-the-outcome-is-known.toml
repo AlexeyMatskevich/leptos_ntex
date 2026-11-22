@@ -1,4 +1,4 @@
-about = "a lazy entry warns about another executor only when the outcome of the installation was known before it, so the first lazy entry stays silent"
+about = "a lazy entry warns about another executor only when another call made the installation attempt, so the first lazy entry stays silent"
 spec = "tests/executor_clean_start.rs"
 target = "executor_clean_start"
 fails = [
@@ -7,5 +7,10 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    if let Err(err) = install() {\n        FOREIGN_EXECUTOR.report("
-replace = "    let known = EXECUTOR.get().is_some();\n    if let Err(err) = install() {\n        if !known {\n            return;\n        }\n        FOREIGN_EXECUTOR.report("
+find = "        (Installed::Foreign, Attempt::Made) => {\n"
+replace = "        (Installed::Foreign, Attempt::Read) => {\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}\n"
+replace = "        (Installed::Foreign, Attempt::Made) | (Installed::Ours, _) => {}\n"

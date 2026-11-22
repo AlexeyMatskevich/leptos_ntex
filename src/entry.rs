@@ -57,55 +57,78 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-/// Which executor `any_spawner` runs after [`install`] tried to install
+/// Which executor `any_spawner` runs after [`installed`] tried to install
 /// `NtexExecutor`.
 enum Installed {
     /// `NtexExecutor`, installed by this crate.
     Ours,
-    /// An executor installed outside [`install`].
+    /// An executor installed outside [`installed`].
     Foreign,
 }
 
-/// Outcome of the one installation attempt made by [`install`].
+/// Whether a call of [`installed`] made the installation attempt itself.
+enum Attempt {
+    /// This call made the attempt.
+    Made,
+    /// Another call made the attempt; this call read its outcome.
+    Read,
+}
+
+/// Outcome of the one installation attempt made by [`installed`]. The entry
+/// that makes the attempt reports another executor: [`install`] by its
+/// result, [`process`] by one warning.
 static EXECUTOR: OnceLock<Installed> = OnceLock::new();
 
 /// Makes at most one attempt per process to install `NtexExecutor` on
-/// `any_spawner` and returns the outcome of that attempt on every call.
+/// `any_spawner` and returns the outcome of that attempt on every call,
+/// with whether this call made it.
 ///
 /// The outcome is kept in [`EXECUTOR`]. Once it is known, it is read with
 /// [`OnceLock::get`], which never blocks. Which caller runs the attempt is
 /// decided by [`OnceLock::get_or_init`].
-pub(crate) fn install() -> Result<(), any_spawner::ExecutorError> {
-    let installed = EXECUTOR.get().unwrap_or_else(|| {
-        EXECUTOR.get_or_init(
-            || match any_spawner::Executor::init_custom_executor(NtexExecutor) {
-                Ok(()) => Installed::Ours,
-                Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,
-            },
-        )
+fn installed() -> (&'static Installed, Attempt) {
+    if let Some(installed) = EXECUTOR.get() {
+        return (installed, Attempt::Read);
+    }
+    let mut attempt = Attempt::Read;
+    let installed = EXECUTOR.get_or_init(|| {
+        attempt = Attempt::Made;
+        match any_spawner::Executor::init_custom_executor(NtexExecutor) {
+            Ok(()) => Installed::Ours,
+            Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,
+        }
     });
-    match installed {
+    (installed, attempt)
+}
+
+/// The explicit entry, `try_init_executor`: returns the outcome of
+/// [`installed`] to the application.
+pub(crate) fn install() -> Result<(), any_spawner::ExecutorError> {
+    match installed().0 {
         Installed::Ours => Ok(()),
         Installed::Foreign => Err(any_spawner::ExecutorError::AlreadySet),
     }
 }
 
 /// The precondition of running application code in this process: the
-/// executor, installed by [`install`]. Warns once per process when
-/// `any_spawner` reports that another executor was installed first.
+/// executor, installed by [`installed`]. When another executor was installed
+/// first, warns if this call made the installation attempt.
 pub(crate) fn process() {
-    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-    if let Err(err) = install() {
-        FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {
-            format!(
-                "leptos_ntex_unofficial: an async executor was installed outside this \
-                 adapter's initialization path via `any_spawner` (error: {err}). \
-                 Leptos async tasks will use that installed executor. Call \
-                 `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
-                 this error deterministically. See the `Request` wrapper docs for \
-                 cross-thread-drop caveats."
-            )
-        });
+    match installed() {
+        (Installed::Foreign, Attempt::Made) => {
+            crate::diag::report_to_both(crate::diag::Level::Warn, || {
+                let err = any_spawner::ExecutorError::AlreadySet;
+                format!(
+                    "leptos_ntex_unofficial: an async executor was installed outside this \
+                     adapter's initialization path via `any_spawner` (error: {err}). \
+                     Leptos async tasks will use that installed executor. Call \
+                     `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
+                     this error deterministically. See the `Request` wrapper docs for \
+                     cross-thread-drop caveats."
+                )
+            });
+        }
+        (Installed::Foreign, Attempt::Read) | (Installed::Ours, _) => {}
     }
 }
 
