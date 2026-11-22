@@ -1,0 +1,12 @@
+about = "the encoder of a connection writes at most 48 characters of the description of a Close reason"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_echoes_each_reason_a_client_sends_but_answers_1010_with_1000_without_a_description",
+    "server_fn::websocket::specs::expect_what_a_client_reads_after_the_refusal_of_its_frame_under_the_largest_limit::to_is_one_close_frame_with_the_code_and_a_description_of_each_refusal_of_the_codec",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Message::Close(reason) => self.0.encode(Message::Close(reason), dst).or_else(|_| {\n"
+replace = "            Message::Close(reason) => self.0.encode(Message::Close(reason.map(|reason| CloseReason { description: reason.description.map(|text| text.chars().take(48).collect()), ..reason })), dst).or_else(|_| {\n"

@@ -1,0 +1,13 @@
+about = "the encoder of a connection writes a second Close frame after the Close frame it was given"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_echoes_each_reason_a_client_sends_but_answers_1010_with_1000_without_a_description",
+    "server_fn::websocket::specs::expect_the_answer_of_a_connection_to_the_close_of_a_client::to_is_one_close_frame_for_each_reason",
+    "server_fn::websocket::specs::expect_what_a_client_reads_after_the_refusal_of_its_frame_under_the_largest_limit::to_is_one_close_frame_with_the_code_and_a_description_of_each_refusal_of_the_codec",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                self.0.encode(Message::Close(Some(normal)), dst)\n            }),\n"
+replace = "                self.0.encode(Message::Close(Some(normal)), dst)\n            }).and_then(|()| ws::Codec::new().encode(Message::Close(None), dst)),\n"

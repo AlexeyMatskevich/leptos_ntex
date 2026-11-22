@@ -106,6 +106,7 @@ enum Handshake {
     WithTwoVersionLines,
     WithUpgrade(&'static str),
     WithKey(&'static str),
+    WithoutKey,
     WithTwoKeyLines,
     WithSubprotocols(&'static str),
 }
@@ -275,6 +276,7 @@ fn sent(shape: Shape, target: &str) -> (Call, Version) {
         Handshake::WithTwoVersionLines => call.header("sec-websocket-version", "13"),
         Handshake::WithUpgrade(upgrade) => replaced(call, "upgrade", upgrade),
         Handshake::WithKey(key) => replaced(call, "sec-websocket-key", key),
+        Handshake::WithoutKey => without(call, "sec-websocket-key"),
         Handshake::WithTwoKeyLines => call.header("sec-websocket-key", support::ws::KEY),
         Handshake::WithSubprotocols(list) => call.header("sec-websocket-protocol", list),
     };
@@ -301,6 +303,14 @@ struct Answer {
 /// The head of the answer to `shape`, sent to the probed function in
 /// memory, and whether the body of the function had run when it arrived.
 fn answer_head(shape: Shape) -> (Head, bool) {
+    let (call, version) = sent(shape, ProbedWebsocket::PATH);
+    answer_head_to(call, version)
+}
+
+/// The head of the answer to `call`, sent in `version` to the probed
+/// function in memory, and whether the body of the function had run when
+/// it arrived.
+fn answer_head_to(call: Call, version: Version) -> (Head, bool) {
     support::runtime::run(move || async move {
         let ran = Arc::new(AtomicBool::new(false));
         let probe = BodyRan(Arc::clone(&ran));
@@ -309,7 +319,6 @@ fn answer_head(shape: Shape) -> (Head, bool) {
             crate::handle_server_fns_with_context(move || provide_context(probe.clone())),
         ))
         .await;
-        let (call, version) = sent(shape, ProbedWebsocket::PATH);
         peer.send(&wire::request(&call, version, Framing::ContentLength));
         let head = peer.response(&call).await.head;
         (head, ran.load(Ordering::SeqCst))
@@ -333,6 +342,55 @@ fn answered(shape: Shape) -> Answer {
         reason: head.reason,
         body_ran,
     }
+}
+
+/// What a client sees of the refusal of a handshake for its method, and
+/// whether the body of the function had run when the head of the answer
+/// arrived.
+#[derive(Clone, Debug, PartialEq)]
+struct MethodRefusal {
+    status: u16,
+    /// The values of the `allow` lines.
+    allow: Vec<String>,
+    body_ran: bool,
+}
+
+/// The methods other than `GET` that send the lines of a handshake; `HEAD`
+/// is not among them, as in `server_function_dispatch`.
+const OTHER_METHODS: [&str; 6] = ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
+
+/// The answer to the lines of `support::ws::handshake`, sent in HTTP/1.1
+/// with `method` and without a body to the probed function in memory.
+fn answered_in(method: &'static str) -> MethodRefusal {
+    let call = Call {
+        method,
+        ..support::ws::handshake(ProbedWebsocket::PATH)
+    };
+    let (head, body_ran) = answer_head_to(call, Version::Http11);
+    MethodRefusal {
+        status: head.status,
+        allow: texts(&head, "allow"),
+        body_ran,
+    }
+}
+
+/// `method` with the refusal of 405 that allows `GET`, before the function
+/// ran.
+fn refused_allowing_get(method: &'static str) -> (&'static str, MethodRefusal) {
+    let refusal = MethodRefusal {
+        status: 405,
+        allow: vec!["GET".to_owned()],
+        body_ran: false,
+    };
+    (method, refusal)
+}
+
+/// Each of `methods` with [`answered_in`] it.
+fn answered_in_each(methods: &[&'static str]) -> Vec<(&'static str, MethodRefusal)> {
+    methods
+        .iter()
+        .map(|&method| (method, answered_in(method)))
+        .collect()
 }
 
 /// The values of the `connection` lines of the answer to `shape`, sent to
@@ -503,6 +561,9 @@ fn handed_otherwise(
 }
 
 lets_expect! {
+    // For a client of WebSocket: a handshake that RFC 6455, section 4.2.1,
+    // accepts switches protocols, and any other is refused before the
+    // function runs.
     expect(answered(Shape::of(handshake))) as a_handshake_to_a_websocket_function {
         let handshake = Handshake::Valid;
         to switches_protocols_after_the_function_ran { equal(switched()) }
@@ -522,6 +583,26 @@ lets_expect! {
         }
         when the_key_line_is_repeated {
             let handshake = Handshake::WithTwoKeyLines;
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_line_is_missing {
+            let handshake = Handshake::WithoutKey;
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_holds_15_bytes {
+            let handshake = Handshake::WithKey("dGhlIHNhbXBsZSBub25j");
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_holds_17_bytes {
+            let handshake = Handshake::WithKey("dGhlIHNhbXBsZSBub25jZSE=");
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_holds_16_bytes_without_its_padding {
+            let handshake = Handshake::WithKey("dGhlIHNhbXBsZSBub25jZQ");
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_holds_a_character_outside_the_alphabet_of_base64 {
+            let handshake = Handshake::WithKey("-GhlIHNhbXBsZSBub25jZQ==");
             to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
         }
     }
@@ -799,6 +880,14 @@ lets_expect! {
         when the_function_at_the_path_does_not_take_get {
             let path = EchoName::PATH;
             to is_answered_405_without_reading_the_connection { equal(Some(405)) }
+        }
+    }
+    // GET, the method of a handshake, is the main scenario of
+    // `a_handshake_to_a_websocket_function`; the route refuses another method
+    // before it checks the lines of the handshake.
+    expect(answered_in_each(&OTHER_METHODS)) as the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method {
+        to are_answered_405_that_allows_get_before_the_function_runs {
+            equal(OTHER_METHODS.map(refused_allowing_get).to_vec())
         }
     }
 }

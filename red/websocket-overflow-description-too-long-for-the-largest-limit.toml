@@ -1,0 +1,11 @@
+about = "the description of the refusal of a message over the limit grows past the 123 bytes of a Close frame when the limit has 20 decimal digits, while it fits for a limit of 7 digits"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_what_a_client_reads_after_the_refusal_of_its_frame_under_the_largest_limit::to_is_one_close_frame_with_the_code_and_a_description_of_each_refusal_of_the_codec",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            format!(\"message exceeds limit of {limit} bytes\"),\n"
+replace = "            format!(\"message exceeds limit of {limit} bytes, so the connection refuses the message and reads no further frames of this client\"),\n"

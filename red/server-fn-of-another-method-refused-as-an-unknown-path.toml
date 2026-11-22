@@ -1,0 +1,11 @@
+about = "the route of server functions refuses a request whose method no function at its path takes with the 400 of an unknown function, as if no function were registered at the path"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method::to_are_answered_405_that_allows_get_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let allow = server_fn_methods(&path);\n"
+replace = "    let allow: Vec<ntex::http::Method> = Vec::new();\n"

@@ -1,0 +1,11 @@
+about = "a Sec-WebSocket-Key line whose base64 value decodes to fewer than 16 bytes meets the requirement whose refusal is `Handshake error`"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_key_holds_15_bytes::to_is_refused_for_its_key_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                        STANDARD.decode_slice(key.as_bytes(), &mut nonce) == Ok(16)\n"
+replace = "                        STANDARD.decode_slice(key.as_bytes(), &mut nonce).is_ok()\n"

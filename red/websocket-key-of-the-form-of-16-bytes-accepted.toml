@@ -1,0 +1,11 @@
+about = "a Sec-WebSocket-Key line of 24 bytes that ends with `==` meets the requirement whose refusal is `Handshake error`, whatever its other characters"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_key_holds_a_character_outside_the_alphabet_of_base64::to_is_refused_for_its_key_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                        STANDARD.decode_slice(key.as_bytes(), &mut nonce) == Ok(16)\n"
+replace = "                        key.as_bytes().len() == 24 && key.as_bytes().ends_with(b\"==\")\n"

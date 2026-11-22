@@ -1,0 +1,11 @@
+about = "the requirement of the Sec-WebSocket-Version line also asks for a Sec-WebSocket-Key line, so a handshake without a key line is refused as one without a version line"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_key_line_is_missing::to_is_refused_for_its_key_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::VersionPresent => headers.contains_key(header::SEC_WEBSOCKET_VERSION),\n"
+replace = "            Self::VersionPresent => {\n                headers.contains_key(header::SEC_WEBSOCKET_VERSION)\n                    && headers.contains_key(header::SEC_WEBSOCKET_KEY)\n            }\n"

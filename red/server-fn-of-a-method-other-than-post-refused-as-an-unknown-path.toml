@@ -1,0 +1,11 @@
+about = "the route of server functions lists the methods of a path only for a request sent with POST and refuses any other method without a function as an unknown function"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method::to_are_answered_405_that_allows_get_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let allow = server_fn_methods(&path);\n"
+replace = "    let allow = if method == ntex::http::Method::POST { server_fn_methods(&path) } else { Vec::new() };\n"

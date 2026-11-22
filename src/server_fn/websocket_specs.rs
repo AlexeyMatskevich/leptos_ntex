@@ -1787,9 +1787,9 @@ struct CloseAnswer {
     /// Whether the codec of the connection decoded the Close frame of the
     /// client with this reason.
     sent: bool,
-    /// The frames that a client reads from what the connection wrote.
-    frames: Vec<Frame>,
-    /// The bytes left after those frames.
+    /// The first frame that a client reads from what the connection wrote.
+    first: Option<Frame>,
+    /// The bytes that the connection wrote after that frame.
     rest: usize,
 }
 
@@ -1828,19 +1828,27 @@ fn answer_to_close(reason: &Option<CloseReason>) -> CloseAnswer {
         (Goodbye::Close(farewell), _) => farewell,
         (Goodbye::Silent, _) => panic!("the Close of a client is answered with a Close"),
     };
+    let (first, rest) = close_read_by_a_client(&codec, farewell);
+    CloseAnswer { sent, first, rest }
+}
+
+/// The first frame that a client reads from what `codec` writes for a
+/// Close with `reason`, and the bytes that `codec` wrote after that frame.
+fn close_read_by_a_client(
+    codec: &ConnectionCodec,
+    reason: Option<CloseReason>,
+) -> (Option<Frame>, usize) {
     let mut written = BytePages::default();
-    let _ = codec.encode(Message::Close(farewell), &mut written);
+    let _ = codec.encode(Message::Close(reason), &mut written);
     let mut output = NBytesMut::copy_from_slice(written.freeze());
-    let client = ws::Codec::new().set_client_mode();
-    let mut frames = Vec::new();
-    while let Ok(Some(frame)) = client.decode(&mut output) {
-        frames.push(frame);
-    }
-    CloseAnswer {
-        sent,
-        frames,
-        rest: output.len(),
-    }
+    // After a Close frame, the decoder of ntex discards what is left, so it
+    // reads one frame only.
+    let first = ws::Codec::new()
+        .set_client_mode()
+        .decode(&mut output)
+        .ok()
+        .flatten();
+    (first, output.len())
 }
 
 /// Each answer is one Close frame and nothing after it; the failure counts
@@ -1848,9 +1856,7 @@ fn answer_to_close(reason: &Option<CloseReason>) -> CloseAnswer {
 fn each_be_one_close_frame(answers: &CloseAnswers) -> AssertionResult {
     let cells: Vec<String> = answers
         .iter()
-        .filter(|(_, answer)| {
-            !matches!(answer.frames.as_slice(), [Frame::Close(_)]) || answer.rest != 0
-        })
+        .filter(|(_, answer)| !matches!(answer.first, Some(Frame::Close(_))) || answer.rest != 0)
         .map(|(reason, answer)| format!("{reason:?}: {answer:?}"))
         .collect();
     if cells.is_empty() {
@@ -1861,9 +1867,9 @@ fn each_be_one_close_frame(answers: &CloseAnswers) -> AssertionResult {
     Err(AssertionError::new(lines))
 }
 
-/// A reason that a client sent, the frames of the answer to it and the
-/// bytes left after them.
-type Unechoed = (Option<CloseReason>, Vec<Frame>, usize);
+/// A reason that a client sent, the first frame of the answer to it and
+/// the bytes written after that frame.
+type Unechoed = (Option<CloseReason>, Option<Frame>, usize);
 
 /// Of the answers to the reasons that the client sent, those that are not
 /// one Close frame with that reason are `expected`, in order.
@@ -1872,9 +1878,10 @@ fn answer_otherwise_only(expected: Vec<Unechoed>) -> impl Fn(&CloseAnswers) -> A
         let unechoed: Vec<Unechoed> = answers
             .iter()
             .filter(|(reason, answer)| {
-                answer.sent && (answer.frames != [Frame::Close(reason.clone())] || answer.rest != 0)
+                answer.sent
+                    && (answer.first != Some(Frame::Close(reason.clone())) || answer.rest != 0)
             })
-            .map(|(reason, answer)| (reason.clone(), answer.frames.clone(), answer.rest))
+            .map(|(reason, answer)| (reason.clone(), answer.first.clone(), answer.rest))
             .collect();
         if unechoed == expected {
             Ok(())
@@ -1898,7 +1905,7 @@ fn answered_with_1000(length: Option<usize>) -> Unechoed {
         code: CloseCode::Normal,
         description: None,
     };
-    (Some(reason), vec![Frame::Close(Some(answer))], 0)
+    (Some(reason), Some(Frame::Close(Some(answer))), 0)
 }
 
 // A cell is a reason of `every_close_reason`; the codec of the connection
@@ -1908,6 +1915,112 @@ lets_expect! {
         to is_one_close_frame_for_each_reason { each_be_one_close_frame }
         to echoes_each_reason_a_client_sends_but_answers_1010_with_1000_without_a_description {
             answer_otherwise_only(vec![answered_with_1000(None), answered_with_1000(Some(3)), answered_with_1000(Some(123))])
+        }
+    }
+}
+
+/// Each variant of `ProtocolError`, with the largest value of its data; a
+/// variant that ntex adds belongs here and in [`code_of`].
+const REFUSALS: [ProtocolError; 15] = [
+    ProtocolError::UnmaskedFrame,
+    ProtocolError::MaskedFrame,
+    ProtocolError::InvalidOpcode(u8::MAX),
+    ProtocolError::ReservedBits(u8::MAX),
+    ProtocolError::FragmentedControlFrame(ws::OpCode::Ping),
+    ProtocolError::InvalidLength(usize::MAX),
+    ProtocolError::InvalidLengthEncoding,
+    ProtocolError::InvalidCloseCode(u16::MAX),
+    ProtocolError::InvalidClosePayload,
+    ProtocolError::InvalidUtf8,
+    ProtocolError::Closed,
+    ProtocolError::Overflow,
+    ProtocolError::ContinuationNotStarted,
+    ProtocolError::ContinuationStarted,
+    ProtocolError::InvalidCompressedData,
+];
+
+/// The code of RFC 6455, section 7.4.1, for the class of the check that
+/// `error` failed: size, UTF-8, or any other check of the protocol.
+fn code_of(error: ProtocolError) -> CloseCode {
+    match error {
+        ProtocolError::Overflow => CloseCode::Size,
+        ProtocolError::InvalidUtf8 => CloseCode::Invalid,
+        ProtocolError::UnmaskedFrame
+        | ProtocolError::MaskedFrame
+        | ProtocolError::InvalidOpcode(_)
+        | ProtocolError::ReservedBits(_)
+        | ProtocolError::FragmentedControlFrame(_)
+        | ProtocolError::InvalidLength(_)
+        | ProtocolError::InvalidLengthEncoding
+        | ProtocolError::InvalidCloseCode(_)
+        | ProtocolError::InvalidClosePayload
+        | ProtocolError::Closed
+        | ProtocolError::ContinuationNotStarted
+        | ProtocolError::ContinuationStarted
+        | ProtocolError::InvalidCompressedData => CloseCode::Protocol,
+    }
+}
+
+/// A refusal, the reason that the farewell of the connection says for it,
+/// the first frame that a client reads from what the connection wrote, and
+/// the bytes written after that frame.
+type ReadAfterRefusal = (ProtocolError, Option<CloseReason>, Option<Frame>, usize);
+
+type ReadAfterRefusals = Vec<ReadAfterRefusal>;
+
+/// Each of [`REFUSALS`] with the reason that the farewell of
+/// [`End::Violation`] with it says under `limit`, and what a client reads
+/// from what a fresh connection codec with `limit` writes for that reason.
+fn read_after_each_refusal(limit: usize) -> ReadAfterRefusals {
+    REFUSALS
+        .into_iter()
+        .map(|error| {
+            let codec = connection_codec(limit);
+            let reason = match End::Violation(error).farewell(limit) {
+                (Goodbye::Close(reason), _) => reason,
+                (Goodbye::Silent, _) => panic!("a refused frame is answered with a Close"),
+            };
+            let (first, rest) = close_read_by_a_client(&codec, reason.clone());
+            (error, reason, first, rest)
+        })
+        .collect()
+}
+
+/// Each refusal is read as one Close frame with the reason that the
+/// connection says, which holds the code of its class and a description,
+/// and nothing is written after it; the failure counts the cells that are
+/// not and writes out the first ten.
+fn each_be_one_close_frame_with_the_code_of_its_refusal_and_a_description(
+    read: &ReadAfterRefusals,
+) -> AssertionResult {
+    let cells: Vec<String> = read
+        .iter()
+        .filter(|(error, said, first, rest)| {
+            let described = matches!(
+                said,
+                Some(CloseReason { code, description: Some(description) })
+                    if *code == code_of(*error) && !description.is_empty()
+            );
+            !described || *first != Some(Frame::Close(said.clone())) || *rest != 0
+        })
+        .map(|cell| format!("{cell:?}"))
+        .collect();
+    if cells.is_empty() {
+        return Ok(());
+    }
+    let mut lines = vec![format!("{} cells", cells.len())];
+    lines.extend(cells.into_iter().take(10));
+    Err(AssertionError::new(lines))
+}
+
+// For a client whose frame a connection refused: one Close frame that says
+// with the code of RFC 6455, section 7.4.1, and a description why. A cell is
+// a variant of `REFUSALS`; the longest decimal limit is the one boundary of
+// the length of a description, as shorter limits reach the wire.
+lets_expect! {
+    expect(read_after_each_refusal(usize::MAX)) as what_a_client_reads_after_the_refusal_of_its_frame_under_the_largest_limit {
+        to is_one_close_frame_with_the_code_and_a_description_of_each_refusal_of_the_codec {
+            each_be_one_close_frame_with_the_code_of_its_refusal_and_a_description
         }
     }
 }
