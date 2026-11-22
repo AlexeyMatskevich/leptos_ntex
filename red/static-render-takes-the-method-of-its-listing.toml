@@ -1,0 +1,19 @@
+about = "the render of a static page that a request starts, and each regeneration of its work, gives the page the method of the listing of the route"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::to_give_the_callback_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::to_give_the_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_the_contexts_of_a_static_page_with_get",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "pub(crate) struct AppContext<C>(C);\n"
+replace = "pub(crate) struct AppContext<C>(pub(crate) C);\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let additional_context = additional_context.clone();\n        let regenerate = regenerate.clone();\n        let runtime = runtime.clone();\n        let held = held.clone();\n"
+replace = "        let additional_context = {\n            let inner = additional_context.clone();\n            AppContext::new(move || {\n                leptos::prelude::provide_context(method);\n                (inner.0)();\n            })\n        };\n        let regenerate = regenerate.clone();\n        let runtime = runtime.clone();\n        let held = held.clone();\n"

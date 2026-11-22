@@ -716,7 +716,6 @@ async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
     };
     let mut pending = Box::pin(runtime.render(
         Demand::Request,
-        leptos_router::Method::Get,
         options(&root),
         "/pending".into(),
         app_fn,
@@ -859,7 +858,6 @@ async fn live() -> Live {
     runtime
         .render(
             Demand::Request,
-            leptos_router::Method::Get,
             options(&root),
             "/pages/live".into(),
             app_fn,
@@ -913,7 +911,6 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     .await;
     let mut new_waiter = Box::pin(live.runtime.render(
         Demand::Request,
-        leptos_router::Method::Get,
         options(&live.root),
         "/pages/live".into(),
         || "unexpected",
@@ -1225,7 +1222,6 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
         live.runtime
             .render(
                 Demand::Request,
-                leptos_router::Method::Get,
                 options(&live.root),
                 "/pages/live".into(),
                 rejected_factory,
@@ -1306,7 +1302,6 @@ async fn cancelled_miss() -> usize {
     };
     let mut miss = Some(Box::pin(live.runtime.render(
         Demand::Request,
-        leptos_router::Method::Get,
         options(&live.root),
         "/pages/live".into(),
         cancelled_app,
@@ -1401,7 +1396,6 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         .runtime
         .render(
             Demand::Request,
-            leptos_router::Method::Get,
             options(&root),
             route.as_str().into(),
             || "joiner",
@@ -1537,7 +1531,6 @@ impl GatedPage {
             runtime
                 .render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     options(&site_root),
                     route.as_str().into(),
                     move || app_fn(),

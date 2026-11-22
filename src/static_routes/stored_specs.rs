@@ -281,6 +281,7 @@ mod outcome {
         site: Site,
         planted: Planted,
         name: Name,
+        listed: leptos_router::Method,
         method: Method,
         at_read: AtRead,
     ) -> Answer {
@@ -382,7 +383,10 @@ mod outcome {
             let (renders, streams) = (renders.clone(), streams.clone());
             move || view(renders.clone(), streams.clone())
         };
-        let routes = crate::generate_route_list(app_fn.clone());
+        let mut routes = crate::generate_route_list(app_fn.clone());
+        for route in &mut routes {
+            route.methods = vec![listed];
+        }
         let reports =
             crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
         let app = test::init_service(
@@ -492,20 +496,52 @@ mod outcome {
         }
     }
 
+    /// Holds when the answer is `expected` in every field but its body.
+    fn repeats_without_its_content(expected: Answer) -> impl Fn(&Answer) -> AssertionResult {
+        move |answer| {
+            let differing: Vec<String> = [
+                ("status", answer.status != expected.status),
+                ("renders", answer.renders != expected.renders),
+                ("streams", answer.streams != expected.streams),
+                ("file", answer.file != expected.file),
+                ("reports", answer.reports != expected.reports),
+            ]
+            .into_iter()
+            .filter(|(_, differs)| *differs)
+            .map(|(field, _)| format!("{field} differs: expected {expected:?}, got {answer:?}"))
+            .collect();
+            if differing.is_empty() {
+                Ok(())
+            } else {
+                Err(AssertionError::new(differing))
+            }
+        }
+    }
+
     const DENIED: &str = "Permission denied (os error 13)";
     const NOT_A_DIRECTORY: &str = "Not a directory (os error 20)";
     const INCOMPLETE: &str =
         "static page read did not complete: its blocking task panicked or its thread pool stopped";
 
     lets_expect! {
-        expect(support::runtime::run(move || answer(site, planted, name, method, at_read))) as the_stored_page_outcome {
+        expect(support::runtime::run(move || answer(site, planted, name, listed, method, at_read))) as the_stored_page_outcome {
             let site = Site::Existing;
             let planted = Planted::Nothing;
             let name = Name::Live;
+            let listed = leptos_router::Method::Get;
             let method = Method::GET;
             let at_read = AtRead::Nothing;
 
             to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+            when the_method_is_head {
+                let method = Method::HEAD;
+                to renders_and_publishes_the_page { repeats_without_its_content(a_published_render(&[])) }
+            }
+            when the_method_is_post_of_a_route_listed_for_post {
+                let listed = leptos_router::Method::Post;
+                let method = Method::POST;
+                to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+            }
             when the_page_is_named_longer_than_the_file_system_holds {
                 let name = Name::LongerThanTheFileSystemHolds;
                 to is_a_404_without_a_render { equal(a_404_without_a_render()) }
@@ -513,14 +549,37 @@ mod outcome {
                     let method = Method::HEAD;
                     to is_a_404_without_a_render { equal(a_404_without_a_render()) }
                 }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
             }
             when a_directory_of_the_page_is_named_longer_than_the_file_system_holds {
                 let name = Name::InADirectoryLongerThanTheFileSystemHolds;
                 to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
             }
             when the_site_root_is_not_made_yet {
                 let site = Site::NotYetMade;
                 to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to renders_and_publishes_the_page { repeats_without_its_content(a_published_render(&[])) }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+                }
                 when the_page_is_named_longer_than_the_file_system_holds {
                     let name = Name::LongerThanTheFileSystemHolds;
                     to is_a_404_without_a_render { equal(a_404_without_a_render()) }
@@ -539,12 +598,44 @@ mod outcome {
                         reports: vec![long_page_failed(&name_too_long())],
                     })
                 }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to fails_before_the_page_renders {
+                        equal(Answer {
+                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            body: Text::None,
+                            renders: 0,
+                            streams: 0,
+                            file: Text::None,
+                            reports: vec![long_page_failed(&name_too_long())],
+                        })
+                    }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to fails_before_the_page_renders {
+                        equal(Answer {
+                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            body: Text::None,
+                            renders: 0,
+                            streams: 0,
+                            file: Text::None,
+                            reports: vec![long_page_failed(&name_too_long())],
+                        })
+                    }
+                }
             }
             when the_site_root_is_in_a_directory_without_permissions {
                 let site = Site::InADirectoryWithoutPermissions;
                 to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::None, DENIED)) }
                 when the_method_is_head {
                     let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::None, DENIED)) }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
                     to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::None, DENIED)) }
                 }
             }
@@ -560,11 +651,51 @@ mod outcome {
                         reports: vec!["static generation of /pages/live failed: Not a directory (os error 20)".to_owned()],
                     })
                 }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to fails_before_the_page_renders {
+                        equal(Answer {
+                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            body: Text::None,
+                            renders: 0,
+                            streams: 0,
+                            file: Text::None,
+                            reports: vec!["static generation of /pages/live failed: Not a directory (os error 20)".to_owned()],
+                        })
+                    }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to fails_before_the_page_renders {
+                        equal(Answer {
+                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            body: Text::None,
+                            renders: 0,
+                            streams: 0,
+                            file: Text::None,
+                            reports: vec!["static generation of /pages/live failed: Not a directory (os error 20)".to_owned()],
+                        })
+                    }
+                }
             }
             when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
                 let planted = Planted::ARegularFileAtTheDirectory;
                 to renders_the_page_and_fails_its_publication {
                     equal(a_500_after_a_render(&["static generation of /pages/live failed: Not a directory (os error 20)"]))
+                }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render(&["static generation of /pages/live failed: Not a directory (os error 20)"]))
+                    }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render(&["static generation of /pages/live failed: Not a directory (os error 20)"]))
+                    }
                 }
                 when the_page_is_named_longer_than_the_file_system_holds {
                     let name = Name::LongerThanTheFileSystemHolds;
@@ -576,6 +707,15 @@ mod outcome {
             when the_pair_is_stored {
                 let planted = Planted::ThePair;
                 to serves_it_without_a_render { equal(the_stored_page()) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to serves_it_without_a_render { repeats_without_its_content(the_stored_page()) }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to serves_it_without_a_render { equal(the_stored_page()) }
+                }
                 when another_page_is_named_longer_than_the_file_system_holds {
                     let name = Name::LongerThanTheFileSystemHolds;
                     to is_a_404_without_a_render { equal(a_404_without_a_render()) }
@@ -589,6 +729,11 @@ mod outcome {
                     to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, INCOMPLETE)) }
                     when the_method_is_head {
                         let method = Method::HEAD;
+                        to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, INCOMPLETE)) }
+                    }
+                    when the_method_is_post_of_a_route_listed_for_post {
+                        let listed = leptos_router::Method::Post;
+                        let method = Method::POST;
                         to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, INCOMPLETE)) }
                     }
                 }
@@ -609,6 +754,19 @@ mod outcome {
                 let planted = Planted::TheHtmlNoLongerMatchingItsMetadata;
                 to renders_and_publishes_the_page_over_it {
                     equal(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
+                }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to renders_and_publishes_the_page_over_it {
+                        repeats_without_its_content(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
+                    }
+                }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to renders_and_publishes_the_page_over_it {
+                        equal(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
+                    }
                 }
             }
             when the_metadata_record_does_not_parse {
@@ -652,10 +810,28 @@ mod outcome {
                     let method = Method::HEAD;
                     to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
                 }
+                when the_method_is_post_of_a_route_listed_for_post {
+                    let listed = leptos_router::Method::Post;
+                    let method = Method::POST;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                }
                 when the_path_is_not_in_its_canonical_spelling {
                     let name = Name::LiveNotInItsCanonicalSpelling;
                     to is_a_404_without_a_read {
                         equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                    }
+                    when the_method_is_head {
+                        let method = Method::HEAD;
+                        to is_a_404_without_a_read {
+                            equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                        }
+                    }
+                    when the_method_is_post_of_a_route_listed_for_post {
+                        let listed = leptos_router::Method::Post;
+                        let method = Method::POST;
+                        to is_a_404_without_a_read {
+                            equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                        }
                     }
                 }
             }

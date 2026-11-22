@@ -1,0 +1,18 @@
+about = "a HEAD or POST request of a page whose name the file system cannot hold starts a render"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_page_is_named_longer_than_the_file_system_holds::when_the_method_is_post_of_a_route_listed_for_post::to_is_a_404_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_directory_of_the_page_is_named_longer_than_the_file_system_holds::when_the_method_is_head::to_is_a_404_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_directory_of_the_page_is_named_longer_than_the_file_system_holds::when_the_method_is_post_of_a_route_listed_for_post::to_is_a_404_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Unstorable => return Reply::refused(Refusal::NotFound, None),\n"
+replace = "                Stored::Unstorable if *req.method() == ntex::http::Method::GET => return Reply::refused(Refusal::NotFound, None),\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Absent | Stored::Damaged(_) | Stored::Unstorable => {\n"

@@ -2053,7 +2053,6 @@ mod start {
             None => runtime
                 .render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     options(configured),
                     "/page".into(),
                     app_fn,
@@ -2520,7 +2519,6 @@ mod installation {
                 .runtime
                 .render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     options.clone(),
                     "/page".into(),
                     app(self.renders.clone(), self.params.clone()),

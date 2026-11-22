@@ -1,0 +1,17 @@
+about = "a HEAD or POST request of a static page renders it again over its usable stored page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_pair_is_stored::when_the_method_is_head::to_serves_it_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_pair_is_stored::when_the_method_is_post_of_a_route_listed_for_post::to_serves_it_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(..) => first,\n"
+replace = "                Stored::Page(..) if *req.method() == ntex::http::Method::GET => first,\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Absent | Stored::Damaged(_) | Stored::Page(..) => {\n"

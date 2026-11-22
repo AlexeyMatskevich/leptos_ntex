@@ -1300,6 +1300,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by its inventory from before the loss. A record of 0.8.0 is read, but
   0.8.0 refuses a record that this version installs with
   `StaticStorageError::InvalidPolicy`.
+- Provide `leptos_router::Method::Get` to the page of a static route whose
+  render a request starts, and to its regenerations, also when the route is
+  listed for another method (README, "Static routes and deployment"). In
+  0.8.0, these renders provided no `leptos_router::Method`.
 
 ### Changed
 

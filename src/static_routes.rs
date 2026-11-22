@@ -681,14 +681,9 @@ impl StaticRuntime {
     /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
     /// [`Place::make`]: crate::fs_boundary::Place::make
     /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a call passes each part of the work that it joins or starts"
-    )]
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
         demand: Demand,
-        method: leptos_router::Method,
         options: LeptosOptions,
         artifact: ArtifactPath,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -757,7 +752,6 @@ impl StaticRuntime {
                 Box::pin(StaticRouteGenerator::render_route(
                     route.clone(),
                     owner,
-                    method,
                     app_fn.clone(),
                     additional_context.clone(),
                 ))
@@ -1002,12 +996,11 @@ impl std::error::Error for StaticGenerationError {
 impl StaticRouteGenerator {
     /// Renders `route` for the generation that the request scope `owner`
     /// owns, in the [`Environment::Page`] of its synthetic request with the
-    /// method that [`RouteMethod::LISTING`] gives for `method`; the
-    /// synthetic request of the render is registered in `owner`.
+    /// method that [`RouteMethod::LISTING`] gives for `GET`; the synthetic
+    /// request of the render is registered in `owner`.
     pub(crate) async fn render_route<IV: IntoView + 'static>(
         route: RoutePath,
         owner: crate::request::ScopeId,
-        method: leptos_router::Method,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
         additional_context: AppContext<impl Fn() + Clone + Send + 'static>,
     ) -> RenderedRoute {
@@ -1021,7 +1014,7 @@ impl StaticRouteGenerator {
             request,
             meta: meta_context,
             options: ResponseOptions::default(),
-            method: RouteMethod::LISTING.of(method),
+            method: RouteMethod::LISTING.of(leptos_router::Method::Get),
             islands_navigation: false,
         };
         let additional_context = move || environment.provide(additional_context);
@@ -1173,7 +1166,6 @@ impl StaticRouteGenerator {
                                         // Its generation starts in the branch.
                                         let render = route_life.work(runtime.render(
                                             Demand::Startup,
-                                            leptos_router::Method::Get,
                                             options.clone(),
                                             artifact,
                                             app_fn.clone(),
@@ -2095,7 +2087,6 @@ where
                     let rendered = runtime
                         .render(
                             Demand::Request,
-                            method,
                             options,
                             artifact,
                             app_fn,
@@ -2339,7 +2330,6 @@ mod tests {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
-            leptos_router::Method::Get,
             options.clone(),
             "/pending".into(),
             app_fn.clone(),
@@ -2352,7 +2342,6 @@ mod tests {
         }
         let mut second = Box::pin(runtime.render(
             Demand::Request,
-            leptos_router::Method::Get,
             options,
             "/pending".into(),
             app_fn,
@@ -3504,7 +3493,6 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
-            leptos_router::Method::Get,
             options.clone(),
             "/waiter".into(),
             app.clone(),
@@ -3521,7 +3509,6 @@ mod waiter_registration_contract {
                 second_runtime
                     .render(
                         Demand::Request,
-                        leptos_router::Method::Get,
                         options,
                         "/waiter".into(),
                         app,
@@ -3630,7 +3617,6 @@ mod waiter_registration_contract {
                 "the caller that arrived during the end poll is answered",
                 second_runtime.render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     second_options,
                     "/eof".into(),
                     second_app,
@@ -3645,7 +3631,6 @@ mod waiter_registration_contract {
             runtime
                 .render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     options,
                     "/eof".into(),
                     app,
@@ -3721,7 +3706,6 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
-            leptos_router::Method::Get,
             options.clone(),
             "/capture".into(),
             app,
@@ -3745,7 +3729,6 @@ mod waiter_registration_contract {
             };
             std::panic::AssertUnwindSafe(second_runtime.render(
                 Demand::Request,
-                leptos_router::Method::Get,
                 options,
                 "/capture".into(),
                 app,
@@ -3844,7 +3827,6 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
-            leptos_router::Method::Get,
             options.clone(),
             "/abandoned".into(),
             first_app,
@@ -3877,7 +3859,6 @@ mod waiter_registration_contract {
                 "the caller that arrived during the destruction is answered",
                 second_runtime.render(
                     Demand::Request,
-                    leptos_router::Method::Get,
                     options,
                     "/abandoned".into(),
                     app,
@@ -3947,7 +3928,6 @@ mod waiter_registration_contract {
             };
             let mut render = Box::pin(first_runtime.render(
                 Demand::Request,
-                leptos_router::Method::Get,
                 first_options,
                 "/joined".into(),
                 app,
@@ -3986,7 +3966,6 @@ mod waiter_registration_contract {
             );
             let mut render = Box::pin(runtime.render(
                 Demand::Request,
-                leptos_router::Method::Get,
                 options,
                 "/joined".into(),
                 || "second caller",

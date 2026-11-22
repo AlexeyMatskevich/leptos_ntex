@@ -8,9 +8,15 @@ fails = [
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_the_contexts_of_a_static_page_with_get",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::to_give_the_callback_the_contexts_of_a_static_page_with_get",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::to_give_the_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::to_give_the_callback_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::to_give_the_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_the_contexts_of_a_static_page_with_get",
 ]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            method: RouteMethod::LISTING.of(method),\n"
-replace = "            method: RouteMethod::BUILDER.of(method),\n"
+find = "            method: RouteMethod::LISTING.of(leptos_router::Method::Get),\n"
+replace = "            method: RouteMethod::BUILDER.of(leptos_router::Method::Get),\n"

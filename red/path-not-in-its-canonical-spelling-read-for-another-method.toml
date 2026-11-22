@@ -1,0 +1,12 @@
+about = "a HEAD or POST request whose path is not in its canonical spelling reads the stored page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_html_has_no_permissions::when_the_path_is_not_in_its_canonical_spelling::when_the_method_is_head::to_is_a_404_without_a_read",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_html_has_no_permissions::when_the_path_is_not_in_its_canonical_spelling::when_the_method_is_post_of_a_route_listed_for_post::to_is_a_404_without_a_read",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            if artifact.route().as_str() != requested {\n"
+replace = "            if *req.method() == ntex::http::Method::GET && artifact.route().as_str() != requested {\n"

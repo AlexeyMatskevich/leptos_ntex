@@ -1136,7 +1136,6 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
                 let answer = runtime
                     .render(
                         Demand::Request,
-                        leptos_router::Method::Get,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),
@@ -1246,7 +1245,6 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
                     runtime
                         .render(
                             Demand::Request,
-                            leptos_router::Method::Get,
                             options(&site),
                             ArtifactPath::from(PAGE),
                             move || app_fn(),
@@ -1457,7 +1455,6 @@ fn render_of(site: &Site) -> impl Future<Output = Result<(), StaticPolicyError>>
         runtime
             .render(
                 Demand::Request,
-                leptos_router::Method::Get,
                 options,
                 ArtifactPath::from(PAGE),
                 move || app_fn(),
@@ -2059,7 +2056,6 @@ fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<StaticPol
         let mut render = Box::pin(StaticRouteGenerator::render_route(
             RoutePath::canonical(PAGE).unwrap(),
             scope.id(),
-            leptos_router::Method::Get,
             || {
                 view! {
                     <Suspense fallback=|| "loading">

@@ -1,0 +1,14 @@
+about = "a HEAD or POST request whose static work fails before its render is answered with 503"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_below_a_name_longer_than_the_file_system_holds::when_the_method_is_head::to_fails_before_the_page_renders",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_below_a_name_longer_than_the_file_system_holds::when_the_method_is_post_of_a_route_listed_for_post::to_fails_before_the_page_renders",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_below_a_regular_file::when_the_method_is_head::to_fails_before_the_page_renders",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_below_a_regular_file::when_the_method_is_post_of_a_route_listed_for_post::to_fails_before_the_page_renders",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "let refusal = if err.is_admission() {"
+replace = "let refusal = if err.is_admission() || *req.method() != ntex::http::Method::GET {"

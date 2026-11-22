@@ -213,9 +213,10 @@ enum Entry {
     /// `id` takes the value `a`, then one regeneration of the work that it
     /// started.
     StaticStartup,
-    /// The route of the static listing `/static/:id` for a `GET` request
-    /// to `/static/a`, without a stored page.
-    StaticMiss,
+    /// The route of the static listing `/static/:id` for the method, for a
+    /// request with that method to `/static/a` without a stored page, then
+    /// one regeneration of the work that it started.
+    StaticMiss(Method),
     /// `file_and_error_handler_with_context` for a `GET` request to
     /// `/file.txt`, a file under its site root.
     FoundFile,
@@ -410,7 +411,7 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
             };
             let _ = test::read_body(test::call_service(&app, request.to_request()).await).await;
         }
-        Entry::StaticStartup | Entry::StaticMiss => {
+        Entry::StaticStartup | Entry::StaticMiss(_) => {
             let root = TempRoot::new("environment_static");
             let (polled, mut polls) = mpsc::unbounded();
             let regenerations = Regenerations {
@@ -429,33 +430,38 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
                     callback.clone(),
                 );
             log.clear();
-            if let Entry::StaticStartup = entry {
-                generator
-                    .try_generate(&options(&root))
-                    .await
-                    .expect("static generation");
-                // The stream of the regeneration waits for its trigger, and
-                // is polled again once the regeneration published its page.
-                polls.next().await.expect("the regeneration subscribes");
-                regenerations.trigger();
-                polls.next().await.expect("the regeneration publishes");
-            } else {
+            // The application stays registered until the regeneration has
+            // published its page.
+            let _app = if let Entry::StaticMiss(method) = entry {
                 drop(generator);
+                let mut routes = routes;
+                for route in &mut routes {
+                    route.methods = vec![method];
+                }
                 let app = test::init_service(
                     App::new()
                         .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
                         .leptos_routes_with_context(routes, callback, app_fn),
                 )
                 .await;
+                let method = crate::render::ntex_method(method);
                 let _ = test::read_body(
-                    test::call_service(
-                        &app,
-                        request(ntex::http::Method::GET, "/static/a").to_request(),
-                    )
-                    .await,
+                    test::call_service(&app, request(method, "/static/a").to_request()).await,
                 )
                 .await;
-            }
+                Some(app)
+            } else {
+                generator
+                    .try_generate(&options(&root))
+                    .await
+                    .expect("static generation");
+                None
+            };
+            // The stream of the regeneration waits for its trigger, and is
+            // polled again once the regeneration published its page.
+            polls.next().await.expect("the regeneration subscribes");
+            regenerations.trigger();
+            polls.next().await.expect("the regeneration publishes");
         }
         Entry::Walk => {
             let _ = crate::generate_route_list_with_exclusions_and_ssg_and_context(
@@ -619,12 +625,37 @@ lets_expect! {
                 }
             }
             when it_is_a_static_route_without_a_stored_page {
-                let entry = Entry::StaticMiss;
+                let entry = Entry::StaticMiss(Method::Get);
                 to give_the_callback_the_contexts_of_a_static_page_with_get {
                     have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 to give_the_page_the_contexts_of_a_static_page_with_get {
                     have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                }
+                when it_regenerates_the_page_that_it_started {
+                    to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
+                        have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    }
+                    to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
+                        have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    }
+                }
+                when the_route_is_listed_for_post {
+                    let entry = Entry::StaticMiss(Method::Post);
+                    to give_the_callback_the_contexts_of_a_static_page_with_get {
+                        have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    }
+                    to give_the_page_the_contexts_of_a_static_page_with_get {
+                        have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    }
+                    when it_regenerates_the_page_that_it_started {
+                        to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
+                            have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        }
+                        to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
+                            have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        }
+                    }
                 }
             }
         }
