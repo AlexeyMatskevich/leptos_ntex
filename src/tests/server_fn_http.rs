@@ -1630,6 +1630,285 @@ lets_expect! {
     }
 }
 
+#[server(name = StreamsTwoPieces, prefix = "/api", endpoint = "streams_two_pieces", output = server_fn::codec::Streaming, server = crate::NtexServerFnBackend)]
+async fn streams_two_pieces() -> Result<server_fn::codec::ByteStream, ServerFnError> {
+    Ok(server_fn::codec::ByteStream::from(futures::stream::iter([
+        "first ", "second",
+    ])))
+}
+
+/// The content of the answer of [`AnswerInAnEncodingOfTheApplication`].
+const CONTENT: &str = "left,right";
+
+/// The output encoding of [`AnswerInAnEncodingOfTheApplication`].
+struct EncodingOfTheApplication;
+
+impl server_fn::ContentType for EncodingOfTheApplication {
+    const CONTENT_TYPE: &'static str = "application/x-example";
+}
+
+impl server_fn::codec::Encoding for EncodingOfTheApplication {
+    const METHOD: Method = Method::POST;
+}
+
+/// Media types that are field values, each with the change that would alter
+/// it on its way to the answer.
+const FIELD_VALUES: [&str; 5] = [
+    // No parameter, and a type outside `text/*`: a default in its place.
+    "application/x-example",
+    // A parameter: a cut at `;`.
+    "text/csv; charset=utf-8",
+    // Upper case in the value of a parameter: a change of case.
+    "multipart/mixed; boundary=PartA",
+    // Upper case in the type and two spaces in a quoted string: a parse and
+    // a rebuild of the media type.
+    "Text/X-Example; note=\"two  spaces\"",
+    // Bytes outside ASCII, which a field value may hold: a check of ASCII.
+    // The generated names of `field_values` hold ASCII bytes only, since a
+    // byte outside ASCII cannot stand alone in a `str`.
+    "text/x-example; note=\u{e9}",
+];
+
+/// Whether a field value may hold `byte` between two of its other bytes
+/// (RFC 9110, section 5.5): a horizontal tab, a space or a visible ASCII
+/// character.
+fn inside_a_field_value(byte: u8) -> bool {
+    byte == b'\t' || (b' '..=b'~').contains(&byte)
+}
+
+/// `text/csv` with the ASCII byte `byte` in its middle.
+fn text_csv_holding(byte: u8) -> String {
+    format!("text/c{}sv", char::from(byte))
+}
+
+/// [`FIELD_VALUES`], then `text/csv` with each ASCII byte in its middle that
+/// a field value may hold there.
+fn field_values() -> Vec<String> {
+    FIELD_VALUES
+        .map(str::to_owned)
+        .into_iter()
+        .chain(
+            (0..=127u8)
+                .filter(|byte| inside_a_field_value(*byte))
+                .map(text_csv_holding),
+        )
+        .collect()
+}
+
+/// `text/csv` with each ASCII byte in its middle that a field value cannot
+/// hold there (RFC 9110, section 5.5).
+fn no_field_values() -> Vec<String> {
+    (0..=127u8)
+        .filter(|byte| !inside_a_field_value(*byte))
+        .map(text_csv_holding)
+        .collect()
+}
+
+/// The media types of the table `table`: [`field_values`] for `fieldvalues`
+/// and [`no_field_values`] for any other text.
+fn names_of(table: &str) -> Vec<String> {
+    if table == "fieldvalues" {
+        field_values()
+    } else {
+        no_field_values()
+    }
+}
+
+/// [`CONTENT`], which [`EncodingOfTheApplication`] hands to the response as
+/// `form` says (`stream`, `string`, and bytes for any other text), under the
+/// media type `name`.
+struct Handed {
+    form: String,
+    name: String,
+}
+
+impl<E, Response> server_fn::codec::IntoRes<EncodingOfTheApplication, Response, E> for Handed
+where
+    Response: server_fn::response::TryRes<E>,
+    E: server_fn::error::FromServerFnError,
+{
+    async fn into_res(self) -> Result<Response, E> {
+        let name = self.name.as_str();
+        let content = server_fn::Bytes::from_static(CONTENT.as_bytes());
+        match self.form.as_str() {
+            "stream" => Response::try_from_stream(
+                name,
+                futures::stream::iter([Ok::<_, server_fn::Bytes>(content)]),
+            ),
+            "string" => Response::try_from_string(name, CONTENT.to_owned()),
+            _ => Response::try_from_bytes(name, content),
+        }
+    }
+}
+
+impl<E, Response> server_fn::codec::FromRes<EncodingOfTheApplication, Response, E> for Handed
+where
+    Response: server_fn::response::ClientRes<E> + Send,
+    E: server_fn::error::FromServerFnError,
+{
+    async fn from_res(_: Response) -> Result<Self, E> {
+        Err(E::from_server_fn_error(
+            server_fn::error::ServerFnErrorErr::Deserialization(
+                "no client reads this encoding".into(),
+            ),
+        ))
+    }
+}
+
+#[server(name = AnswerInAnEncodingOfTheApplication, prefix = "/api", endpoint = "answer_in_an_encoding_of_the_application", output = EncodingOfTheApplication, server = crate::NtexServerFnBackend)]
+async fn answer_in_an_encoding_of_the_application(
+    form: String,
+    table: String,
+    index: usize,
+) -> Result<Handed, ServerFnError> {
+    match names_of(&table).get(index) {
+        Some(name) => Ok(Handed {
+            form,
+            name: name.clone(),
+        }),
+        None => Err(ServerFnError::new(format!(
+            "the table {table} has no media type at {index}"
+        ))),
+    }
+}
+
+/// The answer to a call of [`AnswerInAnEncodingOfTheApplication`] for each
+/// media type of the table `table` of [`names_of`], with that media type:
+/// the content handed as `form` says, in a request with the `Accept` field
+/// `accept` and the `Referer` field `referer`, if any.
+async fn answered_under_each(
+    form: &'static str,
+    table: &'static str,
+    accept: &'static str,
+    referer: Option<&'static str>,
+) -> Vec<(String, Snapshot)> {
+    let mut answers = Vec::new();
+    for (index, name) in names_of(table).into_iter().enumerate() {
+        let spec = RequestSpec {
+            uri: AnswerInAnEncodingOfTheApplication::PATH.into(),
+            body: format!("form={form}&table={table}&index={index}"),
+            accept: vec![accept],
+            referer,
+            ..Default::default()
+        };
+        answers.push((name, response(spec, Mount::CatchAll).await));
+    }
+    answers
+}
+
+/// `assertion` over the answer for each media type, naming the media types
+/// on which it fails.
+fn for_each_name(
+    assertion: impl Fn(&str, &Snapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(String, Snapshot)>) -> AssertionResult {
+    move |answers| {
+        let failures = answers
+            .iter()
+            .filter_map(|(name, answer)| {
+                assertion(name, answer)
+                    .err()
+                    .map(|error| format!("for {name:?}: {}", error.message.join("; ")))
+            })
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(failures))
+        }
+    }
+}
+
+/// The status 200, one `Content-Type` line that is `name` byte for byte, and
+/// the body [`CONTENT`].
+fn named_by_it(name: &str, answer: &Snapshot) -> AssertionResult {
+    have_status(200)(answer)?;
+    let lines = answer.head.values("content-type");
+    if lines != [name.as_bytes()] {
+        return Err(AssertionError::new(vec![format!(
+            "expected one Content-Type line {name:?}, got {:?}",
+            lines
+                .iter()
+                .map(|line| String::from_utf8_lossy(line))
+                .collect::<Vec<_>>()
+        )]));
+    }
+    have_body(CONTENT)(answer)
+}
+
+/// The status 500 and a body without [`CONTENT`].
+fn refused(_: &str, answer: &Snapshot) -> AssertionResult {
+    have_status(500)(answer)?;
+    omit(CONTENT)(answer)
+}
+
+/// The status 302 and one `Location` line, which leads to the form page; its
+/// query is not read.
+fn sent_back_to_the_form(_: &str, answer: &Snapshot) -> AssertionResult {
+    have_status(302)(answer)?;
+    let locations = answer.head.values("location");
+    match locations.as_slice() {
+        [only] if *only == b"/form" || only.starts_with(b"/form?") => Ok(()),
+        _ => Err(AssertionError::new(vec![format!(
+            "expected one Location line to the form page, got {:?}",
+            locations
+                .iter()
+                .map(|line| String::from_utf8_lossy(line))
+                .collect::<Vec<_>>()
+        )])),
+    }
+}
+
+// The answer of a server function that gave its result, for its HTTP client,
+// which reads the type of the content from it: the `Content-Type` of the
+// answer is the media type that the output encoding of the function named.
+lets_expect! {
+    expect(support::runtime::run(move || response(RequestSpec { uri: uri.into(), body: body.into(), ..Default::default() }, Mount::CatchAll))) as the_content_type_of_the_answer_of_a_server_function {
+        let uri = EchoName::PATH;
+        let body = "name=Alice";
+
+        to names_the_media_type_of_its_output_encoding { have_status(200), have_header("content-type", Some("application/json")), have_body("\"Hello, Alice\"") }
+        when its_output_encoding_hands_the_content_as_a_stream {
+            let uri = StreamsTwoPieces::PATH;
+            let body = "";
+            to names_the_media_type_of_its_output_encoding { have_status(200), have_header("content-type", Some("application/octet-stream")), have_body("first second") }
+        }
+        // A function that fails: `raw_function_error`.
+    }
+    expect(support::runtime::run(move || answered_under_each(form, table, accept, referer))) as the_media_type_that_an_output_encoding_of_the_application_names {
+        let form = "bytes";
+        let table = "fieldvalues";
+        let accept = "application/json";
+        let referer: Option<&'static str> = None;
+
+        to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
+        when the_name_is_no_field_value {
+            let table = "nofieldvalues";
+            to answers_500_without_the_content { for_each_name(refused) }
+            when the_call_is_a_form_post {
+                let accept = "text/html";
+                let referer = Some("http://example.test:8080/form");
+                to sends_the_form_back_to_its_page { for_each_name(sent_back_to_the_form) }
+            }
+        }
+        when it_hands_the_content_as_a_stream {
+            let form = "stream";
+            to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
+            when the_name_is_no_field_value {
+                let table = "nofieldvalues";
+                to answers_500_without_the_content { for_each_name(refused) }
+            }
+        }
+        when it_hands_the_content_as_a_string {
+            let form = "string";
+            to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
+            when the_name_is_no_field_value {
+                let table = "nofieldvalues";
+                to answers_500_without_the_content { for_each_name(refused) }
+            }
+        }
+    }
+}
+
 /// A `GET` call of [`EchoNameGet`] with an `Accept` field line for each of
 /// `accept`, in their order, and `referer`, if any, as its `Referer`.
 fn get_spec(accept: &'static [&'static str], referer: Option<&'static str>) -> RequestSpec {

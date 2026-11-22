@@ -1,0 +1,24 @@
+about = "TryRes::try_from_bytes of NtexServerResponse builds its response without the Content-Type that the output encoding named"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_content_type_of_the_answer_of_a_server_function::to_names_the_media_type_of_its_output_encoding",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::to_is_the_content_type_of_the_answer",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::to_answers_500_without_the_content",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "    fn try_from_bytes(content_type: &str, data: SfBytes) -> Result<Self, E> {\n"
+replace = "    fn try_from_bytes(_content_type: &str, data: SfBytes) -> Result<Self, E> {\n"
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = """
+            HttpResponse::Ok()
+                .content_type(content_type)
+                .body(NBytes::copy_from_slice(&data)),
+"""
+replace = """
+            HttpResponse::Ok().body(NBytes::copy_from_slice(&data)),
+"""

@@ -52,30 +52,64 @@ fn settled_for(request: &HttpRequest, status: u16, targets: &[&str]) -> (u16, Op
     (response.status().as_u16(), location)
 }
 
+/// Each status of a table, with what [`settled`] leaves for it.
+type FromEachStatus = Vec<(u16, (u16, Option<String>))>;
+
+/// Each status from 100 to 999, with what [`settled`] leaves of a response
+/// with that status and `targets`.
+fn settled_from_each_status(targets: &[&str]) -> FromEachStatus {
+    (100..=999)
+        .map(|status| (status, settled(status, targets)))
+        .collect()
+}
+
+/// The outcome of each status of `settled` is `expected` of that status; the
+/// failure names each status whose outcome is not.
+fn each_have(
+    expected: impl Fn(u16) -> (u16, Option<&'static str>),
+) -> impl Fn(&FromEachStatus) -> AssertionResult {
+    move |settled| {
+        let others = settled
+            .iter()
+            .filter(|(status, outcome)| {
+                let (expected_status, expected_location) = expected(*status);
+                *outcome != (expected_status, expected_location.map(str::to_owned))
+            })
+            .map(|(status, outcome)| format!("{status}: {outcome:?}"))
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(others))
+        }
+    }
+}
+
+/// A status before the redirect, given back without a `Location`.
+fn given_back(status: u16) -> (u16, Option<&'static str>) {
+    (status, None)
+}
+
+/// The redirect to [`OWN`], whatever the status before it.
+fn redirected_to_own(_: u16) -> (u16, Option<&'static str>) {
+    (302, Some(OWN))
+}
+
 lets_expect! {
-    expect(settled(status, targets)) as a_redirect_settled_by_the_service_of_a_server_function {
-        let status = 500;
+    expect(settled_from_each_status(targets)) as a_redirect_settled_by_the_service_of_a_server_function {
         let targets: &[&str] = &[FOREIGN];
 
-        to gives_back_the_status_before_the_redirect_without_a_location { equal((500, None)) }
+        to gives_back_the_status_before_the_redirect_without_a_location { each_have(given_back) }
         when the_target_has_the_origin_of_the_request {
             let targets: &[&str] = &[OWN];
-            to keeps_the_redirect { equal((302, Some(OWN.to_owned()))) }
+            to keeps_the_redirect { each_have(redirected_to_own) }
         }
         when it_was_redirected_twice {
             let targets: &[&str] = &[OWN, FOREIGN];
-            to gives_back_the_status_before_the_first_redirect_without_a_location { equal((500, None)) }
+            to gives_back_the_status_before_the_first_redirect_without_a_location { each_have(given_back) }
             when the_last_target_has_the_origin_of_the_request {
                 let targets: &[&str] = &[FOREIGN, OWN];
-                to keeps_the_last_redirect { equal((302, Some(OWN.to_owned()))) }
-            }
-        }
-        when the_response_had_a_success_status {
-            let status = 200;
-            to gives_back_the_status_before_the_redirect_without_a_location { equal((200, None)) }
-            when it_was_redirected_twice {
-                let targets: &[&str] = &[OWN, FOREIGN];
-                to gives_back_the_status_before_the_first_redirect_without_a_location { equal((200, None)) }
+                to keeps_the_last_redirect { each_have(redirected_to_own) }
             }
         }
     }

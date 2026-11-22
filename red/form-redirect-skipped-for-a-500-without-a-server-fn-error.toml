@@ -1,0 +1,22 @@
+about = "Res::redirect of NtexServerResponse leaves a 500 response without the field of a server-fn error as it is, so a form post whose answer ntex could not build is not sent back to its page"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::when_the_call_is_a_form_post::to_sends_the_form_back_to_its_page",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = """
+                self.with_mut(|native| {
+                    if !native.extensions().contains::<Redirected>() {
+"""
+replace = """
+                self.with_mut(|native| {
+                    if native.status() == StatusCode::INTERNAL_SERVER_ERROR
+                        && !native.headers().contains_key(server_fn::error::SERVER_FN_ERROR_HEADER)
+                    {
+                        return;
+                    }
+                    if !native.extensions().contains::<Redirected>() {
+"""

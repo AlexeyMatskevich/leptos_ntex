@@ -1,0 +1,12 @@
+about = "settle_form_redirect gives back 200 in place of a redirection status that the response had before the first call of Res::redirect, once it removes a Location of another origin"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_by_the_service_of_a_server_function::to_gives_back_the_status_before_the_redirect_without_a_location",
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_by_the_service_of_a_server_function::when_it_was_redirected_twice::to_gives_back_the_status_before_the_first_redirect_without_a_location",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            *response.status_mut() = replaced;\n"
+replace = "            *response.status_mut() = if replaced.is_redirection() { ntex::http::StatusCode::OK } else { replaced };\n"
