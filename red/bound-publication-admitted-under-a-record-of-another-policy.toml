@@ -14,5 +14,5 @@ replace = "            let _ = storage;\n"
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        (Some(_), None) => return Err(StaticStorageError::PolicyNotInstalled),\n"
-replace = "        (Some(_), None) => 0,\n"
+find = "    Ok(read_record(control.file_mut())?.map(|record| (control, record)))\n"
+replace = "    let record = read_record(control.file_mut())?.unwrap_or(Record {\n        limits: StaticStorageLimits::new(),\n        version: Version {\n            installation: Installation([0; 6]),\n            generation: 0,\n        },\n    });\n    Ok(Some((control, record)))\n"

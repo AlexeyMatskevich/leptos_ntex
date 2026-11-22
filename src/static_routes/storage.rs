@@ -2,7 +2,8 @@
 
 use super::policy::InstallLease;
 use crate::fs_boundary::{
-    Anchor, FileLock, LockEntryError, LockMode, Probe, SiteRoot, open_lock_entry,
+    Anchor, FileLock, LockEntryError, LockMode, Probe, SiteRoot, open_existing_lock_entry,
+    open_lock_entry,
 };
 use cap_std::fs::Dir;
 use std::{
@@ -80,9 +81,10 @@ pub enum StaticStorageError {
     },
     /// This root already has a different immutable policy.
     PolicyMismatch,
-    /// A publisher bound to a policy found the control file of its site
-    /// root empty, as after its record was truncated or the file was
-    /// removed. Nothing is published. Install the policy with
+    /// A publisher bound to a policy found no control file, or an empty one,
+    /// in a site root whose directory has not been removed, as after the file
+    /// was removed or its record was truncated. Nothing is published and no
+    /// control file is made. Install the policy with
     /// [`StaticRoutePolicy::open`](crate::StaticRoutePolicy::open) before
     /// publishing into that root.
     PolicyNotInstalled,
@@ -224,34 +226,64 @@ impl From<LockEntryError> for StaticStorageError {
     }
 }
 
-/// The persistent control record: immutable limits plus a publication
-/// generation that cooperating processes bump around every managed
-/// publication, so that a cached inventory is valid exactly while nobody else
-/// has published.
+/// The persistent control record: immutable limits plus its [`Version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Record {
     limits: StaticStorageLimits,
+    version: Version,
+}
+/// The mark of one writing of a record by [`Storage::open`], which tells a
+/// record written after a loss of the record from the lost one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Installation([u8; 6]);
+impl Installation {
+    /// A mark from the random keys of the standard hasher, the process and
+    /// the time, so that a forked child does not repeat its parent.
+    fn mint() -> Self {
+        use std::hash::BuildHasher;
+        let hash = std::hash::RandomState::new()
+            .hash_one((std::process::id(), std::time::SystemTime::now()))
+            .to_le_bytes();
+        let mut mark = [0; 6];
+        mark.copy_from_slice(&hash[..6]);
+        Self(mark)
+    }
+}
+/// The installation of a record and the publication generation that
+/// cooperating processes bump around every managed publication, so that an
+/// inventory kept for a version is valid exactly while the record carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Version {
+    installation: Installation,
     generation: u64,
 }
+impl Version {
+    fn next(self) -> Result<Self, StaticStorageError> {
+        Ok(Self {
+            generation: add(self.generation, 1)?,
+            ..self
+        })
+    }
+}
 
-fn encode(limits: StaticStorageLimits) -> [u8; RECORD_LEN] {
+fn encode(limits: StaticStorageLimits, installation: Installation) -> [u8; RECORD_LEN] {
     let mut bytes = [0; RECORD_LEN];
     bytes[..8].copy_from_slice(MAGIC);
     bytes[8] = u8::from(limits.logical_file_bytes.is_some());
     bytes[9] = u8::from(limits.namespace_entries.is_some());
+    bytes[10..16].copy_from_slice(&installation.0);
     bytes[16..24].copy_from_slice(&limits.logical_file_bytes.unwrap_or(0).to_le_bytes());
     bytes[24..32].copy_from_slice(&limits.namespace_entries.unwrap_or(0).to_le_bytes());
     bytes
 }
 fn decode(bytes: &[u8]) -> Result<Record, StaticStorageError> {
-    if bytes.len() != RECORD_LEN
-        || &bytes[..8] != MAGIC
-        || bytes[8] > 1
-        || bytes[9] > 1
-        || bytes[10..16] != [0; 6]
-    {
+    if bytes.len() != RECORD_LEN || &bytes[..8] != MAGIC || bytes[8] > 1 || bytes[9] > 1 {
         return Err(StaticStorageError::InvalidPolicy);
     }
+    let installation = bytes[10..16]
+        .try_into()
+        .map(Installation)
+        .map_err(|_| StaticStorageError::InvalidPolicy)?;
     let field = |range: std::ops::Range<usize>| {
         bytes[range]
             .try_into()
@@ -269,7 +301,10 @@ fn decode(bytes: &[u8]) -> Result<Record, StaticStorageError> {
             logical_file_bytes: (bytes[8] == 1).then_some(bytes_value),
             namespace_entries: (bytes[9] == 1).then_some(entries_value),
         },
-        generation,
+        version: Version {
+            installation,
+            generation,
+        },
     })
 }
 fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError> {
@@ -290,7 +325,14 @@ fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError
 pub(super) fn generation(root: &Path) -> Result<u64, StaticStorageError> {
     let mut file = fs::File::open(root.join(CONTROL))?;
     let record = read_record(&mut file)?.ok_or(StaticStorageError::PolicyNotInstalled)?;
-    Ok(record.generation)
+    Ok(record.version.generation)
+}
+/// The [`Version`] in the control record of the site root at `root`.
+#[cfg(test)]
+pub(super) fn version(root: &Path) -> Result<Version, StaticStorageError> {
+    let mut file = fs::File::open(root.join(CONTROL))?;
+    let record = read_record(&mut file)?.ok_or(StaticStorageError::PolicyNotInstalled)?;
+    Ok(record.version)
 }
 fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
     // Visibility to cooperating processes goes through the shared page cache;
@@ -301,6 +343,17 @@ fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
 
 fn open_control(anchor: Anchor<'_>, create: bool) -> Result<fs::File, StaticStorageError> {
     Ok(open_lock_entry(anchor, Path::new(CONTROL), create)?)
+}
+/// The control file of the site root `dir`, opened without making it and
+/// locked exclusively, with its record; `None` when
+/// [`open_existing_lock_entry`] gives none or the file is empty.
+fn installed_record(dir: &Dir) -> Result<Option<(FileLock, Record)>, StaticStorageError> {
+    let opened = open_existing_lock_entry(Anchor::Capability(dir), Path::new(CONTROL))?;
+    let Some(file) = opened else {
+        return Ok(None);
+    };
+    let mut control = FileLock::acquire(file, LockMode::Exclusive)?;
+    Ok(read_record(control.file_mut())?.map(|record| (control, record)))
 }
 
 /// Whether the directory at `anchor` is managed by a policy. It opens the
@@ -359,16 +412,16 @@ pub(super) fn unmanaged_above(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cached {
-    generation: u64,
+    version: Version,
     usage: Usage,
 }
 #[derive(Debug)]
 struct StorageInner {
     root: Arc<SiteRoot>,
     limits: StaticStorageLimits,
-    // The site inventory as of `generation`. Valid while the record still
-    // carries that generation, that is while no cooperating process has begun
-    // or finished another managed publication.
+    // The site inventory as of `version`. Valid while the record still
+    // carries that version, that is while no cooperating process has begun
+    // or finished another managed publication and the record was not lost.
     cached: Mutex<Option<Cached>>,
 }
 #[derive(Clone, Debug)]
@@ -404,32 +457,38 @@ impl Storage {
             usage.bytes = add(usage.bytes, record)?;
         }
         check_limits(usage, limits)?;
-        let generation = match previous {
-            Some(previous) => previous.generation,
+        let version = match previous {
+            Some(previous) => previous.version,
             None => {
-                control.file_mut().write_all(&encode(limits))?;
+                let installation = Installation::mint();
+                control
+                    .file_mut()
+                    .write_all(&encode(limits, installation))?;
                 control.file_mut().sync_all()?;
                 crate::platform::sync_dir(dir)?;
-                0
+                Version {
+                    installation,
+                    generation: 0,
+                }
             }
         };
         Ok(Self(Arc::new(StorageInner {
             root,
             limits,
-            cached: Mutex::new(Some(Cached { generation, usage })),
+            cached: Mutex::new(Some(Cached { version, usage })),
         })))
     }
     /// The site root of the policy.
     pub(super) fn root(&self) -> &Arc<SiteRoot> {
         &self.0.root
     }
-    pub(super) fn cached(&self, generation: u64) -> Option<Usage> {
+    pub(super) fn cached(&self, version: Version) -> Option<Usage> {
         (*self
             .0
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner))
-        .filter(|cached| cached.generation == generation)
+        .filter(|cached| cached.version == version)
         .map(|cached| cached.usage)
     }
     fn remember(&self, cached: Option<Cached>) {
@@ -543,9 +602,15 @@ pub(super) struct PublicationGuard {
     // Logical ownership ends explicitly, even if another process inherited an fd.
     control: RefCell<FileLock>,
     root: Arc<SiteRoot>,
-    storage: Option<Storage>,
-    generation: Cell<u64>,
-    // The inventory as of the generation that `coordinate` read, before the
+    // `None` for a publisher without a policy.
+    managed: Option<Managed>,
+}
+/// The accounting of a publication by a publisher bound to a policy.
+struct Managed {
+    storage: Storage,
+    // The version that `coordinate` read, as the publication moved it since.
+    version: Cell<Version>,
+    // The inventory as of the version that `coordinate` read, before the
     // publication changed the root.
     base: Cell<Option<Usage>>,
     // Whether the publication moved the generation before it changed the root.
@@ -573,7 +638,8 @@ pub(super) enum Publisher<'a> {
 /// root carries a policy. A bound publisher is refused with
 /// [`StaticStorageError::PolicyMismatch`] when the record of its site root
 /// carries another policy, and with
-/// [`StaticStorageError::PolicyNotInstalled`] when there is no record.
+/// [`StaticStorageError::PolicyNotInstalled`] when [`installed_record`]
+/// gives none for its site root.
 pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, StaticStorageError> {
     let (root, storage) = match publisher {
         // The ancestors of a bound root were checked at installation and
@@ -590,31 +656,37 @@ pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, S
         }
     };
     let dir = root.directory().dir();
-    let mode = if storage.is_some() {
-        LockMode::Exclusive
-    } else {
-        LockMode::Shared
-    };
-    let mut control = FileLock::acquire(open_control(Anchor::Capability(dir), true)?, mode)?;
-    let record = read_record(control.file_mut())?;
-    let generation = match (storage, record) {
-        (Some(storage), Some(record)) => {
+    let (control, managed) = match storage {
+        Some(storage) => {
+            let Some((control, record)) = installed_record(dir)? else {
+                return Err(StaticStorageError::PolicyNotInstalled);
+            };
             if record.limits != storage.0.limits {
                 return Err(StaticStorageError::PolicyMismatch);
             }
-            record.generation
+            let managed = Managed {
+                storage: storage.clone(),
+                version: Cell::new(record.version),
+                base: Cell::new(None),
+                announced: Cell::new(false),
+            };
+            (control, Some(managed))
         }
-        (Some(_), None) => return Err(StaticStorageError::PolicyNotInstalled),
-        (None, Some(_)) => return Err(StaticStorageError::BindingRequired),
-        (None, None) => 0,
+        None => {
+            let mut control = FileLock::acquire(
+                open_control(Anchor::Capability(dir), true)?,
+                LockMode::Shared,
+            )?;
+            if read_record(control.file_mut())?.is_some() {
+                return Err(StaticStorageError::BindingRequired);
+            }
+            (control, None)
+        }
     };
     Ok(PublicationGuard {
         control: RefCell::new(control),
         root,
-        storage: storage.cloned(),
-        generation: Cell::new(generation),
-        base: Cell::new(None),
-        announced: Cell::new(false),
+        managed,
     })
 }
 impl PublicationGuard {
@@ -650,7 +722,7 @@ impl PublicationGuard {
         // inside this root; the root's own ancestors were checked when it was
         // resolved. Managed scans detect an installed descendant policy
         // instead.
-        let Some(storage) = &self.storage else {
+        let Some(managed) = &self.managed else {
             for dir in self.root.directory().ancestry(probe)? {
                 if active_policy(Anchor::Capability(&dir))? {
                     return Err(StaticStorageError::BindingRequired);
@@ -665,7 +737,7 @@ impl PublicationGuard {
         let missing_parents =
             u64::try_from(probe.missing.len()).map_err(|_| StaticStorageError::Overflow)?;
         let dir = &probe.deepest;
-        let total = match self.base()?.and_then(|base| ledger.applied_to(base)) {
+        let total = match ledger.applied_to(self.base(managed)?) {
             Some(usage) => usage,
             None => inventory(self.root.directory().dir())?,
         };
@@ -688,38 +760,34 @@ impl PublicationGuard {
             )?;
         }
         usage.entries = add(usage.entries, entries)?;
-        check_limits(usage, storage.0.limits)?;
+        check_limits(usage, managed.storage.0.limits)?;
         // Announce the publication before creating files: a process that
         // crashes here leaves a generation no cache matches, so every
         // cooperating publisher re-scans the remnants.
-        if !self.announced.get() {
-            self.bump()?;
+        if !managed.announced.get() {
+            self.bump(managed)?;
         }
         Ok(())
     }
-    /// The inventory of the site root as of the generation that
-    /// [`coordinate`] read: the inventory that the storage keeps at that
-    /// generation, or else an inventory of the site root taken at the first
-    /// call, which the storage then keeps at that generation. `None` for a
-    /// publisher without a policy.
-    fn base(&self) -> Result<Option<Usage>, StaticStorageError> {
-        let Some(storage) = &self.storage else {
-            return Ok(None);
-        };
-        if let Some(base) = self.base.get() {
-            return Ok(Some(base));
+    /// The inventory of the site root as of the version that [`coordinate`]
+    /// read: the inventory that the storage keeps at that version, or else
+    /// an inventory of the site root taken at the first call, which the
+    /// storage then keeps at that version.
+    fn base(&self, managed: &Managed) -> Result<Usage, StaticStorageError> {
+        if let Some(base) = managed.base.get() {
+            return Ok(base);
         }
-        let generation = self.generation.get();
-        let base = match storage.cached(generation) {
+        let version = managed.version.get();
+        let base = match managed.storage.cached(version) {
             Some(usage) => usage,
             None => {
                 let usage = inventory(self.root.directory().dir())?;
-                storage.remember(Some(Cached { generation, usage }));
+                managed.storage.remember(Some(Cached { version, usage }));
                 usage
             }
         };
-        self.base.set(Some(base));
-        Ok(Some(base))
+        managed.base.set(Some(base));
+        Ok(base)
     }
     /// Before the admission of a bound publisher, runs `find`, which must not
     /// change the root, and, when it finds something, announces the publication
@@ -735,22 +803,22 @@ impl PublicationGuard {
         find: impl FnOnce() -> io::Result<Option<F>>,
         reclaim: impl FnOnce(F) -> io::Result<T>,
     ) -> Result<Option<T>, StaticStorageError> {
-        if self.storage.is_none() {
+        let Some(managed) = &self.managed else {
             return Ok(None);
-        }
+        };
         let Some(found) = find()? else {
             return Ok(None);
         };
-        self.base()?;
-        self.bump()?;
+        self.base(managed)?;
+        self.bump(managed)?;
         let reclaimed = reclaim(found)?;
         Ok(Some(reclaimed))
     }
-    fn bump(&self) -> Result<(), StaticStorageError> {
-        let next = add(self.generation.get(), 1)?;
-        write_generation(self.control.borrow_mut().file_mut(), next)?;
-        self.generation.set(next);
-        self.announced.set(true);
+    fn bump(&self, managed: &Managed) -> Result<(), StaticStorageError> {
+        let next = managed.version.get().next()?;
+        write_generation(self.control.borrow_mut().file_mut(), next.generation)?;
+        managed.version.set(next);
+        managed.announced.set(true);
         Ok(())
     }
     /// Ends the accounting of a publication that moved the generation by
@@ -760,21 +828,21 @@ impl PublicationGuard {
     /// or the generation cannot move again. A publisher without a policy, or
     /// a publication that did not move the generation, changes nothing here.
     pub(super) fn settle(&self, ledger: &Ledger) {
-        let Some(storage) = &self.storage else {
+        let Some(managed) = &self.managed else {
             return;
         };
-        if !self.announced.get() {
+        if !managed.announced.get() {
             return;
         }
-        let usage = self.base.get().and_then(|base| ledger.applied_to(base));
-        let cached = match (usage, self.bump()) {
+        let usage = managed.base.get().and_then(|base| ledger.applied_to(base));
+        let cached = match (usage, self.bump(managed)) {
             (Some(usage), Ok(())) => Some(Cached {
-                generation: self.generation.get(),
+                version: managed.version.get(),
                 usage,
             }),
             _ => None,
         };
-        storage.remember(cached);
+        managed.storage.remember(cached);
     }
 }
 fn missing_entry(dir: &Dir, path: &Path) -> Result<u64, StaticStorageError> {

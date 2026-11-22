@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        (None, Some(_)) => return Err(StaticStorageError::BindingRequired),\n"
-replace = "        (None, Some(_)) => 0,\n"
+find = "            if read_record(control.file_mut())?.is_some() {\n                return Err(StaticStorageError::BindingRequired);\n            }\n"
+replace = ""

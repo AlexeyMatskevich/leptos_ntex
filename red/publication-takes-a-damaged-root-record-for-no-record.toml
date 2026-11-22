@@ -8,5 +8,10 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "    let record = read_record(control.file_mut())?;\n    let generation = match (storage, record) {\n"
-replace = "    let record = read_record(control.file_mut()).unwrap_or(None);\n    let generation = match (storage, record) {\n"
+find = "    Ok(read_record(control.file_mut())?.map(|record| (control, record)))\n"
+replace = "    Ok(read_record(control.file_mut()).unwrap_or(None).map(|record| (control, record)))\n"
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            if read_record(control.file_mut())?.is_some() {\n"
+replace = "            if read_record(control.file_mut()).unwrap_or(None).is_some() {\n"

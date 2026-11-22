@@ -17,5 +17,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        let total = match self.base()?.and_then(|base| ledger.applied_to(base)) {\n"
-replace = "        let total = match self.base()?.and_then(|base| ledger.applied_to(base).map(|_| base)) {\n"
+find = "        let total = match ledger.applied_to(self.base(managed)?) {\n"
+replace = "        let total = match ledger.applied_to(self.base(managed)?).and(Some(self.base(managed)?)) {\n"

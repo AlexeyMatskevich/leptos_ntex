@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        let base = match storage.cached(generation) {\n"
-replace = "        let base = match storage.cached(generation).filter(|_| false) {\n"
+find = "        let base = match managed.storage.cached(version) {\n"
+replace = "        let base = match managed.storage.cached(version).filter(|_| false) {\n"

@@ -1,0 +1,12 @@
+about = "the record tag changes, so a record that 0.8.0 wrote is refused as an invalid policy instead of being read with its limits"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_reopening_static_storage::when_the_record_was_written_by_0_8_0::to_preserves_the_control_inode_and_record",
+    "static_routes::storage::specs::filesystem::expect_reopening_static_storage::when_the_record_was_written_by_0_8_0::when_the_policy_differs::to_refuses_without_rewriting",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "const MAGIC: &[u8; 8] = b\"LNTXST02\";\n"
+replace = "const MAGIC: &[u8; 8] = b\"LNTXST03\";\n"

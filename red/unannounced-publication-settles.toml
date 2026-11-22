@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        if !self.announced.get() {\n            return;\n        }\n        let usage"
+find = "        if !managed.announced.get() {\n            return;\n        }\n        let usage"
 replace = "        let usage"

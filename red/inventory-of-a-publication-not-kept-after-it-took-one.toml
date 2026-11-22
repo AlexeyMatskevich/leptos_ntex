@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "                storage.remember(Some(Cached { generation, usage }));\n"
+find = "                managed.storage.remember(Some(Cached { version, usage }));\n"
 replace = ""

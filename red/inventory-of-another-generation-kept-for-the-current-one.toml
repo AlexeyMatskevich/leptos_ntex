@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        .filter(|cached| cached.generation == generation)\n"
+find = "        .filter(|cached| cached.version == version)\n"
 replace = ""

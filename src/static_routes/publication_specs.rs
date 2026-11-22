@@ -2306,9 +2306,9 @@ mod steps {
 
     /// What `storage` keeps for the site root at `root`.
     fn cache_of(storage: &storage::Storage, root: &Path) -> Cache {
-        let generation = storage::generation(root).expect("the generation");
+        let version = storage::version(root).expect("the version");
         let held = held_below(root);
-        match storage.cached(generation) {
+        match storage.cached(version) {
             None => Cache::Dropped,
             Some(cached) if cached == held => Cache::Kept,
             Some(cached) => Cache::Wrong { cached, held },

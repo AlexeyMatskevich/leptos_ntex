@@ -1159,6 +1159,19 @@ pub(crate) fn open_lock_entry(
     open_existing(anchor, name, false)
 }
 
+/// [`open_lock_entry`] without `create`, opened for reading and writing;
+/// `None` when the entry is not found in a directory that still has a name.
+/// In a directory that has been removed, the `NotFound` error is returned.
+pub(crate) fn open_existing_lock_entry(
+    anchor: Anchor<'_>,
+    name: &Path,
+) -> Result<Option<fs::File>, LockEntryError> {
+    match open_existing(anchor, name, true) {
+        Err(error) if error.is_not_found() && anchor.named()? => Ok(None),
+        opened => opened.map(Some),
+    }
+}
+
 /// [`open_lock_entry`] that creates the entry when it is not there, and
 /// whether it created it.
 pub(crate) fn open_or_make_lock_entry(
@@ -1203,6 +1216,17 @@ impl Anchor<'_> {
             Self::Capability(dir) => crate::checkpoint::Key::address(dir),
             Self::Ambient(path) => crate::checkpoint::Key::path(path),
         }
+    }
+
+    /// Whether the directory still has a name: `false` for a capability
+    /// whose link count ([`crate::platform::capability_link_count`]) is 0.
+    fn named(self) -> io::Result<bool> {
+        Ok(match self {
+            Self::Capability(dir) => {
+                crate::platform::capability_link_count(&dir.dir_metadata()?) != Some(0)
+            }
+            Self::Ambient(_) => true,
+        })
     }
 
     fn entry(self, name: &Path) -> io::Result<NamedEntry> {

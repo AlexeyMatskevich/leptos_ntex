@@ -1,0 +1,12 @@
+about = "a control file not found in a removed site root is taken for a root without a record, so a publication under a policy into that root is refused with PolicyNotInstalled instead of the NotFound error"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_publication_root::when_the_publisher_is_under_the_policy::when_the_directory_is_removed::to_fails_without_making_a_directory_at_the_path",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_directory_is_removed::to_fails_and_publishes_nothing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Err(error) if error.is_not_found() && anchor.named()? => Ok(None),\n"
+replace = "        Err(error) if error.is_not_found() && anchor.named().is_ok() => Ok(None),\n"

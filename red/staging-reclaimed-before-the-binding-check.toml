@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        if self.storage.is_none() {\n            return Ok(None);\n        }\n        let Some(found) = find()? else {\n"
-replace = "        let Some(found) = find()? else {\n"
+find = "        let Some(managed) = &self.managed else {\n            return Ok(None);\n        };\n        let Some(found) = find()? else {\n            return Ok(None);\n        };\n"
+replace = "        let Some(found) = find()? else {\n            return Ok(None);\n        };\n        let Some(managed) = &self.managed else {\n            return Ok(Some(reclaim(found)?));\n        };\n"

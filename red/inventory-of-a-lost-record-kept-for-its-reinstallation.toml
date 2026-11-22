@@ -1,0 +1,14 @@
+about = "the storage of a policy gives the inventory that it keeps for the generation that the record carries, whatever installation wrote the record, so after the record was lost and installed again a publication counts the site root without what was published before the loss"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_admission_after_the_policy_record_was_lost_and_installed_again::when_the_publisher_is_bound_before_the_loss::when_the_policy_is_installed_again_with_the_same_limits::when_the_earlier_binding_keeps_the_inventory_of_its_installation::when_another_publisher_published_before_the_loss::when_the_control_file_is_truncated::to_charges_the_page_of_the_other_publisher",
+    "static_routes::storage::specs::filesystem::expect_an_admission_after_the_policy_record_was_lost_and_installed_again::when_the_publisher_is_bound_before_the_loss::when_the_policy_is_installed_again_with_the_same_limits::when_the_earlier_binding_keeps_the_inventory_of_its_installation::when_another_publisher_published_before_the_loss::when_the_control_file_is_removed::to_charges_the_page_of_the_other_publisher",
+    "static_routes::storage::specs::filesystem::expect_an_admission_after_the_policy_record_was_lost_and_installed_again::when_the_publisher_is_bound_before_the_loss::when_the_policy_is_installed_again_with_the_same_limits::when_the_earlier_binding_keeps_the_inventory_after_its_publication::when_another_publisher_published_before_the_loss::when_the_control_file_is_truncated::to_charges_the_page_of_the_other_publisher",
+    "static_routes::storage::specs::filesystem::expect_an_admission_after_the_policy_record_was_lost_and_installed_again::when_the_publisher_is_bound_before_the_loss::when_the_policy_is_installed_again_with_the_same_limits::when_the_earlier_binding_keeps_the_inventory_after_its_publication::when_another_publisher_published_before_the_loss::when_the_control_file_is_removed::to_charges_the_page_of_the_other_publisher",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        .filter(|cached| cached.version == version)\n"
+replace = "        .filter(|cached| cached.version.generation == version.generation)\n"

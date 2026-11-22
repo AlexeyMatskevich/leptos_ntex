@@ -1,0 +1,12 @@
+about = "a publication under a policy makes the control file of its site root when there is none, so it leaves an empty file and fails in a root that it may not write"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_there_is_no_control_file::to_refuses_a_root_without_a_policy_and_makes_no_control_file",
+    "static_routes::storage::specs::filesystem::expect_a_publication_under_the_policy_by_the_record_of_its_root::when_there_is_no_control_file::when_the_site_root_is_read_only::to_refuses_a_root_without_a_policy_and_makes_no_control_file",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "    let opened = open_existing_lock_entry(Anchor::Capability(dir), Path::new(CONTROL))?;\n"
+replace = "    let opened = Some(open_lock_entry(Anchor::Capability(dir), Path::new(CONTROL), true)?);\n"

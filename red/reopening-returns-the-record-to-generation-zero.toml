@@ -1,0 +1,12 @@
+about = "opening a policy again over its record writes generation 0 into it, so a publisher that keeps the inventory of generation 0 takes it for current after another publication"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_reopening_static_storage::when_another_publication_moved_the_generation::to_preserves_the_control_inode_and_record",
+    "static_routes::storage::specs::filesystem::expect_reopening_static_storage::when_the_record_was_written_by_0_8_0::to_preserves_the_control_inode_and_record",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Some(previous) => previous.version,\n"
+replace = "            Some(previous) => {\n                write_generation(control.file_mut(), 0)?;\n                Version {\n                    generation: 0,\n                    ..previous.version\n                }\n            }\n"

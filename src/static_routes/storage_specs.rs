@@ -97,13 +97,15 @@ fn exceeded(resource: &'static str, limit: u64, required: u64) -> StaticStorageE
     }
 }
 
+/// The installation that the records these specifications write carry.
+const WRITTEN: Installation = Installation(*b"specs!");
+
 #[derive(Clone, Copy)]
 enum Damage {
     None,
     Partial,
     Magic,
     Flag,
-    Reserved,
     Trailing,
     AbsentValue,
 }
@@ -112,7 +114,7 @@ fn record(
     damage: Damage,
 ) -> Result<StaticStorageLimits, StaticStorageError> {
     // A fresh record carries generation zero; decoding keeps the limits.
-    let mut bytes = encode(limits).to_vec();
+    let mut bytes = encode(limits, WRITTEN).to_vec();
     match damage {
         Damage::None => {}
         Damage::Partial => {
@@ -120,7 +122,6 @@ fn record(
         }
         Damage::Magic => bytes[0] = b'X',
         Damage::Flag => bytes[8] = 2,
-        Damage::Reserved => bytes[10] = 1,
         Damage::Trailing => bytes.push(0),
         Damage::AbsentValue => bytes[8] = 0,
     }
@@ -153,11 +154,43 @@ mod filesystem {
             fs::read_dir(&*root).unwrap().count(),
         )
     }
-    fn reopen(changed: bool) -> (Result<(), StaticStorageError>, bool, Vec<u8>) {
+    /// The record that the site root holds when [`reopen`] opens the
+    /// policy again.
+    #[derive(Clone, Copy)]
+    enum Reopened {
+        /// The record that the installation of the policy wrote, at
+        /// generation 0.
+        AsInstalled,
+        /// That record after a publication moved it to generation 2.
+        AfterAPublication,
+        /// A record of the same policy that 0.8.0 wrote, at generation 2,
+        /// with no installation before it.
+        WrittenBy080,
+    }
+    /// The record that 0.8.0 writes for a limit of 100 logical file bytes
+    /// without a limit of namespace entries, at generation 2.
+    const RECORD_OF_0_8_0: &[u8; 40] =
+        b"LNTXST02\x01\x00\0\0\0\0\0\0\x64\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0";
+    fn reopen(changed: bool, reopened: Reopened) -> (Result<(), StaticStorageError>, bool, bool) {
         let root = TempRoot::new("static_storage_reopen");
         let limits = StaticStorageLimits::new().with_logical_file_bytes(100);
-        install(&root, limits).unwrap();
+        match reopened {
+            Reopened::AsInstalled => {
+                install(&root, limits).unwrap();
+            }
+            Reopened::AfterAPublication => {
+                install(&root, limits).unwrap();
+                let mut file = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(root.join(CONTROL))
+                    .unwrap();
+                write_generation(&mut file, 2).unwrap();
+            }
+            Reopened::WrittenBy080 => fs::write(root.join(CONTROL), RECORD_OF_0_8_0).unwrap(),
+        }
         let before = fs::metadata(root.join(CONTROL)).unwrap();
+        let record = fs::read(root.join(CONTROL)).unwrap();
         let next = if changed {
             limits.with_logical_file_bytes(101)
         } else {
@@ -168,7 +201,7 @@ mod filesystem {
         (
             result,
             (before.dev(), before.ino()) == (after.dev(), after.ino()),
-            fs::read(root.join(CONTROL)).unwrap(),
+            fs::read(root.join(CONTROL)).unwrap() == record,
         )
     }
     fn invalid_existing() -> (Result<(), StaticStorageError>, Vec<u8>) {
@@ -557,6 +590,115 @@ mod filesystem {
         .unwrap();
         admit_page(&coordinate(Publisher::Bound(&ours))?, "other.html", 40, 0)
     }
+    /// When the publisher of [`after_reinstallation`] was bound to the policy
+    /// of its site root.
+    #[derive(Clone, Copy)]
+    enum Binding {
+        /// Before the record of the root was lost.
+        BeforeTheLoss,
+        /// By the installation after the loss.
+        AfterTheReinstallation,
+    }
+    /// What the storage of the publisher of [`after_reinstallation`] that
+    /// was bound before the loss keeps when the record is lost.
+    #[derive(Clone, Copy)]
+    enum KeptBeforeTheLoss {
+        /// No inventory.
+        Nothing,
+        /// The inventory of its installation, at generation 0.
+        TheInventoryOfItsInstallation,
+        /// The inventory after its own publication of a page, at generation 2.
+        TheInventoryAfterItsPublication,
+    }
+    /// How the record of the site root of [`after_reinstallation`] is lost.
+    #[derive(Clone, Copy)]
+    enum Loss {
+        /// The control file is truncated.
+        Truncated,
+        /// The control file is removed.
+        Removed,
+    }
+    /// The limits of the installation after the loss.
+    #[derive(Clone, Copy)]
+    enum Reinstalled {
+        WithTheSameLimits,
+        WithALimitOneByteLower,
+    }
+    /// Two publishers are bound to a policy of a site root, the first one's
+    /// storage keeps what `kept` says and, when `published` is set, the
+    /// second one publishes a page of 138 bytes. The record of the root is
+    /// lost as `loss` says, the policy is installed again as `reinstalled`
+    /// says, and the new record is set to the generation of what the first
+    /// storage keeps. The admission of a page of 40 bytes by the publisher of
+    /// `binding`. The byte limit of the policy holds that page beside the
+    /// root before the page of the second publisher, and not after it.
+    fn after_reinstallation(
+        binding: Binding,
+        reinstalled: Reinstalled,
+        kept: KeptBeforeTheLoss,
+        published: bool,
+        loss: Loss,
+    ) -> Result<(), StaticStorageError> {
+        let root = TempRoot::new("static_storage_reinstallation");
+        let own = match kept {
+            KeptBeforeTheLoss::TheInventoryAfterItsPublication => 138,
+            _ => 0,
+        };
+        let limit = RECORD_LEN as u64 + own + 177;
+        let limits = StaticStorageLimits::new().with_logical_file_bytes(limit);
+        let first = install(&root, limits).unwrap();
+        let second = install(&root, limits).unwrap();
+        let publish = |storage: &Storage, name: &str| {
+            crate::static_routes::publication::publish(
+                Publisher::Bound(storage),
+                &crate::path::ArtifactPath::parse(&format!("/{name}")).unwrap(),
+                &root.join(format!("{name}.html")),
+                &"x".repeat(60),
+                &crate::response::ResponseParts::default(),
+            )
+            .unwrap();
+        };
+        let generation = match kept {
+            KeptBeforeTheLoss::Nothing => {
+                first.remember(None);
+                0
+            }
+            KeptBeforeTheLoss::TheInventoryOfItsInstallation => 0,
+            KeptBeforeTheLoss::TheInventoryAfterItsPublication => {
+                publish(&first, "own");
+                2
+            }
+        };
+        if published {
+            publish(&second, "page");
+        }
+        let control = root.join(CONTROL);
+        match loss {
+            Loss::Truncated => fs::write(&control, b"").unwrap(),
+            Loss::Removed => fs::remove_file(&control).unwrap(),
+        }
+        let again = match reinstalled {
+            Reinstalled::WithTheSameLimits => limits,
+            Reinstalled::WithALimitOneByteLower => limits.with_logical_file_bytes(limit - 1),
+        };
+        let again = install(&root, again).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&control)
+            .unwrap();
+        write_generation(&mut file, generation).unwrap();
+        let publisher = match binding {
+            Binding::BeforeTheLoss => &first,
+            Binding::AfterTheReinstallation => &again,
+        };
+        admit_page(
+            &coordinate(Publisher::Bound(publisher))?,
+            "other.html",
+            40,
+            0,
+        )
+    }
     /// What the `reclaim` of [`PublicationGuard::reclaim_before_admission`]
     /// does with the files `a.tmp` and `b.tmp` of the site root, which its
     /// `find` finds, or that `find` finds nothing.
@@ -627,6 +769,7 @@ mod filesystem {
             read_record(&mut guard.control_file())
                 .unwrap()
                 .unwrap()
+                .version
                 .generation
         };
         let admitted = admit_page(
@@ -671,6 +814,8 @@ mod filesystem {
         TheInstalledPolicy,
         /// Nothing.
         Nothing,
+        /// There is no control file.
+        NoFile,
         /// The record of the installed policy with another byte limit, at
         /// publication generation 5.
         AnotherByteLimit,
@@ -680,37 +825,60 @@ mod filesystem {
         /// The record of the installed policy, one byte short.
         Damaged,
     }
-    /// The bytes of `record` for a site root whose installed policy is
-    /// [`POLICY_OF_THE_ROOT`].
-    fn record_bytes(record: RecordOfTheRoot) -> Vec<u8> {
+    /// The bytes of the control file of `record` for a site root whose
+    /// installed policy is [`POLICY_OF_THE_ROOT`], or `None` for no file.
+    fn record_bytes(record: RecordOfTheRoot) -> Option<Vec<u8>> {
         let at_generation_5 = |limits: StaticStorageLimits| {
-            let mut bytes = encode(limits).to_vec();
+            let mut bytes = encode(limits, WRITTEN).to_vec();
             bytes[GENERATION_OFFSET as usize..].copy_from_slice(&5u64.to_le_bytes());
             bytes
         };
         let limits = POLICY_OF_THE_ROOT;
-        match record {
+        Some(match record {
             RecordOfTheRoot::TheInstalledPolicy => at_generation_5(limits),
             RecordOfTheRoot::Nothing => Vec::new(),
+            RecordOfTheRoot::NoFile => return None,
             RecordOfTheRoot::AnotherByteLimit => {
                 at_generation_5(limits.with_logical_file_bytes(101))
             }
             RecordOfTheRoot::AnotherEntryLimit => at_generation_5(limits.with_namespace_entries(9)),
-            RecordOfTheRoot::Damaged => encode(limits)[..RECORD_LEN - 1].to_vec(),
-        }
+            RecordOfTheRoot::Damaged => encode(limits, WRITTEN)[..RECORD_LEN - 1].to_vec(),
+        })
+    }
+    /// Whether the site root of [`bound_publication_over`] lets its owner
+    /// make entries in it.
+    #[derive(Clone, Copy)]
+    enum ModeOfTheRoot {
+        Writable,
+        /// Mode 0555.
+        ReadOnly,
     }
     /// The result of [`coordinate`] for a publisher bound to
     /// [`POLICY_OF_THE_ROOT`], after the control file of its site root was
-    /// made to carry `record`, and the bytes of the control file afterwards.
+    /// made to carry `record` and the root was given `mode`, and the bytes
+    /// of the control file afterwards, or `None` when there is no file.
     fn bound_publication_over(
         record: RecordOfTheRoot,
-    ) -> (Result<(), StaticStorageError>, Vec<u8>) {
+        mode: ModeOfTheRoot,
+    ) -> (Result<(), StaticStorageError>, Option<Vec<u8>>) {
         let root = TempRoot::new("static_storage_bound_record");
         let storage = install(&root, POLICY_OF_THE_ROOT).unwrap();
         let control = root.join(CONTROL);
-        fs::write(&control, record_bytes(record)).unwrap();
+        match record_bytes(record) {
+            Some(bytes) => fs::write(&control, bytes).unwrap(),
+            None => fs::remove_file(&control).unwrap(),
+        }
+        let _restore = RestoreMode(root.to_path_buf());
+        if let ModeOfTheRoot::ReadOnly = mode {
+            fs::set_permissions(&*root, fs::Permissions::from_mode(0o555)).unwrap();
+        }
         let result = coordinate(Publisher::Bound(&storage)).map(|_| ());
-        (result, fs::read(&control).unwrap())
+        let left = match fs::read(&control) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("the control file is read: {error}"),
+        };
+        (result, left)
     }
 
     /// The operation of `state` at a site root, made while the holder of
@@ -727,7 +895,7 @@ mod filesystem {
         let unbound: Operation = Box::new(move || coordinate_unbound(&owned).map(|_| ()));
         let owned = root.clone();
         let installation: Operation = Box::new(move || install(&owned, limits).map(|_| ()));
-        let record = encode(limits);
+        let record = encode(limits, WRITTEN);
         let damaged = &record[..RECORD_LEN - 1];
         let (held, operation): (Box<dyn std::any::Any>, Operation) = match state {
             LockState::Released => {
@@ -879,7 +1047,7 @@ mod filesystem {
         let dir = TempRoot::new("static_storage_foreign_control");
         let outside = TempRoot::new("static_storage_foreign_control_outside");
         let control = dir.join(CONTROL);
-        let record = encode(StaticStorageLimits::new());
+        let record = encode(StaticStorageLimits::new(), WRITTEN);
         let _restore;
         match name {
             ControlName::Absent => {}
@@ -1012,7 +1180,7 @@ mod filesystem {
                 Box::new(coordinate(Publisher::Bound(&storage)).unwrap())
             }
             (HeldRecord::Policy, Some(_)) => {
-                fs::write(held_dir.join(CONTROL), encode(limits)).unwrap();
+                fs::write(held_dir.join(CONTROL), encode(limits, WRITTEN)).unwrap();
                 Box::new(hold(&held_dir.join(CONTROL), LockMode::Exclusive))
             }
             (HeldRecord::Empty, _) => {
@@ -1107,8 +1275,8 @@ mod filesystem {
         let limits = StaticStorageLimits::new().with_logical_file_bytes(bytes);
         let record = match carried {
             Carried::Nothing => Vec::new(),
-            Carried::TheSamePolicy => encode(limits).to_vec(),
-            Carried::AnotherPolicy => encode(StaticStorageLimits::new()).to_vec(),
+            Carried::TheSamePolicy => encode(limits, WRITTEN).to_vec(),
+            Carried::AnotherPolicy => encode(StaticStorageLimits::new(), WRITTEN).to_vec(),
         };
         fs::write(root.join(CONTROL), record).unwrap();
         let alias = match second {
@@ -1431,12 +1599,25 @@ mod filesystem {
         expect(installed()) as opening_static_storage {
             to persists_the_policy_and_counts_its_record { equal((StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64).with_namespace_entries(1), RECORD_LEN as u64, 1)) }
         }
-        expect(reopen(changed)) as reopening_static_storage {
+        expect(reopen(changed, reopened)) as reopening_static_storage {
             let changed = false;
-            to preserves_the_control_inode_and_record { equal((Ok(()), true, encode(StaticStorageLimits::new().with_logical_file_bytes(100)).to_vec())) }
+            let reopened = Reopened::AsInstalled;
+            to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
             when the_policy_differs {
                 let changed = true;
-                to refuses_without_rewriting { equal((Err(StaticStorageError::PolicyMismatch), true, encode(StaticStorageLimits::new().with_logical_file_bytes(100)).to_vec())) }
+                to refuses_without_rewriting { equal((Err(StaticStorageError::PolicyMismatch), true, true)) }
+            }
+            when another_publication_moved_the_generation {
+                let reopened = Reopened::AfterAPublication;
+                to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
+            }
+            when the_record_was_written_by_0_8_0 {
+                let reopened = Reopened::WrittenBy080;
+                to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
+                when the_policy_differs {
+                    let changed = true;
+                    to refuses_without_rewriting { equal((Err(StaticStorageError::PolicyMismatch), true, true)) }
+                }
             }
         }
         expect(invalid_existing()) as partial_storage_policy {
@@ -1619,6 +1800,140 @@ mod filesystem {
         expect(foreign_publication()) as admission_after_a_foreign_publication {
             to charges_the_bytes_the_other_process_published { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) }
         }
+        expect(after_reinstallation(binding, reinstalled, kept, published, loss)) as an_admission_after_the_policy_record_was_lost_and_installed_again {
+            let binding = Binding::BeforeTheLoss;
+            let reinstalled = Reinstalled::WithTheSameLimits;
+            let kept = KeptBeforeTheLoss::TheInventoryOfItsInstallation;
+            let published = true;
+            let loss = Loss::Truncated;
+            when the_publisher_is_bound_before_the_loss {
+                when the_policy_is_installed_again_with_the_same_limits {
+                    when the_earlier_binding_keeps_the_inventory_of_its_installation {
+                        let kept = KeptBeforeTheLoss::TheInventoryOfItsInstallation;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_the_inventory_after_its_publication {
+                        let kept = KeptBeforeTheLoss::TheInventoryAfterItsPublication;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 315, RECORD_LEN as u64 + 316))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 315, RECORD_LEN as u64 + 316))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_no_inventory {
+                        let kept = KeptBeforeTheLoss::Nothing;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                }
+                when the_policy_is_installed_again_with_a_limit_one_byte_lower {
+                    let reinstalled = Reinstalled::WithALimitOneByteLower;
+                    // What the storage keeps and what was published are not
+                    // opened: the limits are compared before any inventory.
+                    when the_control_file_is_truncated { to refuses_the_mismatch { equal(Err(StaticStorageError::PolicyMismatch)) } }
+                    when the_control_file_is_removed { let loss = Loss::Removed; to refuses_the_mismatch { equal(Err(StaticStorageError::PolicyMismatch)) } }
+                }
+            }
+            when the_publisher_is_bound_by_the_installation_after_the_loss {
+                let binding = Binding::AfterTheReinstallation;
+                when the_policy_is_installed_again_with_the_same_limits {
+                    when the_earlier_binding_keeps_the_inventory_of_its_installation {
+                        let kept = KeptBeforeTheLoss::TheInventoryOfItsInstallation;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_the_inventory_after_its_publication {
+                        let kept = KeptBeforeTheLoss::TheInventoryAfterItsPublication;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 315, RECORD_LEN as u64 + 316))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 315, RECORD_LEN as u64 + 316))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_no_inventory {
+                        let kept = KeptBeforeTheLoss::Nothing;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                }
+                when the_policy_is_installed_again_with_a_limit_one_byte_lower {
+                    let reinstalled = Reinstalled::WithALimitOneByteLower;
+                    when the_earlier_binding_keeps_the_inventory_of_its_installation {
+                        let kept = KeptBeforeTheLoss::TheInventoryOfItsInstallation;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 176, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 176, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_the_inventory_after_its_publication {
+                        let kept = KeptBeforeTheLoss::TheInventoryAfterItsPublication;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 314, RECORD_LEN as u64 + 316))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 314, RECORD_LEN as u64 + 316))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                    when the_earlier_binding_keeps_no_inventory {
+                        let kept = KeptBeforeTheLoss::Nothing;
+                        when another_publisher_published_before_the_loss {
+                            when the_control_file_is_truncated { to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 176, RECORD_LEN as u64 + 178))) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to charges_the_page_of_the_other_publisher { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 176, RECORD_LEN as u64 + 178))) } }
+                        }
+                        when nobody_else_published {
+                            let published = false;
+                            when the_control_file_is_truncated { to admits_the_page { equal(Ok(())) } }
+                            when the_control_file_is_removed { let loss = Loss::Removed; to admits_the_page { equal(Ok(())) } }
+                        }
+                    }
+                }
+            }
+        }
         expect(after_reclaim(reclaim, limit)) as the_next_admission_after_a_reclaim_before_admission {
             let reclaim = Reclaim::NothingFound;
             let limit = 8;
@@ -1683,13 +1998,23 @@ mod filesystem {
             to installs_and_admits { equal(Ok(())) }
             when the_publisher_is_unlimited { let bound = false; to admits { equal(Ok(())) } }
         }
-        expect(bound_publication_over(record)) as a_publication_under_the_policy_by_the_record_of_its_root {
+        expect(bound_publication_over(record, mode)) as a_publication_under_the_policy_by_the_record_of_its_root {
             let record = RecordOfTheRoot::TheInstalledPolicy;
+            let mode = ModeOfTheRoot::Writable;
             to admits_the_publication_and_keeps_the_record { equal((Ok(()), record_bytes(RecordOfTheRoot::TheInstalledPolicy))) }
+            when the_site_root_is_read_only { let mode = ModeOfTheRoot::ReadOnly; to admits_the_publication_and_keeps_the_record { equal((Ok(()), record_bytes(RecordOfTheRoot::TheInstalledPolicy))) } }
             when the_control_file_is_empty {
                 let record = RecordOfTheRoot::Nothing;
-                to refuses_a_root_without_a_policy_and_keeps_the_file_empty { equal((Err(StaticStorageError::PolicyNotInstalled), Vec::<u8>::new())) }
+                to refuses_a_root_without_a_policy_and_keeps_the_file_empty { equal((Err(StaticStorageError::PolicyNotInstalled), Some(Vec::<u8>::new()))) }
+                when the_site_root_is_read_only { let mode = ModeOfTheRoot::ReadOnly; to refuses_a_root_without_a_policy_and_keeps_the_file_empty { equal((Err(StaticStorageError::PolicyNotInstalled), Some(Vec::<u8>::new()))) } }
             }
+            when there_is_no_control_file {
+                let record = RecordOfTheRoot::NoFile;
+                to refuses_a_root_without_a_policy_and_makes_no_control_file { equal((Err(StaticStorageError::PolicyNotInstalled), None)) }
+                when the_site_root_is_read_only { let mode = ModeOfTheRoot::ReadOnly; to refuses_a_root_without_a_policy_and_makes_no_control_file { equal((Err(StaticStorageError::PolicyNotInstalled), None)) } }
+            }
+            // The mode of the root is not opened below: a control file that
+            // carries a record is there, so the publication makes no entry.
             when the_record_carries_another_byte_limit {
                 let record = RecordOfTheRoot::AnotherByteLimit;
                 to refuses_the_mismatch_and_keeps_the_record { equal((Err(StaticStorageError::PolicyMismatch), record_bytes(RecordOfTheRoot::AnotherByteLimit))) }
@@ -2008,8 +2333,10 @@ mod accounting {
         let ledger = ledger_of(changes);
         guard.admit(&probe, &file, 7, 2, &ledger).unwrap();
         guard.settle(&ledger);
-        let record = generation(&root).unwrap();
-        (record, storage.cached(record).is_some())
+        (
+            generation(&root).unwrap(),
+            storage.cached(version(&root).unwrap()).is_some(),
+        )
     }
 
     lets_expect! {
@@ -2074,7 +2401,6 @@ lets_expect! {
         when the_record_is_partial { let damage = Damage::Partial; to rejects_partial_publication { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when the_version_is_unknown { let damage = Damage::Magic; to rejects_unknown_protocol { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when a_presence_flag_is_invalid { let damage = Damage::Flag; to rejects_noncanonical_flags { equal(Err(StaticStorageError::InvalidPolicy)) } }
-        when reserved_bytes_are_nonzero { let damage = Damage::Reserved; to rejects_unknown_record_fields { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when the_record_has_trailing_bytes { let damage = Damage::Trailing; to rejects_trailing_data { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when an_absent_limit_carries_a_value { let damage = Damage::AbsentValue; to rejects_ambiguous_limits { equal(Err(StaticStorageError::InvalidPolicy)) } }
     }

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "    } else {\n        LockMode::Shared\n    };\n    let mut control = FileLock::acquire("
-replace = "    } else {\n        LockMode::Exclusive\n    };\n    let mut control = FileLock::acquire("
+find = "                LockMode::Shared,\n            )?;\n"
+replace = "                LockMode::Exclusive,\n            )?;\n"

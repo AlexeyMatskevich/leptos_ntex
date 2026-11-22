@@ -25,5 +25,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "        self.base()?;\n        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"
-replace = "        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"
+find = "        self.base(managed)?;\n        self.bump(managed)?;\n        let reclaimed = reclaim(found)?;\n"
+replace = "        self.bump(managed)?;\n        let reclaimed = reclaim(found)?;\n"
