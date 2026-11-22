@@ -2286,30 +2286,52 @@ mod steps {
     /// of the control record.
     #[derive(Debug, PartialEq)]
     enum Cache {
-        /// An inventory equal to an inventory of the site root taken then.
+        /// An inventory equal to what the site root holds then: the entries
+        /// below it and the bytes of its regular files.
         Kept,
         /// No inventory: the next admission takes an inventory of the site
         /// root.
         Dropped,
-        /// An inventory that an inventory of the site root taken then does
-        /// not equal.
+        /// An inventory that what the site root holds then does not equal.
         Wrong {
             cached: storage::Usage,
-            scanned: storage::Usage,
+            held: storage::Usage,
         },
     }
 
     /// What the storage of `policy` keeps for the site root at `root`.
     fn cache(policy: &StaticRoutePolicy, root: &Path) -> Cache {
-        let storage = policy.storage();
+        cache_of(policy.storage(), root)
+    }
+
+    /// What `storage` keeps for the site root at `root`.
+    fn cache_of(storage: &storage::Storage, root: &Path) -> Cache {
         let generation = storage::generation(root).expect("the generation");
-        let scanned = storage::inventory(storage.root().directory().dir())
-            .expect("the inventory of the site root");
+        let held = held_below(root);
         match storage.cached(generation) {
             None => Cache::Dropped,
-            Some(cached) if cached == scanned => Cache::Kept,
-            Some(cached) => Cache::Wrong { cached, scanned },
+            Some(cached) if cached == held => Cache::Kept,
+            Some(cached) => Cache::Wrong { cached, held },
         }
+    }
+
+    /// The entries below `dir` and the bytes of its regular files, read
+    /// through `std::fs` without following symbolic links.
+    fn held_below(dir: &Path) -> storage::Usage {
+        let mut usage = storage::Usage::default();
+        for entry in fs::read_dir(dir).expect("the listing of a directory of the site root") {
+            let path = entry.expect("an entry of the site root").path();
+            let metadata = fs::symlink_metadata(&path).expect("the status of an entry");
+            usage.entries += 1;
+            if metadata.is_file() {
+                usage.bytes += metadata.len();
+            } else if metadata.is_dir() {
+                let below = held_below(&path);
+                usage.entries += below.entries;
+                usage.bytes += below.bytes;
+            }
+        }
+        usage
     }
 
     /// In a fresh site root that holds what `holds` says, under a policy
@@ -2617,6 +2639,190 @@ mod steps {
         }
     }
 
+    /// When this process installs the policy of [`after_an_ended_publisher`].
+    #[derive(Clone, Copy, Debug)]
+    enum Installed {
+        /// Before the publisher process begins, so that the storage keeps
+        /// the inventory of the installation.
+        BeforeThatPublisherBegan,
+        /// After the publisher process ended, so that the storage keeps the
+        /// inventory of what that process left.
+        AfterThatPublisherEnded,
+    }
+
+    /// What [`a_publisher_that_ends_once_its_metadata_record_is_committed`]
+    /// observes when its publication has committed the metadata record.
+    const COMMITTED: &str = "the metadata record is committed";
+
+    /// The role of the publisher process of [`after_an_ended_publisher`]:
+    /// under a policy without limits in the site root at the path of its
+    /// case, it publishes `/page` as `left-body` with `202` and exits once
+    /// the metadata record is committed, before it renames the HTML.
+    #[test]
+    fn a_publisher_that_ends_once_its_metadata_record_is_committed() {
+        support::process::play(|case| {
+            let root = Path::new(case);
+            let storage = policy::installed(root, StaticStorageLimits::new(), true)
+                .expect("the policy of the publisher process installs");
+            let file = root.join("page.html");
+            let _committed = arm_blocking(
+                BlockingStep::MetadataCommitted,
+                Key::path(&file),
+                BlockingAction::Run(Box::new(|| {
+                    support::process::observed(COMMITTED);
+                    support::process::exit()
+                })),
+            );
+            let artifact = ArtifactPath::parse("/page").expect("the fixture names a page");
+            let parts = crate::response::ResponseParts {
+                status: Some(StatusCode::ACCEPTED),
+                ..Default::default()
+            };
+            let result = publication::publish(
+                storage::Publisher::Bound(&storage),
+                &artifact,
+                &file,
+                "left-body",
+                &parts,
+            );
+            support::process::observed(format!("the publication returned {result:?}"));
+        });
+    }
+
+    /// In a fresh site root, once the publisher process of
+    /// [`a_publisher_that_ends_once_its_metadata_record_is_committed`] has
+    /// ended, the publication of `page` as `new-body` with `201` under a
+    /// policy without limits that this process installs as `installed`
+    /// says, whose `step`, if any, returns an error of the kind `Other`:
+    /// its outcome, the inventories of the site root that it took and what
+    /// the storage keeps after it.
+    fn after_an_ended_publisher(
+        installed: Installed,
+        page: &'static str,
+        step: Option<Step>,
+    ) -> (Outcome, u64, Cache) {
+        let root = TempRoot::new("static_publication_ended_publisher");
+        let install = || {
+            policy::installed(&root, StaticStorageLimits::new(), true).expect("the policy installs")
+        };
+        let early = match installed {
+            Installed::BeforeThatPublisherBegan => Some(install()),
+            Installed::AfterThatPublisherEnded => None,
+        };
+        let report = support::process::fresh(
+            "static_routes::publication_specs::steps::a_publisher_that_ends_once_its_metadata_record_is_committed",
+            root.to_str().expect("the site root is UTF-8"),
+        );
+        assert_eq!(
+            report.observation,
+            format!("{COMMITTED:?}"),
+            "the publisher process; its stderr: {:?}",
+            report.stderr_lines
+        );
+        let left = Path::new("page.html");
+        assert!(
+            !root.join(left).exists(),
+            "the publisher process left no page"
+        );
+        assert!(
+            fs::symlink_metadata(root.join(scratch::staging_name(left)))
+                .is_ok_and(|metadata| metadata.is_file()),
+            "the publisher process left its staged HTML"
+        );
+        assert!(
+            root.join(metadata_name(left)).is_file(),
+            "the publisher process left its metadata record"
+        );
+        assert_eq!(
+            storage::generation(&root).expect("the generation"),
+            1,
+            "the publisher process announced its publication"
+        );
+        let storage = early.unwrap_or_else(install);
+        let file = root.join(format!("{}.html", page.trim_start_matches('/')));
+        let armed = step.map(|step| {
+            arm_blocking(
+                BlockingStep::Publication(step),
+                Key::path(&file),
+                BlockingAction::Fail(io::ErrorKind::Other),
+            )
+        });
+        let inventories = watch(
+            Observed::InventoryTaken,
+            Key::address(storage.root().directory().dir()),
+        );
+        let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
+        let parts = crate::response::ResponseParts {
+            status: Some(StatusCode::CREATED),
+            ..Default::default()
+        };
+        let (publisher, at) = (storage.clone(), file.clone());
+        let published = outcome(
+            support::blocking::bounded(
+                "the publication after the publisher process ended",
+                move || {
+                    publication::publish(
+                        storage::Publisher::Bound(&publisher),
+                        &artifact,
+                        &at,
+                        "new-body",
+                        &parts,
+                    )
+                },
+            )
+            .map_err(StaticPolicyError::Storage),
+        );
+        drop(armed);
+        let taken = inventories.passes();
+        (published, taken, cache_of(&storage, &root))
+    }
+
+    /// The outcome of [`after_an_ended_publisher`] and what the storage
+    /// keeps after it.
+    fn cache_after_an_ended_publisher(
+        installed: Installed,
+        page: &'static str,
+        step: Option<Step>,
+    ) -> (Outcome, Cache) {
+        let (published, _, cache) = after_an_ended_publisher(installed, page, step);
+        (published, cache)
+    }
+
+    /// The outcome of [`after_an_ended_publisher`], which no step ends, and
+    /// the inventories of the site root that it took.
+    fn inventories_after_an_ended_publisher(
+        installed: Installed,
+        page: &'static str,
+    ) -> (Outcome, u64) {
+        let (published, taken, _) = after_an_ended_publisher(installed, page, None);
+        (published, taken)
+    }
+
+    // After a publisher process under the policy ended once its metadata
+    // record was committed, the next publication leaves the storage with an
+    // inventory equal to the site root, or with none.
+    lets_expect! {
+        expect(cache_after_an_ended_publisher(installed, page, step)) as cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed {
+            let installed = Installed::BeforeThatPublisherBegan;
+            let page = "/page";
+            let step = None;
+            to keeps_the_inventory_after_removing_the_staged_file { equal((Outcome::Published, Cache::Kept)) }
+            when another_page_is_published {
+                let page = "/other";
+                to keeps_the_inventory_with_what_that_publisher_left { equal((Outcome::Published, Cache::Kept)) }
+                when the_admission_fails { let step = Some(Step::Admission); to keeps_no_inventory { equal((Outcome::Failed(io::ErrorKind::Other), Cache::Dropped)) } }
+            }
+            // The lookup of the names ends the publication before it reads
+            // an inventory, whatever the page. The publication reads one
+            // before it removes a staged file of the page, or else in its
+            // admission; a step that ends it after that is a step of
+            // `cached_storage_inventory`.
+            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to keeps_no_inventory { equal((Outcome::Failed(io::ErrorKind::Other), Cache::Dropped)) } }
+            // Another page here is `cached_storage_inventory_over_the_names_of_a_page`.
+            when the_policy_is_installed_after_that_publisher_ended { let installed = Installed::AfterThatPublisherEnded; to keeps_the_inventory_after_removing_the_staged_file { equal((Outcome::Published, Cache::Kept)) } }
+        }
+    }
+
     /// An event in the site root of [`inventories_over`].
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Event {
@@ -2727,6 +2933,21 @@ mod steps {
             when it_follows_a_publication_refused_by_the_limits { let events = vec![Event::RefusedByTheLimits, Event::Published]; to takes_none_after_one_that_did_not_move_the_generation { equal(vec![(0, 0), (0, 2)]) } }
             when it_follows_a_refusal_by_the_limits_that_took_an_inventory { let events = vec![Event::PanicsAtAStepAfterItsAdmission, Event::RefusedByTheLimits, Event::Published]; to takes_the_inventory_that_the_refusal_took { equal(vec![(0, 1), (1, 0), (0, 2)]) } }
             when it_follows_a_publication_through_another_storage { let events = vec![Event::PublishedThroughAnotherStorage, Event::Published]; to takes_one { equal(vec![(1, 2), (1, 2)]) } }
+        }
+    }
+
+    // After a publisher process under the policy ended once its metadata
+    // record was committed, the next publication takes one inventory of the
+    // site root unless the storage keeps one at the generation it left.
+    lets_expect! {
+        expect(inventories_after_an_ended_publisher(installed, page)) as inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed {
+            let installed = Installed::BeforeThatPublisherBegan;
+            let page = "/page";
+            to takes_one { equal((Outcome::Published, 1)) }
+            when another_page_is_published { let page = "/other"; to takes_one { equal((Outcome::Published, 1)) } }
+            // Another page here is `it_follows_the_installation`, and a failed
+            // lookup of the names takes none before it reads an inventory.
+            when the_policy_is_installed_after_that_publisher_ended { let installed = Installed::AfterThatPublisherEnded; to takes_none { equal((Outcome::Published, 0)) } }
         }
     }
 }

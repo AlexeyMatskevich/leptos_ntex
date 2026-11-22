@@ -1,0 +1,12 @@
+about = "the removal of a file that an ended publisher staged for the page is left out of the ledger of the publication, so the storage of its policy keeps an inventory that still counts the file"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::to_keeps_the_inventory_after_removing_the_staged_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_policy_is_installed_after_that_publisher_ended::to_keeps_the_inventory_after_removing_the_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "            at.remove_file(&staging, len).map_err(|error| {\n"
+replace = "            let _ = len;\n            dir.remove_file(&staging).map_err(|error| {\n"

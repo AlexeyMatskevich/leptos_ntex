@@ -1,0 +1,18 @@
+about = "an inventory of the site root leaves out a regular file under a staging name, so the storage of a policy keeps an inventory without the file that an ended publisher staged"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::to_keeps_the_inventory_after_removing_the_staged_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::to_keeps_the_inventory_with_what_that_publisher_left",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_policy_is_installed_after_that_publisher_ended::to_keeps_the_inventory_after_removing_the_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        charge(&mut usage, &metadata)?;\n"
+replace = """
+        let staged = entry.file_name().to_string_lossy().into_owned();
+        if !(metadata.is_file() && staged.starts_with(".leptos-") && staged.ends_with(".tmp")) {
+            charge(&mut usage, &metadata)?;
+        }
+"""

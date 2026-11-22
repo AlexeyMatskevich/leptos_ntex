@@ -1,0 +1,16 @@
+about = "the storage of a policy gives the inventory that it keeps at whatever generation it was taken, so after another process announced a publication and ended before settling it, the next publication counts the site root without what that process left"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::to_keeps_the_inventory_after_removing_the_staged_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::to_keeps_the_inventory_with_what_that_publisher_left",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::when_the_admission_fails::to_keeps_no_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_lookup_of_the_names_fails::to_keeps_no_inventory",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::to_takes_one",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::to_takes_one",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        .filter(|cached| cached.generation == generation)\n"
+replace = ""

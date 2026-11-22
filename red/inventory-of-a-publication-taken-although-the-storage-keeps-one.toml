@@ -8,6 +8,7 @@ fails = [
     "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_publication_that_failed_at_the_lookup_of_its_names::to_takes_none_after_one_that_did_not_move_the_generation",
     "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_publication_refused_by_the_limits::to_takes_none_after_one_that_did_not_move_the_generation",
     "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_refusal_by_the_limits_that_took_an_inventory::to_takes_the_inventory_that_the_refusal_took",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_policy_is_installed_after_that_publisher_ended::to_takes_none",
 ]
 
 [[edit]]
