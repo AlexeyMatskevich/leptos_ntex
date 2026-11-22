@@ -2,8 +2,12 @@
 //! application is built from, and the disagreements of a table of state with
 //! the declarations.
 
-use super::{cfg_attr_arguments, excludes_production};
-use proc_macro2::{Delimiter, Spacing, TokenTree};
+use super::{
+    cfg_attr_arguments, excludes_production,
+    support::modules::{ROOT, file_of},
+    tokens_of,
+};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::Meta;
 
 /// How many instances of a `static` a process has.
@@ -58,11 +62,14 @@ enum Place {
 }
 
 /// What one level of token trees tells about the `static`s and the module
-/// declarations at it.
+/// declarations at it, and whether it is test code.
 pub(super) struct Level {
     place: Place,
     /// Whether this level is the whole text of a file.
     root: bool,
+    /// Whether this level is in the body of a test module; only
+    /// [`Level::group`] makes it true.
+    test_code: bool,
 }
 
 impl Level {
@@ -71,29 +78,29 @@ impl Level {
         Level {
             place: Place::Code,
             root: true,
+            test_code: false,
         }
     }
 
-    /// The level of the content of an attribute, which is the input of the
-    /// attribute.
-    pub(super) fn attribute() -> Level {
+    /// The level of the content of an attribute at this level, which is the
+    /// input of the attribute.
+    pub(super) fn attribute(&self) -> Level {
         Level {
             place: Place::Macro,
             root: false,
+            test_code: self.test_code,
         }
+    }
+
+    pub(super) fn test_code(&self) -> bool {
+        self.test_code
     }
 
     /// Reads `trees[index]` of `file`; outside test code, a `static` keyword
     /// that is not the end of a lifetime, a `mod` below the level of the
     /// file, the name `thread_local` and a raw identifier go to `found`.
-    pub(super) fn read(
-        &self,
-        file: &str,
-        trees: &[TokenTree],
-        index: usize,
-        test_code: bool,
-        found: &mut Statics,
-    ) {
+    pub(super) fn read(&self, file: &str, trees: &[TokenTree], index: usize, found: &mut Statics) {
+        let test_code = self.test_code;
         let Some(TokenTree::Ident(ident)) = trees.get(index) else {
             return;
         };
@@ -181,9 +188,11 @@ impl Level {
         }
     }
 
-    /// The level of the group at `trees[index]` of this level. Below the
-    /// input of a macro everything is the input of a macro.
-    pub(super) fn group(&self, trees: &[TokenTree], index: usize) -> Level {
+    /// The level of the group at `trees[index]` of this level, which is the
+    /// body of a test module when `test_module` holds. Below the input of a
+    /// macro everything is the input of a macro, and the body of a test
+    /// module there is not test code, since the macro may drop the attribute.
+    pub(super) fn group(&self, trees: &[TokenTree], index: usize, test_module: bool) -> Level {
         let place = match self.place {
             Place::ThreadLocal => Place::Macro,
             Place::Macro => Place::Macro,
@@ -191,7 +200,11 @@ impl Level {
             Place::Code if is_macro_input(trees, index) => Place::Macro,
             Place::Code => Place::Code,
         };
-        Level { place, root: false }
+        Level {
+            place,
+            root: false,
+            test_code: self.test_code || (test_module && self.place == Place::Code),
+        }
     }
 }
 
@@ -275,8 +288,8 @@ pub(super) struct Reach {
     pub(super) outside: Vec<String>,
 }
 
-/// src/lib.rs and the files that its module declarations reach, directly or
-/// through the files that they reach, with `read` giving the text of a path
+/// src/lib.rs and the files that its module declarations reach by
+/// [`file_of`], directly or through the files that they reach, with `read` giving the text of a path
 /// of the package; the declarations below the top level of a file are not
 /// followed. A declaration or a file under a `cfg` whose predicate
 /// [`excludes_production`] is not read, nor anything that it declares.
@@ -285,8 +298,8 @@ pub(super) fn production_files(read: impl Fn(&str) -> Option<String>) -> Reach {
         files: Vec::new(),
         outside: Vec::new(),
     };
-    let text = read("src/lib.rs").expect("src/lib.rs is readable");
-    reach_file("src/lib.rs", &text, &read, &mut reach);
+    let text = read(ROOT).expect("src/lib.rs is readable");
+    reach_file(ROOT, &text, &read, &mut reach);
     reach
 }
 
@@ -297,15 +310,6 @@ fn reach_file(file: &str, text: &str, read: &impl Fn(&str) -> Option<String>, re
         return;
     }
     reach.files.push(file.to_owned());
-    let (directory, base) = file.rsplit_once('/').expect("a source lies in a directory");
-    let modules = if file == "src/lib.rs" || base == "mod.rs" {
-        directory.to_owned()
-    } else {
-        format!(
-            "{directory}/{}",
-            base.strip_suffix(".rs").expect("a source is .rs")
-        )
-    };
     for item in &parsed.items {
         let syn::Item::Mod(module @ syn::ItemMod { content: None, .. }) = item else {
             continue;
@@ -331,13 +335,7 @@ fn reach_file(file: &str, text: &str, read: &impl Fn(&str) -> Option<String>, re
             ));
             continue;
         }
-        let found = [
-            format!("{modules}/{name}.rs"),
-            format!("{modules}/{name}/mod.rs"),
-        ]
-        .into_iter()
-        .find_map(|path| read(&path).map(|text| (path, text)));
-        match found {
+        match file_of(file, &name, read) {
             Some((path, text)) => reach_file(&path, &text, read, reach),
             None => reach
                 .outside
@@ -376,7 +374,7 @@ fn applied_cfg_attr(attribute: &syn::Attribute) -> bool {
 /// declaration of a name in a file pairs with the k-th row of that file and
 /// name; the unit of a pair must suit the width of the declaration, and the
 /// target that a [`Isolation::Process`] row names must be a test target
-/// whose text, as `read` gives it, starts fresh processes.
+/// whose text, as `read` gives it, [`calls_process_fresh`].
 pub(super) fn disagreements(
     declared: &[Declared],
     rows: &[(&str, &str, Isolation)],
@@ -426,7 +424,9 @@ pub(super) fn disagreements(
             let problem = match read(target) {
                 _ if !in_tests => Some("is not a test target"),
                 None => Some("is not a file"),
-                Some(text) if !text.contains("process::fresh") => Some("starts no fresh process"),
+                Some(text) if !calls_process_fresh(target, &text) => {
+                    Some("starts no fresh process")
+                }
                 Some(_) => None,
             };
             if let Some(problem) = problem {
@@ -435,4 +435,26 @@ pub(super) fn disagreements(
         }
     }
     found
+}
+
+/// Whether the tokens of `text`, at any depth, hold a call
+/// `process::fresh(..)` or `process::fresh_within(..)`.
+fn calls_process_fresh(target: &str, text: &str) -> bool {
+    fn holds(tokens: TokenStream) -> bool {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        trees.iter().enumerate().any(|(index, tree)| {
+            matches!(tree, TokenTree::Ident(ident) if ident == "process")
+                && is_punct(trees.get(index + 1), ':')
+                && is_punct(trees.get(index + 2), ':')
+                && matches!(
+                    trees.get(index + 3),
+                    Some(TokenTree::Ident(ident)) if ident == "fresh" || ident == "fresh_within"
+                )
+                && matches!(
+                    trees.get(index + 4),
+                    Some(TokenTree::Group(arguments)) if arguments.delimiter() == Delimiter::Parenthesis
+                )
+        }) || trees.iter().any(|tree| matches!(tree, TokenTree::Group(group) if holds(group.stream())))
+    }
+    holds(tokens_of(target, text))
 }

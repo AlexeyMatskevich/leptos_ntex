@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "tests/platform_conditionals/state.rs"
-find = "            format!(\"{modules}/{name}/mod.rs\"),\n"
-replace = "            format!(\"{modules}/{name}/mod.rs_\"),\n"
+file = "tests/support/modules.rs"
+find = "        format!(\"{modules}/{name}/mod.rs\"),\n"
+replace = "        format!(\"{modules}/{name}/mod.rs_\"),\n"

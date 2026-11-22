@@ -44,7 +44,7 @@ enum Built {
 /// Reads the public names of the crate root from the sources that `read`
 /// gives by their path in the package, or `None` for a missing file: the file
 /// `src/lib.rs` and the file of each module that it declares with `pub mod`,
-/// `<name>.rs` or else `<name>/mod.rs` in the directory `src`.
+/// as `support::modules::file_of` finds it.
 ///
 /// A public item is one declared `pub` without a restriction. In these files
 /// the walk reads, at the top level, the fn, struct, enum, union, trait,
@@ -80,7 +80,7 @@ enum Built {
 fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
     let mut walk = Walk::default();
     let mut modules = Vec::new();
-    let root = "src/lib.rs";
+    let root = support::modules::ROOT;
     let text = read(root).unwrap_or_else(|| panic!("no file {root}"));
     walk.names = public_names(
         root,
@@ -89,9 +89,7 @@ fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
         &mut walk.outside,
     );
     for module in modules {
-        let (path, text) = [format!("src/{module}.rs"), format!("src/{module}/mod.rs")]
-            .into_iter()
-            .find_map(|path| read(&path).map(|text| (path, text)))
+        let (path, text) = support::modules::file_of(root, &module, &read)
             .unwrap_or_else(|| panic!("no file for the module `{module}` of {root}"));
         let items = items(&path, &text, &mut walk.outside);
         for name in public_names(&path, &items, None, &mut walk.outside) {

@@ -13,7 +13,11 @@
 //! src/diag.rs, and [`attribute_allowed_in`] which attributes a file may
 //! carry. It also reads each identifier outside the body of a test module,
 //! and [`output_functions`] names those that only src/diag.rs and test code
-//! may carry.
+//! may carry. A test module is a `mod NAME { .. }` with an outer `cfg`
+//! attribute whose predicate [`excludes_production`], outside the input of a macro: a call,
+//! a `macro_rules!` definition or the arguments of an attribute. The walk
+//! reads an item under an attribute as it is written; an attribute macro,
+//! which may rewrite its item, is outside what the text tells.
 //!
 //! Outside the area, and reported by [`Walk::outside`] so that a leaf fails
 //! when one appears: a predicate that `syn` does not parse as a meta item,
@@ -38,6 +42,9 @@
 
 #[path = "platform_conditionals/state.rs"]
 mod state;
+mod support;
+
+use leptos_ntex_unofficial as adapter;
 
 use lets_expect::*;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -195,6 +202,19 @@ const TEXTS_WITH_A_STATIC_IN_THE_BODY_OF_A_MACRO: [&str; 8] = [
     "fn f() {\n    local! { static A: u8 = 0; }\n}",
     "#[m(static A: u8 = 0)] fn f() {}",
     "thread_local! { static A: u8 = { static B: u8 = 0; B }; }",
+];
+
+/// Sources whose `static` stands in the body of a test module that is
+/// itself in the input of a macro: a call, a `macro_rules!` definition, the
+/// arguments of an attribute, an attribute that a `cfg_attr` applies, the
+/// body of a `thread_local!` call, and an item below the input of a call.
+const TEXTS_WITH_A_TEST_MODULE_IN_THE_INPUT_OF_A_MACRO: [&str; 6] = [
+    "m! { #[cfg(test)] mod t { static A: u8 = 0; } }",
+    "macro_rules! m { () => { #[cfg(test)] mod t { static A: u8 = 0; } } }",
+    "#[m(#[cfg(test)] mod t { static A: u8 = 0; })] fn f() {}",
+    "#[cfg_attr(unix, m(#[cfg(test)] mod t { static A: u8 = 0; }))] fn f() {}",
+    "thread_local! { #[cfg(test)] mod t { static A: u8 = 0; } }",
+    "m! { fn f() { #[cfg(all(test, unix))] mod t { static A: u8 = 0; } } }",
 ];
 
 fn root() -> &'static Path {
@@ -427,6 +447,12 @@ fn attribute_tokens(input: ParseStream) -> syn::Result<TokenStream> {
     Ok(tokens)
 }
 
+/// The tokens of `text`, the text of `file`.
+fn tokens_of(file: &str, text: &str) -> TokenStream {
+    text.parse()
+        .unwrap_or_else(|error| panic!("{file} is not a token stream: {error}"))
+}
+
 /// The arguments of a `cfg_attr`: its predicate, then the attributes that
 /// it applies.
 fn cfg_attr_arguments(input: ParseStream) -> syn::Result<Vec<TokenStream>> {
@@ -490,25 +516,21 @@ fn test_module_body(
 impl Walk {
     /// Walks the source text of `file`.
     fn text(&mut self, file: &str, text: &str) {
-        let tokens: TokenStream = text
-            .parse()
-            .unwrap_or_else(|error| panic!("{file} is not a token stream: {error}"));
-        self.tokens(file, tokens, false, state::Level::file());
+        self.tokens(file, tokens_of(file, text), state::Level::file());
     }
 
-    /// Walks `tokens`; `test_code` holds inside the body of a module that is
-    /// compiled only in test builds, and `level` reads the `static`s and the
-    /// module declarations at the level of `tokens`.
-    fn tokens(&mut self, file: &str, tokens: TokenStream, test_code: bool, level: state::Level) {
+    /// Walks `tokens`, whose level `level` tells whether they are test code
+    /// and reads the `static`s and the module declarations at it.
+    fn tokens(&mut self, file: &str, tokens: TokenStream, level: state::Level) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let mut test_body = None;
         let mut index = 0;
         while index < trees.len() {
             let tree = &trees[index];
             let line = tree.span().start().line;
-            level.read(file, &trees, index, test_code, &mut self.statics);
+            level.read(file, &trees, index, &mut self.statics);
             if let TokenTree::Ident(ident) = tree
-                && !test_code
+                && !level.test_code()
             {
                 let name = ident.to_string();
                 let name = name.strip_prefix("r#").unwrap_or(&name);
@@ -532,7 +554,7 @@ impl Walk {
                         if !inner && test_body.is_none() {
                             test_body = test_module_body(&trees, group, next + 1);
                         }
-                        self.attribute(file, line, group.stream(), test_code);
+                        self.attribute(file, line, group.stream(), &level);
                         index = next + 1;
                         continue;
                     }
@@ -559,12 +581,7 @@ impl Walk {
                     if body {
                         test_body = None;
                     }
-                    self.tokens(
-                        file,
-                        group.stream(),
-                        test_code || body,
-                        level.group(&trees, index),
-                    );
+                    self.tokens(file, group.stream(), level.group(&trees, index, body));
                 }
                 _ => {}
             }
@@ -573,7 +590,7 @@ impl Walk {
     }
 
     /// The content of `#[..]` or `#![..]`.
-    fn attribute(&mut self, file: &str, line: usize, tokens: TokenStream, test_code: bool) {
+    fn attribute(&mut self, file: &str, line: usize, tokens: TokenStream, level: &state::Level) {
         let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
         match trees.as_slice() {
             [TokenTree::Ident(name), TokenTree::Group(group)]
@@ -590,7 +607,7 @@ impl Walk {
                         let predicate = arguments.next().expect("not empty");
                         self.predicate(file, line, predicate, Site::Attribute);
                         for attribute in arguments {
-                            self.attribute(file, line, attribute, test_code);
+                            self.attribute(file, line, attribute, level);
                         }
                     }
                     Ok(_) => self
@@ -604,7 +621,7 @@ impl Walk {
             [TokenTree::Ident(name), ..] if name == "path" => {
                 self.module_path(file, line, tokens);
             }
-            _ => self.tokens(file, tokens, test_code, state::Level::attribute()),
+            _ => self.tokens(file, tokens, level.attribute()),
         }
     }
 
@@ -798,6 +815,24 @@ fn declared_at(file: &str, line: usize, name: &str, width: Width) -> Declared {
     }
 }
 
+/// The members of `texts` that [`disagreements`] takes, as the text of the
+/// target of an [`Isolation::Process`] row, for one that starts no fresh
+/// process, in their order.
+fn texts_taken_for_no_fresh_process<'a>(texts: &[&'a str]) -> Vec<&'a str> {
+    texts
+        .iter()
+        .copied()
+        .filter(|text| {
+            !disagreements(
+                &[declared_at("src/a.rs", 3, "A", Width::Process)],
+                &[("src/a.rs", "A", Isolation::Process("tests/target.rs"))],
+                reader(&[("tests/target.rs", *text)]),
+            )
+            .is_empty()
+        })
+        .collect()
+}
+
 fn owned(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
@@ -958,6 +993,19 @@ lets_expect! {
                 "#[cfg(all(test, unix))] #[allow(dead_code)] pub(crate) mod specs { fn f() { stdout(); } }",
             ];
             to is_not_found { equal(vec![String::new(), String::new()]) }
+        }
+
+        // A macro may drop the attribute of a module in its input.
+        when it_is_in_a_test_module_in_the_input_of_a_macro {
+            let texts = [
+                "m! { #[cfg(test)] mod t { fn f() { stdout(); } } }",
+                "macro_rules! m { () => { #[cfg(test)] mod t { fn f() { stdout(); } } } }",
+                "#[m(#[cfg(test)] mod t { fn f() { stdout(); } })] fn f() {}",
+                "#[cfg_attr(unix, m(#[cfg(test)] mod t { fn f() { stdout(); } }))] fn f() {}",
+                "thread_local! { #[cfg(test)] mod t { fn f() { stdout(); } } }",
+                "m! { fn f() { #[cfg(all(test, unix))] mod t { fn f() { stdout(); } } } }",
+            ];
+            to is_found { equal(vec!["stdout".to_owned(); 6]) }
         }
     }
 
@@ -1348,8 +1396,23 @@ lets_expect! {
         }
 
         when it_stands_in_the_body_of_a_test_module {
-            let texts = ["#[cfg(test)] mod m { m! { static A: u8 = 0; } }"];
+            let texts = [
+                "#[cfg(test)] mod m { m! { static A: u8 = 0; } }",
+                "#[cfg(test)] mod m { #[m(static A: u8 = 0;)] fn f() {} }",
+                "#[cfg(test)] mod m { #[cfg_attr(unix, m(static A: u8 = 0;))] fn f() {} }",
+            ];
             to is_not_reported { equal(Vec::<String>::new()) }
+        }
+
+        // A macro may drop the attribute of a module in its input.
+        when it_stands_in_a_test_module_in_that_body {
+            let texts = TEXTS_WITH_A_TEST_MODULE_IN_THE_INPUT_OF_A_MACRO;
+            to is_reported_with_its_name_and_line {
+                equal(vec![
+                    "src/example.rs, line 1: `A` is declared in the body of a macro".to_owned();
+                    6
+                ])
+            }
         }
     }
 
@@ -1782,6 +1845,41 @@ lets_expect! {
                 to names_the_target {
                     equal(owned(&["src/a.rs `A` names tests/shared.rs, which starts no fresh process"]))
                 }
+            }
+        }
+    }
+
+    expect(texts_taken_for_no_fresh_process(&texts)) as the_text_of_a_target_that_a_row_names {
+        let texts: [&str; 0] = [];
+
+        when it_calls_the_function_that_starts_a_fresh_process {
+            let texts = [
+                "fn main() { process::fresh(\"r\", \"c\"); }",
+                "fn main() { support::process::fresh(\"r\", \"c\"); }",
+                "lets_expect! { expect(process::fresh(\"process_role\", case)) as x { to y { equal(1) } } }",
+                "fn main() { process :: fresh_within(limit, \"r\", \"c\"); }",
+            ];
+            to is_taken_for_one_that_starts_fresh_processes { equal(Vec::<&str>::new()) }
+        }
+
+        when it_only_names_that_function {
+            let texts = [
+                "fn main() { let _ = \"process::fresh()\"; }",
+                "// process::fresh()\nfn main() {}",
+                "/* process::fresh() */ fn main() {}",
+                "/// process::fresh()\nfn main() {}",
+                "use support::process::fresh;",
+                "fn main() { process::freshen(); }",
+            ];
+            to is_taken_for_one_that_starts_none {
+                equal(vec![
+                    "fn main() { let _ = \"process::fresh()\"; }",
+                    "// process::fresh()\nfn main() {}",
+                    "/* process::fresh() */ fn main() {}",
+                    "/// process::fresh()\nfn main() {}",
+                    "use support::process::fresh;",
+                    "fn main() { process::freshen(); }",
+                ])
             }
         }
     }

@@ -1,0 +1,11 @@
+about = "the walk does not take the content of an attribute in the body of a test module for test code"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_the_body_of_a_macro::when_it_stands_in_the_body_of_a_test_module::to_is_not_reported",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            place: Place::Macro,\n            root: false,\n            test_code: self.test_code,\n"
+replace = "            place: Place::Macro,\n            root: false,\n            test_code: false,\n"

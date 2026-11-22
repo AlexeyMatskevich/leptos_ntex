@@ -1,0 +1,12 @@
+about = "the table takes a target whose text names process::fresh in a literal, a comment or a path for one that starts fresh processes"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_text_of_a_target_that_a_row_names::when_it_calls_the_function_that_starts_a_fresh_process::to_is_taken_for_one_that_starts_fresh_processes",
+    "expect_the_text_of_a_target_that_a_row_names::when_it_only_names_that_function::to_is_taken_for_one_that_starts_none",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "                Some(text) if !calls_process_fresh(target, &text) => {\n"
+replace = "                Some(text) if !text.contains(\"process::fresh\") => {\n"

@@ -1,0 +1,12 @@
+about = "the walk takes the body of a test module in the input of a macro for test code"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_a_static_in_the_body_of_a_macro::when_it_stands_in_a_test_module_in_that_body::to_is_reported_with_its_name_and_line",
+    "expect_an_output_function_in_a_source::when_it_is_in_a_test_module_in_the_input_of_a_macro::to_is_found",
+]
+
+[[edit]]
+file = "tests/platform_conditionals/state.rs"
+find = "            test_code: self.test_code || (test_module && self.place == Place::Code),\n"
+replace = "            test_code: self.test_code || test_module,\n"

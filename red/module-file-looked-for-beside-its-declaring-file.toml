@@ -8,6 +8,6 @@ fails = [
 ]
 
 [[edit]]
-file = "tests/platform_conditionals/state.rs"
-find = "    let modules = if file == \"src/lib.rs\" || base == \"mod.rs\" {\n"
+file = "tests/support/modules.rs"
+find = "    let modules = if declaring == ROOT || base == \"mod.rs\" {\n"
 replace = "    let modules = if !base.is_empty() {\n"

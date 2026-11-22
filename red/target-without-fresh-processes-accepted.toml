@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/platform_conditionals/state.rs"
-find = "                Some(text) if !text.contains(\"process::fresh\") => Some(\"starts no fresh process\"),\n"
-replace = "                Some(text) if text.is_empty() => Some(\"starts no fresh process\"),\n"
+find = "                Some(text) if !calls_process_fresh(target, &text) => {\n"
+replace = "                Some(text) if text.is_empty() => {\n"

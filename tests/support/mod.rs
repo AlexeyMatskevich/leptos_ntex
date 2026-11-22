@@ -15,6 +15,7 @@ pub mod collection;
 pub mod gate;
 pub mod h2;
 pub mod http;
+pub mod modules;
 pub mod ntex_family;
 pub mod panics;
 pub mod process;
