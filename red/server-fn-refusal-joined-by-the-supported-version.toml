@@ -1,0 +1,16 @@
+about = "apply adds the Sec-WebSocket-Version field of the supported version to each refusal of the adapter that the fields of the application join"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_rejected_server_response_completion::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_registration_is_per_path::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::when_registration_is_per_path::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::to_preserves_application_headers_and_the_payload_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::when_registration_is_per_path::to_preserves_application_headers_and_the_payload_error",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    join(response.headers_mut(), &parts.headers, authorship);\n"
+replace = "    join(response.headers_mut(), &parts.headers, authorship);\n    if matches!(authorship, Authorship::Refused) {\n        response.headers_mut().insert(\n            header::SEC_WEBSOCKET_VERSION,\n            HeaderValue::from_static(\"13\"),\n        );\n    }\n"

@@ -2596,9 +2596,10 @@ fn carry_the_application_fields_of_the_context(response: &Snapshot) -> Assertion
     ])
 }
 
-/// No transport, content, selection, freshness or handshake field that
-/// [`rejected_response_context`] sets: no line of each such name, and no
-/// line of `sec-websocket-version` with its value `999`.
+/// No transport, content, selection or freshness field that
+/// [`rejected_response_context`] sets: no line of each such name. Each leaf
+/// states the lines of `sec-websocket-version`, since a refusal of an
+/// unsupported version carries one of its own.
 fn leave_out_the_other_fields_of_the_context(response: &Snapshot) -> AssertionResult {
     let absent = [
         "content-length",
@@ -2618,18 +2619,7 @@ fn leave_out_the_other_fields_of_the_context(response: &Snapshot) -> AssertionRe
         "expires",
     ]
     .map(|name| have_header(name, None)(response));
-    let version = if response
-        .head
-        .values("sec-websocket-version")
-        .contains(&b"999".as_slice())
-    {
-        Err(AssertionError::new(vec![
-            "expected no line of sec-websocket-version with the value 999".to_owned(),
-        ]))
-    } else {
-        Ok(())
-    };
-    every(absent.into_iter().chain([version]))
+    every(absent)
 }
 
 /// The reason phrase is `expected`.
@@ -2681,14 +2671,11 @@ lets_expect! {
                 leave_out_the_other_fields_of_the_context
             }
         }
-        // The fields that the refusal of a missing version carries of its own
-        // are the matter of the specification of the refusal of a
-        // requirement; here the value of the application does not join it.
         when the_version_is_missing {
             let rejection = Rejection::MissingVersion;
             to preserves_application_headers_and_the_version_error {
                 have_status(400), have_reason("Websocket version header is required"), have_body(""),
-                have_header("content-type", None),
+                have_header("content-type", None), have_header("sec-websocket-version", None),
                 have_header_lines("cache-control", &["no-store"]),
                 carry_the_application_fields_of_the_context,
                 leave_out_the_other_fields_of_the_context
@@ -2697,7 +2684,7 @@ lets_expect! {
                 let per_path = true;
                 to preserves_application_headers_and_the_version_error {
                     have_status(400), have_reason("Websocket version header is required"), have_body(""),
-                    have_header("content-type", None),
+                    have_header("content-type", None), have_header("sec-websocket-version", None),
                     have_header_lines("cache-control", &["no-store"]),
                     carry_the_application_fields_of_the_context,
                     leave_out_the_other_fields_of_the_context
