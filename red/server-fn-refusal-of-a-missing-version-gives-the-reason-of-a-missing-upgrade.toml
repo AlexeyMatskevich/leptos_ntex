@@ -1,0 +1,12 @@
+about = "the refusal of a handshake without a Sec-WebSocket-Version field gives the reason phrase of a handshake without an Upgrade field"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::when_registration_is_per_path::to_preserves_application_headers_and_the_version_error",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::VersionPresent => \"Websocket version header is required\",\n"
+replace = "            Self::VersionPresent => \"No WebSocket UPGRADE header found\",\n"

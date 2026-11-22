@@ -1,7 +1,7 @@
 use super::*;
 use crate::server_fn::{request::NtexRequest, response::NtexServerResponse};
 use crate::tests::support::http::{
-    Call, Snapshot, Taken, have_body, have_header, have_header_lines, have_header_members,
+    Call, Snapshot, Taken, contain, have_body, have_header, have_header_lines, have_header_members,
     have_status, omit,
 };
 use crate::{handle_server_fns, register_explicit, register_leptos_routes};
@@ -540,6 +540,32 @@ fn on_every_mount(
     assertion: impl Fn(&Snapshot) -> AssertionResult,
 ) -> impl Fn(&Vec<(Mount, Snapshot)>) -> AssertionResult {
     on_each("on", assertion)
+}
+
+/// `assertion` over the responses of `mounts`, naming the mounts on which it
+/// fails and the mounts of `mounts` without a response.
+fn on_mounts(
+    mounts: &'static [Mount],
+    assertion: impl Fn(&Snapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(Mount, Snapshot)>) -> AssertionResult {
+    move |answers| {
+        let failures = mounts
+            .iter()
+            .filter_map(|mount| {
+                let Some((_, response)) = answers.iter().find(|(label, _)| label == mount) else {
+                    return Some(format!("on {mount:?}: no response"));
+                };
+                assertion(response)
+                    .err()
+                    .map(|error| format!("on {mount:?}: {}", error.message.join("; ")))
+            })
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(failures))
+        }
+    }
 }
 
 /// `assertion` over the response of each way of serving the function,
@@ -1188,71 +1214,74 @@ enum LateRegistration {
     AddsAPath,
 }
 
-/// The answers of an application to a call of the function of a late
-/// registration: its status and body, and the status of a `PUT` to its path
-/// with the methods of its `Allow` field in the order of their names.
-type LateAnswers = ((StatusCode, String), (StatusCode, Vec<String>));
+/// The answers, on each mount, to a call of the function of a late
+/// registration and to a `PUT` at its path, before that registration and
+/// after it.
+#[derive(Debug)]
+struct LateAnswers {
+    called_before: Vec<(Mount, Snapshot)>,
+    put_before: Vec<(Mount, Snapshot)>,
+    called_after: Vec<(Mount, Snapshot)>,
+    put_after: Vec<(Mount, Snapshot)>,
+}
 
 /// The answers of `app` to a call of `method` at `path` and to a `PUT` at
 /// `path`.
 async fn late_answers<E: std::fmt::Debug + 'static>(
     app: &ntex::service::Pipeline<ntex::http::Request, ntex::http::Response, E>,
     path: &str,
-    method: &Method,
-) -> LateAnswers {
-    let call = test::TestRequest::with_uri(path)
-        .method(method.clone())
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header(header::ACCEPT, "application/json")
-        .to_request();
-    let response = test::call_service(app, call).await;
-    let status = response.status();
-    let body = test::read_body(response).await.to_vec();
-    let called = (status, String::from_utf8_lossy(&body).into_owned());
-    let put = test::TestRequest::with_uri(path)
-        .method(Method::PUT)
-        .to_request();
-    let response = test::call_service(app, put).await;
-    let mut allow = response
-        .headers()
-        .get(header::ALLOW)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
-        .unwrap_or_default();
-    allow.sort();
-    let refused = (response.status(), allow);
-    let _ = test::read_body(response).await;
-    (called, refused)
+    method: &'static str,
+) -> (Snapshot, Snapshot) {
+    let call = Call {
+        method,
+        target: path.to_owned(),
+        ..Call::default()
+    }
+    .header("content-type", "application/x-www-form-urlencoded")
+    .header("accept", "application/json");
+    let called = support::http::call(app, call).await;
+    let put = Call {
+        method: "PUT",
+        target: path.to_owned(),
+        ..Call::default()
+    };
+    (called, support::http::call(app, put).await)
 }
 
 /// The answers, on each mount, of an application built before the one call
 /// of `register_explicit` that `late` names: before that call and after it.
 /// The applications of all mounts are built before that call, since a method
 /// that the call adds stays in the registry for the rest of the process.
-async fn answers_after_a_late_registration(
-    late: LateRegistration,
-) -> Vec<(Mount, (LateAnswers, LateAnswers))> {
+async fn answers_after_a_late_registration(late: LateRegistration) -> LateAnswers {
     let mut apps = Vec::new();
     for mount in Mount::ALL {
         apps.push((mount, test::init_service(mount.on(NtexApp::new())).await));
     }
     let (path, method) = match late {
-        LateRegistration::ReplacesTheFunctionOfAMethod => (Replaceable::PATH, Method::POST),
-        LateRegistration::AddsAMethodToAPath => (GainedGet::PATH, Method::GET),
-        LateRegistration::AddsAPath => (RegisteredLate::PATH, Method::POST),
+        LateRegistration::ReplacesTheFunctionOfAMethod => (Replaceable::PATH, "POST"),
+        LateRegistration::AddsAMethodToAPath => (GainedGet::PATH, "GET"),
+        LateRegistration::AddsAPath => (RegisteredLate::PATH, "POST"),
     };
-    let mut before = Vec::new();
-    for (_, app) in &apps {
-        before.push(late_answers(app, path, &method).await);
+    let mut answers = LateAnswers {
+        called_before: Vec::new(),
+        put_before: Vec::new(),
+        called_after: Vec::new(),
+        put_after: Vec::new(),
+    };
+    for (mount, app) in &apps {
+        let (called, put) = late_answers(app, path, method).await;
+        answers.called_before.push((*mount, called));
+        answers.put_before.push((*mount, put));
     }
     match late {
         LateRegistration::ReplacesTheFunctionOfAMethod => register_explicit::<Replacement>(),
         LateRegistration::AddsAMethodToAPath => register_explicit::<GainedGet>(),
         LateRegistration::AddsAPath => register_explicit::<RegisteredLate>(),
     }
-    let mut answers = Vec::new();
-    for ((mount, app), before) in apps.iter().zip(before) {
-        answers.push((*mount, (before, late_answers(app, path, &method).await)));
+    for (mount, app) in &apps {
+        let (called, put) = late_answers(app, path, method).await;
+        answers.called_after.push((*mount, called));
+        answers.put_after.push((*mount, put));
     }
     answers
 }
@@ -1273,30 +1302,6 @@ async fn answer_inside_a_scope() -> Snapshot {
         .header("accept", "application/json")
         .body(["name=Bob"]);
     support::http::call(&app, call).await
-}
-
-/// The status of the answer of an application on each mount to a `PUT` to
-/// the path of [`TwoMethodsGet`] and [`TwoMethodsPost`], with the methods of
-/// its `Allow` field in the order of their names.
-async fn allowed_at_a_path_of_two_methods() -> Vec<(Mount, (StatusCode, Vec<String>))> {
-    let mut answers = Vec::new();
-    for mount in Mount::ALL {
-        let app = test::init_service(mount.on(NtexApp::new())).await;
-        let request = test::TestRequest::with_uri(TwoMethodsPost::PATH)
-            .method(Method::PUT)
-            .to_request();
-        let response = test::call_service(&app, request).await;
-        let mut allow = response
-            .headers()
-            .get(header::ALLOW)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
-            .unwrap_or_default();
-        allow.sort();
-        answers.push((mount, (response.status(), allow)));
-        let _ = test::read_body(response).await;
-    }
-    answers
 }
 
 /// The status of the answer of a handler of the application in
@@ -1519,13 +1524,10 @@ lets_expect! {
             }
         }
     }
-    expect(support::runtime::run(allowed_at_a_path_of_two_methods)) as a_wrong_method_at_a_path_of_two_functions {
+    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: TwoMethodsPost::PATH.into(), method: "PUT", body: String::new(), ..Default::default() }))) as a_wrong_method_at_a_path_of_two_functions {
         to is_answered_405_with_both_methods_on_every_mount {
-            equal(vec![
-                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
-                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
-                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
-            ])
+            on_every_mount(have_status(405)),
+            on_every_mount(have_header_members("allow", &["GET", "POST"]))
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: TwoMethodsGet::PATH.into(), method, body: String::new(), ..Default::default() }))) as a_call_of_a_path_of_two_functions {
@@ -1624,30 +1626,46 @@ lets_expect! {
     expect(support::runtime::run(move || answers_after_a_late_registration(late))) as a_function_registered_after_the_build {
         let late = LateRegistration::ReplacesTheFunctionOfAMethod;
         to is_the_function_that_answers_on_every_mount {
-            equal(vec![
-                (Mount::CatchAll, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
-                (Mount::PerPathConfig, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
-                (Mount::PerPathApp, (((StatusCode::OK, "\"registered first\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
-            ])
+            have(&called_before) { on_every_mount(have_status(200)), on_every_mount(have_body("\"registered first\"")) },
+            have(&put_before) { on_every_mount(have_status(405)), on_every_mount(have_header_members("allow", &["POST"])) },
+            have(&called_after) { on_every_mount(have_status(200)), on_every_mount(have_body("\"registered later\"")) },
+            have(&put_after) { on_every_mount(have_status(405)), on_every_mount(have_header_members("allow", &["POST"])) }
         }
         when it_adds_a_method_to_the_path_of_a_function {
             let late = LateRegistration::AddsAMethodToAPath;
             to is_served_and_allowed_on_every_mount {
-                equal(vec![
-                    (Mount::CatchAll, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
-                    (Mount::PerPathConfig, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
-                    (Mount::PerPathApp, (((StatusCode::METHOD_NOT_ALLOWED, "Server function at route /api/gains_a_method does not accept method GET.".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])), ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])))),
-                ])
+                have(&called_before) { on_every_mount(have_status(405)), on_every_mount(have_body("Server function at route /api/gains_a_method does not accept method GET.")) },
+                have(&put_before) { on_every_mount(have_status(405)), on_every_mount(have_header_members("allow", &["POST"])) },
+                have(&called_after) { on_every_mount(have_status(200)), on_every_mount(have_body("\"gained a method\"")) },
+                have(&put_after) { on_every_mount(have_status(405)), on_every_mount(have_header_members("allow", &["GET", "POST"])) }
             }
         }
         when it_adds_a_path {
             let late = LateRegistration::AddsAPath;
             to is_served_by_the_catch_all_alone {
-                equal(vec![
-                    (Mount::CatchAll, (((StatusCode::BAD_REQUEST, MISSING_DIAGNOSTIC.replace("/api/does_not_exist", "/api/registered_late")), (StatusCode::BAD_REQUEST, Vec::new())), ((StatusCode::OK, "\"registered late\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()])))),
-                    (Mount::PerPathConfig, (((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())), ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())))),
-                    (Mount::PerPathApp, (((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())), ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new())))),
-                ])
+                have(&called_before) {
+                    on_mounts(&[Mount::CatchAll], have_status(400)),
+                    on_mounts(&[Mount::CatchAll], contain("Could not find a server function at the route /api/registered_late.")),
+                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_mounts(&Mount::BY_PATH, have_body(""))
+                },
+                have(&put_before) {
+                    on_mounts(&[Mount::CatchAll], have_status(400)),
+                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_every_mount(have_header("allow", None))
+                },
+                have(&called_after) {
+                    on_mounts(&[Mount::CatchAll], have_status(200)),
+                    on_mounts(&[Mount::CatchAll], have_body("\"registered late\"")),
+                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_mounts(&Mount::BY_PATH, have_body(""))
+                },
+                have(&put_after) {
+                    on_mounts(&[Mount::CatchAll], have_status(405)),
+                    on_mounts(&[Mount::CatchAll], have_header_members("allow", &["POST"])),
+                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_mounts(&Mount::BY_PATH, have_header("allow", None))
+                }
             }
         }
     }
@@ -2563,54 +2581,82 @@ async fn rejected_response(rejection: Rejection, per_path: bool) -> Snapshot {
     support::http::call(&app, call).await
 }
 
-fn completed_rejection(rejection: Rejection) -> impl Fn(&Snapshot) -> AssertionResult {
-    move |response| {
-        let (status, body, content_type) = match rejection {
-            Rejection::PayloadOverflow => (
-                413,
-                "payload exceeds limit of 1 bytes",
-                Some("text/plain; charset=utf-8"),
-            ),
-            _ => (400, "", None),
-        };
-        have_status(status)(response)?;
-        have_body(body)(response)?;
-        have_header("content-type", content_type)(response)?;
-        for name in [
-            "content-length",
-            "content-encoding",
-            "content-range",
-            "content-language",
-            "content-location",
-            "transfer-encoding",
-            "etag",
-            "last-modified",
-            "accept-ranges",
-            "content-disposition",
-            "content-digest",
-            "repr-digest",
-            "digest",
-            "content-x-unknown",
-        ] {
-            have_header(name, None)(response)?;
-        }
-        have_header("content-security-policy", Some("default-src 'self'"))(response)?;
-        have_header("expires", None)(response)?;
-        have_header("location", Some("/account"))(response)?;
-        have_header_lines("cache-control", &["no-store"])(response)?;
+/// The fields of the application class that [`rejected_response_context`]
+/// sets, with the values of each in the order it sets them.
+fn carry_the_application_fields_of_the_context(response: &Snapshot) -> AssertionResult {
+    every([
+        have_header("location", Some("/account"))(response),
+        have_header("content-security-policy", Some("default-src 'self'"))(response),
         have_header_lines(
             "set-cookie",
             &["session=one; HttpOnly", "csrf=two; SameSite=Lax"],
-        )(response)?;
-        have_header_lines("vary", &["Accept", "Origin"])(response)?;
-        have_header_lines("x-application", &["first", "second"])(response)?;
-        let versions: &'static [&'static str] =
-            if matches!(rejection, Rejection::UnsupportedVersion) {
-                &["13"]
-            } else {
-                &[]
-            };
-        have_header_lines("sec-websocket-version", versions)(response)
+        )(response),
+        have_header_lines("vary", &["Accept", "Origin"])(response),
+        have_header_lines("x-application", &["first", "second"])(response),
+    ])
+}
+
+/// No transport, content, selection, freshness or handshake field that
+/// [`rejected_response_context`] sets: no line of each such name, and no
+/// line of `sec-websocket-version` with its value `999`.
+fn leave_out_the_other_fields_of_the_context(response: &Snapshot) -> AssertionResult {
+    let absent = [
+        "content-length",
+        "transfer-encoding",
+        "content-encoding",
+        "content-range",
+        "etag",
+        "last-modified",
+        "accept-ranges",
+        "content-digest",
+        "digest",
+        "content-x-unknown",
+        "content-language",
+        "content-location",
+        "content-disposition",
+        "repr-digest",
+        "expires",
+    ]
+    .map(|name| have_header(name, None)(response));
+    let version = if response
+        .head
+        .values("sec-websocket-version")
+        .contains(&b"999".as_slice())
+    {
+        Err(AssertionError::new(vec![
+            "expected no line of sec-websocket-version with the value 999".to_owned(),
+        ]))
+    } else {
+        Ok(())
+    };
+    every(absent.into_iter().chain([version]))
+}
+
+/// The reason phrase is `expected`.
+fn have_reason(expected: &'static str) -> impl Fn(&Snapshot) -> AssertionResult {
+    move |snapshot| {
+        if snapshot.head.reason == expected {
+            Ok(())
+        } else {
+            Err(AssertionError::new(vec![format!(
+                "expected the reason phrase {expected:?}, got {:?}",
+                snapshot.head.reason
+            )]))
+        }
+    }
+}
+
+/// Every failure of `results`.
+fn every(results: impl IntoIterator<Item = AssertionResult>) -> AssertionResult {
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(Result::err)
+        .flat_map(|error| error.message)
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AssertionError::new(failures))
     }
 }
 
@@ -2618,33 +2664,84 @@ lets_expect! {
     expect(support::runtime::run(move || rejected_response(rejection, per_path))) as rejected_server_response_completion {
         let rejection = Rejection::MissingUpgrade;
         let per_path = false;
-        to preserves_application_headers_and_the_handshake_error { completed_rejection(rejection) }
+        to preserves_application_headers_and_the_handshake_error {
+            have_status(400), have_reason("No WebSocket UPGRADE header found"), have_body(""),
+            have_header("content-type", None), have_header("sec-websocket-version", None),
+            have_header_lines("cache-control", &["no-store"]),
+            carry_the_application_fields_of_the_context,
+            leave_out_the_other_fields_of_the_context
+        }
         when registration_is_per_path {
             let per_path = true;
-            to preserves_application_headers_and_the_handshake_error { completed_rejection(rejection) }
+            to preserves_application_headers_and_the_handshake_error {
+                have_status(400), have_reason("No WebSocket UPGRADE header found"), have_body(""),
+                have_header("content-type", None), have_header("sec-websocket-version", None),
+                have_header_lines("cache-control", &["no-store"]),
+                carry_the_application_fields_of_the_context,
+                leave_out_the_other_fields_of_the_context
+            }
         }
+        // The fields that the refusal of a missing version carries of its own
+        // are the matter of the specification of the refusal of a
+        // requirement; here the value of the application does not join it.
         when the_version_is_missing {
             let rejection = Rejection::MissingVersion;
-            to preserves_application_headers_and_the_version_error { completed_rejection(rejection) }
+            to preserves_application_headers_and_the_version_error {
+                have_status(400), have_reason("Websocket version header is required"), have_body(""),
+                have_header("content-type", None),
+                have_header_lines("cache-control", &["no-store"]),
+                carry_the_application_fields_of_the_context,
+                leave_out_the_other_fields_of_the_context
+            }
             when registration_is_per_path {
                 let per_path = true;
-                to preserves_application_headers_and_the_version_error { completed_rejection(rejection) }
+                to preserves_application_headers_and_the_version_error {
+                    have_status(400), have_reason("Websocket version header is required"), have_body(""),
+                    have_header("content-type", None),
+                    have_header_lines("cache-control", &["no-store"]),
+                    carry_the_application_fields_of_the_context,
+                    leave_out_the_other_fields_of_the_context
+                }
             }
         }
         when the_version_is_unsupported {
             let rejection = Rejection::UnsupportedVersion;
-            to preserves_application_headers_and_the_supported_version { completed_rejection(rejection) }
+            to preserves_application_headers_and_the_supported_version {
+                have_status(400), have_reason("Unsupported version"), have_body(""),
+                have_header("content-type", None), have_header_lines("sec-websocket-version", &["13"]),
+                have_header_lines("cache-control", &["no-store"]),
+                carry_the_application_fields_of_the_context,
+                leave_out_the_other_fields_of_the_context
+            }
             when registration_is_per_path {
                 let per_path = true;
-                to preserves_application_headers_and_the_supported_version { completed_rejection(rejection) }
+                to preserves_application_headers_and_the_supported_version {
+                    have_status(400), have_reason("Unsupported version"), have_body(""),
+                    have_header("content-type", None), have_header_lines("sec-websocket-version", &["13"]),
+                    have_header_lines("cache-control", &["no-store"]),
+                    carry_the_application_fields_of_the_context,
+                    leave_out_the_other_fields_of_the_context
+                }
             }
         }
         when the_payload_exceeds_the_budget {
             let rejection = Rejection::PayloadOverflow;
-            to preserves_application_headers_and_the_payload_error { completed_rejection(rejection) }
+            to preserves_application_headers_and_the_payload_error {
+                have_status(413), have_body("payload exceeds limit of 1 bytes"),
+                have_header("content-type", Some("text/plain; charset=utf-8")), have_header("sec-websocket-version", None),
+                have_header_lines("cache-control", &["no-store"]),
+                carry_the_application_fields_of_the_context,
+                leave_out_the_other_fields_of_the_context
+            }
             when registration_is_per_path {
                 let per_path = true;
-                to preserves_application_headers_and_the_payload_error { completed_rejection(rejection) }
+                to preserves_application_headers_and_the_payload_error {
+                    have_status(413), have_body("payload exceeds limit of 1 bytes"),
+                    have_header("content-type", Some("text/plain; charset=utf-8")), have_header("sec-websocket-version", None),
+                    have_header_lines("cache-control", &["no-store"]),
+                    carry_the_application_fields_of_the_context,
+                    leave_out_the_other_fields_of_the_context
+                }
             }
         }
     }

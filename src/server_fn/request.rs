@@ -847,7 +847,7 @@ mod tests {
             when the_bytes_are_invalid_utf8 {
                 let bytes: &'static [u8] = b"ok\xff";
                 to reports_the_structured_utf8_error {
-                    equal(Err(BodyError::Args("invalid utf-8 sequence of 1 bytes from index 2".to_string())))
+                    equal(Err(BodyError::Args(String::from_utf8(bytes.to_vec()).unwrap_err().to_string())))
                 }
             }
         }
@@ -877,7 +877,7 @@ mod tests {
     lets_expect! {
         expect(stream_body(Err(ntex::http::error::PayloadError::Incomplete(None)))) as payload_transport_failure {
             to preserves_the_cause_and_stops_before_the_trailing_chunk {
-                have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Err(BodyError::Args("A payload reached EOF, but is not complete. With error: None".to_string()))]),
+                have(items) equal(vec![Ok(b"AAAAAA".to_vec()), Err(BodyError::Args(ntex::http::error::PayloadError::Incomplete(None).to_string()))]),
             }
         }
     }
