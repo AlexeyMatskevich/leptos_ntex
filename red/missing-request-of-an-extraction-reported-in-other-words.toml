@@ -1,0 +1,9 @@
+about = "extract reports a context without a request with a message other than the one of leptos_actix"
+spec = "tests/request_access.rs"
+target = "request_access"
+fails = ["expect_managed_request_extraction::when_the_context_holds_no_request::to_reports_the_missing_request_before_extraction"]
+
+[[edit]]
+file = "src/extract.rs"
+find = "\"HttpRequest should have been provided via context\".to_string(),"
+replace = "\"the request should have been provided via context\".to_string(),"

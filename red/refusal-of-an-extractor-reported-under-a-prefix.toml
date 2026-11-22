@@ -1,0 +1,9 @@
+about = "extract reports the refusal of an extractor as its text under a prefix rather than as that text alone"
+spec = "tests/request_access.rs"
+target = "request_access"
+fails = ["expect_managed_request_extraction::when_the_extractor_refuses_the_request::to_reports_the_refusal_of_the_extractor"]
+
+[[edit]]
+file = "src/extract.rs"
+find = ".map_err(|e| ServerFnErrorErr::ServerError(e.to_string()))"
+replace = ".map_err(|e| ServerFnErrorErr::ServerError(format!(\"The extractor failed: {e}\")))"
