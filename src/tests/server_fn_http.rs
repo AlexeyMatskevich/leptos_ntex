@@ -495,13 +495,23 @@ impl Mount {
 }
 
 /// What serves the server functions of a specification.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Registration {
     /// The routes of the mount of the adapter.
     Mounted(Mount),
     /// A handler of the application that runs the service of
     /// `get_server_fn_service` and returns its response.
     OwnHandler,
+}
+
+impl Registration {
+    /// Each mount of [`Mount::ALL`] and the handler of the application.
+    const ALL: [Self; 4] = [
+        Self::Mounted(Mount::CatchAll),
+        Self::Mounted(Mount::PerPathConfig),
+        Self::Mounted(Mount::PerPathApp),
+        Self::OwnHandler,
+    ];
 }
 
 /// The responses to `spec` on each mount of [`Mount::ALL`], each from an
@@ -514,18 +524,45 @@ async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, Snapshot)> {
     answers
 }
 
+/// The responses to `spec` from each way of [`Registration::ALL`], each from
+/// an application of its own.
+async fn served_each_way(spec: RequestSpec) -> Vec<(Registration, Snapshot)> {
+    let mut answers = Vec::new();
+    for registration in Registration::ALL {
+        answers.push((registration, served(spec.clone(), registration).await));
+    }
+    answers
+}
+
 /// `assertion` over the response of each mount, naming the mounts on which
 /// it fails.
 fn on_every_mount(
     assertion: impl Fn(&Snapshot) -> AssertionResult,
 ) -> impl Fn(&Vec<(Mount, Snapshot)>) -> AssertionResult {
+    on_each("on", assertion)
+}
+
+/// `assertion` over the response of each way of serving the function,
+/// naming the ways on which it fails.
+fn each_way(
+    assertion: impl Fn(&Snapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(Registration, Snapshot)>) -> AssertionResult {
+    on_each("served by", assertion)
+}
+
+/// `assertion` over each response of a list, naming after `by` the labels of
+/// the responses on which it fails.
+fn on_each<L: std::fmt::Debug>(
+    by: &'static str,
+    assertion: impl Fn(&Snapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(L, Snapshot)>) -> AssertionResult {
     move |answers| {
         let failures = answers
             .iter()
-            .filter_map(|(mount, response)| {
+            .filter_map(|(label, response)| {
                 assertion(response)
                     .err()
-                    .map(|error| format!("on {mount:?}: {}", error.message.join("; ")))
+                    .map(|error| format!("{by} {label:?}: {}", error.message.join("; ")))
             })
             .collect::<Vec<_>>();
         if failures.is_empty() {
@@ -633,26 +670,107 @@ async fn answers_to_a_body_failing_after(
 fn have_client_redirect(response: &Snapshot) -> AssertionResult {
     equal(true)(&!response.head.values(REDIRECT_HEADER).is_empty())
 }
-/// One `Location` line, which leads to the form page with the error of the
-/// function in its query.
-fn carry_form_error(response: &Snapshot) -> AssertionResult {
-    let locations = response.head.values("location");
-    let location = match locations.as_slice() {
-        [only] => std::str::from_utf8(only).ok(),
-        _ => None,
+/// The error of [`AlwaysErr`] as `ServerFnError` serializes it: its variant
+/// `ServerError` and the message that `ServerFnError::new` gave it.
+const THE_ERROR_OF_ALWAYS_ERR: &str = "ServerError|boom";
+
+/// One `Location` line to `page`, whose query is the two pairs that
+/// `ServerFnUrlError::to_url` of server_fn appends for the error of
+/// [`AlwaysErr`]: `__path`, the path of the function, and `__err`, its error
+/// in base64 with the URL-safe alphabet.
+fn carry_the_error_of_the_function_to(page: &'static str) -> impl Fn(&Snapshot) -> AssertionResult {
+    move |response| {
+        let locations = response.head.values("location");
+        let read = match locations.as_slice() {
+            [only] => read_the_error_of_a_function(only),
+            _ => None,
+        };
+        let expected = (
+            page.to_owned(),
+            AlwaysErr::PATH.to_owned(),
+            THE_ERROR_OF_ALWAYS_ERR.as_bytes().to_vec(),
+        );
+        if read.as_ref() == Some(&expected) {
+            Ok(())
+        } else {
+            Err(AssertionError::new(vec![format!(
+                "expected one Location line to {page} with the error {THE_ERROR_OF_ALWAYS_ERR:?} of {}, got {:?}",
+                AlwaysErr::PATH,
+                locations
+                    .iter()
+                    .map(|line| String::from_utf8_lossy(line))
+                    .collect::<Vec<_>>()
+            )]))
+        }
+    }
+}
+
+/// The page of `location`, and the path of the function and the decoded
+/// error of its query, when that query is the pairs `__path` and `__err`, in
+/// this order, and `__err` is base64 with the URL-safe alphabet.
+fn read_the_error_of_a_function(location: &[u8]) -> Option<(String, String, Vec<u8>)> {
+    use base64::Engine as _;
+    let (page, query) = std::str::from_utf8(location).ok()?.split_once('?')?;
+    let pairs = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect::<Vec<_>>();
+    let [(path_key, function), (error_key, error)] = pairs.as_slice() else {
+        return None;
     };
-    if location
-        .is_some_and(|s| s.starts_with("/form?") && s.contains("__path=") && s.contains("__err="))
-    {
+    if path_key != "__path" || error_key != "__err" {
+        return None;
+    }
+    let error = base64::engine::general_purpose::URL_SAFE
+        .decode(error)
+        .ok()?;
+    Some((page.to_owned(), function.clone(), error))
+}
+
+/// The answer of `Res::error_response` for the error of [`AlwaysErr`]: the
+/// status 500 and the error as its body, by the rustdoc of that method in
+/// server_fn, with the path of the function in the field by which the client
+/// of server_fn tells the error of a server function; and no `Location`.
+fn be_the_error_of_the_function(response: &Snapshot) -> AssertionResult {
+    let failures = [
+        have_status(500)(response),
+        have_header("location", None)(response),
+        have_header(
+            server_fn::error::SERVER_FN_ERROR_HEADER,
+            Some(AlwaysErr::PATH),
+        )(response),
+        have_body(THE_ERROR_OF_ALWAYS_ERR)(response),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .flat_map(|error| error.message)
+    .collect::<Vec<_>>();
+    if failures.is_empty() {
         Ok(())
     } else {
-        Err(AssertionError::new(vec![format!(
-            "expected one Location line with the form error query, got {:?}",
-            locations
-                .iter()
-                .map(|line| String::from_utf8_lossy(line))
-                .collect::<Vec<_>>()
-        )]))
+        Err(AssertionError::new(failures))
+    }
+}
+/// One `Location` line, which is `path` or `path` followed by `?` and a
+/// query; the query is not read.
+fn lead_to(path: &'static str) -> impl Fn(&Snapshot) -> AssertionResult {
+    move |response| {
+        let locations = response.head.values("location");
+        match locations.as_slice() {
+            [only]
+                if only
+                    .strip_prefix(path.as_bytes())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?")) =>
+            {
+                Ok(())
+            }
+            _ => Err(AssertionError::new(vec![format!(
+                "expected one Location line to {path}, got {:?}",
+                locations
+                    .iter()
+                    .map(|line| String::from_utf8_lossy(line))
+                    .collect::<Vec<_>>()
+            )])),
+        }
     }
 }
 fn form_spec(accept: &'static str, referer: Option<&'static str>, error: bool) -> RequestSpec {
@@ -674,6 +792,20 @@ fn form_spec(accept: &'static str, referer: Option<&'static str>, error: bool) -
 fn form_spec_with_two_host_lines(referer: Option<&'static str>, error: bool) -> RequestSpec {
     RequestSpec {
         hosts: vec!["example.test:8080", "other.test"],
+        ..form_spec("text/html", referer, error)
+    }
+}
+/// The form post of [`form_spec`] with the `Accept` field lines `accept`
+/// and the `Host` field lines `hosts`.
+fn form_post(
+    accept: Vec<&'static str>,
+    hosts: Vec<&'static str>,
+    referer: Option<&'static str>,
+    error: bool,
+) -> RequestSpec {
+    RequestSpec {
+        accept,
+        hosts,
         ..form_spec("text/html", referer, error)
     }
 }
@@ -1455,6 +1587,10 @@ lets_expect! {
         to normalize_same_origin { have_status(302), have_header("location", Some("/form")) }
         when referer_is_missing { let referer = None; to use_root { have_status(302), have_header("location", Some("/")) } }
         when referer_has_a_query { let referer = Some("http://example.test:8080/form?step=2"); to keep_the_query { have_status(302), have_header("location", Some("/form?step=2")) } }
+        when referer_carries_the_error_of_an_earlier_post {
+            let referer = Some("http://example.test:8080/form?__path=%2Fapi%2Falways_err&__err=AA");
+            to open_the_form_page_without_the_earlier_error { have_status(302), have_header("location", Some("/form")) }
+        }
         when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
         when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
         when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
@@ -1465,6 +1601,10 @@ lets_expect! {
             let accept = "text/html;q=0";
             to preserve_dependency_redirect { have_status(302), have_header("location", Some("/form")) }
             when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
+        }
+        when the_accept_does_not_contain_html {
+            let accept = "application/json";
+            to answer_with_the_result_of_the_function { have_status(200), have_header("location", None), have_body("\"Hello, Alice\"") }
         }
         when registration_is_per_path {
             let mount = Mount::PerPathConfig;
@@ -1486,21 +1626,86 @@ lets_expect! {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
         let mount = Mount::CatchAll;
-        to preserve_form_error { have_status(302), carry_form_error }
+        to preserve_form_error { have_status(302), carry_the_error_of_the_function_to("/form") }
+        when referer_is_missing {
+            let referer = None;
+            to send_the_browser_to_the_root { have_status(302), lead_to("/") }
+        }
+        when referer_is_a_path {
+            let referer = Some("/form");
+            to send_the_browser_to_the_form_page { have_status(302), lead_to("/form") }
+        }
         when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when html_has_zero_quality {
             let accept = "text/html;q=0";
-            to preserve_form_error { have_status(302), carry_form_error }
+            to preserve_form_error { have_status(302), carry_the_error_of_the_function_to("/form") }
             when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
+        }
+        when the_accept_does_not_contain_html {
+            let accept = "application/json";
+            to answer_with_the_error_of_the_function { be_the_error_of_the_function }
         }
         when registration_is_per_path {
             let mount = Mount::PerPathConfig;
             when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
             when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
             when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(500), have_header("location", None) } }
+        }
+    }
+    // A form post without JavaScript, by each way that serves its function:
+    // the way does not change where its form redirect leads.
+    expect(support::runtime::run(move || served_each_way(form_post(accept, hosts, referer, error)))) as a_form_post_however_its_function_is_served {
+        let accept = vec!["text/html"];
+        let hosts = vec!["example.test:8080"];
+        let referer = Some("http://example.test:8080/form");
+        let error = false;
+        to return_to_the_form_page { each_way(have_status(302)), each_way(have_header("location", Some("/form"))) }
+        when referer_is_missing {
+            let referer = None;
+            to return_to_the_root { each_way(have_status(302)), each_way(have_header("location", Some("/"))) }
+        }
+        when referer_is_a_path {
+            let referer = Some("/form");
+            to return_to_the_form_page { each_way(have_status(302)), each_way(have_header("location", Some("/form"))) }
+        }
+        when referer_has_a_query {
+            let referer = Some("http://example.test:8080/form?step=2");
+            to return_to_the_form_page_with_its_query { each_way(have_status(302)), each_way(have_header("location", Some("/form?step=2"))) }
+        }
+        when referer_has_other_origin {
+            let referer = Some("http://other.test/form");
+            to answer_with_the_result_of_the_function { each_way(have_status(200)), each_way(have_header("location", None)), each_way(have_body("\"Hello, Alice\"")) }
+        }
+        when referer_holds_a_space {
+            let referer = Some("/form page");
+            to answer_with_the_result_of_the_function { each_way(have_status(200)), each_way(have_header("location", None)), each_way(have_body("\"Hello, Alice\"")) }
+        }
+        when html_has_zero_quality {
+            let accept = vec!["text/html;q=0"];
+            to return_to_the_form_page { each_way(have_status(302)), each_way(have_header("location", Some("/form"))) }
+        }
+        when html_is_on_the_second_accept_line {
+            let accept = vec!["application/json", "text/html"];
+            to return_to_the_form_page { each_way(have_status(302)), each_way(have_header("location", Some("/form"))) }
+        }
+        when the_accept_does_not_contain_html {
+            let accept = vec!["application/json"];
+            to answer_with_the_result_of_the_function { each_way(have_status(200)), each_way(have_header("location", None)), each_way(have_body("\"Hello, Alice\"")) }
+        }
+        when the_request_has_two_host_lines {
+            let hosts = vec!["example.test:8080", "other.test"];
+            to answer_with_the_result_of_the_function { each_way(have_status(200)), each_way(have_header("location", None)), each_way(have_body("\"Hello, Alice\"")) }
+        }
+        when the_function_fails {
+            let error = true;
+            to return_to_the_form_page_with_the_error { each_way(have_status(302)), each_way(carry_the_error_of_the_function_to("/form")) }
+            when referer_has_other_origin {
+                let referer = Some("http://other.test/form");
+                to answer_with_the_error_of_the_function { each_way(be_the_error_of_the_function) }
+            }
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: vec![accept], referer, ..Default::default() }))) as middleware_redirect {
@@ -1571,7 +1776,7 @@ lets_expect! {
             to answer_with_the_response_of_the_function { have_status(200), have_header("location", None), have_body("\"Hello, Alice\"") }
             when the_function_fails {
                 let error = true;
-                to answer_with_the_error_of_the_function { have_status(500), have_header("location", None) }
+                to answer_with_the_error_of_the_function { be_the_error_of_the_function }
             }
         }
     }

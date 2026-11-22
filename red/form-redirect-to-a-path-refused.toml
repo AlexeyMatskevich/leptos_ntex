@@ -1,0 +1,20 @@
+about = "the form redirect of a server function removes a Location that begins with /, so a form post without a Referer or with a Referer that is a path is not sent back to a page"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_missing::to_send_the_browser_to_the_root",
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_a_path::to_send_the_browser_to_the_form_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_is_missing::to_return_to_the_root",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_is_a_path::to_return_to_the_form_page",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    if value.starts_with('/') {
+        return origin_relative(value);
+"""
+replace = """
+    if value.starts_with('/') {
+        return None;
+"""

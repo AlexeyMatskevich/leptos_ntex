@@ -1,0 +1,16 @@
+about = "the form redirect takes 80 and 443 for no port whatever the scheme of the origin, so a Host line with the port 443 keeps a Referer of http without a port"
+spec = "src/tests/form_redirect_origin.rs"
+target = "lib"
+fails = [
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_host_line_names_port_443::to_keeps_only_a_referer_that_is_a_path",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_x_forwarded_proto::when_the_host_line_names_port_80::to_keeps_only_a_referer_that_is_a_path",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+                && (port.is_empty() || port.trim_start_matches('0') == default) =>
+"""
+replace = """
+                && (port.is_empty() || ["80", "443", default].contains(&port.trim_start_matches('0'))) =>
+"""

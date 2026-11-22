@@ -1257,6 +1257,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Accept: text/html`, `Referer: http://example.test:8080/form` and the lines
   `Host: example.test:8080` and `Host: other.test`, 0.8.0 kept the `302` of the
   form redirect.
+- Keep the form redirect of a server function to a page of the origin of the
+  request when the authority of the page or the host of that origin names
+  the default port of the scheme and the other names no port, as the section
+  "Form redirect" of the rustdoc of `get_server_fn_service` gives. In 0.8.0,
+  a form post with `Host: example.test:80` and
+  `Referer: http://example.test/form` lost its `Location`.
 - Read the weights `q=-0`, `q=+0`, `q=0e9`, `q=.0` and `q=0.0000` of a
   `text/html` range of `Accept` in `redirect` and of a `br`, `gzip`,
   `identity` or `*` member of `Accept-Encoding` as no weight, since they are

@@ -1,0 +1,15 @@
+about = "same_origin_location compares the port of an authority as text, so an origin and a Location of which one names the default port of the scheme and the other no port differ"
+spec = "src/server_fn/handlers_origin_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::origin_specs::expect_a_location_of_another_spelling_of_the_port::to_names_the_path_of_the_location",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    let default = default_port(&origin.scheme);
+"""
+replace = """
+    let default = default_port(&origin.scheme).filter(|_| false);
+"""

@@ -1,0 +1,17 @@
+about = "NtexRequest::accepts gives text/html whatever the Accept of the request, so server_fn sends a call that does not ask for HTML back to its Referer"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_successful_form_fallback::when_the_accept_does_not_contain_html::to_answer_with_the_result_of_the_function",
+    "tests::server_fn_http::expect_failed_form_fallback::when_the_accept_does_not_contain_html::to_answer_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_accept_does_not_contain_html::to_answer_with_the_result_of_the_function",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = """
+        self.snapshot.accept.as_deref().map(Cow::Borrowed)
+"""
+replace = """
+        Some(Cow::Borrowed("text/html"))
+"""

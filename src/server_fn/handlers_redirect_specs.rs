@@ -4,11 +4,13 @@
 //! target of the last call has the origin of the request; and, for one call,
 //! by the `Host` field lines of the request, the forwarding field that it
 //! carries, the authority of its URI and its version, and by the form of the
-//! target against the origin of a request under the default `WebAppConfig`;
+//! target against the origin of a request and the query of that target under
+//! the default `WebAppConfig`;
 //! `src/tests/form_redirect_origin.rs` gives that origin over HTTP/1.1 under
 //! other configurations. And the mark that it
 //! puts on a response, by the number of calls of `Res::redirect` on it and
-//! whether the target of the last call has the origin of the request.
+//! whether the target of the last call has the origin of the request; and
+//! what it leaves of a response on which `Res::redirect` was not called.
 
 use super::*;
 use lets_expect::{AssertionError, AssertionResult, lets_expect};
@@ -112,6 +114,45 @@ lets_expect! {
                 to keeps_the_last_redirect { each_have(redirected_to_own) }
             }
         }
+    }
+}
+
+/// The `Location` of another origin of a response on which `Res::redirect`
+/// was not called.
+const ELSEWHERE: &str = "http://other.test/items/1";
+
+/// Each status from 100 to 999, with the status and the `Location` of a
+/// response with that status and the `Location` [`ELSEWHERE`], on which
+/// `Res::redirect` was not called, once [`settle_form_redirect`] settled it
+/// for a request to `http://example.test`.
+fn left_without_a_redirect_from_each_status() -> FromEachStatus {
+    let request = ntex::web::test::TestRequest::with_uri("/api/f")
+        .header("host", "example.test")
+        .to_http_request();
+    (100..=999)
+        .map(|status| {
+            let mut response =
+                HttpResponse::builder(ntex::http::StatusCode::from_u16(status).unwrap())
+                    .header(header::LOCATION, ELSEWHERE)
+                    .build();
+            settle_form_redirect(&mut response, &request);
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .map(|value| value.to_str().unwrap().to_owned());
+            (status, (response.status().as_u16(), location))
+        })
+        .collect()
+}
+
+/// A response left with its status and its `Location` [`ELSEWHERE`].
+fn left_as_it_was(status: u16) -> (u16, Option<&'static str>) {
+    (status, Some(ELSEWHERE))
+}
+
+lets_expect! {
+    expect(left_without_a_redirect_from_each_status()) as a_response_that_was_not_redirected {
+        to keeps_its_status_and_its_location { each_have(left_as_it_was) }
     }
 }
 
@@ -358,6 +399,66 @@ lets_expect! {
         when the_target_is_not_a_uri {
             let form = Form::NotAUri;
             to gives_back_the_status_before_the_redirect_without_a_location { each_be((500, None)) }
+        }
+    }
+}
+
+/// Each query of a target `/next`, as the tail after `/next`, with the
+/// reference that the redirect keeps: the target without a final `?` that
+/// is its only `?`.
+const QUERIES: [(&str, &str); 7] = [
+    ("", "/next"),
+    ("?", "/next"),
+    ("?step=2", "/next?step=2"),
+    ("??", "/next??"),
+    ("?step=2?", "/next?step=2?"),
+    ("?a?b", "/next?a?b"),
+    ("?step=2??", "/next?step=2??"),
+];
+
+/// Each request and target of a table, with what [`settled_against`] leaves
+/// for it and the reference that its redirect keeps.
+type Kept = Vec<(String, (u16, Option<String>), &'static str)>;
+
+/// Each request of [`ORIGINS`] and each query of [`QUERIES`], with what
+/// [`settled_against`] leaves for it and the target of `form` for its origin
+/// followed by that query, and the reference of that query.
+fn by_query(form: Form) -> Kept {
+    let mut settled = Vec::new();
+    for (head, origin) in ORIGINS {
+        for (query, kept) in QUERIES {
+            let target = format!("{}{query}", form.of(origin));
+            let cell = format!("{head:?} -> {target}");
+            settled.push((cell, settled_against(head, &target), kept));
+        }
+    }
+    settled
+}
+
+/// Each outcome of `settled` is the redirect to the reference of its query;
+/// the failure names each request and target whose outcome is not.
+fn each_keep_its_reference() -> impl Fn(&Kept) -> AssertionResult {
+    |settled| {
+        let others = settled
+            .iter()
+            .filter(|(_, outcome, kept)| *outcome != (302, Some((*kept).to_owned())))
+            .map(|(cell, outcome, _)| format!("{cell}: {outcome:?}"))
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(others))
+        }
+    }
+}
+
+lets_expect! {
+    expect(by_query(form)) as the_query_of_a_redirect_settled_against_the_origin_of_the_request {
+        let form = Form::OfTheOrigin;
+        to keeps_the_reference_without_a_final_question_mark_that_is_its_only_one { each_keep_its_reference() }
+        when the_target_is_a_path {
+            let form = Form::Path;
+            to keeps_the_reference_without_a_final_question_mark_that_is_its_only_one { each_keep_its_reference() }
         }
     }
 }

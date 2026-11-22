@@ -1,0 +1,20 @@
+about = "settle_form_redirect removes the Location of a 302 response on which Res::redirect was not called"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_a_response_that_was_not_redirected::to_keeps_its_status_and_its_location",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    let Some(Redirected { replaced }) = redirected else {
+        return;
+"""
+replace = """
+    let Some(Redirected { replaced }) = redirected else {
+        if response.status().as_u16() == 302 {
+            response.headers_mut().remove(header::LOCATION);
+        }
+        return;
+"""

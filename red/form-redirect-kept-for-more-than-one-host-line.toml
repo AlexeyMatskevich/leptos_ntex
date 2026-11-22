@@ -4,6 +4,7 @@ target = "lib"
 fails = [
     "tests::server_fn_http::expect_form_fallback_with_two_host_lines::to_omit_location",
     "tests::server_fn_http::expect_form_fallback_with_two_host_lines::when_the_function_fails::to_preserve_error_status",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_request_has_two_host_lines::to_answer_with_the_result_of_the_function",
 ]
 
 [[edit]]

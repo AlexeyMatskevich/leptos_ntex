@@ -442,11 +442,13 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 ///
 /// - A `Location` that begins with `/` names itself; an absolute URI whose
 ///   scheme and authority equal those of that origin, ignoring ASCII case,
-///   names its path and query. When each byte of the reference that the
-///   `Location` names is printable ASCII other than space (`!` to `~`), its
-///   first byte is `/` and its second byte, if it has one, is neither `/` nor
-///   `\`, the `Location` becomes that reference, without a final `?` that is
-///   its only `?`.
+///   names its path and query. When the scheme of that origin is `http` or
+///   `https`, a port that is empty or the decimal number `80` or `443`
+///   respectively counts in both authorities as no port. When each byte of
+///   the reference that the `Location` names is printable ASCII other than
+///   space (`!` to `~`), its first byte is `/` and its second byte, if it has
+///   one, is neither `/` nor `\`, the `Location` becomes that reference,
+///   without a final `?` that is its only `?`.
 /// - Otherwise the `Location` is removed, and the response gets back the
 ///   status that it had before the first call of `Res::redirect` on it.
 ///

@@ -6,6 +6,15 @@ fails = [
     "tests::server_fn_http::expect_failed_form_fallback::to_preserve_form_error",
     "tests::server_fn_http::expect_failed_form_fallback::when_referer_has_other_origin::to_preserve_error_status",
     "tests::server_fn_http::expect_form_redirect_of_a_service_run_by_the_application::when_the_referer_belongs_to_another_origin::to_answer_with_the_response_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::to_return_to_the_form_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_has_a_query::to_return_to_the_form_page_with_its_query",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_has_other_origin::to_answer_with_the_result_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_holds_a_space::to_answer_with_the_result_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_html_has_zero_quality::to_return_to_the_form_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_html_is_on_the_second_accept_line::to_return_to_the_form_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_request_has_two_host_lines::to_answer_with_the_result_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::to_return_to_the_form_page_with_the_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_has_other_origin::to_answer_with_the_error_of_the_function",
 ]
 
 [[edit]]

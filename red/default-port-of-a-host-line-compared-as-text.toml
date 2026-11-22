@@ -1,0 +1,17 @@
+about = "the form redirect compares the port of an authority as text, so a Referer without a port is refused for a Host or X-Forwarded-Host that names the default port of the scheme"
+spec = "src/tests/form_redirect_origin.rs"
+target = "lib"
+fails = [
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_host_line_names_port_80::to_keeps_a_referer_of_the_host_without_the_port",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_x_forwarded_proto::when_the_host_line_names_port_443::to_keeps_a_referer_of_the_forwarded_scheme_and_the_host_without_the_port",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_x_forwarded_host::when_the_field_names_port_80::to_keeps_a_referer_of_the_forwarded_host_without_the_port",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    let default = default_port(&origin.scheme);
+"""
+replace = """
+    let default = default_port(&origin.scheme).filter(|_| false);
+"""

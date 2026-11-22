@@ -1,0 +1,18 @@
+about = "settle_form_redirect cuts the final ? of the reference that it keeps unless the ? before it ends the reference too, so a ? inside the query is taken for the only one"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_the_query_of_a_redirect_settled_against_the_origin_of_the_request::to_keeps_the_reference_without_a_final_question_mark_that_is_its_only_one",
+    "server_fn::handlers::redirect_specs::expect_the_query_of_a_redirect_settled_against_the_origin_of_the_request::when_the_target_is_a_path::to_keeps_the_reference_without_a_final_question_mark_that_is_its_only_one",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    match bytes.iter().position(|byte| *byte == b'?') {
+        Some(at) if at + 1 == bytes.len() => {
+"""
+replace = """
+    match bytes.iter().rposition(|byte| *byte == b'?') {
+        Some(at) if at + 1 == bytes.len() && !bytes.ends_with(b"??") => {
+"""

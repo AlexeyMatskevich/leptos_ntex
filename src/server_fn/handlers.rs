@@ -330,11 +330,40 @@ fn same_origin_location(origin: Option<&Origin>, value: &HeaderValue) -> Option<
     let uri = value.parse::<Uri>().ok()?;
     let scheme = uri.scheme_str()?;
     let authority = uri.authority()?.as_str();
-    if !scheme.eq_ignore_ascii_case(&origin.scheme) || !authority.eq_ignore_ascii_case(&origin.host)
+    let default = default_port(&origin.scheme);
+    if !scheme.eq_ignore_ascii_case(&origin.scheme)
+        || !without_the_port(authority, default)
+            .eq_ignore_ascii_case(without_the_port(&origin.host, default))
     {
         return None;
     }
     origin_relative(uri.path_and_query()?.as_str())
+}
+
+/// The default port of `scheme`, in any ASCII case: `80` for `http`, `443`
+/// for `https`, and none for another scheme.
+fn default_port(scheme: &str) -> Option<&'static str> {
+    if scheme.eq_ignore_ascii_case("http") {
+        Some("80")
+    } else if scheme.eq_ignore_ascii_case("https") {
+        Some("443")
+    } else {
+        None
+    }
+}
+
+/// `authority` without its last `:` and the port after it, when that port is
+/// empty or the decimal number `default`; otherwise `authority`.
+fn without_the_port<'a>(authority: &'a str, default: Option<&str>) -> &'a str {
+    match (authority.rsplit_once(':'), default) {
+        (Some((rest, port)), Some(default))
+            if port.bytes().all(|byte| byte.is_ascii_digit())
+                && (port.is_empty() || port.trim_start_matches('0') == default) =>
+        {
+            rest
+        }
+        _ => authority,
+    }
 }
 
 /// Returns `reference`, unchanged, as a header value when its bytes meet the
@@ -643,7 +672,7 @@ mod tests {
             }
 
             when the_value_uses_a_different_case_but_same_origin {
-                // `eq_ignore_ascii_case` on both scheme and authority: a
+                // Scheme and authority compare ignoring ASCII case: a
                 // mixed-case scheme/host must still be recognized as the
                 // same origin as the lowercase connection tuple.
                 let value = "HTTP://Example.Test:8080/form";
@@ -707,3 +736,7 @@ mod location_specs;
 #[cfg(test)]
 #[path = "handlers_redirect_specs.rs"]
 mod redirect_specs;
+
+#[cfg(test)]
+#[path = "handlers_origin_specs.rs"]
+mod origin_specs;

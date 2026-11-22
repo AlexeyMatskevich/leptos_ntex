@@ -1,0 +1,15 @@
+about = "same_origin_location removes 80 and 443 from the authority of a Location whatever the scheme of the origin, so an http Location with the port 443 names a reference at an origin without a port"
+spec = "src/server_fn/handlers_origin_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::origin_specs::expect_a_location_of_another_spelling_of_the_port::when_the_ports_differ::to_names_no_reference",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+        || !without_the_port(authority, default)
+"""
+replace = """
+        || !without_the_port(without_the_port(authority, Some("80")), Some("443"))
+"""

@@ -1,0 +1,18 @@
+about = "the form redirect of a server function reads its Location against the origin that ntex's ConnectionInfo gives for a request with two Host field lines"
+spec = "src/tests/form_redirect_origin.rs"
+target = "lib"
+fails = [
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_request_has_two_host_lines::to_keeps_only_a_referer_that_is_a_path",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_x_forwarded_proto::when_the_request_has_two_host_lines::to_keeps_only_a_referer_that_is_a_path",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_x_forwarded_host::when_the_request_has_two_host_lines::to_keeps_only_a_referer_that_is_a_path",
+    "tests::form_redirect_origin::expect_the_referers_that_a_form_redirect_keeps::when_the_configuration_trusts_forwarded::when_the_request_has_two_host_lines::to_keeps_only_a_referer_that_is_a_path",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+        if request.headers().get_all(header::HOST).nth(1).is_some() {
+"""
+replace = """
+        if false {
+"""

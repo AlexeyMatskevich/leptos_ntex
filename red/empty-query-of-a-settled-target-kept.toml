@@ -1,0 +1,14 @@
+about = "settle_form_redirect does not cut a final ? that is the only ? of the reference that it keeps"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_the_query_of_a_redirect_settled_against_the_origin_of_the_request::to_keeps_the_reference_without_a_final_question_mark_that_is_its_only_one",
+    "server_fn::handlers::redirect_specs::expect_the_query_of_a_redirect_settled_against_the_origin_of_the_request::when_the_target_is_a_path::to_keeps_the_reference_without_a_final_question_mark_that_is_its_only_one",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+without_an_empty_query(target)"""
+replace = """
+target"""

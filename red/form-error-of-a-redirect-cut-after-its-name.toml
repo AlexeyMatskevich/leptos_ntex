@@ -1,0 +1,23 @@
+about = "settle_form_redirect keeps the Location of a form redirect only up to the name __err=, so the page of the form gets no error of the function"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_failed_form_fallback::to_preserve_form_error",
+    "tests::server_fn_http::expect_failed_form_fallback::when_html_has_zero_quality::to_preserve_form_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::to_return_to_the_form_page_with_the_error",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+                .insert(header::LOCATION, without_an_empty_query(target));
+"""
+replace = """
+                .insert(header::LOCATION, {
+                    let bytes = target.as_bytes();
+                    match bytes.windows(7).position(|name| name == b"&__err=") {
+                        Some(at) => HeaderValue::from_bytes(&bytes[..at + 7]).unwrap(),
+                        None => without_an_empty_query(target),
+                    }
+                });
+"""

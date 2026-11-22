@@ -1,6 +1,6 @@
 //! Which `Referer` of a form post without JavaScript the service of a server
 //! function keeps as the `Location` of its form redirect, over HTTP/1.1: by
-//! the target of the request, its `Host` field line, the forwarding field
+//! the target of the request, its `Host` field lines, the forwarding field
 //! that it carries, the `WebAppConfig` of the application and the way that
 //! configuration reaches the request. A kept `Referer` comes back as `302`
 //! with `Location: /next`, a refused one as `200` without a `Location`; the
@@ -51,15 +51,19 @@ const HOST: &str = "example.test";
 /// A `Host` value that is not a `host[:port]`.
 const NOT_A_HOST: &str = "user@example.test";
 
-/// A request with [`HOST`], without a `Host` field line, and with
-/// [`NOT_A_HOST`].
-const HOSTS: [Option<&str>; 3] = [Some(HOST), None, Some(NOT_A_HOST)];
+/// The `Host` field lines of a request with [`HOST`], of one without a
+/// `Host` field line, and of one with [`NOT_A_HOST`].
+const HOSTS: [&[&str]; 3] = [&[HOST], &[], &[NOT_A_HOST]];
+
+/// The `Host` field lines of a request with [`HOST`] and another host.
+const TWO_HOST_LINES: &[&str] = &[HOST, "other.test"];
 
 /// A forwarding field of a request: its name and its value.
 type Field = Option<(&'static str, &'static str)>;
 
 const X_FORWARDED_PROTO: Field = Some(("x-forwarded-proto", "https"));
 const X_FORWARDED_HOST: Field = Some(("x-forwarded-host", "other.test"));
+const X_FORWARDED_HOST_WITH_PORT_80: Field = Some(("x-forwarded-host", "other.test:80"));
 const FORWARDED: Field = Some(("forwarded", "host=other.test;proto=https"));
 
 /// The `WebAppConfig` that the application gives to its requests.
@@ -172,12 +176,12 @@ const CANDIDATES_AND_THE_SITE: [&str; 10] = [
     "http://site.test/next",
 ];
 
-/// The requests of a table: the product of their targets, `Host` values,
-/// forwarding and the wirings of the configuration.
+/// The requests of a table: the product of their targets, `Host` field
+/// lines, forwarding and the wirings of the configuration.
 #[derive(Clone, Copy)]
 struct Requests {
     targets: &'static [&'static str],
-    hosts: &'static [Option<&'static str>],
+    hosts: &'static [&'static [&'static str]],
     forwarding: &'static [Forwarding],
     wirings: &'static [Wiring],
 }
@@ -196,11 +200,11 @@ async fn kept(requests: Requests, candidates: &'static [&'static str]) -> Kept {
         for wiring in requests.wirings {
             let connect = connector(*configuration, *wiring);
             for target in requests.targets {
-                for host in requests.hosts {
+                for hosts in requests.hosts {
                     let mut referers = Vec::new();
                     for candidate in candidates {
                         let mut call = Call::post(*target);
-                        if let Some(host) = host {
+                        for host in *hosts {
                             call = call.header("host", host);
                         }
                         if let Some((name, value)) = field {
@@ -232,7 +236,7 @@ async fn kept(requests: Requests, candidates: &'static [&'static str]) -> Kept {
                         }
                     }
                     let request = format!(
-                        "{target} host={host:?} field={field:?} {configuration:?} {wiring:?}"
+                        "{target} hosts={hosts:?} field={field:?} {configuration:?} {wiring:?}"
                     );
                     kept.push((request, referers));
                 }
@@ -267,63 +271,101 @@ fn each_keep(expected: &'static [&'static str]) -> impl Fn(&Kept) -> AssertionRe
 lets_expect! {
     expect(crate::tests::support::runtime::run(move || kept(Requests { targets, hosts, forwarding, wirings }, candidates))) as the_referers_that_a_form_redirect_keeps {
         let targets: &'static [&'static str] = &[ORIGIN_FORM];
-        let hosts: &'static [Option<&'static str>] = &[Some(HOST)];
+        let hosts: &'static [&'static [&'static str]] = &[&[HOST]];
         let forwarding: &'static [Forwarding] = &NOT_TRUSTED;
         let wirings: &'static [Wiring] = &WIRINGS;
         let candidates: &'static [&'static str] = &CANDIDATES;
 
         to keeps_a_referer_of_the_host_line { each_keep(&["/next", "http://example.test/next"]) }
         when the_request_has_no_host_line {
-            let hosts: &'static [Option<&'static str>] = &[None];
+            let hosts: &'static [&'static [&'static str]] = &[&[]];
             to keeps_a_referer_of_the_host_of_the_configuration { each_keep(&["/next", "http://localhost:8080/next"]) }
         }
         when the_host_line_is_not_a_host_and_port {
-            let hosts: &'static [Option<&'static str>] = &[Some(NOT_A_HOST)];
+            let hosts: &'static [&'static [&'static str]] = &[&[NOT_A_HOST]];
             to keeps_a_referer_of_the_host_of_the_configuration { each_keep(&["/next", "http://localhost:8080/next"]) }
+        }
+        when the_host_line_names_port_80 {
+            let hosts: &'static [&'static [&'static str]] = &[&["example.test:80"]];
+            to keeps_a_referer_of_the_host_without_the_port { each_keep(&["/next", "http://example.test/next"]) }
+        }
+        when the_host_line_names_port_443 {
+            let hosts: &'static [&'static [&'static str]] = &[&["example.test:443"]];
+            to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
+        }
+        when the_request_has_two_host_lines {
+            let hosts: &'static [&'static [&'static str]] = &[TWO_HOST_LINES];
+            to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
         }
         when the_target_has_the_authority_of_the_host_line {
             let targets: &'static [&'static str] = &[THE_AUTHORITY_OF_THE_HOST_LINE];
-            let hosts: &'static [Option<&'static str>] = &HOSTS;
+            let hosts: &'static [&'static [&'static str]] = &HOSTS;
             to keeps_a_referer_of_that_authority { each_keep(&["/next", "http://example.test/next"]) }
         }
         when the_target_has_another_authority {
             let targets: &'static [&'static str] = &[ANOTHER_AUTHORITY];
-            let hosts: &'static [Option<&'static str>] = &HOSTS;
+            let hosts: &'static [&'static [&'static str]] = &HOSTS;
             to keeps_a_referer_of_the_authority_of_the_target { each_keep(&["/next", "http://uri.test/next"]) }
         }
         when the_configuration_trusts_x_forwarded_proto {
             let forwarding: &'static [Forwarding] = &[(X_FORWARDED_PROTO, Configuration::TrustsForwarding)];
             to keeps_a_referer_of_the_forwarded_scheme_and_the_host_line { each_keep(&["/next", "https://example.test/next"]) }
             when the_request_has_no_host_line {
-                let hosts: &'static [Option<&'static str>] = &[None];
+                let hosts: &'static [&'static [&'static str]] = &[&[]];
                 to keeps_a_referer_of_the_forwarded_scheme_and_the_host_of_the_configuration { each_keep(&["/next", "https://localhost:8080/next"]) }
             }
             when the_host_line_is_not_a_host_and_port {
-                let hosts: &'static [Option<&'static str>] = &[Some(NOT_A_HOST)];
+                let hosts: &'static [&'static [&'static str]] = &[&[NOT_A_HOST]];
                 to keeps_a_referer_of_the_forwarded_scheme_and_the_host_of_the_configuration { each_keep(&["/next", "https://localhost:8080/next"]) }
+            }
+            when the_host_line_names_port_443 {
+                let hosts: &'static [&'static [&'static str]] = &[&["example.test:443"]];
+                to keeps_a_referer_of_the_forwarded_scheme_and_the_host_without_the_port { each_keep(&["/next", "https://example.test/next"]) }
+            }
+            when the_host_line_names_port_80 {
+                let hosts: &'static [&'static [&'static str]] = &[&["example.test:80"]];
+                to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
+            }
+            when the_request_has_two_host_lines {
+                let hosts: &'static [&'static [&'static str]] = &[TWO_HOST_LINES];
+                to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
             }
             when the_target_has_the_authority_of_the_host_line {
                 let targets: &'static [&'static str] = &[THE_AUTHORITY_OF_THE_HOST_LINE];
-                let hosts: &'static [Option<&'static str>] = &HOSTS;
+                let hosts: &'static [&'static [&'static str]] = &HOSTS;
                 to keeps_a_referer_of_the_forwarded_scheme_and_that_authority { each_keep(&["/next", "https://example.test/next"]) }
             }
             when the_target_has_another_authority {
                 let targets: &'static [&'static str] = &[ANOTHER_AUTHORITY];
-                let hosts: &'static [Option<&'static str>] = &HOSTS;
+                let hosts: &'static [&'static [&'static str]] = &HOSTS;
                 to keeps_a_referer_of_the_forwarded_scheme_and_the_authority_of_the_target { each_keep(&["/next", "https://uri.test/next"]) }
             }
         }
         when the_configuration_trusts_x_forwarded_host {
             let forwarding: &'static [Forwarding] = &[(X_FORWARDED_HOST, Configuration::TrustsForwarding)];
             let targets: &'static [&'static str] = &TARGETS;
-            let hosts: &'static [Option<&'static str>] = &HOSTS;
+            let hosts: &'static [&'static [&'static str]] = &HOSTS;
             to keeps_a_referer_of_the_forwarded_host { each_keep(&["/next", "http://other.test/next"]) }
+            when the_field_names_port_80 {
+                let forwarding: &'static [Forwarding] = &[(X_FORWARDED_HOST_WITH_PORT_80, Configuration::TrustsForwarding)];
+                to keeps_a_referer_of_the_forwarded_host_without_the_port { each_keep(&["/next", "http://other.test/next"]) }
+            }
+            when the_request_has_two_host_lines {
+                let targets: &'static [&'static str] = &[ORIGIN_FORM];
+                let hosts: &'static [&'static [&'static str]] = &[TWO_HOST_LINES];
+                to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
+            }
         }
         when the_configuration_trusts_forwarded {
             let forwarding: &'static [Forwarding] = &[(FORWARDED, Configuration::TrustsForwarding)];
             let targets: &'static [&'static str] = &TARGETS;
-            let hosts: &'static [Option<&'static str>] = &HOSTS;
+            let hosts: &'static [&'static [&'static str]] = &HOSTS;
             to keeps_a_referer_of_the_forwarded_scheme_and_host { each_keep(&["/next", "https://other.test/next"]) }
+            when the_request_has_two_host_lines {
+                let targets: &'static [&'static str] = &[ORIGIN_FORM];
+                let hosts: &'static [&'static [&'static str]] = &[TWO_HOST_LINES];
+                to keeps_only_a_referer_that_is_a_path { each_keep(&["/next"]) }
+            }
         }
         when the_configuration_is_secure {
             let forwarding: &'static [Forwarding] = &[(None, Configuration::Secure)];
@@ -331,7 +373,7 @@ lets_expect! {
         }
         when the_configuration_names_a_host {
             let forwarding: &'static [Forwarding] = &[(None, Configuration::NamesAHost)];
-            let hosts: &'static [Option<&'static str>] = &[None];
+            let hosts: &'static [&'static [&'static str]] = &[&[]];
             let candidates: &'static [&'static str] = &CANDIDATES_AND_THE_SITE;
             to keeps_a_referer_of_that_host_without_a_host_line { each_keep(&["/next", "http://site.test/next"]) }
         }

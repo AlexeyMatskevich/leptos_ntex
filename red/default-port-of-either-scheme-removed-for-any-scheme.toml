@@ -1,0 +1,15 @@
+about = "same_origin_location takes 80 and 443 for no port whatever the scheme of the origin, so an http origin with the port 443 takes a Location without a port for its own"
+spec = "src/server_fn/handlers_origin_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::origin_specs::expect_a_location_of_another_spelling_of_the_port::when_the_ports_differ::to_names_no_reference",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+                && (port.is_empty() || port.trim_start_matches('0') == default) =>
+"""
+replace = """
+                && (port.is_empty() || ["80", "443", default].contains(&port.trim_start_matches('0'))) =>
+"""

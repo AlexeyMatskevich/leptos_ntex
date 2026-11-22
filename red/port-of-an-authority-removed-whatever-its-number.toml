@@ -1,0 +1,15 @@
+about = "same_origin_location takes any port of an authority of http or https for no port, so a Location of another port names a reference"
+spec = "src/server_fn/handlers_origin_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::origin_specs::expect_a_location_of_another_spelling_of_the_port::when_the_ports_differ::to_names_no_reference",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+                && (port.is_empty() || port.trim_start_matches('0') == default) =>
+"""
+replace = """
+                && (port.is_empty() || !default.is_empty()) =>
+"""
