@@ -1,0 +1,18 @@
+about = "an exclusion of the path of a server function also excludes the other paths whose route pattern is the same"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_two_functions_have_paths_that_are_equal_after_percent_decoding::when_the_path_first_in_byte_order_is_excluded::to_are_those_of_the_other_function",
+    "expect_the_answers_to_the_paths_of_server_functions::when_two_functions_have_paths_that_are_equal_after_percent_decoding::when_the_other_path_is_excluded::to_are_those_of_the_function_of_the_path_first_in_byte_order",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "            .filter(|path| !excluded.contains(path));\n"
+replace = """
+            .filter(|path| {
+                !excluded.iter().any(|other| {
+                    NtexPattern::literal(other).primary() == NtexPattern::literal(path).primary()
+                })
+            });
+"""

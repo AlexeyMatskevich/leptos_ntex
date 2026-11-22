@@ -1,0 +1,28 @@
+about = "the route of server functions runs additional_context for each request before it decides whether to dispatch it"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::to_runs_once_before_the_function_for_each_dispatched_call",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_the_body_exceeds_the_payload_limit_without_a_declared_length::to_runs_once_before_the_function_for_each_dispatched_call",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_the_declared_length_of_the_body_exceeds_the_payload_limit::to_does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_no_function_takes_the_method::to_does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_no_function_is_at_the_path::to_does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_without_a_request_scope::to_does_not_run_on_either_registration",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "pub(crate) struct AppContext<C>(C);\n"
+replace = "pub(crate) struct AppContext<C>(pub(crate) C);\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+        move |admission: Admission, payload: Payload| {
+            serve_server_fn(admission, payload, key, additional_context.clone())
+"""
+replace = """
+        move |admission: Admission, payload: Payload| {
+            (additional_context.0)();
+            serve_server_fn(admission, payload, key, additional_context.clone())
+"""

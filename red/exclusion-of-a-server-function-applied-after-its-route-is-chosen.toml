@@ -1,0 +1,22 @@
+about = "the routes of server functions take the excluded paths into the routes of their patterns and drop a route only when its own path is excluded"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_two_functions_have_paths_that_are_equal_after_percent_decoding::when_the_path_first_in_byte_order_is_excluded::to_are_those_of_the_other_function",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        let functions = server_fn_paths()
+            .map(|(path, _)| path)
+            .filter(|path| !excluded.contains(path));
+        for route in NtexPattern::literals(functions) {
+"""
+replace = """
+        let functions = server_fn_paths().map(|(path, _)| path);
+        for route in NtexPattern::literals(functions)
+            .into_iter()
+            .filter(|route| !excluded.contains(route.path))
+        {
+"""

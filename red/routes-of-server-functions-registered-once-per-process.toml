@@ -1,0 +1,16 @@
+about = "only the first registration of the process gets routes for the paths of server functions"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_of_two_applications_of_one_process_to_the_path_of_a_server_function::to_are_those_of_the_function_in_each",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "        let functions = server_fn_paths()\n"
+replace = """
+        static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let registered = REGISTERED.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let functions = server_fn_paths()
+            .filter(|_| !registered)
+"""

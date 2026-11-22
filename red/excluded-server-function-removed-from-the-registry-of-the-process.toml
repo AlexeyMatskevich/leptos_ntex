@@ -1,0 +1,28 @@
+about = "a registration removes the functions of the paths that it excludes from the registry of the process"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_of_two_applications_of_one_process_to_the_path_of_a_server_function::when_the_listings_of_the_first_exclude_the_path::to_are_the_default_service_of_the_first_and_the_function_in_the_second",
+    "expect_the_answers_of_two_applications_of_one_process_to_the_path_of_a_server_function::when_the_listings_of_the_second_exclude_the_path::to_are_the_function_in_the_first_and_the_default_service_of_the_second",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {\n"
+replace = """
+pub(crate) fn forget_server_fn(path: &str) {
+    process_registry().0.write().or_poisoned().remove(path);
+}
+
+pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
+"""
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "        let functions = server_fn_paths()\n"
+replace = """
+        for path in &excluded {
+            crate::server_fn::registry::forget_server_fn(path);
+        }
+        let functions = server_fn_paths()
+"""

@@ -1,0 +1,25 @@
+about = "the paths that a registration excludes are kept for the process, and every later registration excludes them too"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_of_two_applications_of_one_process_to_the_path_of_a_server_function::when_the_listings_of_the_first_exclude_the_path::to_are_the_default_service_of_the_first_and_the_function_in_the_second",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        let functions = server_fn_paths()
+            .map(|(path, _)| path)
+            .filter(|path| !excluded.contains(path));
+"""
+replace = """
+        static EXCLUDED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        EXCLUDED
+            .lock()
+            .unwrap()
+            .extend(excluded.iter().map(|path| (*path).to_owned()));
+        let everywhere = EXCLUDED.lock().unwrap().clone();
+        let functions = server_fn_paths()
+            .map(|(path, _)| path)
+            .filter(|path| !everywhere.iter().any(|other| other.as_str() == *path));
+"""

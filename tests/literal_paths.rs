@@ -1,7 +1,8 @@
 //! The request paths that the route of a server function and the scope of
 //! `site_pkg_dir_service` take when the path of the function or the
 //! directory of the scope holds characters of the grammar of the patterns of
-//! ntex-router or percent-encoded octets.
+//! ntex-router or percent-encoded octets, and which paths of server functions
+//! a registration of `LeptosRoutes` leaves to the application.
 //!
 //! The server functions of this target are its own: the registry of server
 //! functions is shared by the whole process, and `LeptosRoutes` registers a
@@ -16,7 +17,8 @@ use leptos::config::LeptosOptions;
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{LeptosRoutes, leptos_routes_service, site_pkg_dir_service};
 use lets_expect::*;
-use ntex::http::{Method, header};
+use ntex::http::{Method, Request, Response, header};
+use ntex::service::Pipeline;
 use ntex::web::{App, HttpResponse, test};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -42,7 +44,8 @@ enum Answer {
 /// message of the panic of the build of the application in it, which
 /// `build` makes. No panic of this thread prints. The panic of the build
 /// begins on the thread of the System and is caught in its future, which a
-/// run of support::runtime would count.
+/// run of support::runtime would count. The scenario is a named step with
+/// the step deadline.
 fn built<A, B, S, T>(build: B, scenario: impl FnOnce(A) -> S + 'static) -> Result<T, String>
 where
     A: 'static,
@@ -59,7 +62,11 @@ where
             ),
             || async move {
                 match AssertUnwindSafe(build).catch_unwind().await {
-                    Ok(app) => Ok(scenario(app).await),
+                    Ok(app) => Ok(support::runtime::within(
+                        "the scenario of the built application",
+                        scenario(app),
+                    )
+                    .await),
                     Err(payload) => Err(payload
                         .downcast_ref::<&str>()
                         .map(|message| (*message).to_owned())
@@ -511,19 +518,7 @@ fn function_answers(
         move |app| async move {
             let mut answers = Vec::new();
             for path in paths {
-                let uri = path.replace('{', "%7B").replace('}', "%7D");
-                let request = test::TestRequest::with_uri(&uri)
-                    .method(Method::POST)
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .header(header::ACCEPT, "application/json")
-                    .to_request();
-                let response = test::call_service(&app, request).await;
-                let body = String::from_utf8_lossy(&test::read_body(response).await).into_owned();
-                answers.push(if body == DEFAULT {
-                    Answer::DefaultService
-                } else {
-                    Answer::Function(body)
-                });
+                answers.push(answer_to_a_post(&app, path).await);
             }
             answers
         },
@@ -539,6 +534,67 @@ fn function_answers(
             .map(|path| ((*path).to_owned(), Answer::Unregistered(message.clone())))
             .collect(),
     }
+}
+
+/// What answered `app` to a `POST` without arguments of `path`, spelled
+/// with `{` as `%7B` and `}` as `%7D`.
+async fn answer_to_a_post<E: std::fmt::Debug + 'static>(
+    app: &Pipeline<Request, Response, E>,
+    path: &str,
+) -> Answer {
+    let uri = path.replace('{', "%7B").replace('}', "%7D");
+    let request = test::TestRequest::with_uri(&uri)
+        .method(Method::POST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .to_request();
+    let response = test::call_service(app, request).await;
+    let body = String::from_utf8_lossy(&test::read_body(response).await).into_owned();
+    if body == DEFAULT {
+        Answer::DefaultService
+    } else {
+        Answer::Function(body)
+    }
+}
+
+/// The path of the function of two applications in
+/// [`answers_of_two_applications`].
+const PATH_OF_TWO_APPLICATIONS: &str = "/literal-paths/a%20b";
+
+/// The answers of two applications of one process to a `POST` without
+/// arguments of [`PATH_OF_TWO_APPLICATIONS`], each with the routes of
+/// `leptos_routes` for the server functions of this target and for the
+/// listings of an app without routes that exclude `first` and `second`, and
+/// a default service. The first application is built before the second, and
+/// both before the first request; the request to the first is sent first.
+fn answers_of_two_applications(
+    first: &'static [&'static str],
+    second: &'static [&'static str],
+) -> Result<(Answer, Answer), String> {
+    let application = |excluded: &'static [&'static str]| {
+        let listings = adapter::generate_route_list_with_exclusions(
+            || (),
+            Some(excluded.iter().map(|path| (*path).to_owned()).collect()),
+        );
+        test::init_service(
+            App::new()
+                .leptos_routes(listings, || ())
+                .default_service(ntex::web::to(|| async { HttpResponse::Ok().body(DEFAULT) })),
+        )
+    };
+    built(
+        async move {
+            let first = application(first).await;
+            let second = application(second).await;
+            (first, second)
+        },
+        |(first, second)| async move {
+            (
+                answer_to_a_post(&first, PATH_OF_TWO_APPLICATIONS).await,
+                answer_to_a_post(&second, PATH_OF_TWO_APPLICATIONS).await,
+            )
+        },
+    )
 }
 
 /// `answers` with each path and each body owned.
@@ -660,6 +716,25 @@ lets_expect! {
                     ("/literal-paths/cA", "\"c%41\""),
                 ]))
             }
+
+            when the_path_first_in_byte_order_is_excluded {
+                let excluded: &[&str] = &["/literal-paths/c%41"];
+                to are_those_of_the_other_function {
+                    equal(function_answered(&[
+                        ("/literal-paths/c%41", "\"cA\""),
+                        ("/literal-paths/cA", "\"cA\""),
+                    ]))
+                }
+            }
+            when the_other_path_is_excluded {
+                let excluded: &[&str] = &["/literal-paths/cA"];
+                to are_those_of_the_function_of_the_path_first_in_byte_order {
+                    equal(function_answered(&[
+                        ("/literal-paths/c%41", "\"c%41\""),
+                        ("/literal-paths/cA", "\"c%41\""),
+                    ]))
+                }
+            }
         }
         when the_paths_of_the_functions_are_excluded_as_they_are_written {
             let excluded: &[&str] = &[
@@ -751,6 +826,29 @@ lets_expect! {
                     ("/literal-paths/t%2A", "\"t%2A\""),
                     ("/literal-paths/caf%C3%A9", "\"caf%C3%A9\""),
                 ]))
+            }
+        }
+    }
+
+    // An exclusion belongs to the listings of the call that registers the
+    // routes, while the registry of server functions belongs to the process.
+    expect(answers_of_two_applications(first, second)) as the_answers_of_two_applications_of_one_process_to_the_path_of_a_server_function {
+        let first: &'static [&'static str] = &[];
+        let second: &'static [&'static str] = &[];
+        let function = Answer::Function("\"a%20b\"".to_owned());
+
+        to are_those_of_the_function_in_each { equal(Ok((function.clone(), function.clone()))) }
+
+        when the_listings_of_the_first_exclude_the_path {
+            let first: &'static [&'static str] = &["/literal-paths/a%20b"];
+            to are_the_default_service_of_the_first_and_the_function_in_the_second {
+                equal(Ok((Answer::DefaultService, function.clone())))
+            }
+        }
+        when the_listings_of_the_second_exclude_the_path {
+            let second: &'static [&'static str] = &["/literal-paths/a%20b"];
+            to are_the_function_in_the_first_and_the_default_service_of_the_second {
+                equal(Ok((function.clone(), Answer::DefaultService)))
             }
         }
     }

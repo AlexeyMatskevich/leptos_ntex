@@ -1,0 +1,39 @@
+about = "a route of server functions runs additional_context for the first call that it dispatches and not for later ones"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::to_runs_once_before_the_function_for_each_dispatched_call",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_the_body_exceeds_the_payload_limit_without_a_declared_length::to_runs_once_before_the_function_for_each_dispatched_call",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "pub(crate) struct AppContext<C>(C);\n"
+replace = "pub(crate) struct AppContext<C>(pub(crate) C);\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+    crate::entry::route(Methods::Any, move || {
+        move |admission: Admission, payload: Payload| {
+            serve_server_fn(admission, payload, key, additional_context.clone())
+        }
+    })
+"""
+replace = """
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::entry::route(Methods::Any, move || {
+        let ran = ran.clone();
+        let additional_context = additional_context.clone();
+        move |admission: Admission, payload: Payload| {
+            let ran = ran.clone();
+            let callback = additional_context.clone();
+            let once = AppContext::new(move || {
+                if !ran.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    (callback.0)();
+                }
+            });
+            serve_server_fn(admission, payload, key, once)
+        }
+    })
+"""

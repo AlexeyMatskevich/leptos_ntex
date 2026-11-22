@@ -1020,6 +1020,159 @@ fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))>
     .expect("the thread of the calls returns")
 }
 
+/// The number of a run of the `additional_context` of [`context_runs_of`],
+/// from 1, which the callback provides as a context.
+#[derive(Clone, Copy)]
+struct RunOfTheContext(usize);
+
+/// Answers the [`RunOfTheContext`] that the function sees, or 0 without one.
+#[server(name = SeesTheContext, prefix = "/api", endpoint = "sees_the_context", server = crate::NtexServerFnBackend)]
+async fn sees_the_context(name: String) -> Result<usize, ServerFnError> {
+    let _ = name;
+    Ok(use_context::<RunOfTheContext>().map_or(0, |run| run.0))
+}
+
+/// A registration of the route of server functions with an
+/// `additional_context`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WithContext {
+    /// The route of `handle_server_fns_with_context` at `/api/{tail}*`.
+    CatchAll,
+    /// The routes that `LeptosRoutes::leptos_routes_with_context` registers
+    /// on the `App` for the path of each function.
+    PerPath,
+}
+
+impl WithContext {
+    /// Each registration.
+    const ALL: [Self; 2] = [Self::CatchAll, Self::PerPath];
+}
+
+/// What a call of [`context_runs_of`] came to: the status of the answer,
+/// the runs of the callback during the call, and the number that the answer
+/// of a status 200 holds.
+type ContextOutcome = (StatusCode, usize, Option<usize>);
+
+/// The outcome of each of `calls`, sent in order to one application with the
+/// payload limit `limit` whose route of server functions `registration`
+/// registers with a callback that counts its runs and provides the number of
+/// each as a [`RunOfTheContext`]. The runs of a call are counted from its
+/// start to the end of the body of its answer; `scope_of_the_build` is
+/// dropped after the build, before the first call.
+async fn context_runs_of(
+    calls: Vec<Call>,
+    limit: usize,
+    registration: WithContext,
+    scope_of_the_build: Option<crate::RequestScope>,
+) -> Vec<ContextOutcome> {
+    use crate::LeptosRoutes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runs = std::sync::Arc::new(AtomicUsize::new(0));
+    let callback = {
+        let runs = runs.clone();
+        move || provide_context(RunOfTheContext(runs.fetch_add(1, Ordering::SeqCst) + 1))
+    };
+    let app = NtexApp::new().with_config(
+        ntex::web::WebAppConfig::new()
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
+    );
+    let app = match registration {
+        WithContext::CatchAll => app.route(
+            "/api/{tail}*",
+            crate::handle_server_fns_with_context(callback),
+        ),
+        WithContext::PerPath => app.leptos_routes_with_context(Vec::new(), callback, || ()),
+    };
+    let app = test::init_service(app).await;
+    drop(scope_of_the_build);
+    let mut outcomes = Vec::new();
+    for call in calls {
+        let before = runs.load(Ordering::SeqCst);
+        let answer = support::http::call(&app, call).await;
+        let status =
+            StatusCode::from_u16(answer.head.status).expect("a status of a response is valid");
+        let seen = (status == StatusCode::OK)
+            .then(|| String::from_utf8_lossy(&answer.body).parse().ok())
+            .flatten();
+        outcomes.push((status, runs.load(Ordering::SeqCst) - before, seen));
+    }
+    outcomes
+}
+
+/// The calls of [`context_runs_of`] for the call of `spec`: that call, a
+/// dispatched `POST` of [`SeesTheContext`], and that call again.
+fn calls_around_a_dispatched_one(spec: &RequestSpec) -> Vec<Call> {
+    let dispatched = RequestSpec {
+        uri: SeesTheContext::PATH.into(),
+        ..Default::default()
+    };
+    vec![spec.clone().call(), dispatched.call(), spec.clone().call()]
+}
+
+/// [`context_runs_of`] [`calls_around_a_dispatched_one`] of `spec` under the
+/// limit of `spec`, on each registration of `registrations`, each from an
+/// application of its own.
+async fn context_runs_on(
+    spec: RequestSpec,
+    registrations: &[WithContext],
+) -> Vec<(WithContext, Vec<ContextOutcome>)> {
+    let mut runs = Vec::new();
+    for registration in registrations {
+        let calls = calls_around_a_dispatched_one(&spec);
+        runs.push((
+            *registration,
+            context_runs_of(calls, spec.limit, *registration, None).await,
+        ));
+    }
+    runs
+}
+
+/// On a thread without an ntex System, [`context_runs_of`] three `POST`s of
+/// [`SeesTheContext`] without a body on each registration, after the
+/// `RequestScope` open while the application was built closed.
+fn context_runs_of_a_call_without_a_scope() -> Vec<(WithContext, Vec<ContextOutcome>)> {
+    support::blocking::bounded("the calls without a request scope", || {
+        WithContext::ALL
+            .into_iter()
+            .map(|registration| {
+                let spec = RequestSpec {
+                    uri: SeesTheContext::PATH.into(),
+                    body: String::new(),
+                    ..Default::default()
+                };
+                let calls = vec![spec.clone().call(), spec.clone().call(), spec.call()];
+                let scope = Some(crate::RequestScope::new());
+                let runs = futures::executor::block_on(context_runs_of(
+                    calls,
+                    crate::DEFAULT_PAYLOAD_LIMIT,
+                    registration,
+                    scope,
+                ));
+                (registration, runs)
+            })
+            .collect()
+    })
+}
+
+/// A call that the route dispatched, whose function saw the run `run` of
+/// the callback.
+fn seeing_the_run(run: usize) -> ContextOutcome {
+    (StatusCode::OK, 1, Some(run))
+}
+
+/// A call refused with `status` without a run of the callback.
+fn refused_without_a_run(status: StatusCode) -> ContextOutcome {
+    (status, 0, None)
+}
+
+/// `outcomes` on each registration of [`WithContext::ALL`].
+fn on_each_registration(outcomes: [ContextOutcome; 3]) -> Vec<(WithContext, Vec<ContextOutcome>)> {
+    WithContext::ALL
+        .into_iter()
+        .map(|registration| (registration, outcomes.to_vec()))
+        .collect()
+}
+
 /// What a call of `register_explicit` that follows the build of the
 /// applications of [`answers_after_a_late_registration`] does to the
 /// registry, by the entry that it writes and the entry of its path.
@@ -1217,7 +1370,9 @@ pub(super) const MISSING_DIAGNOSTIC: &str = "Could not find a server function at
 // function: the tree goes by the mount, the methods of the path and of the
 // request, the length, the chunks, the reading and a failure of the body,
 // the answer of the chain and the form redirect. The blocks `redirect_options`,
-// `registered_service_lookup` and `a_middleware_factory` describe other
+// `registered_service_lookup`, `a_middleware_factory`,
+// `the_additional_context_of_a_call_of_a_server_function` and
+// `the_additional_context_of_a_call_without_a_request_scope` describe other
 // subjects.
 lets_expect! {
     expect(support::runtime::run(move || on_every_mount_answer(spec))) as server_function_dispatch {
@@ -1393,6 +1548,77 @@ lets_expect! {
                 (Mount::PerPathConfig, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
                 (Mount::PerPathApp, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
             ])
+        }
+    }
+    // The callback of the application runs for a call that the route
+    // dispatches to the service of a function, before the function, and not
+    // for a call that it answers before. One application answers the call of
+    // the leaf, a dispatched call of `SeesTheContext` and the call of the
+    // leaf again.
+    expect(support::runtime::run(move || context_runs_on(spec, registrations))) as the_additional_context_of_a_call_of_a_server_function {
+        let registrations: &'static [WithContext] = &WithContext::ALL;
+        let uri: &'static str = SeesTheContext::PATH;
+        let limit = 64;
+        let spec = RequestSpec { uri: uri.into(), limit, ..Default::default() };
+        to runs_once_before_the_function_for_each_dispatched_call {
+            equal(on_each_registration([seeing_the_run(1), seeing_the_run(2), seeing_the_run(3)]))
+        }
+        when the_body_exceeds_the_payload_limit_without_a_declared_length {
+            let spec = RequestSpec { uri: uri.into(), limit, ..payload_spec(false, 65, limit, &[]) };
+            to runs_once_before_the_function_for_each_dispatched_call {
+                equal(on_each_registration([
+                    (StatusCode::PAYLOAD_TOO_LARGE, 1, None),
+                    seeing_the_run(2),
+                    (StatusCode::PAYLOAD_TOO_LARGE, 1, None),
+                ]))
+            }
+        }
+        when the_declared_length_of_the_body_exceeds_the_payload_limit {
+            let spec = RequestSpec { uri: uri.into(), limit, declared: Some("65"), ..Default::default() };
+            to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
+                equal(on_each_registration([
+                    refused_without_a_run(StatusCode::PAYLOAD_TOO_LARGE),
+                    seeing_the_run(1),
+                    refused_without_a_run(StatusCode::PAYLOAD_TOO_LARGE),
+                ]))
+            }
+        }
+        when no_function_takes_the_method {
+            let spec = RequestSpec { uri: uri.into(), limit, method: "GET", ..Default::default() };
+            to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
+                equal(on_each_registration([
+                    refused_without_a_run(StatusCode::METHOD_NOT_ALLOWED),
+                    seeing_the_run(1),
+                    refused_without_a_run(StatusCode::METHOD_NOT_ALLOWED),
+                ]))
+            }
+        }
+        when no_function_is_at_the_path {
+            // A registration by path has no route at such a path.
+            let registrations: &'static [WithContext] = &[WithContext::CatchAll];
+            let uri: &'static str = "/api/does_not_exist";
+            to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
+                equal(vec![(
+                    WithContext::CatchAll,
+                    vec![
+                        refused_without_a_run(StatusCode::BAD_REQUEST),
+                        seeing_the_run(1),
+                        refused_without_a_run(StatusCode::BAD_REQUEST),
+                    ],
+                )])
+            }
+        }
+        // A panic of a middleware of the function as its service is built is
+        // answered before the callback as well; the specification of the
+        // panic boundary describes it.
+    }
+    expect(context_runs_of_a_call_without_a_scope()) as the_additional_context_of_a_call_without_a_request_scope {
+        to does_not_run_on_either_registration {
+            equal(on_each_registration([
+                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
+                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
+                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
+            ]))
         }
     }
     expect(support::runtime::run(move || answers_after_a_late_registration(late))) as a_function_registered_after_the_build {
