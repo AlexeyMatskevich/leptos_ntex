@@ -22,6 +22,17 @@ use std::{
 };
 use support::process;
 
+/// `RequestScope` is not `Send`: if it were, both implementations would
+/// apply to it and the marker could not be inferred.
+const _: fn() = || {
+    trait Probe<Marker> {
+        fn probe() {}
+    }
+    impl<T> Probe<()> for T {}
+    impl<T: Send> Probe<u8> for T {}
+    <RequestScope as Probe<_>>::probe();
+};
+
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<ThreadId>>>);
 impl Seen {

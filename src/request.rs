@@ -190,12 +190,50 @@ impl<T: 'static> Affine<T> {
 /// No native request is stored in the transferable handle.
 ///
 /// Unlike a `Deref` implementation, the callback confines borrowed data to one
-/// synchronous operation. Return owned values when data must outlive it.
+/// synchronous operation. When data must outlive it, return an owned value or
+/// one that borrows only the caller's data:
+///
+/// ```no_run
+/// # use leptos_ntex_unofficial::Request;
+/// fn owned(request: &Request) -> String {
+///     request.with(|native| native.path().to_owned()).unwrap()
+/// }
+///
+/// fn prefixed<'p>(request: &Request, prefix: &'p str) -> Option<&'p str> {
+///     request
+///         .with(|native| native.path().starts_with(prefix).then_some(prefix))
+///         .unwrap()
+/// }
+/// ```
+///
+/// A borrow of the native request does not leave the callback:
 ///
 /// ```compile_fail
 /// # use leptos_ntex_unofficial::Request;
 /// fn escaped(request: &Request) -> &str {
 ///     request.with(|native| native.path()).unwrap()
+/// }
+/// ```
+///
+/// The callback can store an owned value in a variable of the caller:
+///
+/// ```no_run
+/// # use leptos_ntex_unofficial::Request;
+/// fn noted(request: &Request) -> Option<String> {
+///     let mut kept = None;
+///     request.with(|native| kept = Some(native.path().to_owned())).unwrap();
+///     kept
+/// }
+/// ```
+///
+/// but not a borrow of the native request:
+///
+/// ```compile_fail
+/// # use leptos_ntex_unofficial::Request;
+/// fn captured(request: &Request) -> Option<&str> {
+///     let mut kept = None;
+///     request.with(|native| kept = Some(native.path())).unwrap();
+///     kept
 /// }
 /// ```
 ///
@@ -939,6 +977,17 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// destructor panic during an existing unwind. When [`RequestRuntime`]
 /// collects them in its root future, a destructor panic does not leave that
 /// root future.
+///
+/// A scope stays on the thread that opened it. Its type can be named where
+/// nothing is required of it:
+///
+/// ```no_run
+/// # use leptos_ntex_unofficial::RequestScope;
+/// fn stays<T>() {}
+/// stays::<RequestScope>();
+/// ```
+///
+/// but not where `Send` is required:
 ///
 /// ```compile_fail
 /// # use leptos_ntex_unofficial::RequestScope;
