@@ -1,0 +1,13 @@
+about = "a batch of deferred work dropped while the thread unwinds drops the first panic of its destructors without reporting it"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_deferred_work_of_a_life_as_its_destructors_end::when_work_of_the_life_awaits_them::when_that_work_is_dropped_while_a_panic_of_the_caller_unwinds::to_is_destroyed_under_the_root_owner_and_its_panic_is_reported_once",
+    "owner::specs::expect_the_deferred_work_of_a_life_as_its_destructors_end::when_work_of_the_life_awaits_them::when_that_work_is_dropped_while_a_panic_of_the_caller_unwinds::when_both_destructors_of_two_units_panic::to_are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported",
+    "owner::specs::expect_the_deferred_work_of_a_life_as_its_destructors_end::when_the_life_is_a_root_given_its_shared_context::when_work_of_the_life_awaits_them_and_is_dropped_while_a_panic_of_the_caller_unwinds::to_are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        report_panic(Boundary::Destructor, &*payload);\n        destroy(payload);\n"
+replace = "        destroy(payload);\n"

@@ -1219,6 +1219,16 @@ enum ScopeHolds {
     TwoValuesDroppedElsewhere,
 }
 
+/// How the destructor of the unit of a batch of deferred work ends, and how
+/// that batch is dropped.
+#[derive(Clone, Copy, Debug)]
+enum UnitDrop {
+    /// It returns; the batch is dropped plainly.
+    Returns,
+    /// It panics; the batch is dropped while a panic of the caller unwinds.
+    PanicsWhileAPanicUnwinds,
+}
+
 /// A call of the adapter that [`a_call_beside_a_walk`] makes.
 #[derive(Clone, Copy, Debug)]
 enum Call {
@@ -1227,6 +1237,9 @@ enum Call {
     Collection(ScopeHolds),
     /// A batch of destructor steps, each of which drops a [`Reports`].
     Batch(BatchPanics, BatchSteps),
+    /// The drop, as this says, of the batch that `await_deferred` of a
+    /// shared context of the adapter returned for one unit of deferred work.
+    DeferredWork(UnitDrop),
 }
 
 /// A value of [`a_call_beside_a_walk`] whose destructor sends
@@ -1257,7 +1270,9 @@ impl Call {
                 .expect("a request scope is open on this thread")
         };
         match self {
-            Self::Collection(ScopeHolds::NoEntry) | Self::Batch(..) => Held::default(),
+            Self::Collection(ScopeHolds::NoEntry) | Self::Batch(..) | Self::DeferredWork(_) => {
+                Held::default()
+            }
             Self::Collection(ScopeHolds::ALiveValue) => Held {
                 live: vec![value()],
                 dropped_elsewhere: Vec::new(),
@@ -1290,6 +1305,40 @@ impl Call {
                     BatchPanics::Reported => crate::owner::contained(steps),
                 }
             }
+            Self::DeferredWork(unit) => {
+                use hydration_context::SharedContext as _;
+                let held = PanicsWhenDropped(matches!(unit, UnitDrop::PanicsWhileAPanicUnwinds));
+                let shared = crate::shared::Shared::new();
+                shared.defer_stream(Box::pin(async move {
+                    let _held = held;
+                    std::future::pending::<()>().await;
+                }));
+                let batch = shared
+                    .await_deferred()
+                    .expect("the shared context holds the unit");
+                match unit {
+                    UnitDrop::Returns => drop(batch),
+                    UnitDrop::PanicsWhileAPanicUnwinds => {
+                        let unwound =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                                let _batch = batch;
+                                std::panic::resume_unwind(Box::new("the caller fails"));
+                            }));
+                        assert!(unwound.is_err(), "the panic of the caller goes on");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A value that panics when it is dropped, when it was made to.
+struct PanicsWhenDropped(bool);
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        if self.0 {
+            std::panic::resume_unwind(Box::new("the unit of deferred work fails"));
         }
     }
 }
@@ -1417,6 +1466,19 @@ lets_expect! {
                 let call = Call::Collection(ScopeHolds::TwoValuesDroppedElsewhere);
                 to waits_until_the_walk_ends {
                     equal(Beside::WaitedAtTheGate)
+                }
+            }
+        }
+        // The application holds such a batch on a thread of its own.
+        when it_drops_a_batch_of_deferred_work_that_the_application_took {
+            let call = Call::DeferredWork(UnitDrop::Returns);
+            to goes_on_before_the_walk_ends {
+                equal(Beside::WentOn)
+            }
+            when the_destructor_of_its_unit_panics_while_a_panic_of_the_caller_unwinds {
+                let call = Call::DeferredWork(UnitDrop::PanicsWhileAPanicUnwinds);
+                to goes_on_before_the_walk_ends {
+                    equal(Beside::WentOn)
                 }
             }
         }

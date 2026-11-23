@@ -1,0 +1,11 @@
+about = "the batch of deferred work that a page awaits forgets its units when it is dropped while the thread unwinds"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_the_future_of_a_page_dropped_over_two_units_of_deferred_work_whose_destructors_panic::when_it_is_dropped_while_a_panic_of_the_caller_unwinds::when_the_page_awaits_them::to_lets_the_panic_of_the_caller_go_on",
+]
+
+[[edit]]
+file = "src/shared.rs"
+find = "        crate::owner::destroy_each(std::mem::take(&mut self.0));\n"
+replace = "        if std::thread::panicking() {\n            std::mem::forget(std::mem::take(&mut self.0));\n            return;\n        }\n        crate::owner::destroy_each(std::mem::take(&mut self.0));\n"

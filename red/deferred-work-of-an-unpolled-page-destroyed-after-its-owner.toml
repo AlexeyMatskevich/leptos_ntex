@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        if let Some(shared) = &self.deferred {\n            contained([|| {\n                if let Err(payload) = run_app(Scope::In(&owner, None), || {\n                    while let Some(deferred) = shared.await_deferred() {\n                        drop(deferred);\n                    }\n                }) {\n                    payload.resume();\n                }\n            }]);\n        }\n"
+find = "        if let Some(shared) = &self.deferred {\n            contained([|| {\n                let mut reported = false;\n                while let Some(work) = shared.take_or_close() {\n                    if let Err(payload) = run_app(Scope::In(&owner, None), move || drop(work)) {\n                        if !std::mem::replace(&mut reported, true) {\n                            report_panic(Boundary::Destructor, &*payload);\n                        }\n                        // Before the next unit is taken: its destructor may\n                        // register work.\n                        drop(payload);\n                    }\n                }\n            }]);\n        }\n"
 replace = ""

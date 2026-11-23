@@ -47,15 +47,15 @@ use crate::request::{Request, RequestAccessError, ScopeId, ScopeOfLives};
 use crate::routes::NtexPattern;
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::{Requirement, SUPPORTED_VERSION};
+use crate::shared::Shared;
 use futures::future::LocalBoxFuture;
-use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
 use ntex::http::{Method, Payload, RequestHead, header};
 use ntex::web::dev::WebServiceFactory;
 use ntex::web::{HttpRequest, HttpResponse, Resource, Route, Scope, State};
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 /// Which executor `any_spawner` runs after [`installed`] tried to install
 /// `NtexExecutor`.
@@ -135,14 +135,14 @@ pub(crate) fn process() {
 /// Runs `work`, the route walk of an application, after [`process`], as the
 /// documentation of [`generate_route_list`](crate::generate_route_list)
 /// describes, and returns its output. `work` runs in a life of its own with
-/// [`Tasks::Park`] over a new root Owner with an `SsrSharedContext`; on a
+/// [`Tasks::Park`] over a new root Owner with a [`Shared`]; on a
 /// panic of `work`, a walk of `()` ends the route collection of
 /// `leptos_router` before the life ends. The life, from its creation to its
 /// end, runs in [`exclusive`](crate::routes::walk_gate::exclusive).
 pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
     process();
     crate::routes::walk_gate::exclusive(|| {
-        let walk = Life::root(Tasks::Park, Some(Arc::new(SsrSharedContext::new())), None);
+        let walk = Life::root(Tasks::Park, Some(Shared::new()), None);
         match walk.attempt(work) {
             Ok(walked) => {
                 walk.end();

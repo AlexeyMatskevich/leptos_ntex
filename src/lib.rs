@@ -21,6 +21,7 @@ pub mod request;
 pub mod response;
 pub mod routes;
 pub mod server_fn;
+mod shared;
 pub mod static_routes;
 mod synthetic;
 

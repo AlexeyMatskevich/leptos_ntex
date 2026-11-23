@@ -474,7 +474,7 @@ where
                     }
                     #[allow(
                         clippy::disallowed_methods,
-                        reason = "the modulepreload link below carries the nonce of the page, which the library reads here and nowhere else"
+                        reason = "the modulepreload link below carries the nonce of the page"
                     )]
                     let nonce = leptos::nonce::use_nonce();
                     _ = view! {

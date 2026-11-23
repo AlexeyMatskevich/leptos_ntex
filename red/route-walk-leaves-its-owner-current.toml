@@ -40,5 +40,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            let _restore = RestoreOwner::capture();\n            Owner::new_root(shared)\n"
-replace = "            Owner::new_root(shared)\n"
+find = "fn new_root(shared: Option<Arc<Shared>>) -> Owner {\n    let _restore = RestoreOwner::capture();\n"
+replace = "fn new_root(shared: Option<Arc<Shared>>) -> Owner {\n"

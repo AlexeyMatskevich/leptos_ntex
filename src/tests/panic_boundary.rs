@@ -11,7 +11,7 @@
 //! The rows are the places where the panic begins, [`PanicCase`]. The pages
 //! of `handle_response_inner` and of the routes of the `render_app_*`
 //! functions get their life in one place, `crate::response::render_page`,
-//! and `build_response` of `leptos_integration_utils` 0.8.8 calls the
+//! and the render of `crate::owner::Life::rendering` calls the
 //! `additional_context` callback and `app_fn` before the stream builder of
 //! the route. So the rows of a page go through
 //! `render_app_async_with_context`, whose headers wait for everything that

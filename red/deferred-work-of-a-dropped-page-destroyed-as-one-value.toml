@@ -1,0 +1,12 @@
+about = "the end of the life of a page takes all the deferred work of its shared context and destroys it as one value, so a second panicking destructor aborts the process"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_the_future_of_a_page_dropped_over_two_units_of_deferred_work_whose_destructors_panic::to_keeps_both_panics_inside_the_adapter_and_runs_the_hook_once",
+    "expect_the_future_of_a_page_dropped_over_two_units_of_deferred_work_whose_destructors_panic::when_it_is_dropped_while_a_panic_of_the_caller_unwinds::to_lets_the_panic_of_the_caller_go_on",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                let mut reported = false;\n                while let Some(work) = shared.take_or_close() {\n                    if let Err(payload) = run_app(Scope::In(&owner, None), move || drop(work)) {\n                        if !std::mem::replace(&mut reported, true) {\n                            report_panic(Boundary::Destructor, &*payload);\n                        }\n                        // Before the next unit is taken: its destructor may\n                        // register work.\n                        drop(payload);\n                    }\n                }\n"
+replace = "                let all: Vec<_> = std::iter::from_fn(|| shared.take_or_close()).collect();\n                if let Err(payload) = run_app(Scope::In(&owner, None), move || drop(all)) {\n                    payload.resume();\n                }\n"

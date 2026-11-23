@@ -9,4 +9,4 @@ fails = [
 [[edit]]
 file = "src/owner.rs"
 find = "        if let Some(shared) = &self.deferred {\n"
-replace = "        if let Some(shared) = owner.shared_context() {\n"
+replace = "        if let Some(shared) = owner.shared_context() {\n            while let Some(deferred) = shared.await_deferred() {\n                drop(deferred);\n            }\n        }\n        if let Some(shared) = &self.deferred {\n"

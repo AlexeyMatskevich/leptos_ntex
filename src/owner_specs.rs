@@ -741,6 +741,49 @@ fn never_rendered(
     Box::pin(std::future::pending())
 }
 
+/// A life in `scope` with its shared context from `shared_by`, whose root
+/// Owner ran `registers`, with that shared context and, for
+/// [`SharedBy::ParentOfItsOwner`], the parent of its Owner. The render of
+/// [`SharedBy::Render`] runs `registers` in its first poll and is dropped
+/// after it.
+fn a_life_that_registered(
+    shared_by: SharedBy,
+    scope: Option<ScopeOfLives>,
+    registers: impl FnOnce() + Send + 'static,
+) -> (Life, Arc<dyn SharedContext + Send + Sync>, Option<Owner>) {
+    match shared_by {
+        SharedBy::Render => {
+            let (life, render, shared) =
+                Life::rendering(|| (), registers, never_rendered, false, scope);
+            let mut render = life.work(render);
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(
+                Pin::new(&mut render).poll(&mut cx).is_pending(),
+                "the render waits"
+            );
+            drop(render);
+            (life, shared, None)
+        }
+        SharedBy::Root => {
+            let life = Life::root(Tasks::Run, Some(Shared::new()), scope);
+            life.enter(registers).expect("the life runs");
+            let shared = life
+                .enter(Owner::current_shared_context)
+                .expect("the life runs")
+                .expect("the root Owner has a shared context");
+            (life, shared, None)
+        }
+        SharedBy::ParentOfItsOwner => {
+            let shared: Arc<dyn SharedContext + Send + Sync> =
+                Arc::new(hydration_context::SsrSharedContext::new());
+            let owner = Owner::new_root(Some(shared.clone()));
+            let life = Life::over(owner.with(Owner::new), scope);
+            life.enter(registers).expect("the life runs");
+            (life, shared, Some(owner))
+        }
+    }
+}
+
 /// What became of the deferred work that the root Owner of a life, with its
 /// shared context from `shared_by`, registered with a [`DeferredProbe`],
 /// before its first poll, beside `Marker(42)` and one `on_cleanup` hook,
@@ -770,37 +813,7 @@ fn deferred_work_at_the_end(shared_by: SharedBy, ended_by: EndedBy) -> DeferredA
         }
     };
     let _restore = RestoreOwner::capture();
-    let mut parent = None;
-    let (life, shared) = match shared_by {
-        SharedBy::Render => {
-            let (life, render, shared) =
-                Life::rendering(|| (), registers, never_rendered, false, Some(scope.lives()));
-            let mut render = life.work(render);
-            let mut cx = Context::from_waker(std::task::Waker::noop());
-            assert!(
-                Pin::new(&mut render).poll(&mut cx).is_pending(),
-                "the render waits"
-            );
-            drop(render);
-            (life, shared)
-        }
-        SharedBy::Root => {
-            let shared: Arc<dyn SharedContext + Send + Sync> =
-                Arc::new(hydration_context::SsrSharedContext::new());
-            let life = Life::root(Tasks::Run, Some(shared.clone()), Some(scope.lives()));
-            life.enter(registers).expect("the life runs");
-            (life, shared)
-        }
-        SharedBy::ParentOfItsOwner => {
-            let shared: Arc<dyn SharedContext + Send + Sync> =
-                Arc::new(hydration_context::SsrSharedContext::new());
-            let owner = Owner::new_root(Some(shared.clone()));
-            let life = Life::over(owner.with(Owner::new), Some(scope.lives()));
-            parent = Some(owner);
-            life.enter(registers).expect("the life runs");
-            (life, shared)
-        }
-    };
+    let (life, shared, parent) = a_life_that_registered(shared_by, Some(scope.lives()), registers);
     let held = match ended_by {
         EndedBy::ItsLastHandle => {
             drop(life);
@@ -828,6 +841,367 @@ fn deferred_work_at_the_end(shared_by: SharedBy, ended_by: EndedBy) -> DeferredA
         parent.unset_with_forced_cleanup();
     }
     ended
+}
+
+/// How the destructor of a unit of deferred work ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// It returns.
+    Returns,
+    /// It panics with the [`failure`] of its unit.
+    Panics,
+    /// It panics with a [`Registers`], which is not text, whose destructor
+    /// registers a unit, named by the upper case of the name of its unit,
+    /// whose destructor returns.
+    PanicsWithAPayloadThatRegisters,
+}
+
+/// The payload of a panic whose destructor registers its unit.
+struct Registers(Option<UnitProbe>);
+
+impl Drop for Registers {
+    fn drop(&mut self) {
+        if let Some(unit) = self.0.take() {
+            unit.defer();
+        }
+    }
+}
+
+/// What the `on_cleanup` hook of the root Owner does after it counts its
+/// run.
+#[derive(Clone, Copy)]
+enum CleanupHook {
+    /// Nothing.
+    RegistersNothing,
+    /// It registers the unit `h`, whose destructor ends as this says.
+    RegistersAUnit(Ends),
+}
+
+/// Where the units of deferred work are when they are destroyed.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// In the shared context: the end of the life destroys them.
+    InTheSharedContext,
+    /// In the batch that work of the life took from the shared context and
+    /// awaits: dropping that work destroys them.
+    InABatchThatWorkOfTheLifeAwaits,
+}
+
+/// How the value whose drop destroys the units, the life or the work that
+/// awaits them, is dropped.
+#[derive(Clone, Copy)]
+enum DropOf {
+    Plainly,
+    /// While a panic of the caller unwinds.
+    WhileAPanicUnwinds,
+}
+
+/// Drops `value` as `dropped` says.
+fn dropped_as<T>(value: T, dropped: DropOf) {
+    match dropped {
+        DropOf::Plainly => drop(value),
+        DropOf::WhileAPanicUnwinds => {
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _value = value;
+                std::panic::resume_unwind(Box::new("the caller fails"));
+            }));
+            assert!(unwound.is_err(), "the panic of the caller goes on");
+        }
+    }
+}
+
+/// A unit of deferred work, by its destructor: it records what it saw, then
+/// registers a unit whose destructor ends as `registers` says, when that is
+/// `Some`, and then ends as `ends` says.
+#[derive(Clone, Copy)]
+struct Unit {
+    registers: Option<Ends>,
+    ends: Ends,
+}
+
+const RETURNS: Unit = Unit {
+    registers: None,
+    ends: Ends::Returns,
+};
+const PANICS: Unit = Unit {
+    registers: None,
+    ends: Ends::Panics,
+};
+const PAYLOAD_REGISTERS: Unit = Unit {
+    registers: None,
+    ends: Ends::PanicsWithAPayloadThatRegisters,
+};
+
+/// The text of the panic of the destructor of the unit `name`.
+fn failure(name: char) -> String {
+    format!("the destructor of the deferred work {name} fails")
+}
+
+/// What the destructor of a unit of deferred work saw: the marker of the
+/// page and the number of `on_cleanup` hooks of its root Owner that had run.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    unit: char,
+    marker: Option<u8>,
+    hooks: usize,
+}
+
+/// What the destructor of the unit `unit` sees under the Owner of the page,
+/// before its hooks.
+fn under_the_page(unit: char) -> Seen {
+    Seen {
+        unit,
+        marker: Some(42),
+        hooks: 0,
+    }
+}
+
+/// What the destructor of the unit `h` that the `on_cleanup` hook registers
+/// sees in that hook, which runs without a current Owner.
+fn in_the_cleanup_hook() -> Seen {
+    Seen {
+        unit: 'h',
+        marker: None,
+        hooks: 1,
+    }
+}
+
+/// What became of the deferred work of a life, and of the panics of its
+/// destructors, once the life ended.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct AtTheEnd {
+    /// What each destructor saw, in the order in which they ran.
+    destroyed: Vec<Seen>,
+    /// How many `on_cleanup` hooks of the root Owner ran.
+    hooks: usize,
+    /// The shared context still held deferred work.
+    left: bool,
+    /// `<unit> at <boundary>` for each report of the panic of a destructor,
+    /// by unit.
+    reports: Vec<String>,
+}
+
+/// The process that ended a life, as its parent saw it.
+#[derive(Debug, PartialEq)]
+struct Drained {
+    /// The exit code of the process; `None` when a signal ended it.
+    exit_code: Option<i32>,
+    /// What the process wrote; `None` when it wrote nothing.
+    at_the_end: Option<AtTheEnd>,
+}
+
+/// A unit of deferred work that records what [`Seen`] says when it is
+/// dropped, and then ends as its [`Unit`] says.
+struct UnitProbe {
+    name: char,
+    unit: Unit,
+    seen: Arc<std::sync::Mutex<Vec<Seen>>>,
+    hooks: Arc<std::sync::atomic::AtomicUsize>,
+    shared: Arc<dyn SharedContext + Send + Sync>,
+}
+
+impl UnitProbe {
+    /// Registers this unit with its shared context as work that waits for
+    /// ever.
+    fn defer(self) {
+        let shared = self.shared.clone();
+        shared.defer_stream(Box::pin(async move {
+            let _probe = self;
+            std::future::pending::<()>().await;
+        }));
+    }
+}
+
+impl Drop for UnitProbe {
+    fn drop(&mut self) {
+        self.seen.lock().unwrap().push(Seen {
+            unit: self.name,
+            marker: use_context::<Marker>().map(|marker| marker.0),
+            hooks: self.hooks.load(std::sync::atomic::Ordering::SeqCst),
+        });
+        if let Some(ends) = self.unit.registers {
+            UnitProbe {
+                name: self.name.to_ascii_uppercase(),
+                unit: Unit {
+                    registers: None,
+                    ends,
+                },
+                seen: self.seen.clone(),
+                hooks: self.hooks.clone(),
+                shared: self.shared.clone(),
+            }
+            .defer();
+        }
+        match self.unit.ends {
+            Ends::Returns => {}
+            Ends::Panics => std::panic::resume_unwind(Box::new(failure(self.name))),
+            Ends::PanicsWithAPayloadThatRegisters => {
+                std::panic::resume_unwind(Box::new(Registers(Some(UnitProbe {
+                    name: self.name.to_ascii_uppercase(),
+                    unit: RETURNS,
+                    seen: self.seen.clone(),
+                    hooks: self.hooks.clone(),
+                    shared: self.shared.clone(),
+                }))))
+            }
+        }
+    }
+}
+
+/// The variable under which a leaf of
+/// [`the_deferred_work_of_a_life_as_its_destructors_end`] ends its life in
+/// a child process of its own, since a panic that leaves a destructor while
+/// the thread unwinds aborts the process.
+const DRAIN_ENV: &str = "LEPTOS_NTEX_DEFERRED_DRAIN";
+
+/// The prefix of the line on which that child process writes its
+/// [`AtTheEnd`].
+const DRAINED: &str = "DRAINED ";
+
+/// The circumstances of [`deferred_work_destroyed`].
+#[derive(Clone, Copy)]
+struct Drain {
+    shared_by: SharedBy,
+    units: &'static [Unit],
+    hook: CleanupHook,
+    kept: Kept,
+    dropped: DropOf,
+}
+
+/// What became of `units`, registered in this order, `a` first, by the root
+/// Owner of a life with its shared context from `shared_by`, beside
+/// `Marker(42)` and one `on_cleanup` hook that does what `hook` says, once
+/// they were destroyed where `kept` says, by a drop as `dropped` says, and
+/// the last handle of the life dropped. A child process does this and
+/// writes what it saw as JSON; it exits with 2 when that takes longer than
+/// the step deadline.
+fn deferred_work_destroyed(drain: Drain) -> Drained {
+    use std::io::BufRead as _;
+    if std::env::var_os(DRAIN_ENV).is_some() {
+        // A technical deadline for a child that hangs, not a synchronization
+        // point.
+        let (finished, finishing) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                finishing.recv_timeout(crate::tests::step_deadline())
+            {
+                std::process::exit(2);
+            }
+        });
+        let at_the_end = destroyed_in_this_process(drain);
+        println!();
+        println!("{DRAINED}{}", serde_json::to_string(&at_the_end).unwrap());
+        let _ = finished.send(());
+        std::process::exit(0);
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .args(["--exact", "--nocapture", "--test-threads=1"])
+        .env(DRAIN_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    Drained {
+        exit_code: output.status.code(),
+        at_the_end: output
+            .stdout
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| serde_json::from_str(line.strip_prefix(DRAINED)?).ok()),
+    }
+}
+
+/// [`deferred_work_destroyed`] in this process.
+fn destroyed_in_this_process(drain: Drain) -> AtTheEnd {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let Drain {
+        shared_by,
+        units,
+        hook,
+        kept,
+        dropped,
+    } = drain;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hooks = Arc::new(AtomicUsize::new(0));
+    let registers = {
+        let seen = seen.clone();
+        let hooks = hooks.clone();
+        move || {
+            provide_context(Marker(42));
+            let shared =
+                Owner::current_shared_context().expect("the root Owner has a shared context");
+            {
+                let seen = seen.clone();
+                let hooks = hooks.clone();
+                let shared = shared.clone();
+                on_cleanup(move || {
+                    hooks.fetch_add(1, SeqCst);
+                    if let CleanupHook::RegistersAUnit(ends) = hook {
+                        UnitProbe {
+                            name: 'h',
+                            unit: Unit {
+                                registers: None,
+                                ends,
+                            },
+                            seen,
+                            hooks,
+                            shared,
+                        }
+                        .defer();
+                    }
+                });
+            }
+            for (name, unit) in ('a'..).zip(units) {
+                UnitProbe {
+                    name,
+                    unit: *unit,
+                    seen: seen.clone(),
+                    hooks: hooks.clone(),
+                    shared: shared.clone(),
+                }
+                .defer();
+            }
+        }
+    };
+    let _restore = RestoreOwner::capture();
+    let (life, shared, _) = a_life_that_registered(shared_by, None, registers);
+    match kept {
+        Kept::InTheSharedContext => dropped_as(life, dropped),
+        Kept::InABatchThatWorkOfTheLifeAwaits => {
+            let awaited = shared.clone();
+            let mut work = life.work(async move {
+                while let Some(batch) = awaited.await_deferred() {
+                    batch.await;
+                }
+            });
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(
+                Pin::new(&mut work).poll(&mut cx).is_pending(),
+                "the work awaits the batch"
+            );
+            dropped_as(work, dropped);
+            drop(life);
+        }
+    }
+    let destroyed = seen.lock().unwrap().clone();
+    // The work that is left is not destroyed outside the life.
+    let left = shared.await_deferred().map(std::mem::forget).is_some();
+    let reports = ('a'..='c')
+        .chain('A'..='C')
+        .chain(['h'])
+        .flat_map(|name| {
+            journal::reports_of(&failure(name))
+                .into_iter()
+                .map(move |boundary| format!("{name} at {boundary:?}"))
+        })
+        .collect();
+    AtTheEnd {
+        destroyed,
+        hooks: hooks.load(SeqCst),
+        left,
+        reports,
+    }
 }
 
 /// What happened to a life before a function is given to its
@@ -1365,6 +1739,340 @@ lets_expect! {
                 let ended_by = EndedBy::TheCloseOfItsScopeThatForgets;
                 to is_left_to_the_parent {
                     equal(DeferredAtTheEnd { in_destructor: None, hooks: 0, left: true })
+                }
+            }
+        }
+    }
+
+    // For the code of an application: each unit of deferred work that the
+    // shared context of a life holds at its end, or that work of the life
+    // took from it and awaits when that work is dropped, is destroyed under
+    // the root Owner, before its hooks, also after a destructor, or the
+    // payload of its panic, panicked or registered more; work registered
+    // after the end of the life is destroyed where it is registered; the
+    // process goes on, and the first panic of the units is reported once.
+    // Characteristics: who gave the shared context (the render, dropped
+    // before its work was polled, or a root); where the units are when they
+    // are destroyed (in the shared context, in a batch that work of the life
+    // awaits); whether that drop runs while a panic of the caller unwinds;
+    // how many units there are (one, none, three, two in a batch); which
+    // destructors panic (none, the first, the last, each); whether the first
+    // unit registers a unit (no, its destructor and then returns or panics,
+    // the destructor of the payload of its panic); and whether the
+    // `on_cleanup` hook registers a unit (no, one that returns, one that
+    // panics). Which panic and whether the first registers are crossed in
+    // full: both decide when the destruction leaves its loop. A registration
+    // before a panic needs the first to panic, and one by a payload needs it.
+    // The other characteristics meet each state of the others at least once:
+    // the hook runs after the units, and who gave the context and where the
+    // units are change only the step that destroys them. The payload of the
+    // panic of the first unit is not text, so its report is not listed. The
+    // context of a parent is not destroyed at all
+    // (`the_deferred_work_of_a_life_at_its_end`).
+    expect(deferred_work_destroyed(Drain { shared_by, units, hook, kept, dropped })) as the_deferred_work_of_a_life_as_its_destructors_end {
+        let shared_by = SharedBy::Render;
+        let units: &'static [Unit] = &[RETURNS];
+        let hook = CleanupHook::RegistersNothing;
+        let kept = Kept::InTheSharedContext;
+        let dropped = DropOf::Plainly;
+        to is_destroyed_under_the_root_owner_before_its_hooks {
+            equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                destroyed: vec![under_the_page('a')], hooks: 1, left: false, reports: vec![],
+            }) })
+        }
+        when there_is_none {
+            let units: &'static [Unit] = &[];
+            to runs_the_hooks_only {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![], hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+        }
+        when its_destructor_panics {
+            let units: &'static [Unit] = &[PANICS];
+            to is_destroyed_under_the_root_owner_and_its_panic_is_reported_once {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a')], hooks: 1, left: false,
+                    reports: vec!["a at Destructor".to_owned()],
+                }) })
+            }
+        }
+        when its_destructor_panics_with_a_payload_whose_destructor_registers_a_unit {
+            let units: &'static [Unit] = &[PAYLOAD_REGISTERS];
+            to destroys_that_unit_after_it_under_the_root_owner_before_its_hooks {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a'), under_the_page('A')],
+                    hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+        }
+        when there_are_three_units {
+            let units: &'static [Unit] = &[RETURNS, RETURNS, RETURNS];
+            to are_destroyed_in_order_under_the_root_owner_before_its_hooks {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                    hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+            when the_first_destructor_panics {
+                let units: &'static [Unit] = &[PANICS, RETURNS, RETURNS];
+                to are_each_destroyed_under_the_root_owner_and_the_panic_is_reported_once {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_last_destructor_panics {
+                let units: &'static [Unit] = &[RETURNS, RETURNS, PANICS];
+                to are_each_destroyed_under_the_root_owner_and_the_panic_is_reported_once {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                        hooks: 1, left: false, reports: vec!["c at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when each_destructor_panics {
+                let units: &'static [Unit] = &[PANICS, PANICS, PANICS];
+                to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+                when the_life_ends_while_a_panic_of_the_caller_unwinds {
+                    let dropped = DropOf::WhileAPanicUnwinds;
+                    to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                            hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+            }
+            when the_first_destructor_registers_a_unit_and_returns {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Returns }, RETURNS, RETURNS];
+                to destroys_that_unit_after_the_others_under_the_root_owner_before_its_hooks {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec![],
+                    }) })
+                }
+                when the_last_destructor_panics {
+                    let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Returns }, RETURNS, PANICS];
+                    to destroys_that_unit_after_the_others_under_the_root_owner_before_its_hooks {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                            hooks: 1, left: false, reports: vec!["c at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+            }
+            when the_first_destructor_registers_a_unit_and_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Panics }, RETURNS, RETURNS];
+                to destroys_that_unit_after_the_others_under_the_root_owner_before_its_hooks {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+                when the_destructor_of_that_unit_panics_too {
+                    let units: &'static [Unit] = &[Unit { registers: Some(Ends::Panics), ends: Ends::Panics }, RETURNS, RETURNS];
+                    to destroys_it_under_the_root_owner_and_reports_only_the_first_panic {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                            hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+                when each_destructor_panics {
+                    let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Panics }, PANICS, PANICS];
+                    to destroys_that_unit_after_the_others_and_reports_only_the_first_panic {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                            hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+            }
+        }
+        when its_cleanup_hook_registers_a_unit {
+            let hook = CleanupHook::RegistersAUnit(Ends::Returns);
+            to destroys_that_unit_as_it_is_registered_after_the_others_without_an_owner {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a'), in_the_cleanup_hook()],
+                    hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+            when there_is_none {
+                let units: &'static [Unit] = &[];
+                to destroys_that_unit_as_it_is_registered_without_an_owner {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![in_the_cleanup_hook()], hooks: 1, left: false, reports: vec![],
+                    }) })
+                }
+            }
+            when the_destructor_of_that_unit_panics {
+                let hook = CleanupHook::RegistersAUnit(Ends::Panics);
+                to destroys_that_unit_as_it_is_registered_and_reports_its_panic_once {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), in_the_cleanup_hook()],
+                        hooks: 1, left: false, reports: vec!["h at Destructor".to_owned()],
+                    }) })
+                }
+                when each_destructor_of_three_units_panics {
+                    let units: &'static [Unit] = &[PANICS, PANICS, PANICS];
+                    to reports_the_first_panic_of_the_units_and_that_of_that_unit {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), in_the_cleanup_hook()],
+                            hooks: 1, left: false,
+                            reports: vec!["a at Destructor".to_owned(), "h at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+            }
+            when the_first_of_three_registers_a_unit_and_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Panics }, RETURNS, RETURNS];
+                to destroys_that_unit_as_it_is_registered_after_the_others_without_an_owner {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A'), in_the_cleanup_hook()],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_first_of_three_registers_a_unit_and_returns_and_the_last_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Returns }, RETURNS, PANICS];
+                to destroys_that_unit_as_it_is_registered_after_the_others_without_an_owner {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A'), in_the_cleanup_hook()],
+                        hooks: 1, left: false, reports: vec!["c at Destructor".to_owned()],
+                    }) })
+                }
+            }
+        }
+        when work_of_the_life_awaits_them {
+            let kept = Kept::InABatchThatWorkOfTheLifeAwaits;
+            to is_destroyed_with_that_work_under_the_root_owner_before_its_hooks {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a')], hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+            when both_destructors_of_two_units_panic {
+                let units: &'static [Unit] = &[PANICS, PANICS];
+                to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_first_of_two_registers_a_unit_and_panics_and_the_second_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Panics }, PANICS];
+                to destroys_that_unit_at_the_end_of_the_life_under_the_root_owner_before_its_hooks {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when that_work_is_dropped_while_a_panic_of_the_caller_unwinds {
+                let dropped = DropOf::WhileAPanicUnwinds;
+                let units: &'static [Unit] = &[PANICS];
+                to is_destroyed_under_the_root_owner_and_its_panic_is_reported_once {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a')], hooks: 1, left: false,
+                        reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+                when both_destructors_of_two_units_panic {
+                    let units: &'static [Unit] = &[PANICS, PANICS];
+                    to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b')],
+                            hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                        }) })
+                    }
+                }
+                when its_destructor_panics_with_a_payload_whose_destructor_registers_a_unit {
+                    let units: &'static [Unit] = &[PAYLOAD_REGISTERS];
+                    to destroys_that_unit_at_the_end_of_the_life_under_the_root_owner_before_its_hooks {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('A')],
+                            hooks: 1, left: false, reports: vec![],
+                        }) })
+                    }
+                }
+            }
+        }
+        when the_life_is_a_root_given_its_shared_context {
+            let shared_by = SharedBy::Root;
+            to is_destroyed_under_the_root_owner_before_its_hooks {
+                equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                    destroyed: vec![under_the_page('a')], hooks: 1, left: false, reports: vec![],
+                }) })
+            }
+            when there_is_none {
+                let units: &'static [Unit] = &[];
+                to runs_the_hooks_only {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![], hooks: 1, left: false, reports: vec![],
+                    }) })
+                }
+            }
+            when each_destructor_of_three_units_panics {
+                let units: &'static [Unit] = &[PANICS, PANICS, PANICS];
+                to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_first_of_three_registers_a_unit_and_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Panics }, RETURNS, RETURNS];
+                to destroys_that_unit_after_the_others_under_the_root_owner_before_its_hooks {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_first_of_three_registers_a_unit_and_returns_and_the_last_panics {
+                let units: &'static [Unit] = &[Unit { registers: Some(Ends::Returns), ends: Ends::Returns }, RETURNS, PANICS];
+                to destroys_that_unit_after_the_others_under_the_root_owner_before_its_hooks {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec!["c at Destructor".to_owned()],
+                    }) })
+                }
+            }
+            when the_first_of_three_panics_with_a_payload_whose_destructor_registers_a_unit_and_the_others_panic {
+                let units: &'static [Unit] = &[PAYLOAD_REGISTERS, PANICS, PANICS];
+                to destroys_that_unit_after_the_others_and_reports_only_the_first_panic {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A')],
+                        hooks: 1, left: false, reports: vec![],
+                    }) })
+                }
+                when its_cleanup_hook_registers_a_unit {
+                    let hook = CleanupHook::RegistersAUnit(Ends::Returns);
+                    to destroys_that_unit_of_the_hook_last_as_it_is_registered_without_an_owner {
+                        equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                            destroyed: vec![under_the_page('a'), under_the_page('b'), under_the_page('c'), under_the_page('A'), in_the_cleanup_hook()],
+                            hooks: 1, left: false, reports: vec![],
+                        }) })
+                    }
+                }
+            }
+            when work_of_the_life_awaits_them_and_is_dropped_while_a_panic_of_the_caller_unwinds {
+                let kept = Kept::InABatchThatWorkOfTheLifeAwaits;
+                let dropped = DropOf::WhileAPanicUnwinds;
+                let units: &'static [Unit] = &[PANICS, PANICS];
+                to are_each_destroyed_under_the_root_owner_and_only_the_first_panic_is_reported {
+                    equal(Drained { exit_code: Some(0), at_the_end: Some(AtTheEnd {
+                        destroyed: vec![under_the_page('a'), under_the_page('b')],
+                        hooks: 1, left: false, reports: vec!["a at Destructor".to_owned()],
+                    }) })
                 }
             }
         }
