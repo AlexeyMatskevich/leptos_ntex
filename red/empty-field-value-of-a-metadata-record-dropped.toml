@@ -1,0 +1,11 @@
+about = "the decoding of a metadata record leaves out a header field whose value is empty"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_value_is_empty::to_gives_the_field_with_the_empty_value",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        for (name, value) in headers {\n"
+replace = "        for (name, value) in headers {\n            if value.is_empty() {\n                continue;\n            }\n"

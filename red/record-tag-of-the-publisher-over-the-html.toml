@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes/publication.rs"
-find = "        &record.tag(),\n"
-replace = "        &RecordTag::of(html.as_bytes()),\n"
+file = "src/static_routes.rs"
+find = "        parts,\n        tag,\n        now,\n"
+replace = "        parts,\n        &RecordTag::of(&dir.read(name)?),\n        now,\n"

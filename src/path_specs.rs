@@ -378,6 +378,11 @@ lets_expect! {
         when a_segment_is_the_current_directory {
             let path = "/blog/./post-1";
             to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+
+            when it_is_percent_encoded {
+                let path = "/blog/%2e/post-1";
+                to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+            }
         }
 
         when a_segment_is_a_parent_traversal {
@@ -500,6 +505,11 @@ lets_expect! {
         when a_segment_encodes_a_c0_control_character {
             let path = "/a%1Bb";
             to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+
+            when the_character_is_nul {
+                let path = "/a%00b";
+                to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+            }
         }
 
         when a_segment_encodes_a_c1_control_character {

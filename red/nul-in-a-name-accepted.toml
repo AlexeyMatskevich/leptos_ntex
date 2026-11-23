@@ -1,0 +1,11 @@
+about = "the rule for names refuses every control character but NUL"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_artifact_path::when_a_segment_encodes_a_c0_control_character::when_the_character_is_nul::to_is_refused_for_the_character",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = ".any(|character| character.is_control() || character == '/' || character == '\\\\')\n"
+replace = ".any(|character| (character.is_control() && character != '\\0') || character == '/' || character == '\\\\')\n"

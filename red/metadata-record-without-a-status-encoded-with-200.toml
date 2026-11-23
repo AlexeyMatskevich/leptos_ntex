@@ -1,0 +1,13 @@
+about = "the encoding of a metadata record writes the status 200 for a page that sets no status"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_bytes_of_an_encoded_metadata_record::when_the_page_has_no_status::to_hold_null_for_the_status",
+    "static_routes::record_specs::unit::expect_the_encoding_of_a_metadata_record::when_its_json_is_1_mib_long::to_gives_the_record",
+    "static_routes::record_specs::unit::expect_the_encoding_of_a_metadata_record::when_its_json_is_1_mib_and_1_byte_long::to_refuses_it",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        let status = parts.status.map(|status| status.as_u16());\n"
+replace = "        let status = parts.status.map(|status| status.as_u16()).or(Some(200));\n"

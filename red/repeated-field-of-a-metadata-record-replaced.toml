@@ -1,0 +1,12 @@
+about = "the decoding of a metadata record keeps only the last value of a header field name that the record repeats"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::to_gives_the_digest_the_status_and_the_fields_of_the_record",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_name_repeats_in_another_case::to_gives_both_values_under_the_one_name",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "            parts.headers.append(\n"
+replace = "            parts.headers.insert(\n"

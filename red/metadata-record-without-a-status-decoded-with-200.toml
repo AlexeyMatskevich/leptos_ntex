@@ -1,0 +1,11 @@
+about = "the decoding of a metadata record that holds no status gives the status 200"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_it_holds_no_status::to_gives_the_record_without_a_status",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "            status: status\n                .map(StatusCode::from_u16)\n                .transpose()\n                .map_err(damaged)?,\n"
+replace = "            status: Some(\n                status\n                    .map(StatusCode::from_u16)\n                    .transpose()\n                    .map_err(damaged)?\n                    .unwrap_or(StatusCode::OK),\n            ),\n"

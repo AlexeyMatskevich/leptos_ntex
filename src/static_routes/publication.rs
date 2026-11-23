@@ -166,7 +166,8 @@ impl<'a> Tracked<'a> {
 /// Publishes `html` with the status and the header fields of `parts` as the
 /// page `artifact` of the site root of `publisher`, whose file is
 /// `file_path`. The metadata record of the page is made, as
-/// [`MetadataRecord::encode`] makes it, before the site root is
+/// [`MetadataRecord::encode`] makes it, and decoded, as
+/// [`MetadataRecord::decode`] decodes it, before the site root is
 /// coordinated.
 ///
 /// The steps change the site root through [`Tracked`] directories of one
@@ -184,35 +185,37 @@ pub(super) fn publish(
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(file_path))?;
     let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
-    let headers = parts
-        .headers
-        .iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-        .collect::<Vec<_>>();
-    let metadata: StoredResponse = (
-        1,
-        digest,
-        parts.status.map(|status| status.as_u16()),
-        headers,
-    );
-    let record = MetadataRecord::encode(&metadata)?;
-    let recorded = (metadata, record);
+    let record = MetadataRecord::encode(&digest, parts)?;
+    let read = record
+        .decode()
+        .map(|recorded| (recorded.parts, record.tag()))
+        .map_err(Unread::into_error);
     let coordination = storage::coordinate(publisher)?;
     let ledger = storage::Ledger::new();
-    let published = steps(&coordination, &ledger, artifact, file_path, html, &recorded);
+    let published = steps(
+        &coordination,
+        &ledger,
+        artifact,
+        file_path,
+        html,
+        &record,
+        read,
+    );
     coordination.settle(&ledger);
     published
 }
 
 /// The steps of [`publish`] under `coordination`, whose changes `ledger`
-/// records, with the metadata of the page and the record that encodes it.
+/// records, with the metadata record of the page and `read`, the parts that
+/// its decoding gives and the [`RecordTag`] of its bytes.
 fn steps(
     coordination: &storage::PublicationGuard,
     ledger: &storage::Ledger,
     artifact: &ArtifactPath,
     file_path: &Path,
     html: &str,
-    (metadata, record): &(StoredResponse, MetadataRecord),
+    record: &MetadataRecord,
+    read: io::Result<(ResponseParts, RecordTag)>,
 ) -> Result<(), StaticStorageError> {
     let root = coordination.site_root();
     let probe = step(Step::Names, file_path, || root.probe(artifact.file()))?;
@@ -279,15 +282,17 @@ fn steps(
     }) {
         unsynced(file_path, &error);
     }
-    let _ = remember_published(
-        root,
-        file_path,
-        artifact.file(),
-        dir,
-        metadata,
-        &record.tag(),
-        std::time::SystemTime::now(),
-    );
+    let _ = read.and_then(|(parts, tag)| {
+        remember_published(
+            root,
+            file_path,
+            artifact.file(),
+            dir,
+            &parts,
+            &tag,
+            std::time::SystemTime::now(),
+        )
+    });
     Ok(())
 }
 

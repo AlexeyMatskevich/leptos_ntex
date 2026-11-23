@@ -1,0 +1,12 @@
+about = "the decoding of a metadata record gives no status for a status that is not a status code, instead of refusing the record"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_its_status_is_99::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_its_status_is_1000::to_refuses_it_as_damaged",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "            status: status\n                .map(StatusCode::from_u16)\n                .transpose()\n                .map_err(damaged)?,\n"
+replace = "            status: status.and_then(|status| StatusCode::from_u16(status).ok()),\n"

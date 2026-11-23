@@ -36,7 +36,7 @@ use futures::future::LocalBoxFuture;
 use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
-use ntex::http::{StatusCode, header};
+use ntex::http::StatusCode;
 use ntex::web::{HttpResponse, State};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
@@ -1504,8 +1504,6 @@ fn body_digest(file: &mut fs::File) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
-
 /// Process-local memory of verified HTML/metadata pairs.
 ///
 /// Two places record a pair in it: [`parse_static_snapshot`] after it
@@ -1742,6 +1740,15 @@ impl Unread {
         }
     }
 
+    /// [`Unread::Damaged`] for a metadata record that does not agree with
+    /// its HTML or with the publisher of the adapter.
+    fn inconsistent() -> Self {
+        Self::Damaged(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "inconsistent static representation",
+        ))
+    }
+
     /// The error of the step that failed.
     fn into_error(self) -> io::Error {
         match self {
@@ -1887,37 +1894,14 @@ fn parse_static_snapshot(
     }
     let record = record::MetadataRecord::read(&metadata.file)?;
     let tag = record.tag();
-    let (version, digest, status, headers) = record.decode()?;
+    let record::Recorded { digest, parts } = record.decode()?;
     #[cfg(test)]
     crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
-    if version != 1 || digest != body_digest(&mut opened.file)? {
-        return Err(Unread::Damaged(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "inconsistent static representation",
-        )));
+    if digest != body_digest(&mut opened.file)? {
+        return Err(Unread::inconsistent());
     }
-    let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;
     verified::remember(path, html_stamp, metadata_stamp, &parts, &tag, now);
     Ok((opened, Some((parts, tag))))
-}
-
-/// The response parts that the status and header fields of a
-/// [`StoredResponse`] give.
-fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Result<ResponseParts> {
-    let mut parts = ResponseParts {
-        status: status
-            .map(StatusCode::from_u16)
-            .transpose()
-            .map_err(io::Error::other)?,
-        ..Default::default()
-    };
-    for (name, value) in headers {
-        parts.headers.append(
-            header::HeaderName::from_bytes(name.as_bytes()).map_err(io::Error::other)?,
-            header::HeaderValue::from_bytes(value).map_err(io::Error::other)?,
-        );
-    }
-    Ok(parts)
 }
 
 /// Records at `now` the pair that the publisher of `file_path`, the file
@@ -1928,17 +1912,17 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
 /// [`publication::publish`] calls under the publication lock of `dir`,
 /// taken exclusively, and the caller holds that lock from before both of its
 /// renames until this returns, so the entries that this opens are the ones
-/// that the caller renamed. `metadata` holds the digest of the HTML bytes
-/// that the caller staged, and `tag` is the [`RecordTag`] of the bytes of
-/// the metadata record that it staged; a writer that edits the file in place
-/// without that lock is outside the guarantee that the section "Static
-/// routes and deployment" of the README gives.
+/// that the caller renamed. `parts` are the parts that the decoding of the
+/// metadata record that the caller staged gives, and `tag` is the
+/// [`RecordTag`] of the bytes of that record; a writer that edits the file
+/// in place without that lock is outside the guarantee that the section
+/// "Static routes and deployment" of the README gives.
 fn remember_published(
     root: &crate::fs_boundary::Directory,
     file_path: &Path,
     file: &crate::path::Relative,
     dir: &cap_std::fs::Dir,
-    metadata: &StoredResponse,
+    parts: &ResponseParts,
     tag: &RecordTag,
     now: std::time::SystemTime,
 ) -> io::Result<()> {
@@ -1953,7 +1937,6 @@ fn remember_published(
     let stored = open_static_metadata(dir, name)
         .map_err(Unread::into_error)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
-    let (_, _, status, headers) = metadata;
     let located = root
         .locate(file)
         .map_err(crate::fs_boundary::OpenFault::into_error)?;
@@ -1961,7 +1944,7 @@ fn remember_published(
         located.path(),
         verified::Stamp::of(&html.metadata),
         verified::Stamp::of(&stored.metadata),
-        &stored_parts(*status, headers)?,
+        parts,
         tag,
         now,
     );
@@ -2285,6 +2268,7 @@ mod tests {
     use super::*;
     use leptos::prelude::Owner;
     use lets_expect::lets_expect;
+    use ntex::http::header;
 
     async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
         use crate::tests::support::root::TempRoot;
@@ -2714,6 +2698,7 @@ mod digest_specs {
     use super::*;
     use crate::tests::support::{self, root::TempRoot};
     use lets_expect::*;
+    use ntex::http::header;
     use std::io::Read;
 
     type Snapshot = (String, Option<StatusCode>, Option<String>);

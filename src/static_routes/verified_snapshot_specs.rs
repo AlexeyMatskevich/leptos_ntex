@@ -144,10 +144,10 @@ async fn read_twice(writer: Writer, change: Change, second: Moment) -> Result<Re
         Change::RewriteInPlace => fs::write(&path, "SAME-LENGTH-BODY").unwrap(),
         Change::RewriteMetadataInPlace => {
             let record_path = root.join(metadata_name(Path::new("page.html")));
-            let (version, digest, _, headers): StoredResponse =
+            let mut record: serde_json::Value =
                 serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-            let mut record =
-                serde_json::to_vec(&(version, digest, Some(202_u16), headers)).unwrap();
+            record[2] = 202.into();
+            let mut record = serde_json::to_vec(&record).unwrap();
             record.push(b' ');
             fs::write(&record_path, record).unwrap();
         }

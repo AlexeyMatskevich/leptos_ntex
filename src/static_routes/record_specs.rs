@@ -1,11 +1,14 @@
-//! The metadata record of a stored page at the length of 1 MiB and above:
-//! what a read of a record and the encoding of a record give, what requests
-//! of a page whose render gives a record of such a length get, and what
-//! `try_generate` returns for such a page.
+//! The metadata record of a stored page: what its decoding tells the read
+//! of the page, the digest, the status and the header fields of the page or
+//! that the record is damaged; the bytes that its encoding writes; and, at
+//! the length of 1 MiB and above, what a read of a record and the encoding
+//! of a record give, what requests of a page whose render gives a record of
+//! such a length get, and what `try_generate` returns for such a page.
 
-use super::record::MetadataRecord;
+use super::record::{MetadataRecord, Recorded};
 use super::*;
 use lets_expect::*;
+use ntex::http::header;
 
 /// [`StaticStorageError::MetadataTooLarge`] of a record of `required` bytes.
 fn too_large(required: u64) -> StaticStorageError {
@@ -71,13 +74,232 @@ mod unit {
         (read, counting.given)
     }
 
-    /// The length of the record that [`MetadataRecord::encode`] gives for
-    /// the version `1`, a digest of `digest` times `a`, no status and no
-    /// header field: `14` bytes more than `digest`.
+    /// The length of the record that [`MetadataRecord::encode`] gives for a
+    /// digest of `digest` times `a`, no status and no header field: `14`
+    /// bytes more than `digest`.
     fn encode(digest: usize) -> Result<u64, StaticStorageError> {
-        MetadataRecord::encode(&(1, "a".repeat(digest), None, Vec::new()))
+        MetadataRecord::encode(&"a".repeat(digest), &ResponseParts::default())
             .map(|record| record.length())
     }
+
+    /// The digest that the records of the decoding hold.
+    const DIGEST: &str = "0123abcd";
+
+    /// What [`MetadataRecord::decode`] of the record that
+    /// [`MetadataRecord::read`] took from some bytes gave.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Decoded {
+        /// The digest, the status and the header fields: the names in
+        /// alphabetical order, the values of each name in the order of the
+        /// record.
+        Record {
+            digest: String,
+            status: Option<u16>,
+            fields: Vec<(String, Vec<Vec<u8>>)>,
+        },
+        /// [`Unread::Damaged`].
+        Damaged,
+        /// [`Unread::Failed`].
+        Failed,
+        /// [`Unread::Absent`].
+        Absent,
+    }
+
+    /// The decoding of the record of `bytes`.
+    fn decoded(bytes: &[u8]) -> Decoded {
+        match MetadataRecord::read(bytes).and_then(|record| record.decode()) {
+            Ok(Recorded { digest, parts }) => {
+                let mut names = parts.headers.keys().collect::<Vec<_>>();
+                names.sort_by_key(|name| name.as_str());
+                let fields = names
+                    .into_iter()
+                    .map(|name| {
+                        let values = parts.headers.get_all(name);
+                        let values = values.map(|value| value.as_bytes().to_vec());
+                        (name.as_str().to_owned(), values.collect())
+                    })
+                    .collect();
+                Decoded::Record {
+                    digest,
+                    status: parts.status.map(|status| status.as_u16()),
+                    fields,
+                }
+            }
+            Err(Unread::Damaged(_)) => Decoded::Damaged,
+            Err(Unread::Failed(_)) => Decoded::Failed,
+            Err(Unread::Absent(_)) => Decoded::Absent,
+        }
+    }
+
+    /// The decoding of a record of [`DIGEST`], `status` and `fields`, each
+    /// name with its values as text.
+    fn a_record(status: Option<u16>, fields: &[(&str, &[&str])]) -> Decoded {
+        Decoded::Record {
+            digest: DIGEST.to_owned(),
+            status,
+            fields: fields
+                .iter()
+                .map(|(name, values)| {
+                    let values = values.iter().map(|value| value.as_bytes().to_vec());
+                    ((*name).to_owned(), values.collect())
+                })
+                .collect(),
+        }
+    }
+
+    /// The decoding of a record of [`DIGEST`], `status` and the one field
+    /// `name` with `values`.
+    fn a_record_of_bytes(status: Option<u16>, name: &str, values: &[&[u8]]) -> Decoded {
+        Decoded::Record {
+            digest: DIGEST.to_owned(),
+            status,
+            fields: vec![(
+                name.to_owned(),
+                values.iter().map(|value| value.to_vec()).collect(),
+            )],
+        }
+    }
+
+    /// The bytes `255` and `128`, outside ASCII.
+    const OUTSIDE_ASCII: &[u8] = &[255, 128];
+
+    /// Writings that are not a metadata record, each with what it is.
+    const NOT_RECORDS: &[(&str, &[u8])] = &[
+        ("an empty file", b""),
+        ("text that is not JSON", b"not a record"),
+        ("a JSON object", br#"{"version":1}"#),
+        ("three fields", br#"[1,"0123abcd",201]"#),
+        ("five fields", br#"[1,"0123abcd",201,[],null]"#),
+        ("text after the record", br#"[1,"0123abcd",201,[]]x"#),
+        ("a version written as text", br#"["1","0123abcd",201,[]]"#),
+        (
+            "a version that does not fit a byte",
+            br#"[256,"0123abcd",201,[]]"#,
+        ),
+        ("a digest that is not text", br#"[1,null,201,[]]"#),
+        ("a status written as text", br#"[1,"0123abcd","201",[]]"#),
+        (
+            "a status that does not fit 16 bits",
+            br#"[1,"0123abcd",65536,[]]"#,
+        ),
+        ("a negative status", br#"[1,"0123abcd",-1,[]]"#),
+        ("fields that are not a list", br#"[1,"0123abcd",201,null]"#),
+        (
+            "a field of a name alone",
+            br#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-pad"]]]"#,
+        ),
+        (
+            "a field of three parts",
+            br#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-pad",[49],[50]]]]"#,
+        ),
+        (
+            "a field written as an object",
+            br#"[1,"0123abcd",201,[["x-render",[111,110,101]],{"x-pad":[49]}]]"#,
+        ),
+        (
+            "a field value written as text",
+            br#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-pad","one"]]]"#,
+        ),
+        (
+            "an element of a field value that is not a byte",
+            br#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-pad",[256]]]]"#,
+        ),
+        (
+            "a field name that is not UTF-8",
+            b"[1,\"0123abcd\",201,[[\"x-render\",[111,110,101]],[\"x-\xFF\",[49]]]]",
+        ),
+    ];
+
+    /// The decoding of each of `writings`, with what it is.
+    fn decoded_each(writings: &[(&'static str, &[u8])]) -> Vec<(&'static str, Decoded)> {
+        writings
+            .iter()
+            .map(|(what, bytes)| (*what, decoded(bytes)))
+            .collect()
+    }
+
+    /// Each writing is decoded as damaged; the failure names each writing
+    /// that is not, with its decoding.
+    fn each_damaged(decodings: &Vec<(&'static str, Decoded)>) -> AssertionResult {
+        let others = decodings
+            .iter()
+            .filter(|(_, decoded)| *decoded != Decoded::Damaged)
+            .map(|(what, decoded)| format!("{what}: {decoded:?}"))
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(others))
+        }
+    }
+
+    /// What the decoding of a record whose one header field `x-pad` has a
+    /// value of one byte does with the byte.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Byte {
+        /// The record, with the value of `x-pad` exactly the byte.
+        Kept,
+        /// [`Unread::Damaged`].
+        Refused,
+        /// Anything else.
+        Other,
+    }
+
+    /// Every byte as the value of the one header field `x-pad` of a record,
+    /// with what the decoding does with it, adjacent bytes of one outcome
+    /// joined into `(first, last, outcome)`.
+    fn outcomes_of_one_byte_field_values() -> Vec<(u8, u8, Byte)> {
+        let mut ranges: Vec<(u8, u8, Byte)> = Vec::new();
+        for byte in 0..=u8::MAX {
+            let record = format!(r#"[1,"{DIGEST}",201,[["x-pad",[{byte}]]]]"#);
+            let outcome = match decoded(record.as_bytes()) {
+                Decoded::Record { fields, .. }
+                    if fields == [("x-pad".to_owned(), vec![vec![byte]])] =>
+                {
+                    Byte::Kept
+                }
+                Decoded::Damaged => Byte::Refused,
+                _ => Byte::Other,
+            };
+            match ranges.last_mut() {
+                Some((_, last, previous)) if *previous == outcome => *last = byte,
+                _ => ranges.push((byte, byte, outcome)),
+            }
+        }
+        ranges
+    }
+
+    /// The bytes of the record that [`MetadataRecord::encode`] gives for
+    /// [`DIGEST`], `status` and the field `x-render` with `values`, added in
+    /// their order.
+    fn encoded(status: Option<u16>, values: &[&[u8]]) -> String {
+        let mut parts = ResponseParts {
+            status: status.map(|status| StatusCode::from_u16(status).unwrap()),
+            ..Default::default()
+        };
+        for value in values {
+            parts.headers.append(
+                header::HeaderName::from_static("x-render"),
+                header::HeaderValue::from_bytes(value).unwrap(),
+            );
+        }
+        let record = MetadataRecord::encode(DIGEST, &parts).unwrap();
+        String::from_utf8(record.bytes().to_vec()).unwrap()
+    }
+
+    /// The JSON of a record of the version `1`, [`DIGEST`], the status
+    /// `201` and the field `x-render: one`.
+    const ENCODED: &str = r#"[1,"0123abcd",201,[["x-render",[111,110,101]]]]"#;
+
+    /// The one value `one`.
+    const ONE: &[&[u8]] = &[b"one"];
+    /// The one value of the bytes [`OUTSIDE_ASCII`].
+    const ONE_OUTSIDE_ASCII: &[&[u8]] = &[OUTSIDE_ASCII];
+    /// The one empty value.
+    const ONE_EMPTY: &[&[u8]] = &[b""];
+    /// The values `two`, `one` and `three`, in an order that is neither
+    /// sorted nor sorted in reverse.
+    const UNSORTED: &[&[u8]] = &[b"two", b"one", b"three"];
 
     const LONGER: &str = "the metadata record is longer than 1048576 bytes";
 
@@ -109,6 +331,156 @@ mod unit {
             when its_json_is_1_mib_and_1_byte_long {
                 let digest = 1_048_563;
                 to refuses_it { equal(Err(too_large(1_048_577))) }
+            }
+        }
+
+        expect(encoded(status, values)) as the_bytes_of_an_encoded_metadata_record {
+            let status = Some(201);
+            let values = ONE;
+
+            to are_the_json_of_the_version_1_the_digest_the_status_and_the_fields { equal(ENCODED.to_owned()) }
+
+            when the_page_has_no_status {
+                let status = None;
+                to hold_null_for_the_status {
+                    equal(r#"[1,"0123abcd",null,[["x-render",[111,110,101]]]]"#.to_owned())
+                }
+            }
+
+            when a_field_value_holds_bytes_outside_ascii {
+                let values = ONE_OUTSIDE_ASCII;
+                to hold_the_bytes_as_they_are {
+                    equal(r#"[1,"0123abcd",201,[["x-render",[255,128]]]]"#.to_owned())
+                }
+            }
+
+            when a_field_value_is_empty {
+                let values = ONE_EMPTY;
+                to hold_the_empty_value { equal(r#"[1,"0123abcd",201,[["x-render",[]]]]"#.to_owned()) }
+            }
+
+            when a_name_has_several_values {
+                let values = UNSORTED;
+                to hold_each_value_in_the_order_of_the_parts {
+                    equal(
+                        r#"[1,"0123abcd",201,[["x-render",[116,119,111]],["x-render",[111,110,101]],["x-render",[116,104,114,101,101]]]]"#
+                            .to_owned(),
+                    )
+                }
+            }
+        }
+
+        expect(decoded(record.as_bytes())) as the_decoding_of_a_metadata_record {
+            let record = r#"[1,"0123abcd",201,[["x-render",[111,110,101]],["set-cookie",[98,61,50]],["set-cookie",[97,61,49]],["set-cookie",[99,61,51]]]]"#;
+
+            to gives_the_digest_the_status_and_the_fields_of_the_record {
+                equal(a_record(Some(201), &[("set-cookie", &["b=2", "a=1", "c=3"]), ("x-render", &["one"])]))
+            }
+
+            when white_space_surrounds_it {
+                let record = "\r\n\t [1,\"0123abcd\",null,[]] \t\r\n";
+                to gives_the_record { equal(a_record(None, &[])) }
+            }
+
+            // Every other writing that is not a record of this form is in
+            // `the_writings_that_are_not_a_metadata_record`.
+
+            // The status and the fields are not read in a record of another
+            // version.
+            when its_version_is_not_1 {
+                let record = r#"[2,"0123abcd",201,[]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+
+                when it_is_0 {
+                    let record = r#"[0,"0123abcd",201,[]]"#;
+                    to refuses_it_as_damaged { equal(Decoded::Damaged) }
+                }
+            }
+
+            when it_holds_no_status {
+                let record = r#"[1,"0123abcd",null,[["x-render",[111,110,101]]]]"#;
+                to gives_the_record_without_a_status { equal(a_record(None, &[("x-render", &["one"])])) }
+            }
+
+            when its_status_is_100 {
+                let record = r#"[1,"0123abcd",100,[]]"#;
+                to gives_the_status { equal(a_record(Some(100), &[])) }
+            }
+
+            when its_status_is_999 {
+                let record = r#"[1,"0123abcd",999,[]]"#;
+                to gives_the_status { equal(a_record(Some(999), &[])) }
+            }
+
+            when its_status_is_99 {
+                let record = r#"[1,"0123abcd",99,[]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when its_status_is_1000 {
+                let record = r#"[1,"0123abcd",1000,[]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when a_field_name_is_in_upper_case {
+                let record = r#"[1,"0123abcd",201,[["X-Render",[111,110,101]]]]"#;
+                to gives_the_field_under_its_name_in_lower_case { equal(a_record(Some(201), &[("x-render", &["one"])])) }
+            }
+
+            // A field that is not one that a response can carry comes after
+            // a field that is.
+            when a_field_name_is_empty {
+                let record = r#"[1,"0123abcd",201,[["x-render",[111,110,101]],["",[49]]]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when a_field_name_holds_a_space {
+                let record = r#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x render",[49]]]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when a_field_name_is_outside_ascii {
+                let record = r#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-é",[49]]]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when a_field_value_is_empty {
+                let record = r#"[1,"0123abcd",201,[["x-render",[]]]]"#;
+                to gives_the_field_with_the_empty_value { equal(a_record(Some(201), &[("x-render", &[""])])) }
+            }
+
+            when a_field_value_holds_bytes_outside_ascii {
+                let record = r#"[1,"0123abcd",201,[["x-render",[255,128]]]]"#;
+                to gives_the_bytes_as_they_are {
+                    equal(a_record_of_bytes(Some(201), "x-render", &[OUTSIDE_ASCII]))
+                }
+            }
+
+            when a_field_value_holds_a_line_feed {
+                let record = r#"[1,"0123abcd",201,[["x-render",[111,110,101]],["x-pad",[97,10,98]]]]"#;
+                to refuses_it_as_damaged { equal(Decoded::Damaged) }
+            }
+
+            when a_name_repeats_in_another_case {
+                let record = r#"[1,"0123abcd",201,[["x-render",[116,119,111]],["X-Render",[111,110,101]]]]"#;
+                to gives_both_values_under_the_one_name { equal(a_record(Some(201), &[("x-render", &["two", "one"])])) }
+            }
+        }
+
+        expect(decoded_each(NOT_RECORDS)) as the_writings_that_are_not_a_metadata_record {
+            to are_each_refused_as_damaged { each_damaged }
+        }
+
+        expect(outcomes_of_one_byte_field_values()) as the_bytes_of_a_field_value {
+            to are_the_tab_and_every_byte_from_the_space_on_but_delete {
+                equal(vec![
+                    (0, 8, Byte::Refused),
+                    (9, 9, Byte::Kept),
+                    (10, 31, Byte::Refused),
+                    (32, 126, Byte::Kept),
+                    (127, 127, Byte::Refused),
+                    (128, 255, Byte::Kept),
+                ])
             }
         }
     }

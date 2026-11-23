@@ -1,0 +1,11 @@
+about = "the decoding of a metadata record reads the JSON of a record without requiring that nothing but white space follows it"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_writings_that_are_not_a_metadata_record::to_are_each_refused_as_damaged",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "serde_json::from_slice(&self.bytes)"
+replace = "serde::Deserialize::deserialize(&mut serde_json::Deserializer::from_slice(&self.bytes))"

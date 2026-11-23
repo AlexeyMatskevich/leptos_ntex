@@ -1,0 +1,11 @@
+about = "the decoding of a metadata record refuses a record that does not begin with its JSON array"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_white_space_surrounds_it::to_gives_the_record",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "serde_json::from_slice(&self.bytes)"
+replace = "serde_json::from_slice(if self.bytes.starts_with(b\"[\") { &self.bytes[..] } else { &[][..] })"

@@ -1,0 +1,11 @@
+about = "the encoding of a metadata record writes the values of a header field name sorted by their bytes instead of in the order of the response parts"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_bytes_of_an_encoded_metadata_record::when_a_name_has_several_values::to_hold_each_value_in_the_order_of_the_parts",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        let status = parts.status.map(|status| status.as_u16());\n"
+replace = "        let mut headers: Vec<(String, Vec<u8>)> = headers;\n        headers.sort_by(|left, right| left.1.cmp(&right.1));\n        let status = parts.status.map(|status| status.as_u16());\n"

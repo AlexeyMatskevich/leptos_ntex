@@ -1,0 +1,11 @@
+about = "the spelling of a route path compares the segment as written with `.`, so a percent-encoded `.` segment is not refused as a dot segment"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_artifact_path::when_a_segment_is_the_current_directory::when_it_is_percent_encoded::to_is_refused_as_a_dot_segment",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "            if *bytes == *b\".\" || *bytes == *b\"..\" {\n"
+replace = "            if segment == \".\" || *bytes == *b\"..\" {\n"

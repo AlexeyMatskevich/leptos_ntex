@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        return Err(Unread::Damaged(io::Error::new(\n"
-replace = "        return Err(Unread::Failed(io::Error::new(\n"
+find = "        Self::Damaged(io::Error::new(\n            io::ErrorKind::InvalidData,\n            \"inconsistent static representation\",\n"
+replace = "        Self::Failed(io::Error::new(\n            io::ErrorKind::InvalidData,\n            \"inconsistent static representation\",\n"

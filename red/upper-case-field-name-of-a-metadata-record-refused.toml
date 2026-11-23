@@ -1,0 +1,12 @@
+about = "the decoding of a metadata record refuses a header field name with an upper-case letter"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_name_is_in_upper_case::to_gives_the_field_under_its_name_in_lower_case",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_name_repeats_in_another_case::to_gives_both_values_under_the_one_name",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "header::HeaderName::from_bytes(name.as_bytes())"
+replace = "header::HeaderName::from_lowercase(name.as_bytes())"

@@ -1,0 +1,12 @@
+about = "the decoding of a metadata record reads the status and the fields of a record of any version"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_its_version_is_not_1::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_its_version_is_not_1::when_it_is_0::to_refuses_it_as_damaged",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if version != VERSION {\n            return Err(Unread::inconsistent());\n        }\n"
+replace = "        let _ = version;\n"

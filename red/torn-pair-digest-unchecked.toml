@@ -5,5 +5,5 @@ fails = ["tests::static_routes::expect_the_static_http_response::when_the_body_n
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "if version != 1 || digest != body_digest(&mut opened.file)? {"
-replace = "if version != 1 {"
+find = "if digest != body_digest(&mut opened.file)? {"
+replace = "if digest.is_empty() {"

@@ -1,0 +1,11 @@
+about = "the encoding of a metadata record writes the version 2"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_bytes_of_an_encoded_metadata_record::to_are_the_json_of_the_version_1_the_digest_the_status_and_the_fields",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "(VERSION, digest.to_owned(), status, headers)"
+replace = "(2, digest.to_owned(), status, headers)"

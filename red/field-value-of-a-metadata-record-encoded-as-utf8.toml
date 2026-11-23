@@ -1,0 +1,11 @@
+about = "the encoding of a metadata record writes the value of a header field as UTF-8 with replacement, so bytes outside ASCII are not written as they are"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_bytes_of_an_encoded_metadata_record::when_a_field_value_holds_bytes_outside_ascii::to_hold_the_bytes_as_they_are",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "value.as_bytes().to_vec()"
+replace = "String::from_utf8_lossy(value.as_bytes()).into_owned().into_bytes()"

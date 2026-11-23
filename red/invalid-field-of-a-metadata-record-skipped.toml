@@ -1,0 +1,15 @@
+about = "the decoding of a metadata record leaves out a header field whose name or value a response cannot carry, instead of refusing the record"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_name_is_empty::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_name_holds_a_space::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_name_is_outside_ascii::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_decoding_of_a_metadata_record::when_a_field_value_holds_a_line_feed::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_the_bytes_of_a_field_value::to_are_the_tab_and_every_byte_from_the_space_on_but_delete",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        for (name, value) in headers {\n            parts.headers.append(\n                header::HeaderName::from_bytes(name.as_bytes()).map_err(damaged)?,\n                header::HeaderValue::from_bytes(&value).map_err(damaged)?,\n            );\n        }\n"
+replace = "        for (name, value) in headers {\n            if let (Ok(name), Ok(value)) = (\n                header::HeaderName::from_bytes(name.as_bytes()),\n                header::HeaderValue::from_bytes(&value),\n            ) {\n                parts.headers.append(name, value);\n            }\n        }\n"
