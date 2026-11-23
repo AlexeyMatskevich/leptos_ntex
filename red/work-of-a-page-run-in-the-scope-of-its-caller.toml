@@ -1,0 +1,30 @@
+about = "the handler of a route, a task that the adapter spawns and a future, a stream or a body of a life run under the Owner that is current on the thread instead of the scope of the life, so work that the request gave no value finds the value of the caller"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_ssr_request_scope::when_request_context_is_absent::when_body_is_cancelled::to_does_not_inherit_caller_context_in_destructor",
+    "expect_ssr_request_scope::when_request_context_is_absent::when_deferred_work_is_cancelled::to_does_not_inherit_caller_context_in_destructor",
+    "expect_ssr_request_scope::when_request_context_is_absent::when_deferred_work_resumes::to_does_not_inherit_caller_context_in_deferred_poll",
+    "expect_ssr_request_scope::when_request_context_is_absent::when_pending_setup_is_cancelled::to_does_not_inherit_caller_context_in_destructor",
+    "expect_static_generation_scope::when_request_context_is_absent::to_does_not_inherit_caller_context_after_deferred_pending",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        match run_app(Scope::In(&owner, observer), || poll(inner.as_mut())) {\n"
+replace = "        let _ = (&owner, observer);\n        match run_app(Scope::Caller, || poll(inner.as_mut())) {\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "                    Some(owner) => Scope::In(owner, observer),\n"
+replace = "                    Some(_) => Scope::Caller,\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "    bounded(Bare::Ownerless, Boundary::Handler, async move {\n"
+replace = "    bounded(Bare::Caller, Boundary::Handler, async move {\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let task = Unowned::new(Bare::Ownerless, task);\n"
+replace = "    let task = Unowned::new(Bare::Caller, task);\n"

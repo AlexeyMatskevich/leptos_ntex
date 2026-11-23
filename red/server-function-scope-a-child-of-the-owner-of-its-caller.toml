@@ -1,0 +1,20 @@
+about = "the handler of a route runs under the Owner of its caller, and the root Owner of a life over a new root is a child of the Owner that is current where the life is created, so a server function that the request gave no value finds the value of its caller"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_detached_server_work::when_request_context_is_absent::to_does_not_inherit_caller_context_after_response_completion",
+    "expect_pending_server_dispatch::when_request_context_is_absent::to_does_not_inherit_caller_context_in_destructor",
+    "expect_server_output_scope::when_request_context_is_absent::to_does_not_inherit_caller_context_in_stream_poll",
+    "expect_server_output_scope::when_request_context_is_absent::when_output_is_cancelled::to_does_not_inherit_caller_context_in_stream_destructor",
+    "expect_spawned_server_work::when_request_context_is_absent::to_does_not_inherit_caller_context_in_task",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Owner::new_root(shared)\n"
+replace = "            {\n                let _ = shared;\n                Owner::new()\n            }\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "    bounded(Bare::Ownerless, Boundary::Handler, async move {\n"
+replace = "    bounded(Bare::Caller, Boundary::Handler, async move {\n"

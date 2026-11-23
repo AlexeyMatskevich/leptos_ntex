@@ -1,0 +1,16 @@
+about = "a future, a stream or a body of the life of a page is destroyed without a current Owner, so the destructor of its cancelled work does not see the context of the request"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_ssr_request_scope::when_body_is_cancelled::to_keeps_request_scope_in_destructor",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_body_is_cancelled::to_keeps_request_scope_in_destructor",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_deferred_work_is_cancelled::to_keeps_request_scope_in_destructor",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_pending_setup_is_cancelled::to_keeps_request_scope_in_destructor",
+    "expect_ssr_request_scope::when_deferred_work_is_cancelled::to_keeps_request_scope_in_destructor",
+    "expect_ssr_request_scope::when_pending_setup_is_cancelled::to_keeps_request_scope_in_destructor",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                    Some(owner) => Scope::In(owner, observer),\n"
+replace = "                    Some(_) => Scope::None,\n"

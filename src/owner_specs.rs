@@ -673,6 +673,163 @@ fn cleanups_of_a_life(teardown: Teardown, before: LifeBefore) -> (usize, usize) 
     (at_the_call, after_the_drop)
 }
 
+/// Who gave the root Owner of a life the shared context that holds its
+/// deferred work.
+#[derive(Clone, Copy)]
+enum SharedBy {
+    /// `Life::rendering`, whose render creates its root Owner with a shared
+    /// context.
+    Render,
+    /// `Life::root`, given a shared context.
+    Root,
+    /// The parent of the Owner that `Life::over` is given: that Owner
+    /// inherits the shared context of its parent.
+    ParentOfItsOwner,
+}
+
+/// How a life ends.
+#[derive(Clone, Copy)]
+enum EndedBy {
+    /// Its last handle drops while its request scope is open.
+    ItsLastHandle,
+    /// Its request scope closes with [`Teardown::Destroy`] while a handle of
+    /// it is held.
+    TheCloseOfItsScope,
+    /// Its request scope closes with [`Teardown::Forget`], and then its last
+    /// handle drops.
+    TheCloseOfItsScopeThatForgets,
+}
+
+/// The marker and the number of `on_cleanup` hooks of the root Owner that
+/// had run, as the destructor of deferred work saw them; `None` when it did
+/// not run.
+type InDestructor = Option<(Option<u8>, usize)>;
+
+/// What became of the deferred work of a life by the end of the life.
+#[derive(Debug, PartialEq)]
+struct DeferredAtTheEnd {
+    /// What the destructor of the work saw.
+    in_destructor: InDestructor,
+    /// How many `on_cleanup` hooks of the root Owner ran.
+    hooks: usize,
+    /// The shared context still held the work.
+    left: bool,
+}
+
+/// A value of deferred work that records what [`DeferredAtTheEnd`] says
+/// when it is dropped.
+struct DeferredProbe {
+    seen: Arc<std::sync::Mutex<InDestructor>>,
+    hooks: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for DeferredProbe {
+    fn drop(&mut self) {
+        *self.seen.lock().unwrap() = Some((
+            use_context::<Marker>().map(|marker| marker.0),
+            self.hooks.load(std::sync::atomic::Ordering::SeqCst),
+        ));
+    }
+}
+
+/// The stream of a render that never comes.
+fn never_rendered(
+    _: (),
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    Box::pin(std::future::pending())
+}
+
+/// What became of the deferred work that the root Owner of a life, with its
+/// shared context from `shared_by`, registered with a [`DeferredProbe`],
+/// before its first poll, beside `Marker(42)` and one `on_cleanup` hook,
+/// once the life ended as `ended_by` says.
+fn deferred_work_at_the_end(shared_by: SharedBy, ended_by: EndedBy) -> DeferredAtTheEnd {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let scope = crate::RequestScope::new();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let hooks = Arc::new(AtomicUsize::new(0));
+    let registers = {
+        let probe = DeferredProbe {
+            seen: seen.clone(),
+            hooks: hooks.clone(),
+        };
+        move || {
+            provide_context(Marker(42));
+            let hook = probe.hooks.clone();
+            on_cleanup(move || {
+                hook.fetch_add(1, SeqCst);
+            });
+            Owner::current_shared_context()
+                .expect("the root Owner has a shared context")
+                .defer_stream(Box::pin(async move {
+                    let _probe = probe;
+                    std::future::pending::<()>().await;
+                }));
+        }
+    };
+    let _restore = RestoreOwner::capture();
+    let mut parent = None;
+    let (life, shared) = match shared_by {
+        SharedBy::Render => {
+            let (life, render, shared) =
+                Life::rendering(|| (), registers, never_rendered, false, Some(scope.lives()));
+            let mut render = life.work(render);
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(
+                Pin::new(&mut render).poll(&mut cx).is_pending(),
+                "the render waits"
+            );
+            drop(render);
+            (life, shared)
+        }
+        SharedBy::Root => {
+            let shared: Arc<dyn SharedContext + Send + Sync> =
+                Arc::new(hydration_context::SsrSharedContext::new());
+            let life = Life::root(Tasks::Run, Some(shared.clone()), Some(scope.lives()));
+            life.enter(registers).expect("the life runs");
+            (life, shared)
+        }
+        SharedBy::ParentOfItsOwner => {
+            let shared: Arc<dyn SharedContext + Send + Sync> =
+                Arc::new(hydration_context::SsrSharedContext::new());
+            let owner = Owner::new_root(Some(shared.clone()));
+            let life = Life::over(owner.with(Owner::new), Some(scope.lives()));
+            parent = Some(owner);
+            life.enter(registers).expect("the life runs");
+            (life, shared)
+        }
+    };
+    let held = match ended_by {
+        EndedBy::ItsLastHandle => {
+            drop(life);
+            None
+        }
+        EndedBy::TheCloseOfItsScope => {
+            end_lives(scope.lives(), Teardown::Destroy);
+            Some(life)
+        }
+        EndedBy::TheCloseOfItsScopeThatForgets => {
+            end_lives(scope.lives(), Teardown::Forget);
+            drop(life);
+            None
+        }
+    };
+    let in_destructor = *seen.lock().unwrap();
+    let ended = DeferredAtTheEnd {
+        in_destructor,
+        hooks: hooks.load(SeqCst),
+        left: shared.await_deferred().is_some(),
+    };
+    drop(held);
+    drop(scope);
+    if let Some(parent) = parent {
+        parent.unset_with_forced_cleanup();
+    }
+    ended
+}
+
 /// What happened to a life before a function is given to its
 /// [`Life::report_stops`].
 #[derive(Clone, Copy)]
@@ -1145,6 +1302,70 @@ lets_expect! {
             when a_panic_stopped_the_life_before {
                 let before = LifeBefore::StoppedByAPanic;
                 to never_runs { equal((0, 0)) }
+            }
+        }
+    }
+
+    // For the code of an application: the deferred work that the shared
+    // context of a life still holds when the life ends is destroyed under its
+    // root Owner, before its hooks, only when the constructor of the life
+    // gave that Owner its shared context. Characteristics: who gave the
+    // shared context (the render, a root, the parent of the Owner of
+    // `Life::over`), then how the life ends (its last handle, the close of
+    // its scope, the close that forgets). A root given none and an Owner
+    // without a shared context hold no deferred work.
+    expect(deferred_work_at_the_end(shared_by, ended_by)) as the_deferred_work_of_a_life_at_its_end {
+        let shared_by = SharedBy::Render;
+        let ended_by = EndedBy::ItsLastHandle;
+        to is_destroyed_under_the_root_owner_before_its_hooks {
+            equal(DeferredAtTheEnd { in_destructor: Some((Some(42), 0)), hooks: 1, left: false })
+        }
+        when the_request_scope_of_the_life_closes {
+            let ended_by = EndedBy::TheCloseOfItsScope;
+            to is_destroyed_under_the_root_owner_before_its_hooks {
+                equal(DeferredAtTheEnd { in_destructor: Some((Some(42), 0)), hooks: 1, left: false })
+            }
+        }
+        when the_request_scope_of_the_life_forgets_its_lives {
+            let ended_by = EndedBy::TheCloseOfItsScopeThatForgets;
+            to is_left_with_the_forgotten_owner {
+                equal(DeferredAtTheEnd { in_destructor: None, hooks: 0, left: true })
+            }
+        }
+        when the_life_is_a_root_given_its_shared_context {
+            let shared_by = SharedBy::Root;
+            to is_destroyed_under_the_root_owner_before_its_hooks {
+                equal(DeferredAtTheEnd { in_destructor: Some((Some(42), 0)), hooks: 1, left: false })
+            }
+            when the_request_scope_of_the_life_closes {
+                let ended_by = EndedBy::TheCloseOfItsScope;
+                to is_destroyed_under_the_root_owner_before_its_hooks {
+                    equal(DeferredAtTheEnd { in_destructor: Some((Some(42), 0)), hooks: 1, left: false })
+                }
+            }
+            when the_request_scope_of_the_life_forgets_its_lives {
+                let ended_by = EndedBy::TheCloseOfItsScopeThatForgets;
+                to is_left_with_the_forgotten_owner {
+                    equal(DeferredAtTheEnd { in_destructor: None, hooks: 0, left: true })
+                }
+            }
+        }
+        when the_owner_of_the_life_inherits_the_shared_context_of_its_parent {
+            let shared_by = SharedBy::ParentOfItsOwner;
+            to is_left_to_the_parent {
+                equal(DeferredAtTheEnd { in_destructor: None, hooks: 1, left: true })
+            }
+            when the_request_scope_of_the_life_closes {
+                let ended_by = EndedBy::TheCloseOfItsScope;
+                to is_left_to_the_parent {
+                    equal(DeferredAtTheEnd { in_destructor: None, hooks: 1, left: true })
+                }
+            }
+            when the_request_scope_of_the_life_forgets_its_lives {
+                let ended_by = EndedBy::TheCloseOfItsScopeThatForgets;
+                to is_left_to_the_parent {
+                    equal(DeferredAtTheEnd { in_destructor: None, hooks: 0, left: true })
+                }
             }
         }
     }

@@ -24,6 +24,8 @@ fn marker() -> Option<u8> {
     use_context::<Marker>().map(|v| v.0)
 }
 
+/// The part of the work of a page that reads the context, and how it ends,
+/// as [`Stage::script`] says.
 #[derive(Clone, Copy)]
 enum Stage {
     Setup,
@@ -31,6 +33,105 @@ enum Stage {
     CancelSetup,
     CancelBody,
     Deferred,
+    CancelDeferred,
+    CancelDeferredBeforePoll,
+}
+
+/// What the application registers as deferred work of the page.
+#[derive(Clone, Copy)]
+enum Deferring {
+    Nothing,
+    /// Work that yields once and then records the marker in `resumed`.
+    WorkThatResumes,
+    /// Work that records the marker in `resumed` and then waits forever,
+    /// holding a [`DropProbe`].
+    WorkThatWaitsHoldingAProbe,
+}
+
+/// What the stream builder of the page returns.
+#[derive(Clone, Copy)]
+enum Building {
+    /// A future that waits forever, holding a [`DropProbe`].
+    WaitsHoldingAProbe,
+    /// A future that waits forever.
+    WaitsForever,
+    /// A future that yields once, records the marker in `resumed`, drops its
+    /// [`DropProbe`] and gives a page with that marker.
+    ThePageAfterASuspension,
+    /// A future that gives the page `deferred` at once.
+    ThePageAtOnce,
+    /// A future that gives a [`LazyBody`] at once.
+    ALazyBody,
+}
+
+/// How the request of the page is driven before the future of its response
+/// is dropped.
+#[derive(Clone, Copy)]
+enum Driving {
+    /// The future of the response is polled once, and waits.
+    OnePoll,
+    /// The future of the response is polled until the deferred work records
+    /// `resumed`.
+    UntilTheDeferredWorkResumes,
+    /// The response is awaited and its body read.
+    ReadsTheBody,
+    /// The response is awaited and dropped unread.
+    DropsTheResponse,
+}
+
+#[derive(Clone, Copy)]
+struct Script {
+    deferring: Deferring,
+    building: Building,
+    driving: Driving,
+}
+
+impl Stage {
+    /// What each place of the page fixture does for this stage.
+    fn script(self) -> Script {
+        let (deferring, building, driving) = match self {
+            Self::Setup => (
+                Deferring::Nothing,
+                Building::ThePageAfterASuspension,
+                Driving::ReadsTheBody,
+            ),
+            Self::Body => (
+                Deferring::Nothing,
+                Building::ALazyBody,
+                Driving::ReadsTheBody,
+            ),
+            Self::CancelSetup => (
+                Deferring::Nothing,
+                Building::WaitsHoldingAProbe,
+                Driving::OnePoll,
+            ),
+            Self::CancelBody => (
+                Deferring::Nothing,
+                Building::ALazyBody,
+                Driving::DropsTheResponse,
+            ),
+            Self::Deferred => (
+                Deferring::WorkThatResumes,
+                Building::ThePageAtOnce,
+                Driving::ReadsTheBody,
+            ),
+            Self::CancelDeferred => (
+                Deferring::WorkThatWaitsHoldingAProbe,
+                Building::ThePageAtOnce,
+                Driving::UntilTheDeferredWorkResumes,
+            ),
+            Self::CancelDeferredBeforePoll => (
+                Deferring::WorkThatWaitsHoldingAProbe,
+                Building::WaitsForever,
+                Driving::OnePoll,
+            ),
+        };
+        Script {
+            deferring,
+            building,
+            driving,
+        }
+    }
 }
 #[derive(Default)]
 struct Observations {
@@ -43,7 +144,7 @@ struct Observations {
     body_waker: futures::task::AtomicWaker,
 }
 #[derive(Clone)]
-struct ProbeState(Arc<Observations>, Stage);
+struct ProbeState(Arc<Observations>, Building);
 struct DropProbe {
     state: Arc<Observations>,
     stored: StoredValue<i32>,
@@ -107,37 +208,48 @@ fn builder(
     _: BoxedFnOnce<PinnedStream<String>>,
     _: bool,
 ) -> PinnedFuture<PinnedStream<String>> {
-    let ProbeState(state, stage) = expect_context();
+    let ProbeState(state, building) = expect_context();
     *state.initial.lock().unwrap() = Some(marker());
-    let probe = DropProbe::new(state.clone());
-    Box::pin(async move {
-        if matches!(stage, Stage::CancelSetup) {
-            let _probe = probe;
-            futures::future::pending::<()>().await;
-            unreachable!()
+    match building {
+        Building::WaitsHoldingAProbe => {
+            let probe = DropProbe::new(state);
+            Box::pin(async move {
+                let _probe = probe;
+                futures::future::pending().await
+            })
         }
-        if matches!(stage, Stage::Setup) {
-            yield_once().await;
-            let value = marker();
-            *state.resumed.lock().unwrap() = Some(value);
-            // Keep the destructor after the suspension, including cancellation.
-            drop(probe);
-            return Box::pin(futures::stream::once(async move {
-                format!("<!DOCTYPE html><html><head></head><body>context:{value:?}</body></html>")
-            })) as PinnedStream<String>;
+        Building::WaitsForever => Box::pin(futures::future::pending()),
+        Building::ThePageAfterASuspension => {
+            let probe = DropProbe::new(state.clone());
+            Box::pin(async move {
+                yield_once().await;
+                let value = marker();
+                *state.resumed.lock().unwrap() = Some(value);
+                // Keep the destructor after the suspension, including cancellation.
+                drop(probe);
+                Box::pin(futures::stream::once(async move {
+                    format!(
+                        "<!DOCTYPE html><html><head></head><body>context:{value:?}</body></html>"
+                    )
+                })) as PinnedStream<String>
+            })
         }
-        if matches!(stage, Stage::Deferred) {
-            drop(probe);
-            return Box::pin(futures::stream::once(async {
+        Building::ThePageAtOnce => Box::pin(async {
+            Box::pin(futures::stream::once(async {
                 "<!DOCTYPE html><html><head></head><body>deferred</body></html>".to_owned()
-            })) as PinnedStream<String>;
+            })) as PinnedStream<String>
+        }),
+        Building::ALazyBody => {
+            let probe = DropProbe::new(state);
+            Box::pin(async move {
+                Box::pin(LazyBody {
+                    probe,
+                    emitted_shell: false,
+                    emitted_tail: false,
+                }) as PinnedStream<String>
+            })
         }
-        Box::pin(LazyBody {
-            probe,
-            emitted_shell: false,
-            emitted_tail: false,
-        }) as PinnedStream<String>
-    })
+    }
 }
 
 #[derive(Debug)]
@@ -176,6 +288,7 @@ fn caller_scope(present: bool) -> Option<Owner> {
     })
 }
 fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultState {
+    let script = stage.script();
     support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
@@ -185,18 +298,29 @@ fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultS
                 if let Some(value) = request_value {
                     provide_context(Marker(value));
                 }
-                provide_context(ProbeState(context_state.clone(), stage));
+                provide_context(ProbeState(context_state.clone(), script.building));
                 let clean = context_state.clone();
                 on_cleanup(move || {
                     clean.cleaned.fetch_add(1, Ordering::SeqCst);
                 });
-                if matches!(stage, Stage::Deferred) {
-                    Owner::current_shared_context()
+                match script.deferring {
+                    Deferring::Nothing => {}
+                    Deferring::WorkThatResumes => Owner::current_shared_context()
                         .unwrap()
                         .defer_stream(Box::pin(async move {
                             yield_once().await;
                             *context_state.resumed.lock().unwrap() = Some(marker());
-                        }));
+                        })),
+                    Deferring::WorkThatWaitsHoldingAProbe => {
+                        let probe = DropProbe::new(context_state);
+                        Owner::current_shared_context()
+                            .unwrap()
+                            .defer_stream(Box::pin(async move {
+                                *probe.state.resumed.lock().unwrap() = Some(marker());
+                                futures::future::pending::<()>().await;
+                                drop(probe);
+                            }));
+                    }
                 }
             },
             || "shell",
@@ -204,30 +328,49 @@ fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultS
             ntex::http::Payload::None,
             builder,
         );
-        let (after_poll, body) = if matches!(stage, Stage::CancelSetup) {
-            assert!(
-                futures::poll!(future.as_mut()).is_pending(),
-                "setup must reach Pending"
-            );
-            (marker(), String::new())
-        } else {
-            let mut response = future.as_mut().await;
-            let after = marker();
-            let body = if matches!(stage, Stage::CancelBody) {
-                drop(response);
-                String::new()
-            } else {
+        let (after_poll, body) = match script.driving {
+            Driving::OnePoll => {
+                assert!(
+                    futures::poll!(future.as_mut()).is_pending(),
+                    "the response must wait"
+                );
+                (marker(), String::new())
+            }
+            Driving::UntilTheDeferredWorkResumes => {
+                poll_fn(|cx| {
+                    assert!(
+                        future.as_mut().poll(cx).is_pending(),
+                        "the page must wait for its deferred work"
+                    );
+                    if state.resumed.lock().unwrap().is_some() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                (marker(), String::new())
+            }
+            Driving::ReadsTheBody => {
+                let mut response = future.as_mut().await;
+                let after = marker();
                 state.release_body.store(true, Ordering::SeqCst);
                 state.body_waker.wake();
-                String::from_utf8(
+                let body = String::from_utf8(
                     test::load_stream(response.take_body())
                         .await
                         .unwrap()
                         .to_vec(),
                 )
-                .unwrap()
-            };
-            (after, body)
+                .unwrap();
+                (after, body)
+            }
+            Driving::DropsTheResponse => {
+                let response = future.as_mut().await;
+                let after = marker();
+                drop(response);
+                (after, String::new())
+            }
         };
         drop(future);
         let result = collect(&state, after_poll, marker(), body);
@@ -237,80 +380,274 @@ fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultS
         result
     })
 }
-fn preserve_scope(
-    stage: Stage,
-    caller_present: bool,
-    request_value: Option<u8>,
-) -> impl Fn(&ResultState) -> AssertionResult {
-    move |actual| {
-        let caller = caller_present.then_some(7);
-        let mut errors = Vec::new();
-        if actual.initial != Some(request_value) {
-            errors.push(format!("initial context: {:?}", actual.initial));
-        }
-        if actual.caller_after_poll != caller || actual.caller_after_drop != caller {
-            errors.push(format!(
-                "caller after poll/drop: {:?}/{:?}; expected {caller:?}",
-                actual.caller_after_poll, actual.caller_after_drop
-            ));
-        }
-        if actual.cleaned != 1 {
-            errors.push(format!("cleanup count: {}", actual.cleaned));
-        }
-        if matches!(stage, Stage::Setup | Stage::Body | Stage::Deferred) {
-            if actual.resumed != Some(request_value) {
-                errors.push(format!(
-                    "resumed request context: {:?}; expected {request_value:?}",
-                    actual.resumed
-                ));
-            }
-            if matches!(stage, Stage::Setup | Stage::Body)
-                && !actual.body.contains(&format!("context:{request_value:?}"))
-            {
-                errors.push(format!("body: {:?}", actual.body));
-            }
-        } else if actual.dropped != Some(request_value) || actual.stored_on_drop != Some(314) {
-            errors.push(format!(
-                "destructor context/arena: {:?}/{:?}; expected {request_value:?}/314",
-                actual.dropped, actual.stored_on_drop
-            ));
-        }
-        if errors.is_empty() {
+/// The body contains `expected`.
+fn contain(expected: &'static str) -> impl Fn(&String) -> AssertionResult {
+    move |body| {
+        if body.contains(expected) {
             Ok(())
         } else {
-            Err(AssertionError::new(errors))
+            Err(AssertionError::new(vec![format!(
+                "expected the body to contain {expected:?}, got {body:?}"
+            )]))
         }
     }
 }
 lets_expect! {
+    // For the code of an application: each part of the work that the adapter
+    // runs for a request, including the destructor of cancelled work, runs in
+    // the scope of that request.
     expect(ssr(stage, caller_present, request_value)) as ssr_request_scope {
         let stage = Stage::Setup;
         let caller_present = true;
         let request_value = Some(42);
-        to keeps_request_context_after_pending_setup { preserve_scope(stage, caller_present, request_value) }
-        when lazy_body_is_polled { let stage = Stage::Body; to keeps_request_context_after_headers { preserve_scope(stage, caller_present, request_value) } }
-        when pending_setup_is_cancelled { let stage = Stage::CancelSetup; to keeps_request_scope_in_destructor { preserve_scope(stage, caller_present, request_value) } }
-        when body_is_cancelled { let stage = Stage::CancelBody; to keeps_request_scope_in_destructor { preserve_scope(stage, caller_present, request_value) } }
-        when deferred_work_resumes { let stage = Stage::Deferred; to keeps_request_context_in_deferred_poll { preserve_scope(stage, caller_present, request_value) } }
+        to keeps_request_context_after_pending_setup {
+            have(initial) equal(Some(Some(42))),
+            have(resumed) equal(Some(Some(42))),
+            have(body) contain("context:Some(42)"),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
+        when lazy_body_is_polled {
+            let stage = Stage::Body;
+            to keeps_request_context_after_headers {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
+        when pending_setup_is_cancelled {
+            let stage = Stage::CancelSetup;
+            to keeps_request_scope_in_destructor {
+                have(initial) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
+        when body_is_cancelled {
+            let stage = Stage::CancelBody;
+            to keeps_request_scope_in_destructor {
+                have(initial) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
+        when deferred_work_resumes {
+            let stage = Stage::Deferred;
+            to keeps_request_context_in_deferred_poll {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
+        when deferred_work_is_cancelled {
+            let stage = Stage::CancelDeferred;
+            to keeps_request_scope_in_destructor {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
+        when deferred_work_is_cancelled_before_its_first_poll {
+            let stage = Stage::CancelDeferredBeforePoll;
+            to keeps_request_scope_in_destructor {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(None),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to keeps_request_context_after_pending_setup { preserve_scope(stage, caller_present, request_value) }
-            when lazy_body_is_polled { let stage = Stage::Body; to keeps_request_context_after_headers { preserve_scope(stage, caller_present, request_value) } }
-            when pending_setup_is_cancelled { let stage = Stage::CancelSetup; to keeps_request_scope_in_destructor { preserve_scope(stage, caller_present, request_value) } }
-            when body_is_cancelled { let stage = Stage::CancelBody; to keeps_request_scope_in_destructor { preserve_scope(stage, caller_present, request_value) } }
-            when deferred_work_resumes { let stage = Stage::Deferred; to keeps_request_context_in_deferred_poll { preserve_scope(stage, caller_present, request_value) } }
+            to keeps_request_context_after_pending_setup {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
+            when lazy_body_is_polled {
+                let stage = Stage::Body;
+                to keeps_request_context_after_headers {
+                    have(initial) equal(Some(Some(42))),
+                    have(resumed) equal(Some(Some(42))),
+                    have(body) contain("context:Some(42)"),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when pending_setup_is_cancelled {
+                let stage = Stage::CancelSetup;
+                to keeps_request_scope_in_destructor {
+                    have(initial) equal(Some(Some(42))),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when body_is_cancelled {
+                let stage = Stage::CancelBody;
+                to keeps_request_scope_in_destructor {
+                    have(initial) equal(Some(Some(42))),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_resumes {
+                let stage = Stage::Deferred;
+                to keeps_request_context_in_deferred_poll {
+                    have(initial) equal(Some(Some(42))),
+                    have(resumed) equal(Some(Some(42))),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_is_cancelled {
+                let stage = Stage::CancelDeferred;
+                to keeps_request_scope_in_destructor {
+                    have(initial) equal(Some(Some(42))),
+                    have(resumed) equal(Some(Some(42))),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_is_cancelled_before_its_first_poll {
+                let stage = Stage::CancelDeferredBeforePoll;
+                to keeps_request_scope_in_destructor {
+                    have(initial) equal(Some(Some(42))),
+                    have(resumed) equal(None),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+            when request_context_is_absent {
+                let request_value = None;
+                to finds_no_value_after_pending_setup {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(Some(None)),
+                    have(body) contain("context:None"),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
         }
         when request_context_is_absent {
             let request_value = None;
-            to does_not_inherit_caller_context_after_pending_setup { preserve_scope(stage, caller_present, request_value) }
-            when lazy_body_is_polled { let stage = Stage::Body; to does_not_inherit_caller_context_after_headers { preserve_scope(stage, caller_present, request_value) } }
+            to does_not_inherit_caller_context_after_pending_setup {
+                have(initial) equal(Some(None)),
+                have(resumed) equal(Some(None)),
+                have(body) contain("context:None"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+            when lazy_body_is_polled {
+                let stage = Stage::Body;
+                to does_not_inherit_caller_context_after_headers {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(Some(None)),
+                    have(body) contain("context:None"),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
+            when pending_setup_is_cancelled {
+                let stage = Stage::CancelSetup;
+                to does_not_inherit_caller_context_in_destructor {
+                    have(initial) equal(Some(None)),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
+            when body_is_cancelled {
+                let stage = Stage::CancelBody;
+                to does_not_inherit_caller_context_in_destructor {
+                    have(initial) equal(Some(None)),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_resumes {
+                let stage = Stage::Deferred;
+                to does_not_inherit_caller_context_in_deferred_poll {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(Some(None)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_is_cancelled {
+                let stage = Stage::CancelDeferred;
+                to does_not_inherit_caller_context_in_destructor {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(Some(None)),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
+            when deferred_work_is_cancelled_before_its_first_poll {
+                let stage = Stage::CancelDeferredBeforePoll;
+                to does_not_inherit_caller_context_in_destructor {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(None),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
         }
     }
 }
 
 #[server(name = ContextOutput, prefix = "/scope", endpoint = "output", output = server_fn::codec::StreamingText, server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn context_output() -> Result<server_fn::codec::TextStream, ServerFnError> {
-    let ProbeState(state, _) = expect_context();
+    let state = expect_context::<Arc<Observations>>();
     *state.initial.lock().unwrap() = Some(marker());
     let probe = DropProbe::new(state.clone());
     Ok(server_fn::codec::TextStream::new(futures::stream::once(
@@ -322,15 +659,23 @@ async fn context_output() -> Result<server_fn::codec::TextStream, ServerFnError>
         },
     )))
 }
-fn server_output(stage: Stage, caller_present: bool) -> ResultState {
+/// What the client does with the output stream of a server function.
+#[derive(Clone, Copy)]
+enum Reading {
+    Read,
+    DroppedUnread,
+}
+fn server_output(reading: Reading, caller_present: bool, request_value: Option<u8>) -> ResultState {
     support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
         let app = test::init_service(App::new().service(
             ntex::web::resource("/scope/output").route(handle_server_fns_with_context(move || {
-                provide_context(Marker(42));
-                provide_context(ProbeState(context_state.clone(), Stage::Body));
+                if let Some(value) = request_value {
+                    provide_context(Marker(value));
+                }
+                provide_context(context_state.clone());
                 let clean = context_state.clone();
                 on_cleanup(move || {
                     clean.cleaned.fetch_add(1, Ordering::SeqCst);
@@ -345,11 +690,12 @@ fn server_output(stage: Stage, caller_present: bool) -> ResultState {
         .await;
         assert_eq!(response.status(), ntex::http::StatusCode::OK);
         let after = marker();
-        let body = if matches!(stage, Stage::CancelBody) {
-            drop(response);
-            String::new()
-        } else {
-            String::from_utf8(test::read_body(response).await.to_vec()).unwrap()
+        let body = match reading {
+            Reading::DroppedUnread => {
+                drop(response);
+                String::new()
+            }
+            Reading::Read => String::from_utf8(test::read_body(response).await.to_vec()).unwrap(),
         };
         let result = collect(&state, after, marker(), body);
         if let Some(caller) = caller {
@@ -359,15 +705,72 @@ fn server_output(stage: Stage, caller_present: bool) -> ResultState {
     })
 }
 lets_expect! {
-    expect(server_output(stage, caller_present)) as server_output_scope {
+    expect(server_output(reading, caller_present, request_value)) as server_output_scope {
         let caller_present = true;
-        let stage = Stage::Body;
-        to keeps_request_scope_in_stream_poll { preserve_scope(stage, caller_present, Some(42)) }
-        when output_is_cancelled { let stage = Stage::CancelBody; to keeps_request_scope_in_stream_destructor { preserve_scope(stage, caller_present, Some(42)) } }
+        let reading = Reading::Read;
+        let request_value = Some(42);
+        to keeps_request_scope_in_stream_poll {
+            have(initial) equal(Some(Some(42))),
+            have(resumed) equal(Some(Some(42))),
+            have(body) contain("context:Some(42)"),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
+        when output_is_cancelled {
+            let reading = Reading::DroppedUnread;
+            to keeps_request_scope_in_stream_destructor {
+                have(initial) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to keeps_request_scope_in_stream_poll { preserve_scope(stage, caller_present, Some(42)) }
-            when output_is_cancelled { let stage = Stage::CancelBody; to keeps_request_scope_in_stream_destructor { preserve_scope(stage, caller_present, Some(42)) } }
+            to keeps_request_scope_in_stream_poll {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
+            when output_is_cancelled {
+                let reading = Reading::DroppedUnread;
+                to keeps_request_scope_in_stream_destructor {
+                    have(initial) equal(Some(Some(42))),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+        }
+        when request_context_is_absent {
+            let request_value = None;
+            to does_not_inherit_caller_context_in_stream_poll {
+                have(initial) equal(Some(None)),
+                have(resumed) equal(Some(None)),
+                have(body) contain("context:None"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+            when output_is_cancelled {
+                let reading = Reading::DroppedUnread;
+                to does_not_inherit_caller_context_in_stream_destructor {
+                    have(initial) equal(Some(None)),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
         }
     }
 }
@@ -375,7 +778,7 @@ lets_expect! {
 #[server(name = ContextTask, prefix = "/scope", endpoint = "task", server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn context_task() -> Result<String, ServerFnError> {
     use server_fn::server::Server;
-    let ProbeState(state, _) = expect_context();
+    let state = expect_context::<Arc<Observations>>();
     *state.initial.lock().unwrap() = Some(marker());
     let probe = DropProbe::new(state.clone());
     let (sender, receiver) = futures::channel::oneshot::channel();
@@ -390,15 +793,17 @@ async fn context_task() -> Result<String, ServerFnError> {
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
-fn server_task(caller_present: bool) -> ResultState {
+fn server_task(caller_present: bool, request_value: Option<u8>) -> ResultState {
     support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
         let context_state = state.clone();
         let app = test::init_service(App::new().service(ntex::web::resource("/scope/task").route(
             handle_server_fns_with_context(move || {
-                provide_context(Marker(42));
-                provide_context(ProbeState(context_state.clone(), Stage::Body));
+                if let Some(value) = request_value {
+                    provide_context(Marker(value));
+                }
+                provide_context(context_state.clone());
                 let clean = context_state.clone();
                 on_cleanup(move || {
                     clean.cleaned.fetch_add(1, Ordering::SeqCst);
@@ -422,12 +827,38 @@ fn server_task(caller_present: bool) -> ResultState {
     })
 }
 lets_expect! {
-    expect(server_task(caller_present)) as spawned_server_work {
+    expect(server_task(caller_present, request_value)) as spawned_server_work {
         let caller_present = true;
-        to preserves_request_context_in_task { preserve_scope(Stage::Body, caller_present, Some(42)) }
+        let request_value = Some(42);
+        to preserves_request_context_in_task {
+            have(initial) equal(Some(Some(42))),
+            have(resumed) equal(Some(Some(42))),
+            have(body) contain("context:Some(42)"),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to preserves_request_context_in_task { preserve_scope(Stage::Body, caller_present, Some(42)) }
+            to preserves_request_context_in_task {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
+        }
+        when request_context_is_absent {
+            let request_value = None;
+            to does_not_inherit_caller_context_in_task {
+                have(initial) equal(Some(None)),
+                have(resumed) equal(Some(None)),
+                have(body) contain("context:None"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
         }
     }
 }
@@ -474,7 +905,7 @@ struct TaskChannels {
 #[server(name = DetachedContextTask, prefix = "/scope", endpoint = "detached", server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn detached_context_task() -> Result<(), ServerFnError> {
     use server_fn::server::Server;
-    let ProbeState(state, _) = expect_context();
+    let state = expect_context::<Arc<Observations>>();
     *state.initial.lock().unwrap() = Some(marker());
     let channels = expect_context::<Arc<TaskChannels>>();
     let release = channels.release.lock().unwrap().take().unwrap();
@@ -493,7 +924,7 @@ struct DetachedResult {
     task: ResultState,
     cleanup_before_release: usize,
 }
-fn detached_task(caller_present: bool) -> DetachedResult {
+fn detached_task(caller_present: bool, request_value: Option<u8>) -> DetachedResult {
     support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
@@ -507,8 +938,10 @@ fn detached_task(caller_present: bool) -> DetachedResult {
         let app = test::init_service(App::new().service(
             ntex::web::resource("/scope/detached").route(handle_server_fns_with_context(
                 move || {
-                    provide_context(Marker(42));
-                    provide_context(ProbeState(context_state.clone(), Stage::Body));
+                    if let Some(value) = request_value {
+                        provide_context(Marker(value));
+                    }
+                    provide_context(context_state.clone());
                     provide_context(channels.clone());
                     let clean = context_state.clone();
                     on_cleanup(move || {
@@ -541,40 +974,66 @@ fn detached_task(caller_present: bool) -> DetachedResult {
         }
     })
 }
-fn retain_detached_scope(caller_present: bool) -> impl Fn(&DetachedResult) -> AssertionResult {
-    move |actual| {
-        preserve_scope(Stage::Body, caller_present, Some(42))(&actual.task)?;
-        if actual.cleanup_before_release == 0
-            && actual.task.dropped == Some(Some(42))
-            && actual.task.stored_on_drop == Some(314)
-        {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "detached task lease/destructor: {actual:?}"
-            )]))
-        }
-    }
-}
 lets_expect! {
-    expect(detached_task(caller_present)) as detached_server_work {
+    expect(detached_task(caller_present, request_value)) as detached_server_work {
         let caller_present = true;
-        to retains_request_scope_after_response_completion { retain_detached_scope(caller_present) }
+        let request_value = Some(42);
+        to retains_request_scope_after_response_completion {
+            have(cleanup_before_release) equal(0),
+            have(task) {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to retains_request_scope_after_response_completion { retain_detached_scope(caller_present) }
+            to retains_request_scope_after_response_completion {
+                have(cleanup_before_release) equal(0),
+                have(task) {
+                    have(initial) equal(Some(Some(42))),
+                    have(resumed) equal(Some(Some(42))),
+                    have(dropped) equal(Some(Some(42))),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(body) contain("context:Some(42)"),
+                    have(caller_after_poll) equal(None),
+                    have(caller_after_drop) equal(None),
+                    have(cleaned) equal(1)
+                }
+            }
+        }
+        when request_context_is_absent {
+            let request_value = None;
+            to does_not_inherit_caller_context_after_response_completion {
+                have(cleanup_before_release) equal(0),
+                have(task) {
+                    have(initial) equal(Some(None)),
+                    have(resumed) equal(Some(None)),
+                    have(dropped) equal(Some(None)),
+                    have(stored_on_drop) equal(Some(314)),
+                    have(body) contain("context:None"),
+                    have(caller_after_poll) equal(Some(7)),
+                    have(caller_after_drop) equal(Some(7)),
+                    have(cleaned) equal(1)
+                }
+            }
         }
     }
 }
 
 #[server(name = PendingContext, prefix = "/scope", endpoint = "pending", server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn pending_context() -> Result<(), ServerFnError> {
-    let ProbeState(state, _) = expect_context();
+    let state = expect_context::<Arc<Observations>>();
     *state.initial.lock().unwrap() = Some(marker());
     let _probe = DropProbe::new(state);
     futures::future::pending().await
 }
-fn pending_dispatch(caller_present: bool) -> ResultState {
+fn pending_dispatch(caller_present: bool, request_value: Option<u8>) -> ResultState {
     support::runtime::run(move || async move {
         let caller = caller_scope(caller_present);
         let state = Arc::new(Observations::default());
@@ -582,8 +1041,10 @@ fn pending_dispatch(caller_present: bool) -> ResultState {
         let app = test::init_service(App::new().service(
             ntex::web::resource("/scope/pending").route(handle_server_fns_with_context(
                 move || {
-                    provide_context(Marker(42));
-                    provide_context(ProbeState(context_state.clone(), Stage::CancelSetup));
+                    if let Some(value) = request_value {
+                        provide_context(Marker(value));
+                    }
+                    provide_context(context_state.clone());
                     let clean = context_state.clone();
                     on_cleanup(move || {
                         clean.cleaned.fetch_add(1, Ordering::SeqCst);
@@ -597,9 +1058,8 @@ fn pending_dispatch(caller_present: bool) -> ResultState {
             test::TestRequest::post().uri("/scope/pending").to_request(),
         ));
         assert!(futures::poll!(request.as_mut()).is_pending());
-        assert_eq!(
-            *state.initial.lock().unwrap(),
-            Some(Some(42)),
+        assert!(
+            state.initial.lock().unwrap().is_some(),
             "fixture must reach the pending server function"
         );
         let after_poll = marker();
@@ -612,17 +1072,43 @@ fn pending_dispatch(caller_present: bool) -> ResultState {
     })
 }
 lets_expect! {
-    expect(pending_dispatch(caller_present)) as pending_server_dispatch {
+    expect(pending_dispatch(caller_present, request_value)) as pending_server_dispatch {
         let caller_present = true;
-        to destroys_pending_work_in_request_scope { preserve_scope(Stage::CancelSetup, caller_present, Some(42)) }
+        let request_value = Some(42);
+        to destroys_pending_work_in_request_scope {
+            have(initial) equal(Some(Some(42))),
+            have(dropped) equal(Some(Some(42))),
+            have(stored_on_drop) equal(Some(314)),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to destroys_pending_work_in_request_scope { preserve_scope(Stage::CancelSetup, caller_present, Some(42)) }
+            to destroys_pending_work_in_request_scope {
+                have(initial) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
+        }
+        when request_context_is_absent {
+            let request_value = None;
+            to does_not_inherit_caller_context_in_destructor {
+                have(initial) equal(Some(None)),
+                have(dropped) equal(Some(None)),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
         }
     }
 }
 
-fn static_generation(caller_present: bool) -> ResultState {
+fn static_generation(caller_present: bool, request_value: Option<u8>) -> ResultState {
     support::runtime::run(move || async move {
         use leptos_ntex_unofficial::{LeptosRoutes, NtexRouteListing, ResponseOptions};
         use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
@@ -647,7 +1133,9 @@ fn static_generation(caller_present: bool) -> ResultState {
                 .leptos_routes_with_context(
                     routes,
                     move || {
-                        provide_context(Marker(42));
+                        if let Some(value) = request_value {
+                            provide_context(Marker(value));
+                        }
                         *context_state.initial.lock().unwrap() = Some(marker());
                         let clean = context_state.clone();
                         on_cleanup(move || {
@@ -697,12 +1185,38 @@ fn static_generation(caller_present: bool) -> ResultState {
     })
 }
 lets_expect! {
-    expect(static_generation(caller_present)) as static_generation_scope {
+    expect(static_generation(caller_present, request_value)) as static_generation_scope {
         let caller_present = true;
-        to keeps_generation_scope_after_deferred_pending { preserve_scope(Stage::Body, caller_present, Some(42)) }
+        let request_value = Some(42);
+        to keeps_generation_scope_after_deferred_pending {
+            have(initial) equal(Some(Some(42))),
+            have(resumed) equal(Some(Some(42))),
+            have(body) contain("context:Some(42)"),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to keeps_generation_scope_after_deferred_pending { preserve_scope(Stage::Body, caller_present, Some(42)) }
+            to keeps_generation_scope_after_deferred_pending {
+                have(initial) equal(Some(Some(42))),
+                have(resumed) equal(Some(Some(42))),
+                have(body) contain("context:Some(42)"),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
+        }
+        when request_context_is_absent {
+            let request_value = None;
+            to does_not_inherit_caller_context_after_deferred_pending {
+                have(initial) equal(Some(None)),
+                have(resumed) equal(Some(None)),
+                have(body) contain("context:None"),
+                have(caller_after_poll) equal(Some(7)),
+                have(caller_after_drop) equal(Some(7)),
+                have(cleaned) equal(1)
+            }
         }
     }
 }
@@ -768,10 +1282,27 @@ fn pending_static_parameters(caller_present: bool) -> ResultState {
 lets_expect! {
     expect(pending_static_parameters(caller_present)) as pending_static_parameters {
         let caller_present = true;
-        to destroys_parameter_work_in_generation_scope { preserve_scope(Stage::CancelSetup, caller_present, Some(42)) }
+        to destroys_parameter_work_in_generation_scope {
+            have(initial) equal(Some(Some(42))),
+            have(dropped) equal(Some(Some(42))),
+            have(stored_on_drop) equal(Some(314)),
+            have(caller_after_poll) equal(Some(7)),
+            have(caller_after_drop) equal(Some(7)),
+            have(cleaned) equal(1)
+        }
         when caller_has_no_owner {
             let caller_present = false;
-            to destroys_parameter_work_in_generation_scope { preserve_scope(Stage::CancelSetup, caller_present, Some(42)) }
+            to destroys_parameter_work_in_generation_scope {
+                have(initial) equal(Some(Some(42))),
+                have(dropped) equal(Some(Some(42))),
+                have(stored_on_drop) equal(Some(314)),
+                have(caller_after_poll) equal(None),
+                have(caller_after_drop) equal(None),
+                have(cleaned) equal(1)
+            }
         }
+        // The parameter work runs under a child of the Owner that is current
+        // where the generator is created; whether it inherits the contexts
+        // of that Owner is not stated.
     }
 }

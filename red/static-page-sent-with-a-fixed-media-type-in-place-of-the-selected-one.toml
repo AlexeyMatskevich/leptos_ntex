@@ -1,0 +1,17 @@
+about = "a stored file, the file of a static page or a file that file_and_error_handler_with_context finds, is served with text/plain; charset=utf-8 whenever the application selected a valid media type for it, in place of the selected one"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "expect_the_static_response_media_type::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                representation = representation.with_media_type(media_type);\n"
+replace = "                let _: mime::Mime = media_type;\n                representation = representation.with_media_type(mime::TEXT_PLAIN_UTF_8);\n"

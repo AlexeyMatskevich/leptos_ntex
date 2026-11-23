@@ -3,6 +3,7 @@ spec = "tests/static_metadata.rs"
 target = "static_metadata"
 fails = [
     "expect_the_static_response_media_type::when_the_render_is_an_inline_error::to_uses_the_page_default_for_the_error_page",
+    "expect_the_static_response_media_type::when_the_render_is_an_inline_error::when_the_request_is_head::to_uses_the_page_default_for_the_error_page",
 ]
 
 [[edit]]

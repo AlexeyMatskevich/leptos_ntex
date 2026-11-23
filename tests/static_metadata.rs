@@ -9,6 +9,7 @@ use leptos_ntex_unofficial::{NtexRouteListing, ResponseOptions, register_leptos_
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
 use lets_expect::*;
 use ntex::{
+    SharedCfg,
     http::{Method as HttpMethod, StatusCode, header},
     web::{App, test},
 };
@@ -17,7 +18,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use support::root::TempRoot;
+use support::{
+    http::{Call, Head},
+    root::TempRoot,
+    wire::{self, Framing, MemoryPeer, Version},
+};
 
 struct SiteRoot(TempRoot);
 impl SiteRoot {
@@ -61,6 +66,9 @@ impl Drop for SiteRoot {
 /// The value of the selection [`Media::Plain`].
 const PLAIN: &[u8] = b"text/plain; charset=utf-8";
 
+/// The last value of [`Media::RepeatedLastValid`].
+const XHTML: &[u8] = b"application/xhtml+xml; charset=utf-8";
+
 /// The value of the selection [`Media::Malformed`], and the last value of
 /// [`Media::RepeatedLastMalformed`].
 const MALFORMED: &[u8] = b"not-a-media-type";
@@ -77,7 +85,8 @@ enum Media {
     Plain,
     Malformed,
     NonUtf8,
-    /// Repeated values whose last, the value of [`Media::Plain`], is valid.
+    /// Repeated values whose last is a valid media type other than the value
+    /// of [`Media::Plain`] and the first value, the page default.
     RepeatedLastValid,
     RepeatedLastMalformed,
 }
@@ -88,7 +97,7 @@ impl Media {
             Self::Plain => &[PLAIN],
             Self::Malformed => &[MALFORMED],
             Self::NonUtf8 => &[NOT_UTF8],
-            Self::RepeatedLastValid => &[b"text/html; charset=utf-8", PLAIN],
+            Self::RepeatedLastValid => &[b"text/html; charset=utf-8", XHTML],
             Self::RepeatedLastMalformed => &[b"text/plain; charset=us-ascii", MALFORMED],
         };
         values
@@ -98,6 +107,17 @@ impl Media {
     }
 }
 
+/// What the request that publishes the page asks for. It has no validator:
+/// a client gets the validator of the page only from a response that
+/// carries the published page.
+#[derive(Clone, Copy)]
+enum Publishing {
+    Get,
+    Head,
+    Range,
+}
+
+/// What the request after the one that publishes the page asks for.
 #[derive(Clone, Copy)]
 enum Operation {
     Get,
@@ -120,6 +140,7 @@ enum Artifact {
 #[derive(Clone, Copy)]
 struct RequestCase {
     media: Media,
+    publishing: Publishing,
     operation: Operation,
     status: StatusCode,
     artifact: Artifact,
@@ -129,6 +150,7 @@ impl Default for RequestCase {
     fn default() -> Self {
         Self {
             media: Media::Absent,
+            publishing: Publishing::Get,
             operation: Operation::Get,
             status: StatusCode::OK,
             artifact: Artifact::Complete,
@@ -137,11 +159,15 @@ impl Default for RequestCase {
     }
 }
 
+/// A response as the client reads it on the wire.
 #[derive(Debug)]
 struct ResponseData {
     status: StatusCode,
-    media_type: Vec<header::HeaderValue>,
+    /// The bytes of each `Content-Type` line, in order.
+    media_type: Vec<Vec<u8>>,
     repeated: Vec<String>,
+    /// The body; for a response to HEAD, every byte that followed its head
+    /// until the server closed the connection.
     body: Vec<u8>,
 }
 #[derive(Debug)]
@@ -155,6 +181,50 @@ struct Observation {
 
 fn run_case(case: RequestCase) -> Observation {
     support::runtime::run(move || observe(case))
+}
+
+/// Sends `call` with `Connection: close` over a new connection of `connect`
+/// and reads the response: up to the end of the connection for HEAD, up to
+/// the end that its framing defines otherwise.
+async fn exchange(connect: &impl Fn() -> MemoryPeer, call: Call) -> (Head, Vec<u8>) {
+    let call = call.header("connection", "close");
+    let mut peer = connect();
+    peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    if call.method == "HEAD" {
+        let ended = peer.read_to_end().await;
+        let head = ended
+            .head
+            .expect("the server answers the HEAD request before it closes the connection");
+        (head, ended.after_head)
+    } else {
+        let response = peer.response(&call).await;
+        let body = match response.body {
+            wire::Body::Complete(body) => body,
+            wire::Body::Forbidden => Vec::new(),
+        };
+        (response.head, body)
+    }
+}
+
+fn response_data(head: &Head, body: Vec<u8>) -> ResponseData {
+    ResponseData {
+        status: StatusCode::from_u16(head.status).unwrap(),
+        media_type: head
+            .values("content-type")
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect(),
+        repeated: head
+            .values("x-static-value")
+            .into_iter()
+            .map(|value| String::from_utf8(value.to_vec()).unwrap())
+            .collect(),
+        body,
+    }
 }
 
 async fn observe(case: RequestCase) -> Observation {
@@ -190,29 +260,20 @@ async fn observe(case: RequestCase) -> Observation {
         .output_name("static_metadata")
         .site_root(root.0.to_string_lossy().into_owned())
         .build();
-    let app = test::init_service(
+    let connect = MemoryPeer::connector(
+        SharedCfg::default(),
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
-    )
-    .await;
-    let response =
-        test::call_service(&app, test::TestRequest::with_uri("/page").to_request()).await;
-    let validator = response.headers().get(header::ETAG).cloned();
-    let first = ResponseData {
-        status: response.status(),
-        media_type: response
-            .headers()
-            .get_all(header::CONTENT_TYPE)
-            .cloned()
-            .collect(),
-        repeated: response
-            .headers()
-            .get_all("x-static-value")
-            .map(|v| v.to_str().unwrap().to_owned())
-            .collect(),
-        body: test::read_body(response).await.to_vec(),
+    );
+    let publishing = match case.publishing {
+        Publishing::Get => Call::get("/page"),
+        Publishing::Head => Call::head("/page"),
+        Publishing::Range => Call::get("/page").header("range", "bytes=0-8"),
     };
+    let (head, body) = exchange(&connect, publishing).await;
+    let validator = head.values("etag").first().map(|value| value.to_vec());
+    let first = response_data(&head, body);
     let file = root.0.join("page.html");
     let disk_body = std::fs::read(&file).ok();
     #[cfg(unix)]
@@ -253,32 +314,18 @@ async fn observe(case: RequestCase) -> Observation {
     }
     #[cfg(not(unix))]
     let _ = (&mut write_denied, case.read_only);
-    let mut request = test::TestRequest::with_uri("/page");
-    request = match case.operation {
-        Operation::Get => request,
-        Operation::Head => request.method(HttpMethod::HEAD),
-        Operation::Range => request.header(header::RANGE, "bytes=0-8"),
-        Operation::Conditional => request.header(
-            header::IF_NONE_MATCH,
-            validator.expect("the successful fixture has an ETag"),
+    let request = match case.operation {
+        Operation::Get => Call::get("/page"),
+        Operation::Head => Call::head("/page"),
+        Operation::Range => Call::get("/page").header("range", "bytes=0-8"),
+        Operation::Conditional => Call::get("/page").header(
+            "if-none-match",
+            validator.expect("the response that publishes the page has an ETag"),
         ),
     };
     let before = renders.load(Ordering::Relaxed);
-    let response = test::call_service(&app, request.to_request()).await;
-    let second = ResponseData {
-        status: response.status(),
-        media_type: response
-            .headers()
-            .get_all(header::CONTENT_TYPE)
-            .cloned()
-            .collect(),
-        repeated: response
-            .headers()
-            .get_all("x-static-value")
-            .map(|v| v.to_str().unwrap().to_owned())
-            .collect(),
-        body: test::read_body(response).await.to_vec(),
-    };
+    let (head, body) = exchange(&connect, request).await;
+    let second = response_data(&head, body);
     Observation {
         first,
         second,
@@ -288,256 +335,535 @@ async fn observe(case: RequestCase) -> Observation {
     }
 }
 
-#[derive(Clone, Copy)]
-enum BodyOutcome {
-    Complete,
-    Head,
-    Range,
-    NotModified,
-    InlineError,
-}
-
 /// The value `text/html; charset=utf-8`. The section "Header fields" of the
 /// rustdoc of `ResponseOptions` gives the responses of a static route that
 /// carry it.
 const PAGE_DEFAULT: &[u8] = b"text/html; charset=utf-8";
 
-/// The assertion that both responses for `/page` carry `expected` as their
-/// one `Content-Type`, that the render set `status` and that the second
-/// response answers as `outcome` says.
-fn have_media_response(
-    expected: &'static [u8],
-    status: StatusCode,
-    outcome: BodyOutcome,
+/// The text that each render of the page writes, beside its number.
+const PAGE_TEXT: &str = "Привет";
+
+/// The failures of a response with the status `status` and one
+/// `Content-Type` line with the bytes `media_type`.
+fn status_and_media_type(
+    actual: &ResponseData,
+    status: u16,
+    media_type: &'static [u8],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if actual.status.as_u16() != status {
+        errors.push(format!(
+            "expected the status {status}, got {}",
+            actual.status
+        ));
+    }
+    if actual.media_type != [media_type] {
+        errors.push(format!(
+            "expected one Content-Type line {:?}, got {:?}",
+            String::from_utf8_lossy(media_type),
+            lines(&actual.media_type)
+        ));
+    }
+    errors
+}
+
+fn lines(values: &[Vec<u8>]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .collect()
+}
+
+fn verdict(errors: Vec<String>) -> AssertionResult {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AssertionError::new(errors))
+    }
+}
+
+/// The response has the status `status` and one `Content-Type` line with
+/// the bytes `media_type`, and its body is the page of the render that
+/// writes `revision`.
+fn be_the_page(
+    status: u16,
+    media_type: &'static [u8],
+    revision: &'static str,
+) -> impl Fn(&ResponseData) -> AssertionResult {
+    move |actual| {
+        let mut errors = status_and_media_type(actual, status, media_type);
+        let body = String::from_utf8_lossy(&actual.body);
+        if !body.contains(revision) || !body.contains(PAGE_TEXT) {
+            errors.push(format!(
+                "expected a body with {revision:?} and {PAGE_TEXT:?}, got {body:?}"
+            ));
+        }
+        verdict(errors)
+    }
+}
+
+/// The response has the status `status` and one `Content-Type` line with
+/// the bytes `media_type`, and the connection carried no byte after its
+/// head.
+fn describe_the_page_without_content(
+    status: u16,
+    media_type: &'static [u8],
+) -> impl Fn(&ResponseData) -> AssertionResult {
+    move |actual| {
+        let mut errors = status_and_media_type(actual, status, media_type);
+        if !actual.body.is_empty() {
+            errors.push(format!(
+                "expected no byte after the head, got {:?}",
+                String::from_utf8_lossy(&actual.body)
+            ));
+        }
+        verdict(errors)
+    }
+}
+
+/// The response has one `Content-Type` line with the bytes `media_type`.
+fn name_the_media_type(media_type: &'static [u8]) -> impl Fn(&ResponseData) -> AssertionResult {
+    move |actual| {
+        verdict(if actual.media_type == [media_type] {
+            Vec::new()
+        } else {
+            vec![format!(
+                "expected one Content-Type line {:?}, got {:?}",
+                String::from_utf8_lossy(media_type),
+                lines(&actual.media_type)
+            )]
+        })
+    }
+}
+
+/// The response is a 304 with an empty body, and each of its `Content-Type`
+/// lines, if it has any, has the bytes `media_type`.
+fn be_not_modified_as(media_type: &'static [u8]) -> impl Fn(&ResponseData) -> AssertionResult {
+    move |actual| {
+        let mut errors = Vec::new();
+        if actual.status != StatusCode::NOT_MODIFIED {
+            errors.push(format!("expected the status 304, got {}", actual.status));
+        }
+        if !actual.body.is_empty() {
+            errors.push(format!("expected an empty body, got {:?}", actual.body));
+        }
+        if actual.media_type.iter().any(|value| value != media_type) {
+            errors.push(format!(
+                "expected each Content-Type line to be {:?}, got {:?}",
+                String::from_utf8_lossy(media_type),
+                lines(&actual.media_type)
+            ));
+        }
+        verdict(errors)
+    }
+}
+
+/// The second response is a 206 with one `Content-Type` line with the bytes
+/// `media_type`, and its body is the first nine bytes of the body of the
+/// first response.
+fn select_the_first_nine_bytes(
+    media_type: &'static [u8],
 ) -> impl Fn(&Observation) -> AssertionResult {
     move |actual| {
-        let initial_status = status;
-        let final_status = match outcome {
-            BodyOutcome::Range => StatusCode::PARTIAL_CONTENT,
-            BodyOutcome::NotModified => StatusCode::NOT_MODIFIED,
-            _ => initial_status,
-        };
-        let body_ok = match outcome {
-            BodyOutcome::Complete => actual.second.body == actual.first.body,
-            BodyOutcome::Head => true, // Internal response body does not prove wire HEAD behavior.
-            BodyOutcome::Range => actual.first.body.get(..9) == Some(actual.second.body.as_slice()),
-            BodyOutcome::NotModified => actual.second.body.is_empty(),
-            BodyOutcome::InlineError => actual.disk_body.is_none() && actual.second_renders == 1,
-        };
-        let persisted_ok = matches!(outcome, BodyOutcome::InlineError)
-            || actual.disk_body.as_ref() == Some(&actual.first.body);
-        if actual.first.status == initial_status
-            && actual.second.status == final_status
-            && actual.first.media_type == [expected]
-            && actual.second.media_type == [expected]
-            && body_ok
-            && persisted_ok
-        {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "expected Content-Type {:?}, statuses {initial_status}/{final_status}, consistent selected body; actual {actual:?}",
-                String::from_utf8_lossy(expected)
-            )]))
+        let mut errors = status_and_media_type(&actual.second, 206, media_type);
+        if actual.first.body.get(..9) != Some(actual.second.body.as_slice()) {
+            errors.push(format!(
+                "expected the first nine bytes of {:?}, got {:?}",
+                String::from_utf8_lossy(&actual.first.body),
+                String::from_utf8_lossy(&actual.second.body)
+            ));
         }
+        verdict(errors)
     }
 }
 
 lets_expect! {
+    // For the HTTP client of a page of a static route: each response that
+    // carries the page, a part of it or its description names its media
+    // type by the section "Header fields" of the rustdoc of
+    // `ResponseOptions`.
     expect(run_case(case)) as the_static_response_media_type {
         let media = Media::Absent;
+        let publishing = Publishing::Get;
         let operation = Operation::Get;
         let status = StatusCode::OK;
-        let case = RequestCase { media, operation, status, ..Default::default() };
-        to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+        let case = RequestCase { media, publishing, operation, status, ..Default::default() };
+        to uses_the_page_default {
+            have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+            have(second) be_the_page(200, PAGE_DEFAULT, "revision:1")
+        }
         when the_media_type_is_another_valid_type {
             let media = Media::Plain;
-            to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            to preserves_the_selected_media_type {
+                have(first) be_the_page(200, PLAIN, "revision:1"),
+                have(second) be_the_page(200, PLAIN, "revision:1")
+            }
         }
         when the_media_type_is_malformed {
             let media = Media::Malformed;
-            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default {
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(200, PAGE_DEFAULT, "revision:1")
+            }
         }
         when the_media_type_is_not_utf8 {
             let media = Media::NonUtf8;
-            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default {
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(200, PAGE_DEFAULT, "revision:1")
+            }
         }
         when the_media_type_has_repeated_values {
             let media = Media::RepeatedLastValid;
-            to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            to uses_the_last_selected_media_type {
+                have(first) be_the_page(200, XHTML, "revision:1"),
+                have(second) be_the_page(200, XHTML, "revision:1")
+            }
         }
         when the_last_repeated_media_type_is_malformed {
             let media = Media::RepeatedLastMalformed;
-            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default {
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(200, PAGE_DEFAULT, "revision:1")
+            }
         }
         when the_request_is_head {
             let operation = Operation::Head;
-            to uses_the_page_default_for_the_representation_metadata { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+            to uses_the_page_default_for_the_representation_metadata {
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                have(second) describe_the_page_without_content(200, PAGE_DEFAULT)
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Head) }
+                to preserves_the_selected_media_type {
+                    have(first) be_the_page(200, PLAIN, "revision:1"),
+                    have(second) describe_the_page_without_content(200, PLAIN)
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(200, PAGE_DEFAULT)
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(200, PAGE_DEFAULT)
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Head) }
+                to uses_the_last_selected_media_type {
+                    have(first) be_the_page(200, XHTML, "revision:1"),
+                    have(second) describe_the_page_without_content(200, XHTML)
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(200, PAGE_DEFAULT)
+                }
             }
         }
         when the_request_selects_a_byte_range {
             let operation = Operation::Range;
-            to uses_the_page_default_for_the_selected_bytes { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+            to uses_the_page_default_for_the_selected_bytes {
+                select_the_first_nine_bytes(PAGE_DEFAULT),
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1")
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Range) }
+                to preserves_the_selected_media_type {
+                    select_the_first_nine_bytes(PLAIN),
+                    have(first) be_the_page(200, PLAIN, "revision:1")
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+                to ignores_the_selection_for_the_page_default {
+                    select_the_first_nine_bytes(PAGE_DEFAULT),
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+                to ignores_the_selection_for_the_page_default {
+                    select_the_first_nine_bytes(PAGE_DEFAULT),
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Range) }
+                to uses_the_last_selected_media_type {
+                    select_the_first_nine_bytes(XHTML),
+                    have(first) be_the_page(200, XHTML, "revision:1")
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+                to ignores_the_selection_for_the_page_default {
+                    select_the_first_nine_bytes(PAGE_DEFAULT),
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1")
+                }
             }
         }
         when the_request_validator_matches {
             let operation = Operation::Conditional;
-            to uses_the_page_default_for_the_validated_representation { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+            to uses_the_page_default_for_the_validated_representation {
+                have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                have(second) be_not_modified_as(PAGE_DEFAULT)
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                to preserves_the_selected_media_type {
+                    have(first) be_the_page(200, PLAIN, "revision:1"),
+                    have(second) be_not_modified_as(PLAIN)
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_not_modified_as(PAGE_DEFAULT)
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_not_modified_as(PAGE_DEFAULT)
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                to uses_the_last_selected_media_type {
+                    have(first) be_the_page(200, XHTML, "revision:1"),
+                    have(second) be_not_modified_as(XHTML)
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(200, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_not_modified_as(PAGE_DEFAULT)
+                }
             }
+        }
+        when the_request_that_publishes_the_page_is_head {
+            let publishing = Publishing::Head;
+            let media = Media::Plain;
+            to gives_the_selected_media_type_without_content {
+                have(first) describe_the_page_without_content(200, PLAIN)
+            }
+        }
+        // Whether the request that renders the page reads its Range is not
+        // stated; the media type is.
+        when the_request_that_publishes_the_page_selects_a_byte_range {
+            let publishing = Publishing::Range;
+            let media = Media::Plain;
+            to gives_the_selected_media_type { have(first) name_the_media_type(PLAIN) }
         }
         when the_render_set_another_success_status {
             let status = StatusCode::CREATED;
-            to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            to uses_the_page_default {
+                have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(201, PAGE_DEFAULT, "revision:1")
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+                to preserves_the_selected_media_type {
+                    have(first) be_the_page(201, PLAIN, "revision:1"),
+                    have(second) be_the_page(201, PLAIN, "revision:1")
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(201, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(201, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+                to uses_the_last_selected_media_type {
+                    have(first) be_the_page(201, XHTML, "revision:1"),
+                    have(second) be_the_page(201, XHTML, "revision:1")
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(201, PAGE_DEFAULT, "revision:1")
+                }
+            }
+            when the_request_is_head {
+                let operation = Operation::Head;
+                to uses_the_page_default_for_the_representation_metadata {
+                    have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(201, PAGE_DEFAULT)
+                }
             }
             when the_request_validator_matches {
                 let operation = Operation::Conditional;
-                to uses_the_page_default_for_the_validated_representation { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                to uses_the_page_default_for_the_validated_representation {
+                    have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_not_modified_as(PAGE_DEFAULT)
+                }
                 when the_media_type_is_another_valid_type {
                     let media = Media::Plain;
-                    to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                    to preserves_the_selected_media_type {
+                        have(first) be_the_page(201, PLAIN, "revision:1"),
+                        have(second) be_not_modified_as(PLAIN)
+                    }
                 }
                 when the_media_type_is_malformed {
                     let media = Media::Malformed;
-                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                    to ignores_the_selection_for_the_page_default {
+                        have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                        have(second) be_not_modified_as(PAGE_DEFAULT)
+                    }
                 }
                 when the_media_type_is_not_utf8 {
                     let media = Media::NonUtf8;
-                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                    to ignores_the_selection_for_the_page_default {
+                        have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                        have(second) be_not_modified_as(PAGE_DEFAULT)
+                    }
                 }
                 when the_media_type_has_repeated_values {
                     let media = Media::RepeatedLastValid;
-                    to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                    to uses_the_last_selected_media_type {
+                        have(first) be_the_page(201, XHTML, "revision:1"),
+                        have(second) be_not_modified_as(XHTML)
+                    }
                 }
                 when the_last_repeated_media_type_is_malformed {
                     let media = Media::RepeatedLastMalformed;
-                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                    to ignores_the_selection_for_the_page_default {
+                        have(first) be_the_page(201, PAGE_DEFAULT, "revision:1"),
+                        have(second) be_not_modified_as(PAGE_DEFAULT)
+                    }
                 }
             }
+            // A Range is read only from the status 200.
         }
         when the_render_set_a_redirection_status {
             let status = StatusCode::FOUND;
-            to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            to uses_the_page_default {
+                have(first) be_the_page(302, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(302, PAGE_DEFAULT, "revision:1")
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+                to preserves_the_selected_media_type {
+                    have(first) be_the_page(302, PLAIN, "revision:1"),
+                    have(second) be_the_page(302, PLAIN, "revision:1")
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(302, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(302, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(302, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(302, PAGE_DEFAULT, "revision:1")
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+                to uses_the_last_selected_media_type {
+                    have(first) be_the_page(302, XHTML, "revision:1"),
+                    have(second) be_the_page(302, XHTML, "revision:1")
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+                to ignores_the_selection_for_the_page_default {
+                    have(first) be_the_page(302, PAGE_DEFAULT, "revision:1"),
+                    have(second) be_the_page(302, PAGE_DEFAULT, "revision:1")
+                }
             }
+            when the_request_is_head {
+                let operation = Operation::Head;
+                to uses_the_page_default_for_the_representation_metadata {
+                    have(first) be_the_page(302, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(302, PAGE_DEFAULT)
+                }
+            }
+            // A Range or a validator gets a 3xx without content, which has
+            // no media type.
         }
         when the_render_is_an_inline_error {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            to uses_the_page_default_for_the_error_page { have_media_response(PAGE_DEFAULT, status, BodyOutcome::InlineError) }
+            to uses_the_page_default_for_the_error_page {
+                have(first) be_the_page(422, PAGE_DEFAULT, "revision:1"),
+                have(second) be_the_page(422, PAGE_DEFAULT, "revision:2")
+            }
             when the_media_type_is_another_valid_type {
                 let media = Media::Plain;
-                to preserves_the_application_media_type { have_media_response(PLAIN, status, BodyOutcome::InlineError) }
+                to preserves_the_application_media_type {
+                    have(first) be_the_page(422, PLAIN, "revision:1"),
+                    have(second) be_the_page(422, PLAIN, "revision:2")
+                }
             }
             when the_media_type_is_malformed {
                 let media = Media::Malformed;
-                to sends_the_application_value_as_it_is { have_media_response(MALFORMED, status, BodyOutcome::InlineError) }
+                to sends_the_application_value_as_it_is {
+                    have(first) be_the_page(422, MALFORMED, "revision:1"),
+                    have(second) be_the_page(422, MALFORMED, "revision:2")
+                }
             }
             when the_media_type_is_not_utf8 {
                 let media = Media::NonUtf8;
-                to sends_the_application_value_as_it_is { have_media_response(NOT_UTF8, status, BodyOutcome::InlineError) }
+                to sends_the_application_value_as_it_is {
+                    have(first) be_the_page(422, NOT_UTF8, "revision:1"),
+                    have(second) be_the_page(422, NOT_UTF8, "revision:2")
+                }
             }
             when the_media_type_has_repeated_values {
                 let media = Media::RepeatedLastValid;
-                to sends_the_last_application_value { have_media_response(PLAIN, status, BodyOutcome::InlineError) }
+                to sends_the_last_application_value {
+                    have(first) be_the_page(422, XHTML, "revision:1"),
+                    have(second) be_the_page(422, XHTML, "revision:2")
+                }
             }
             when the_last_repeated_media_type_is_malformed {
                 let media = Media::RepeatedLastMalformed;
-                to sends_the_last_application_value { have_media_response(MALFORMED, status, BodyOutcome::InlineError) }
+                to sends_the_last_application_value {
+                    have(first) be_the_page(422, MALFORMED, "revision:1"),
+                    have(second) be_the_page(422, MALFORMED, "revision:2")
+                }
             }
+            when the_request_is_head {
+                let operation = Operation::Head;
+                to uses_the_page_default_for_the_error_page {
+                    have(first) be_the_page(422, PAGE_DEFAULT, "revision:1"),
+                    have(second) describe_the_page_without_content(422, PAGE_DEFAULT)
+                }
+            }
+            // A render with an error status is not published, so there is
+            // no stored page whose Range or validator a request could read.
         }
+        // The statuses 204, 205 and 304 and 1xx give no content to name
+        // (src/entry/reply_specs.rs); a stored page without its metadata
+        // takes the media type of its name (src/tests/static_routes.rs).
     }
 }
 

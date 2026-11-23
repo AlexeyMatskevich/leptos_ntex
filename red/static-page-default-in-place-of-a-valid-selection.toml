@@ -14,6 +14,8 @@ fails = [
     "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
     "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
     "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_that_publishes_the_page_is_head::to_gives_the_selected_media_type_without_content",
+    "expect_the_static_response_media_type::when_the_request_that_publishes_the_page_selects_a_byte_range::to_gives_the_selected_media_type",
     "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
     "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
     "read_only::expect_a_read_only_static_deployment::to_serves_the_persisted_representation_without_rendering",

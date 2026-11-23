@@ -1,0 +1,12 @@
+about = "the end of a life by the close of its request scope leaves the deferred work of its shared context, which is destroyed only with that context, after the Owner was cleaned up"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_deferred_work_of_a_life_at_its_end::when_the_life_is_a_root_given_its_shared_context::when_the_request_scope_of_the_life_closes::to_is_destroyed_under_the_root_owner_before_its_hooks",
+    "owner::specs::expect_the_deferred_work_of_a_life_at_its_end::when_the_request_scope_of_the_life_closes::to_is_destroyed_under_the_root_owner_before_its_hooks",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(shared) = &self.deferred {\n"
+replace = "        if let Some(shared) = self\n            .deferred\n            .as_ref()\n            .filter(|_| self.stopped.get() != Some(Stopped::ScopeClosed))\n        {\n"

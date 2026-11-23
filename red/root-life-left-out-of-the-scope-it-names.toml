@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        Life::install(owner, tasks, scope)\n"
-replace = "        Life::install(owner, tasks, {\n            let _ = scope;\n            None\n        })\n"
+find = "        Life::install(owner, tasks, deferred, scope)\n"
+replace = "        Life::install(owner, tasks, deferred, {\n            let _ = scope;\n            None\n        })\n"

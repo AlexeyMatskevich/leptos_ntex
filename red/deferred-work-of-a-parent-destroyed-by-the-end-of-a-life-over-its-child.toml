@@ -1,0 +1,12 @@
+about = "the end of a life destroys the deferred work of the shared context that its root Owner carries, also when that Owner inherited the context from a parent that still runs"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_deferred_work_of_a_life_at_its_end::when_the_owner_of_the_life_inherits_the_shared_context_of_its_parent::to_is_left_to_the_parent",
+    "owner::specs::expect_the_deferred_work_of_a_life_at_its_end::when_the_owner_of_the_life_inherits_the_shared_context_of_its_parent::when_the_request_scope_of_the_life_closes::to_is_left_to_the_parent",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(shared) = &self.deferred {\n"
+replace = "        if let Some(shared) = owner.shared_context() {\n"

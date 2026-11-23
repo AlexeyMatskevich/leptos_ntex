@@ -1,0 +1,11 @@
+about = "a future of a life ends with the close of its scope at its first suspension instead of resuming, so a page whose setup waits never reads the context of its request"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_after_pending_setup",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Ok(poll) => poll.map(Ok),\n"
+replace = "            Ok(Poll::Pending) => Poll::Ready(Err(Stopped::ScopeClosed)),\n            Ok(poll) => poll.map(Ok),\n"
