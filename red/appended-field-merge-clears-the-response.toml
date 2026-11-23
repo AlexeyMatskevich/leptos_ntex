@@ -1,0 +1,11 @@
+about = "the merge of a field whose values follow those of the response removes every field of the response first"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_values_set_follow_those_of_the_response::to_leaves_the_other_field_as_it_was",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "            Merge::Append => {\n"
+replace = "            Merge::Append => {\n                headers.clear();\n"

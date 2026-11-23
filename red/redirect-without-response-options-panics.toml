@@ -1,0 +1,12 @@
+about = "a warning of the library panics its caller, so redirect panics when the reactive context lacks ResponseOptions"
+spec = "src/response.rs"
+target = "lib"
+fails = [
+    "response::tests::expect_redirect_without_response_options::to_not_panic",
+    "response::tests::expect_redirect_without_response_options::when_the_request_is_also_absent::to_not_panic",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    emit(level, message, !cfg!(feature = \"tracing\"));\n"
+replace = "    let _ = level;\n    panic!(\"{}\", message());\n"

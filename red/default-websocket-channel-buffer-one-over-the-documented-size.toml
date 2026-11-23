@@ -1,0 +1,16 @@
+about = "the default channel buffer of a server-function WebSocket is 2049 messages rather than the documented 2048"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_independent_config_fields::to_preserves_every_independent_field",
+    "tests::unit_specs::expect_independent_config_fields::when_the_subprotocol_is_overridden::to_preserves_every_independent_field",
+    "tests::unit_specs::expect_independent_config_fields::when_the_payload_limit_is_overridden::to_preserves_every_independent_field",
+    "tests::unit_specs::expect_independent_config_fields::when_the_payload_limit_is_overridden::when_the_subprotocol_is_overridden::to_preserves_every_independent_field",
+    "tests::unit_specs::expect_default_config::to_agrees_with_new",
+    "tests::unit_specs::expect_the_default_websocket_channel_buffer::to_is_2048_messages",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "pub const DEFAULT_WS_CHANNEL_BUFFER: usize = 2048;\n"
+replace = "pub const DEFAULT_WS_CHANNEL_BUFFER: usize = 2049;\n"

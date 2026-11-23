@@ -1,0 +1,16 @@
+about = "a field that the response does not take removes the values of that field from the response"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::when_the_response_carries_several_values_of_it::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::when_the_last_value_set_would_replace_those_of_the_response::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::when_the_last_value_set_would_replace_those_of_the_response::when_the_response_carries_several_values_of_it::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::when_the_values_set_would_follow_those_of_the_response::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_response_takes_no_such_field::when_the_values_set_would_follow_those_of_the_response::when_the_response_carries_several_values_of_it::to_leaves_the_response_as_it_was",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "            FieldRule::Captured { .. } => continue,\n"
+replace = "            FieldRule::Captured { .. } => {\n                headers.remove(key);\n                continue;\n            }\n"

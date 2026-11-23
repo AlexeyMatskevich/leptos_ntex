@@ -1,0 +1,11 @@
+about = "LeptosServerFnConfig::default gives a WebSocket channel buffer of zero rather than that of new"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_default_config::to_agrees_with_new",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "impl Default for LeptosServerFnConfig {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n"
+replace = "impl Default for LeptosServerFnConfig {\n    fn default() -> Self {\n        Self {\n            ws_channel_buffer: 0,\n            ..Self::new()\n        }\n    }\n}\n"

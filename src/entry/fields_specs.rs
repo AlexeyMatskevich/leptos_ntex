@@ -537,3 +537,170 @@ lets_expect! {
         }
     }
 }
+
+/// `name: value`, as a line of [`merged_beside_another_field`].
+fn line(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+/// The lines of a response that carried `x-other: kept` and the values
+/// `existing` of `key`, after the merge of the values `incoming` of `key`
+/// that the application set, where `joins` is whether the response takes
+/// that field: ordered by name, each name with its values in their order.
+fn merged_beside_another_field(
+    key: header::HeaderName,
+    existing: &[&str],
+    incoming: &[&str],
+    joins: bool,
+) -> Vec<(String, String)> {
+    let mut headers = header::HeaderMap::new();
+    headers.append(
+        header::HeaderName::from_static("x-other"),
+        header::HeaderValue::from_static("kept"),
+    );
+    for value in existing {
+        headers.append(key.clone(), header::HeaderValue::from_str(value).unwrap());
+    }
+    let mut parts = crate::ResponseParts::default();
+    for value in incoming {
+        parts.append_header(key.clone(), header::HeaderValue::from_str(value).unwrap());
+    }
+    merge(&mut headers, &parts.headers, |_, _| joins);
+    let mut lines: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    lines.sort_by(|left, right| left.0.cmp(&right.0));
+    lines
+}
+
+// A merge touches only the field that the application set: a field of
+// another name on the response keeps its value under every rule. Where the
+// field joins, the number of values on either side concerns only the field
+// set, so it stays at one and two here; where it does not join, the values
+// on the response vary, since they are what must stay. Several fields set at
+// once are specified with `apply`.
+lets_expect! {
+    expect(merged_beside_another_field(key, existing, incoming, joins)) as the_merge_into_a_response_that_carries_another_field {
+        let key = header::CACHE_CONTROL;
+        let existing = &["private"];
+        let incoming = &["no-store", "max-age=60"];
+        let joins = true;
+        when the_values_set_replace_those_of_the_response {
+            to leaves_the_other_field_as_it_was {
+                equal(vec![
+                    line("cache-control", "no-store"),
+                    line("cache-control", "max-age=60"),
+                    line("x-other", "kept"),
+                ])
+            }
+        }
+        when the_last_value_set_replaces_those_of_the_response {
+            let key = header::CONTENT_TYPE;
+            let existing = &["text/plain"];
+            let incoming = &["application/json", "application/xml"];
+            to leaves_the_other_field_as_it_was {
+                equal(vec![line("content-type", "application/xml"), line("x-other", "kept")])
+            }
+        }
+        when the_values_set_follow_those_of_the_response {
+            let key = header::SET_COOKIE;
+            let existing = &["a=1"];
+            let incoming = &["c=3", "d=4"];
+            to leaves_the_other_field_as_it_was {
+                equal(vec![
+                    line("set-cookie", "a=1"),
+                    line("set-cookie", "c=3"),
+                    line("set-cookie", "d=4"),
+                    line("x-other", "kept"),
+                ])
+            }
+        }
+        when the_field_set_belongs_to_the_transport {
+            let key = header::CONNECTION;
+            let existing = &["framework"];
+            let incoming = &["one", "two"];
+            to leaves_the_response_as_it_was {
+                equal(vec![line("connection", "framework"), line("x-other", "kept")])
+            }
+            when the_response_carries_no_value_of_it {
+                let existing = &[];
+                to leaves_the_response_as_it_was { equal(vec![line("x-other", "kept")]) }
+            }
+            when the_response_carries_several_values_of_it {
+                let existing = &["framework", "close"];
+                to leaves_the_response_as_it_was {
+                    equal(vec![
+                        line("connection", "framework"),
+                        line("connection", "close"),
+                        line("x-other", "kept"),
+                    ])
+                }
+            }
+        }
+        when the_response_takes_no_such_field {
+            let joins = false;
+            to leaves_the_response_as_it_was {
+                equal(vec![line("cache-control", "private"), line("x-other", "kept")])
+            }
+            when the_response_carries_no_value_of_it {
+                let existing = &[];
+                to leaves_the_response_as_it_was { equal(vec![line("x-other", "kept")]) }
+            }
+            when the_response_carries_several_values_of_it {
+                let existing = &["private", "no-cache"];
+                to leaves_the_response_as_it_was {
+                    equal(vec![
+                        line("cache-control", "private"),
+                        line("cache-control", "no-cache"),
+                        line("x-other", "kept"),
+                    ])
+                }
+            }
+            when the_last_value_set_would_replace_those_of_the_response {
+                let key = header::ETAG;
+                let existing = &["file"];
+                let incoming = &["one", "two"];
+                to leaves_the_response_as_it_was {
+                    equal(vec![line("etag", "file"), line("x-other", "kept")])
+                }
+                when the_response_carries_no_value_of_it {
+                    let existing = &[];
+                    to leaves_the_response_as_it_was { equal(vec![line("x-other", "kept")]) }
+                }
+                when the_response_carries_several_values_of_it {
+                    let existing = &["file", "other"];
+                    to leaves_the_response_as_it_was {
+                        equal(vec![
+                            line("etag", "file"),
+                            line("etag", "other"),
+                            line("x-other", "kept"),
+                        ])
+                    }
+                }
+            }
+            when the_values_set_would_follow_those_of_the_response {
+                let key = header::SET_COOKIE;
+                let existing = &["a=1"];
+                let incoming = &["c=3", "d=4"];
+                to leaves_the_response_as_it_was {
+                    equal(vec![line("set-cookie", "a=1"), line("x-other", "kept")])
+                }
+                when the_response_carries_no_value_of_it {
+                    let existing = &[];
+                    to leaves_the_response_as_it_was { equal(vec![line("x-other", "kept")]) }
+                }
+                when the_response_carries_several_values_of_it {
+                    let existing = &["a=1", "b=2"];
+                    to leaves_the_response_as_it_was {
+                        equal(vec![
+                            line("set-cookie", "a=1"),
+                            line("set-cookie", "b=2"),
+                            line("x-other", "kept"),
+                        ])
+                    }
+                }
+            }
+        }
+    }
+}

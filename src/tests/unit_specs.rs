@@ -29,29 +29,29 @@ lets_expect! {
         let buffer = None;
         let protocol = None;
         to preserves_every_independent_field {
-            have(payload_limit) equal(crate::DEFAULT_PAYLOAD_LIMIT),
-            have(ws_channel_buffer) equal(crate::DEFAULT_WS_CHANNEL_BUFFER),
+            have(payload_limit) equal(2 * 1024 * 1024),
+            have(ws_channel_buffer) equal(2048),
             have(ws_subprotocol) equal(None),
         }
         when the_subprotocol_is_overridden {
             let protocol = Some("graphql-ws");
             to preserves_every_independent_field {
-                have(payload_limit) equal(crate::DEFAULT_PAYLOAD_LIMIT),
-                have(ws_channel_buffer) equal(crate::DEFAULT_WS_CHANNEL_BUFFER),
+                have(payload_limit) equal(2 * 1024 * 1024),
+                have(ws_channel_buffer) equal(2048),
                 have(ws_subprotocol) equal(Some("graphql-ws")),
             }
         }
         when the_channel_buffer_is_overridden {
             let buffer = Some(32);
             to preserves_every_independent_field {
-                have(payload_limit) equal(crate::DEFAULT_PAYLOAD_LIMIT),
+                have(payload_limit) equal(2 * 1024 * 1024),
                 have(ws_channel_buffer) equal(32),
                 have(ws_subprotocol) equal(None),
             }
             when the_subprotocol_is_overridden {
                 let protocol = Some("graphql-ws");
                 to preserves_every_independent_field {
-                    have(payload_limit) equal(crate::DEFAULT_PAYLOAD_LIMIT),
+                    have(payload_limit) equal(2 * 1024 * 1024),
                     have(ws_channel_buffer) equal(32),
                     have(ws_subprotocol) equal(Some("graphql-ws")),
                 }
@@ -61,14 +61,14 @@ lets_expect! {
             let payload = Some(4096);
             to preserves_every_independent_field {
                 have(payload_limit) equal(4096),
-                have(ws_channel_buffer) equal(crate::DEFAULT_WS_CHANNEL_BUFFER),
+                have(ws_channel_buffer) equal(2048),
                 have(ws_subprotocol) equal(None),
             }
             when the_subprotocol_is_overridden {
                 let protocol = Some("graphql-ws");
                 to preserves_every_independent_field {
                     have(payload_limit) equal(4096),
-                    have(ws_channel_buffer) equal(crate::DEFAULT_WS_CHANNEL_BUFFER),
+                    have(ws_channel_buffer) equal(2048),
                     have(ws_subprotocol) equal(Some("graphql-ws")),
                 }
             }
@@ -92,9 +92,9 @@ lets_expect! {
     }
     expect(crate::LeptosServerFnConfig::default()) as default_config {
         to agrees_with_new {
-            have(payload_limit) equal(crate::LeptosServerFnConfig::new().payload_limit),
-            have(ws_channel_buffer) equal(crate::LeptosServerFnConfig::new().ws_channel_buffer),
-            have(ws_subprotocol) equal(crate::LeptosServerFnConfig::new().ws_subprotocol),
+            have(payload_limit) equal(2 * 1024 * 1024),
+            have(ws_channel_buffer) equal(2048),
+            have(ws_subprotocol) equal(None),
         }
     }
 }
@@ -323,6 +323,13 @@ lets_expect! {
 lets_expect! {
     expect(crate::DEFAULT_PAYLOAD_LIMIT) as the_default_payload_limit {
         to is_two_mebibytes { equal(2 * 1024 * 1024) }
+    }
+}
+
+// ----- DEFAULT_WS_CHANNEL_BUFFER: pins the documented default of 2048 messages ------
+lets_expect! {
+    expect(crate::DEFAULT_WS_CHANNEL_BUFFER) as the_default_websocket_channel_buffer {
+        to is_2048_messages { equal(2048) }
     }
 }
 

@@ -1,0 +1,13 @@
+about = "a field of the transport that the application set removes every field of the response"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_field_set_belongs_to_the_transport::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_field_set_belongs_to_the_transport::when_the_response_carries_no_value_of_it::to_leaves_the_response_as_it_was",
+    "entry::fields::specs::expect_the_merge_into_a_response_that_carries_another_field::when_the_field_set_belongs_to_the_transport::when_the_response_carries_several_values_of_it::to_leaves_the_response_as_it_was",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(key, class) => merge,\n"
+replace = "                headers.clear();\n                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(key, class) => merge,\n"

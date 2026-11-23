@@ -863,6 +863,8 @@ mod tests {
 
         }
     }
+    // A panic of `redirect` prints nothing, so that the leaf reports it as
+    // its assertion alone.
     fn redirect_without_response_context(request_present: bool) {
         let _scope = crate::RequestScope::new();
         let owner = Owner::new();
@@ -871,16 +873,16 @@ mod tests {
                 let request = ntex::web::test::TestRequest::get().to_http_request();
                 provide_context(crate::request::Request::new(&request));
             }
-            redirect("/target");
+            crate::tests::support::panics::quiet(|| redirect("/target"));
         });
     }
     lets_expect! {
         expect(redirect_without_response_context(request_present)) as redirect_without_response_options {
             let request_present = true;
-            to completes_without_a_response_context { equal(()) }
+            to not_panic
             when the_request_is_also_absent {
                 let request_present = false;
-                to completes_without_any_request_context { equal(()) }
+                to not_panic
             }
         }
     }
