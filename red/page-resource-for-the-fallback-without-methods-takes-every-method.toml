@@ -1,0 +1,17 @@
+about = "a resource of entry::resource for Unlisted::ToFallback whose routes list no method has no guard of a method"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::to_is_the_default_service_for_each_method",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_a_parameter_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_a_parameter_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_a_tail_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_a_tail_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_the_same_path_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_no_method::when_the_application_routes_put_at_the_same_path_before_the_page::to_is_the_route_of_the_application_for_put",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),\n"
+replace = "        (Some(listed), Unlisted::ToFallback) if listed.is_empty() => resource,\n        (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),\n"

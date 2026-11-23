@@ -18,7 +18,7 @@
 //! handlers. The routes of the path of a server function are specified in
 //! `server_fn_http.rs`
 //! (`a_handler_of_the_application_for_another_method_of_the_path_of_a_function`).
-//! The listings of this table are for `GET` and for `POST`.
+//! The listings of this table are for `GET`, for `POST` and for no method.
 //!
 //! The second table builds a resource with `entry::resource` for each value
 //! of `Unlisted` and each set of routes, beside a route of the application
@@ -81,6 +81,8 @@ enum Class {
     StaticPageOfGet,
     /// A listing of `SsrMode::Static` for `POST`.
     StaticPageOfPost,
+    /// A listing for no method of each mode of `SsrMode`.
+    PageOfNoMethod,
     /// `site_pkg_dir_service` for the directory `pkg`, asked for a path
     /// without a file.
     PackageFile,
@@ -148,16 +150,20 @@ impl Class {
                 SsrMode::Async,
             ]
         };
-        let (modes, method) = match self {
-            Self::PageOfGet => (pages(), Listed::Get),
-            Self::PageOfPost => (pages(), Listed::Post),
-            Self::StaticPageOfGet => (vec![SsrMode::Static(StaticRoute::new())], Listed::Get),
-            Self::StaticPageOfPost => (vec![SsrMode::Static(StaticRoute::new())], Listed::Post),
+        let static_page = || vec![SsrMode::Static(StaticRoute::new())];
+        let (modes, methods) = match self {
+            Self::PageOfGet => (pages(), vec![Listed::Get]),
+            Self::PageOfPost => (pages(), vec![Listed::Post]),
+            Self::StaticPageOfGet => (static_page(), vec![Listed::Get]),
+            Self::StaticPageOfPost => (static_page(), vec![Listed::Post]),
+            Self::PageOfNoMethod => ([pages(), static_page()].concat(), Vec::new()),
             Self::PackageFile => return Vec::new(),
         };
         modes
             .into_iter()
-            .map(|mode| NtexRouteListing::new("/page".to_owned(), mode, [method], Vec::new()))
+            .map(|mode| {
+                NtexRouteListing::new("/page".to_owned(), mode, methods.clone(), Vec::new())
+            })
             .collect()
     }
 }
@@ -1314,6 +1320,49 @@ lets_expect! {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
                     each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+        }
+
+        when the_path_is_a_page_of_no_method {
+            let class = Class::PageOfNoMethod;
+            to is_the_default_service_for_each_method {
+                each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+            }
+            when the_application_routes_put_at_the_same_path_after_the_page {
+                let own: Own = Some((Place::TheSamePath, Order::After));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when the_application_routes_put_at_the_same_path_before_the_page {
+                let own: Own = Some((Place::TheSamePath, Order::Before));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when the_application_routes_put_at_a_parameter_after_the_page {
+                let own: Own = Some((Place::AParameter, Order::After));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when the_application_routes_put_at_a_parameter_before_the_page {
+                let own: Own = Some((Place::AParameter, Order::Before));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when the_application_routes_put_at_a_tail_after_the_page {
+                let own: Own = Some((Place::ATail, Order::After));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when the_application_routes_put_at_a_tail_before_the_page {
+                let own: Own = Some((Place::ATail, Order::Before));
+                to is_the_route_of_the_application_for_put {
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
         }
