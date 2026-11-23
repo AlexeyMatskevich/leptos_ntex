@@ -1,0 +1,11 @@
+about = "the static route names the page by the path and the query of the request instead of its path"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_page_name::when_the_request_has_a_query::to_publishes_the_page_of_its_path", "tests::static_routes::expect_the_static_page_name::when_the_request_has_a_query::when_the_query_holds_what_a_path_is_refused_for::to_publishes_the_page_of_its_path"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """            let requested = req.uri().path().as_str();
+"""
+replace = """            let requested = req.uri().path_and_query().as_str();
+"""

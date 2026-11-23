@@ -318,7 +318,10 @@ nonces or personal data captured during generation are also shared. Use dynamic
 SSR for representations that depend on the requesting user.
 Generation uses a synthetic request; it does not receive the visitor's cookies.
 That request has the header `Host: localhost:8080`, and ntex resolves its scheme
-as `http`, also when a visitor's request starts the render. The page gets the
+as `http`, also when a visitor's request starts the render. The path of a
+visitor's request names the page, and its query does not; the render sees no
+query, neither in its request nor in the URL of the Leptos router, and no peer
+address. The page gets the
 context `leptos_router::Method::Get`, also when its route is listed for another
 method. Build absolute URLs for static pages from application configuration
 supplied through

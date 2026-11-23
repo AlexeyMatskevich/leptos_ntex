@@ -1,0 +1,11 @@
+about = "the request of a static render is built with a query"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_request_a_static_render_observes::to_is_the_request_of_the_adapter", "tests::static_routes::expect_the_request_a_static_render_observes::when_a_visitor_requests_a_page_that_is_not_stored::to_is_the_request_of_the_adapter_and_not_of_the_visitor"]
+
+[[edit]]
+file = "src/synthetic.rs"
+find = """    Ok(TestRequest::with_uri(route.as_str())
+"""
+replace = """    Ok(TestRequest::with_uri(&format!("{}?session=visitor", route.as_str()))
+"""

@@ -1,0 +1,11 @@
+about = "the URL that the Leptos router of a static render reads carries a query that its request does not"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_request_a_static_render_observes::to_is_the_request_of_the_adapter", "tests::static_routes::expect_the_request_a_static_render_observes::when_a_visitor_requests_a_page_that_is_not_stored::to_is_the_request_of_the_adapter_and_not_of_the_visitor"]
+
+[[edit]]
+file = "src/entry.rs"
+find = """    let url = crate::render::PageUrl::new(route, synthetic.query_string());
+"""
+replace = """    let url = crate::render::PageUrl::new(route, "session=visitor");
+"""

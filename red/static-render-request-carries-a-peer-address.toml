@@ -1,0 +1,12 @@
+about = "the request of a static render is built with a peer address"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_request_a_static_render_observes::to_is_the_request_of_the_adapter", "tests::static_routes::expect_the_request_a_static_render_observes::when_a_visitor_requests_a_page_that_is_not_stored::to_is_the_request_of_the_adapter_and_not_of_the_visitor"]
+
+[[edit]]
+file = "src/synthetic.rs"
+find = """        .method(Method::GET)
+"""
+replace = """        .method(Method::GET)
+        .peer_addr("203.0.113.7:40000".parse().unwrap())
+"""

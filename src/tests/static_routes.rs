@@ -1222,6 +1222,16 @@ lets_expect::lets_expect! {
         let uri = "/files/plain";
         let file = "files/plain.html";
         to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
+        // Only below a path that is kept: a refused path is refused before
+        // its query could mean anything.
+        when the_request_has_a_query {
+            let uri = "/files/plain?v=2";
+            to publishes_the_page_of_its_path { have(status) equal(StatusCode::OK), have(published) be_true }
+            when the_query_holds_what_a_path_is_refused_for {
+                let uri = "/files/plain?next=/files/../.env";
+                to publishes_the_page_of_its_path { have(status) equal(StatusCode::OK), have(published) be_true }
+            }
+        }
         when the_well_known_directory_is_below_the_first_segment {
             let uri = "/files/.well-known/x";
             let file = "files/.well-known/x.html";
@@ -2597,10 +2607,16 @@ lets_expect::lets_expect! {
 struct ObservedRequest {
     method: String,
     path: String,
+    /// The query of the request.
+    query: String,
+    /// The query of the URL that the Leptos router of the page reads.
+    search: String,
     /// Each header line as `(name, value)`, sorted.
     headers: Vec<(String, String)>,
     /// The scheme that ntex resolves for the request.
     scheme: String,
+    /// The peer address of the request.
+    peer: Option<String>,
 }
 
 /// A static route `/observed` whose page adds to `seen` what it reads from
@@ -2617,6 +2633,9 @@ fn StaticRequestApp(seen: std::sync::Arc<std::sync::Mutex<Vec<ObservedRequest>>>
                         path=path!("/observed")
                         ssr=SsrMode::Static(StaticRoute::new())
                         view=move || {
+                            let search = leptos_router::hooks::use_location()
+                                .search
+                                .get_untracked();
                             let observed = expect_context::<crate::Request>()
                                 .with(|request| {
                                     let mut headers = request
@@ -2634,8 +2653,13 @@ fn StaticRequestApp(seen: std::sync::Arc<std::sync::Mutex<Vec<ObservedRequest>>>
                                     ObservedRequest {
                                         method: request.method().as_str().to_owned(),
                                         path: request.path().to_owned(),
+                                        query: request.query_string().to_owned(),
+                                        search,
                                         headers,
                                         scheme: request.connection_info().scheme().to_owned(),
+                                        peer: request
+                                            .peer_addr()
+                                            .map(|address| address.to_string()),
                                     }
                                 })
                                 .expect("the request of the render");
@@ -2654,8 +2678,9 @@ fn StaticRequestApp(seen: std::sync::Arc<std::sync::Mutex<Vec<ObservedRequest>>>
 enum RenderStart {
     /// `try_generate` at startup.
     Startup,
-    /// A request for a page that is not stored yet, with a host, a cookie,
-    /// a forwarded scheme and an `Accept` of its own.
+    /// A request for a page that is not stored yet, with a query, a peer
+    /// address, a host, a cookie, a forwarded scheme and an `Accept` of its
+    /// own.
     Visitor,
 }
 
@@ -2691,7 +2716,8 @@ fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
                 .await;
                 let response = test::call_service(
                     &app,
-                    test::TestRequest::with_uri("/observed")
+                    test::TestRequest::with_uri("/observed?session=visitor")
+                        .peer_addr("203.0.113.7:40000".parse().unwrap())
                         .header(header::HOST, "visitor.example")
                         .header(header::COOKIE, "session=visitor")
                         .header("x-forwarded-proto", "https")
@@ -2714,11 +2740,14 @@ lets_expect::lets_expect! {
             equal(vec![ObservedRequest {
                 method: "GET".to_owned(),
                 path: "/observed".to_owned(),
+                query: String::new(),
+                search: String::new(),
                 headers: vec![
                     ("accept".to_owned(), "text/html".to_owned()),
                     ("host".to_owned(), "localhost:8080".to_owned()),
                 ],
                 scheme: "http".to_owned(),
+                peer: None,
             }])
         }
 
@@ -2728,11 +2757,14 @@ lets_expect::lets_expect! {
                 equal(vec![ObservedRequest {
                     method: "GET".to_owned(),
                     path: "/observed".to_owned(),
+                    query: String::new(),
+                    search: String::new(),
                     headers: vec![
                         ("accept".to_owned(), "text/html".to_owned()),
                         ("host".to_owned(), "localhost:8080".to_owned()),
                     ],
                     scheme: "http".to_owned(),
+                    peer: None,
                 }])
             }
         }
