@@ -1115,6 +1115,7 @@ mod steps {
     use super::*;
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
     use crate::static_routes::PublicationStep as Step;
+    use crate::static_routes::publication_fixture::settled_read_moment;
     use crate::tests::support::gate::gate;
     use std::io::Read as _;
 
@@ -1158,11 +1159,7 @@ mod steps {
     fn read(root: &Path, page: &str) -> Read {
         let site = crate::fs_boundary::SiteRoot::existing(root).expect("the site root resolves");
         let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
-        match read_paired_static_file(
-            site.directory(),
-            artifact.file(),
-            std::time::SystemTime::now(),
-        ) {
+        match read_paired_static_file(site.directory(), artifact.file(), settled_read_moment()) {
             Ok((mut html, parts)) => {
                 let mut body = String::new();
                 html.read_to_string(&mut body).expect("the page reads");

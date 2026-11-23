@@ -253,6 +253,10 @@ impl Installation {
     /// the time, so that a forked child does not repeat its parent.
     fn mint() -> Self {
         use std::hash::BuildHasher;
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the time is a part of the mark, so that a forked child does not repeat its parent"
+        )]
         let hash = std::hash::RandomState::new()
             .hash_one((std::process::id(), std::time::SystemTime::now()))
             .to_le_bytes();

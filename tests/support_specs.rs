@@ -380,6 +380,10 @@ fn play_with_a_path(case: &str) {
         held.lock().expect("lock the held file");
         eprintln!("holding");
         // Thirty times the limit of its leaf.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a holder that outlives the limit of its leaf; the duration is a value of the leaves whose subject is the deadline of the support"
+        )]
         std::thread::sleep(Duration::from_secs(60));
         std::fs::write(dir.join("outlived"), "").expect("write the trace of its end");
     } else if let Some(path) = case.strip_prefix("Starts a child that marks ") {
@@ -974,6 +978,10 @@ fn after_late_work(end: FutureEnd, work: LateWork) -> AfterTheRun {
                 let _alive = work_alive;
                 let _ = started.send(());
                 let _ = gone.recv();
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "late work that waits for the root to vanish for a quarter of the step at most; the duration is a value of the leaves whose subject is the deadline of the support"
+                )]
                 if matches!(work, LateWork::WritesBelowTheRoot) {
                     let until = Instant::now() + Duration::from_millis(LATE_STEP_MS / 4);
                     while on_disk.exists() && Instant::now() < until {
@@ -1797,6 +1805,10 @@ enum Setup {
 const SLOW_SETUP: Duration = Duration::from_millis(100);
 
 impl Setup {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a setup that blocks the thread of the run for SLOW_SETUP; the duration is a value of the leaves whose subject is the deadline of the support"
+    )]
     fn perform(self) {
         match self {
             Self::Prompt => {}

@@ -246,6 +246,10 @@ fn producer_yields(made: &Made, then: Then) {
             let sender = made.sender.clone();
             ntex::rt::spawn(async move {
                 for _ in 0..pieces {
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "the subject is the idle timer of a request body, which measures the gap between two pieces on the clock of the runtime; the pieces come GAP apart on that clock, and no event stands for the gap"
+                    )]
                     ntex::time::sleep(GAP).await;
                     let _ = sender.unbounded_send(piece());
                 }

@@ -1,0 +1,11 @@
+about = "the clippy configuration of the library tests does not disallow ntex::time::sleep, so a specification could wait for a duration instead of an event"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_clock_reads_and_timers_that_a_test_lint_disallows::to_are_those_of_std_and_ntex",
+]
+
+[[edit]]
+file = "ci/clippy-library-tests/clippy.toml"
+find = "    { path = \"ntex::time::sleep\", reason = \"a specification waits for an event and bounds the wait with support::runtime::within in tests/support/runtime.rs or with ntex::time::timeout; the test support, the library and a fixture whose subject measures time allow the call and name why\" },\n"
+replace = ""

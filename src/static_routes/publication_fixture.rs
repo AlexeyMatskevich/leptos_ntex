@@ -89,3 +89,11 @@ pub(super) fn static_path(options: &LeptosOptions, path: &str) -> Option<PathBuf
     let artifact = ArtifactPath::parse(path).ok()?;
     Some(Path::new(&*options.site_root).join(artifact.file().as_path()))
 }
+
+/// A moment more than [`SETTLE`](super::verified::SETTLE) after the time of
+/// each file that a specification writes: at it the memory of verified pairs
+/// answers only with a pair that it recorded as settled, so a read checks a
+/// pair that a publisher has just written against its files.
+pub(super) fn settled_read_moment() -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 34)
+}

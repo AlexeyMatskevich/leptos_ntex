@@ -282,6 +282,10 @@ fn steps(
     }) {
         unsynced(file_path, &error);
     }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the moment at which the publication remembers its pair, read after the files were written"
+    )]
     let _ = read.and_then(|(parts, tag)| {
         remember_published(
             root,

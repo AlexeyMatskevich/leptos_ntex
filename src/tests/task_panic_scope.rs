@@ -392,15 +392,9 @@ fn wait() -> Duration {
 
 /// What `entry` ended with, or [`Ended::NotWithinTheWait`].
 async fn ended_within(entry: impl std::future::Future<Output = Ended>) -> Ended {
-    match futures::future::select(
-        std::pin::pin!(entry),
-        std::pin::pin!(ntex::time::sleep(wait())),
-    )
-    .await
-    {
-        futures::future::Either::Left((ended, _)) => ended,
-        futures::future::Either::Right(_) => Ended::NotWithinTheWait,
-    }
+    ntex::time::timeout(wait(), entry)
+        .await
+        .unwrap_or(Ended::NotWithinTheWait)
 }
 
 /// What the future that `run` makes returned, as `support::runtime::run`
@@ -1087,14 +1081,7 @@ fn regenerating_app(probe: std::sync::Arc<Probe>) -> impl IntoView {
 
 /// Whether `event` happens within the wait of the leaf.
 async fn happens_within(event: impl std::future::Future) -> bool {
-    matches!(
-        futures::future::select(
-            std::pin::pin!(event),
-            std::pin::pin!(ntex::time::sleep(wait())),
-        )
-        .await,
-        futures::future::Either::Left(_)
-    )
+    ntex::time::timeout(wait(), event).await.is_ok()
 }
 
 /// Whether a render of the page that `event` started begins within the
@@ -1735,14 +1722,11 @@ fn after_a_nested_panic(
         happens_within(panicked).await;
         support::runtime::settle().await;
         let _ = waiting_gate.send(());
-        let waiting =
-            match futures::future::select(waiting_done, std::pin::pin!(ntex::time::sleep(wait())))
-                .await
-            {
-                futures::future::Either::Left((Ok(()), _)) => WaitingTaskFate::RanToItsEnd,
-                futures::future::Either::Left((Err(_), _)) => WaitingTaskFate::Cancelled,
-                futures::future::Either::Right(_) => WaitingTaskFate::NotWithinTheWait,
-            };
+        let waiting = match ntex::time::timeout(wait(), waiting_done).await {
+            Ok(Ok(())) => WaitingTaskFate::RanToItsEnd,
+            Ok(Err(_)) => WaitingTaskFate::Cancelled,
+            Err(()) => WaitingTaskFate::NotWithinTheWait,
+        };
         let mut next = Vec::new();
         let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
         for (((events, mut dropped), running), event) in

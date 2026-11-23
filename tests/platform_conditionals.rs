@@ -1,6 +1,7 @@
 //! What the library sources compile conditionally, where they name an
-//! output function, which state they keep for a process or a thread, and
-//! which code they set apart for test builds.
+//! output function, which state they keep for a process or a thread, which
+//! code they set apart for test builds, and which clock reads and timers
+//! the test lints disallow.
 //!
 //! The area of the rules on conditionals and output functions is the `.rs`
 //! files under src/ ([`library_sources`]), read as tokens with
@@ -55,6 +56,11 @@
 //! no row in [`TEST_ONLY`] and each row without its form. A row names its
 //! form by file and head, so the table tells two forms with one head in a
 //! file apart only by their count.
+//!
+//! The rule on time reads the clippy.toml of ci/clippy-library-tests and of
+//! ci/clippy-integration-tests: [`clock_reads_and_timers`] names the
+//! entries of `disallowed-methods` whose reason ends with
+//! [`CLOCK_AND_TIMER_REASON_ENDING`].
 
 #[path = "platform_conditionals/state.rs"]
 mod state;
@@ -279,7 +285,7 @@ fn walk_library() -> Walk {
     walk
 }
 
-/// The part of ci/clippy-production/clippy.toml read here.
+/// The part of a clippy configuration under ci/ read here.
 #[derive(Deserialize)]
 struct ClippyConfig {
     #[serde(rename = "disallowed-methods")]
@@ -292,14 +298,36 @@ struct Disallowed {
     reason: String,
 }
 
+/// The clippy.toml of the directory `lint`, relative to the package root.
+fn clippy_config(lint: &str) -> ClippyConfig {
+    let text = std::fs::read_to_string(root().join(lint).join("clippy.toml"))
+        .expect("read the clippy configuration");
+    toml::from_str(&text).expect("the clippy configuration is TOML")
+}
+
+/// The ending of the reason of each entry of a test lint that disallows a
+/// function which reads a clock or waits for a duration.
+const CLOCK_AND_TIMER_REASON_ENDING: &str = "allow the call and name why";
+
+/// The paths, sorted, of the `disallowed-methods` of the clippy
+/// configuration in the directory `lint` whose reason ends with
+/// [`CLOCK_AND_TIMER_REASON_ENDING`].
+fn clock_reads_and_timers(lint: &str) -> Vec<String> {
+    let mut paths: Vec<String> = clippy_config(lint)
+        .disallowed_methods
+        .into_iter()
+        .filter(|entry| entry.reason.ends_with(CLOCK_AND_TIMER_REASON_ENDING))
+        .map(|entry| entry.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
 /// The last segments, sorted and without repeats, of the
 /// `disallowed-methods` of ci/clippy-production/clippy.toml whose reason
 /// ends with `in src/diag.rs` and whose path does not start with `tracing`.
 fn output_functions() -> Vec<String> {
-    let text = std::fs::read_to_string(root().join("ci/clippy-production/clippy.toml"))
-        .expect("read the clippy configuration");
-    let config: ClippyConfig = toml::from_str(&text).expect("the clippy configuration is TOML");
-    let mut names: Vec<String> = config
+    let mut names: Vec<String> = clippy_config("ci/clippy-production")
         .disallowed_methods
         .into_iter()
         .filter(|entry| {
@@ -1028,6 +1056,90 @@ lets_expect! {
                 .map(String::from)
                 .to_vec(),
             )
+        }
+    }
+
+    expect(clock_reads_and_timers(lint)) as the_clock_reads_and_timers_that_a_test_lint_disallows {
+        let lint = "ci/clippy-library-tests";
+
+        to are_those_of_std_and_ntex {
+            equal(
+                [
+                    "ntex::rt::Handle::busy_duration",
+                    "ntex::rt::Handle::current_turn",
+                    "ntex::rt::Runtime::busy_duration",
+                    "ntex::rt::Runtime::current_turn",
+                    "ntex::rt::Runtime::now",
+                    "ntex::rt::now",
+                    "ntex::rt::time::CallbackHandle::new",
+                    "ntex::time::CallbackTimer::new",
+                    "ntex::time::Deadline::new",
+                    "ntex::time::Interval::new",
+                    "ntex::time::Sleep::new",
+                    "ntex::time::TimerHandle::new",
+                    "ntex::time::deadline",
+                    "ntex::time::interval",
+                    "ntex::time::now",
+                    "ntex::time::sleep",
+                    "ntex::time::system_time",
+                    "std::thread::sleep",
+                    "std::time::Instant::elapsed",
+                    "std::time::Instant::now",
+                    "std::time::SystemTime::elapsed",
+                    "std::time::SystemTime::now",
+                ]
+                .map(String::from)
+                .to_vec(),
+            )
+        }
+
+        // Only the build of the integration tests turns on ntex/tokio,
+        // which brings tokio in; under it ntex::rt::now and ntex::rt::Handle
+        // are those of tokio, and those of the native runtime stay at
+        // ntex::rt::rt.
+        when it_is_the_lint_of_the_integration_tests {
+            let lint = "ci/clippy-integration-tests";
+
+            to are_those_of_std_ntex_and_tokio {
+                equal(
+                    [
+                        "ntex::rt::Handle::busy_duration",
+                        "ntex::rt::Handle::current_turn",
+                        "ntex::rt::Runtime::busy_duration",
+                        "ntex::rt::Runtime::current_turn",
+                        "ntex::rt::Runtime::now",
+                        "ntex::rt::now",
+                        "ntex::rt::rt::Handle::busy_duration",
+                        "ntex::rt::rt::Handle::current_turn",
+                        "ntex::rt::rt::now",
+                        "ntex::rt::time::CallbackHandle::new",
+                        "ntex::time::CallbackTimer::new",
+                        "ntex::time::Deadline::new",
+                        "ntex::time::Interval::new",
+                        "ntex::time::Sleep::new",
+                        "ntex::time::TimerHandle::new",
+                        "ntex::time::deadline",
+                        "ntex::time::interval",
+                        "ntex::time::now",
+                        "ntex::time::sleep",
+                        "ntex::time::system_time",
+                        "std::thread::sleep",
+                        "std::time::Instant::elapsed",
+                        "std::time::Instant::now",
+                        "std::time::SystemTime::elapsed",
+                        "std::time::SystemTime::now",
+                        "tokio::runtime::RuntimeMetrics::worker_total_busy_duration",
+                        "tokio::time::Instant::elapsed",
+                        "tokio::time::Instant::now",
+                        "tokio::time::interval",
+                        "tokio::time::interval_at",
+                        "tokio::time::sleep",
+                        "tokio::time::sleep_until",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                )
+            }
         }
     }
 

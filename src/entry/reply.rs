@@ -982,6 +982,10 @@ impl Finite {
                     return Poll::Ready(self.end_in(BodyState::Ended, Err(BodyFailed::Errored)));
                 }
                 Poll::Pending => {
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "the idle timer of a request body, which measures the gap between two pieces on the clock of the runtime"
+                    )]
                     let elapsed = self
                         .timer
                         .borrow_mut()

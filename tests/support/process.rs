@@ -194,12 +194,20 @@ pub trait Clock {
 /// The time that has passed since its `Instant`.
 struct Elapsed(Instant);
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the clock of the support of processes, which a specification of the support replaces through Clock"
+)]
 impl Elapsed {
     fn started() -> Self {
         Self(Instant::now())
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the clock of the support of processes, which a specification of the support replaces through Clock"
+)]
 impl Clock for Elapsed {
     fn now(&mut self) -> Duration {
         self.0.elapsed()

@@ -1848,12 +1848,14 @@ fn read_paired_static_file(
     Ok((Representation::of_page(opened, path, tag.as_ref())?, parts))
 }
 
-/// [`read_paired_static_file`] of the file at `file`, a path below `root`,
-/// under the site root that [`SiteRoot::existing`](crate::fs_boundary::SiteRoot::existing)
-/// gives for `root`, with the error of an [`Unread`].
+/// [`read_paired_static_file`] at
+/// [`settled_read_moment`](publication_fixture::settled_read_moment) of the
+/// file at `file`, a path below `root`, under the site root that
+/// [`SiteRoot::existing`](crate::fs_boundary::SiteRoot::existing) gives for
+/// `root`, with the error of an [`Unread`].
 #[cfg(test)]
 fn read_page(root: &Path, file: &Path) -> io::Result<(Representation, Option<ResponseParts>)> {
-    read_page_at(root, file, std::time::SystemTime::now())
+    read_page_at(root, file, publication_fixture::settled_read_moment())
 }
 
 /// [`read_page`] at `now`.
@@ -2227,7 +2229,12 @@ async fn read_blocking(read: impl FnOnce() -> Stored + Send + 'static) -> Stored
 /// The stored page in `file` under `root`: [`read_paired_static_file`] in
 /// it, whose error is taken [`Unread::probed`] in `root`. Blocking I/O.
 fn read_in(root: &crate::fs_boundary::SiteRoot, file: &crate::path::Relative) -> Stored {
-    match read_paired_static_file(root.directory(), file, std::time::SystemTime::now()) {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the moment of the read of a stored page, which decides whether the memory of verified pairs answers"
+    )]
+    let now = std::time::SystemTime::now();
+    match read_paired_static_file(root.directory(), file, now) {
         Ok((page, parts)) => Stored::Page(Box::new(page), parts),
         Err(unread) => unread.probed(root.directory(), file),
     }

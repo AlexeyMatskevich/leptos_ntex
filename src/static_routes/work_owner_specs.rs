@@ -612,15 +612,9 @@ fn miss(
 
 /// `future`, or `None` once [`crate::tests::step_deadline`] has passed.
 async fn within_deadline<T>(future: impl Future<Output = T>) -> Option<T> {
-    match futures::future::select(
-        std::pin::pin!(future),
-        std::pin::pin!(ntex::time::sleep(crate::tests::step_deadline())),
-    )
-    .await
-    {
-        futures::future::Either::Left((value, _)) => Some(value),
-        futures::future::Either::Right(_) => None,
-    }
+    ntex::time::timeout(crate::tests::step_deadline(), future)
+        .await
+        .ok()
 }
 
 /// Ready once `ready` holds, checked on every poll of this worker: the

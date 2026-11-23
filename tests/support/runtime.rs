@@ -446,6 +446,10 @@ struct Settled {
 }
 
 impl Drop for Settled {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the pool of blocking tasks of a System tells its emptying by counters alone, with no event to wait for, so the drop looks at them until the step deadline"
+    )]
     fn drop(&mut self) {
         if let Some(system) = self.system.borrow_mut().take() {
             let deadline = Instant::now() + step_deadline();
@@ -507,6 +511,10 @@ pub fn system<R: ntex::rt::Runner>(
 /// sleep is ready, it fails with the message
 /// `{step}: no progress within {deadline:?}`, so an event that becomes
 /// ready at the wake of the sleep itself fails the step too.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the deadline of a step of the support, which bounds the wait for its event"
+)]
 pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T {
     let deadline = step_deadline();
     let expiry = ntex::time::sleep(deadline);
@@ -523,6 +531,10 @@ pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T 
 /// [`within`] over an event that becomes ready at the deadline of the step
 /// itself, for the specifications of this module.
 #[doc(hidden)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the event of this step is the deadline of the step itself"
+)]
 pub async fn a_step_whose_event_comes_with_its_deadline(step: &'static str) {
     let event = ntex::time::sleep(step_deadline());
     within(step, event).await;
