@@ -21,7 +21,7 @@ include = [
     "/tests/**",
     "!/tests/source_claims.rs",
     "/examples/**",
-    "/ci/clippy-production/clippy.toml",
+    "/ci/clippy-*/clippy.toml",
     "/ci/reviewed-releases.txt",
     "/.cargo/config.toml",
     "/README.md",

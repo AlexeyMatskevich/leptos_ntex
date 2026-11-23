@@ -237,8 +237,10 @@ the commit message which guarantee is dropped.
    and client navigation in a browser when their integration changes.
 7. Verify rustdoc with the two `cargo doc` commands above.
 8. Inspect `cargo package --locked --list`, then run `cargo package --locked` to
-   verify the archive without publishing. Review included files and public API
-   compatibility against the previous release.
+   verify the archive without publishing, and run `cargo test --locked
+   --all-features` in the directory under `target/package/` that it unpacks.
+   Review included files and public API compatibility against the previous
+   release.
 9. Re-run relevant cancellation, concurrent publication and real TCP regressions
    after dependency updates. Compare performance under the same bounded workload
    when changing rendering, storage or connection buffering.

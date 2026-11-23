@@ -281,8 +281,7 @@ fn each_newer_release_is_reviewed() {
         .iter()
         .find(|package| package.name == env!("CARGO_PKG_NAME"))
         .expect("cargo metadata lists this package");
-    let reviewed = std::fs::read_to_string(root.join("ci/reviewed-releases.txt"))
-        .expect("ci/reviewed-releases.txt is read");
+    let reviewed = include_str!("../ci/reviewed-releases.txt");
 
     let mut rows = Vec::new();
     for name in &names {
@@ -309,7 +308,7 @@ fn each_newer_release_is_reviewed() {
         .iter()
         .filter_map(|(name, _, release)| Some((*name, release.as_ref()?.version.clone())))
         .collect();
-    let reviews = reviews_of(&reviewed, &reported);
+    let reviews = reviews_of(reviewed, &reported);
 
     let mut table = String::from(
         "| crate | requirement | newer release | rust-version | review |\n|---|---|---|---|---|\n",

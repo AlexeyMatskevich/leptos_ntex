@@ -404,7 +404,14 @@ jobs:
       - name: Documentation with the private items
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps --document-private-items
       - name: Verify package without publishing
-        run: cargo package --locked
+        run: cargo package --locked --target-dir "$RUNNER_TEMP/package"
+      # Runs the tests of the package in the directory that the step above
+      # unpacked outside the checkout, where a test finds only the files that
+      # the package holds.
+      - name: Test the unpacked package
+        run: |
+          cd "$RUNNER_TEMP"/package/package/leptos-ntex-unofficial-*/
+          cargo test --locked --all-features
       # Copies this repository's Cargo.lock into ci/consumer first. Cargo runs
       # without `--locked`, which lets it rewrite that copy for the application.
       - name: Clippy over ci/consumer, starting from Cargo.lock
