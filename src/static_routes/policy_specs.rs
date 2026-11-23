@@ -1638,6 +1638,72 @@ lets_expect! {
     }
 }
 
+// Reading back the limits of a StaticWorkLimits, for the application author
+// who builds them: gives, for each resource, the bound set for it, none when
+// none was set.
+lets_expect! {
+    expect((limits.renders(), limits.subscriptions(), limits.waiters())) as static_work_limits {
+        let limits = StaticWorkLimits::new().with_renders(2).with_subscriptions(3).with_waiters(5);
+
+        to gives_each_bound_under_its_own_name { equal((Some(2), Some(3), Some(5))) }
+        when no_bound_is_set {
+            let limits = StaticWorkLimits::new();
+            to gives_no_bound { equal((None, None, None)) }
+        }
+        when they_are_the_default_limits {
+            let limits = StaticWorkLimits::default();
+            to gives_no_bound { equal((None, None, None)) }
+        }
+        when only_the_renders_are_bounded {
+            let limits = StaticWorkLimits::new().with_renders(2);
+            to gives_only_the_render_bound { equal((Some(2), None, None)) }
+        }
+        when only_the_subscriptions_are_bounded {
+            let limits = StaticWorkLimits::new().with_subscriptions(3);
+            to gives_only_the_subscription_bound { equal((None, Some(3), None)) }
+        }
+        when only_the_waiters_are_bounded {
+            let limits = StaticWorkLimits::new().with_waiters(5);
+            to gives_only_the_waiter_bound { equal((None, None, Some(5))) }
+        }
+        when the_bounds_are_zero {
+            let limits = StaticWorkLimits::new().with_renders(0).with_subscriptions(0).with_waiters(0);
+            to gives_zero_as_a_bound { equal((Some(0), Some(0), Some(0))) }
+        }
+        when the_bounds_are_maximal {
+            let limits = StaticWorkLimits::new()
+                .with_renders(u64::MAX)
+                .with_subscriptions(u64::MAX)
+                .with_waiters(u64::MAX);
+            to gives_the_integer_boundary { equal((Some(u64::MAX), Some(u64::MAX), Some(u64::MAX))) }
+        }
+        when the_renders_are_set_again {
+            let limits = StaticWorkLimits::new()
+                .with_renders(7)
+                .with_subscriptions(3)
+                .with_waiters(5)
+                .with_renders(2);
+            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+        }
+        when the_subscriptions_are_set_again {
+            let limits = StaticWorkLimits::new()
+                .with_renders(2)
+                .with_subscriptions(7)
+                .with_waiters(5)
+                .with_subscriptions(3);
+            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+        }
+        when the_waiters_are_set_again {
+            let limits = StaticWorkLimits::new()
+                .with_renders(2)
+                .with_subscriptions(3)
+                .with_waiters(7)
+                .with_waiters(5);
+            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 lets_expect! {
     expect(opening(awaited, installation)) as static_policy_opening {
@@ -3475,6 +3541,8 @@ mod installation {
         ANotFoundPage,
         /// No static route.
         NoStaticRoute,
+        /// `/docs/:slug`, with the values `index`, then `plain`.
+        AnInvalidPathThenAPage,
     }
 
     /// The application of `pages`.
@@ -3483,6 +3551,21 @@ mod installation {
             let ssr = match pages {
                 Pages::APage | Pages::ANotFoundPage => SsrMode::Static(StaticRoute::new()),
                 Pages::NoStaticRoute => SsrMode::default(),
+                Pages::AnInvalidPathThenAPage => {
+                    let slugs = StaticRoute::new().prerender_params(|| async {
+                        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+                        params.insert("slug", vec!["index".to_owned(), "plain".to_owned()]);
+                        params
+                    });
+                    return view! {
+                        <Router>
+                            <Routes fallback=|| ()>
+                                <Route path=path!("/docs/:slug") ssr=SsrMode::Static(slugs) view=|| "page"/>
+                            </Routes>
+                        </Router>
+                    }
+                    .into_any();
+                }
             };
             view! {
                 <Router>
@@ -3619,6 +3702,12 @@ mod installation {
                 when the_site_root_exists {
                     let before = Before::Present;
                     to keeps_the_open_out { equal((Ok(0), true, true, Err(STARTED.to_owned()))) }
+                }
+            }
+            when an_invalid_path_comes_before_the_page {
+                let pages = Pages::AnInvalidPathThenAPage;
+                to lists_the_invalid_path_and_makes_the_site_root_for_the_page {
+                    equal((Err("invalid static route path".to_owned()), true, false, Err(STARTED.to_owned())))
                 }
             }
         }

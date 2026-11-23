@@ -1,0 +1,11 @@
+about = "a managed initial generation generates no later path of a route once a path of that route failed for another reason than an invalid path"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::when_the_publication_of_a_path_between_two_others_fails::to_completes_both_other_paths",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        Err(failure) => failures.push((path, failure.error)),\n                                    }\n                                } else {\n"
+replace = "                                        Err(failure) => {\n                                            let invalid = matches!(failure.error, StaticPolicyError::InvalidPath);\n                                            failures.push((path, failure.error));\n                                            if !invalid {\n                                                break;\n                                            }\n                                        }\n                                    }\n                                } else {\n"

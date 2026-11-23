@@ -1304,6 +1304,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   render a request starts, and to its regenerations, also when the route is
   listed for another method (README, "Static routes and deployment"). In
   0.8.0, these renders provided no `leptos_router::Method`.
+- Write the `Display` of `StaticGenerationError` as
+  `1 static generation failure, 1 page completed`, each count with its own
+  noun. In 0.8.0, it was `1 static generation failures after 1 completed
+  paths`.
 
 ### Changed
 

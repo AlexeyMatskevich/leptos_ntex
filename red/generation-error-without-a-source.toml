@@ -1,0 +1,13 @@
+about = "a generation error gives no source"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_the_source_of_a_generation_error::to_is_the_error_of_its_failure",
+    "static_routes::work_specs::expect_the_source_of_a_generation_error::when_several_paths_failed::to_is_the_error_of_one_of_the_failures",
+    "static_routes::work_specs::expect_the_source_of_a_generation_error::when_the_path_is_invalid::to_is_the_error_of_its_failure",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        self.failures.first().map(|(_, error)| error as _)\n"
+replace = "        None\n"

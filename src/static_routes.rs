@@ -956,13 +956,17 @@ pub struct StaticGenerationReport {
 /// Initial generation finished with one or more failures. Earlier artifacts
 /// and admitted regeneration subscriptions remain available; no rollback or
 /// eviction occurs.
+///
+/// Its `Display` gives the number of failures and the number of completed
+/// pages, and its `source` is the error of one of
+/// [`failures`](Self::failures).
 #[derive(Clone, Debug)]
 pub struct StaticGenerationError {
     completed: usize,
     failures: Vec<(String, StaticPolicyError)>,
 }
 impl StaticGenerationError {
-    /// Number of pages completed before or alongside the failures, counted as
+    /// Number of pages completed, counted as
     /// [`StaticGenerationReport::completed`] counts them.
     pub fn completed(&self) -> usize {
         self.completed
@@ -979,11 +983,14 @@ impl StaticGenerationError {
 }
 impl std::fmt::Display for StaticGenerationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plural = |count: usize| if count == 1 { "" } else { "s" };
+        let failures = self.failures.len();
+        let completed = self.completed;
         write!(
             f,
-            "{} static generation failures after {} completed pages",
-            self.failures.len(),
-            self.completed
+            "{failures} static generation failure{}, {completed} page{} completed",
+            plural(failures),
+            plural(completed)
         )
     }
 }
@@ -1087,7 +1094,6 @@ impl StaticRouteGenerator {
                                 GenerationStart::Pending
                             }
                         };
-                    let mut managed = matches!(start, GenerationStart::Started(Some(_)));
                     Box::pin(async move {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
@@ -1144,7 +1150,6 @@ impl StaticRouteGenerator {
                                             artifact.file().clone(),
                                         )
                                         .await;
-                                    managed = matches!(start, GenerationStart::Started(Some(_)));
                                 }
                                 let render = match (parsed, &start) {
                                     (Ok(_), GenerationStart::Refused(refusal)) => {
@@ -1188,7 +1193,7 @@ impl StaticRouteGenerator {
                                             .into())),
                                     ),
                                 };
-                                if managed {
+                                if matches!(start, GenerationStart::Started(Some(_))) {
                                     match render.await {
                                         Ok(_) => report.completed += 1,
                                         Err(failure) => failures.push((path, failure.error)),

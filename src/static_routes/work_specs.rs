@@ -309,11 +309,41 @@ fn startup_shell(signals: Arc<Signals>, subscribed: bool, dynamic: bool) -> impl
         </Routes></Router>
     }
 }
+/// A route `/docs/:slug` whose prerendered values are `slugs`, in this order.
+/// The page of the value `heavy` sets the field `x-pad` to 400000 bytes, so
+/// that its metadata record is too large to publish.
+fn docs_shell(slugs: &'static [&'static str]) -> impl IntoView {
+    let route = StaticRoute::new().prerender_params(move || async move {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert(
+            "slug",
+            slugs.iter().map(|slug| (*slug).to_owned()).collect(),
+        );
+        params
+    });
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/docs/:slug") ssr=SsrMode::Static(route) view=|| {
+                let slug = leptos_router::hooks::use_params_map()
+                    .with_untracked(|params| params.get("slug"));
+                if slug.as_deref() == Some("heavy") {
+                    expect_context::<ResponseOptions>().insert_header(
+                        ntex::http::header::HeaderName::from_static("x-pad"),
+                        ntex::http::header::HeaderValue::from_bytes(&vec![b'1'; 400_000]).unwrap(),
+                    );
+                }
+                "doc"
+            }/>
+        </Routes></Router>
+    }
+}
 #[derive(Clone, Copy)]
 enum StartupCase {
     Admitted,
     Partial,
     Nonstatic,
+    /// [`docs_shell`] with these values.
+    Docs(&'static [&'static str]),
 }
 /// What `try_generate` returned: the completed pages, the paths of its
 /// failures in their order, `None` when it returned `Ok`, and the errors of
@@ -344,7 +374,7 @@ fn generated(result: Result<StaticGenerationReport, StaticGenerationError>) -> G
     }
 }
 
-/// How a startup generation of [`startup_shell`] ended.
+/// How a startup generation of [`startup_shell`] or [`docs_shell`] ended.
 #[derive(Debug)]
 struct Startup {
     generated: Generated,
@@ -368,12 +398,14 @@ async fn startup(case: StartupCase) -> Startup {
     .unwrap();
     let app_fn = {
         let signals = signals.clone();
-        move || {
-            startup_shell(
+        move || match case {
+            StartupCase::Docs(slugs) => docs_shell(slugs).into_any(),
+            _ => startup_shell(
                 signals.clone(),
                 matches!(case, StartupCase::Partial),
                 !matches!(case, StartupCase::Admitted),
             )
+            .into_any(),
         }
     };
     let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
@@ -693,6 +725,9 @@ lets_expect! {
     expect(run(miss_while_the_slot_is_held)) as a_managed_cache_miss_while_the_render_slot_is_held {
         to is_refused_without_waiting_for_the_slot { equal((false, StatusCode::SERVICE_UNAVAILABLE)) }
     }
+    // try_generate under a bound policy, for the application author who runs
+    // it at startup: generates each static path and says how many pages
+    // completed and which paths failed.
     expect(run(move || startup(case))) as managed_static_startup {
         let case = StartupCase::Admitted;
         to reports_completed_paths {
@@ -714,6 +749,33 @@ lets_expect! {
                 have(generated.completed) equal(2),
                 have(generated.failed) equal(None),
                 have(pages) equal(vec!["one.html".to_owned(), "two.html".to_owned()])
+            }
+        }
+        when a_path_between_two_others_cannot_name_a_page_file {
+            let case = StartupCase::Docs(&["plain", "index", "more"]);
+            to completes_both_other_paths {
+                have(generated.completed) equal(2),
+                have(generated.failed) equal(Some(vec!["/docs/index".to_owned()])),
+                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::InvalidPath)),
+                have(pages) equal(vec!["docs/more.html".to_owned(), "docs/plain.html".to_owned()])
+            }
+        }
+        when the_first_path_cannot_name_a_page_file {
+            let case = StartupCase::Docs(&["index", "plain"]);
+            to completes_the_other_path {
+                have(generated.completed) equal(1),
+                have(generated.failed) equal(Some(vec!["/docs/index".to_owned()])),
+                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::InvalidPath)),
+                have(pages) equal(vec!["docs/plain.html".to_owned()])
+            }
+        }
+        when the_publication_of_a_path_between_two_others_fails {
+            let case = StartupCase::Docs(&["plain", "heavy", "more"]);
+            to completes_both_other_paths {
+                have(generated.completed) equal(2),
+                have(generated.failed) equal(Some(vec!["/docs/heavy".to_owned()])),
+                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::Storage(StaticStorageError::MetadataTooLarge { .. }))),
+                have(pages) equal(vec!["docs/more.html".to_owned(), "docs/plain.html".to_owned()])
             }
         }
     }
@@ -743,6 +805,95 @@ lets_expect! {
                 have(installed) equal(0)
             }
             to holds_no_refresh { have(refresh) equal(Refresh::NotArmed) }
+        }
+    }
+}
+
+/// A generation error with `failures` as its failed paths and `completed`
+/// completed pages.
+fn generation_error(
+    failures: Vec<(&str, StaticPolicyError)>,
+    completed: usize,
+) -> StaticGenerationError {
+    StaticGenerationError {
+        completed,
+        failures: failures
+            .into_iter()
+            .map(|(path, error)| (path.to_owned(), error))
+            .collect(),
+    }
+}
+
+/// The `Display` of an error with `failures` failed paths, each an invalid
+/// path, and `completed` completed pages.
+fn message(failures: usize, completed: usize) -> String {
+    let failures = (0..failures)
+        .map(|_| ("/one", StaticPolicyError::InvalidPath))
+        .collect();
+    generation_error(failures, completed).to_string()
+}
+
+/// The `source` of an error with these `failures`, as the error of a failure.
+fn cause(failures: Vec<(&str, StaticPolicyError)>) -> Option<StaticPolicyError> {
+    let error = generation_error(failures, 0);
+    std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<StaticPolicyError>())
+        .cloned()
+}
+
+// The report of a StaticGenerationError, for the application author who hands
+// it to an error reporter: its own line with both counts, and below it the
+// error of a failure.
+lets_expect! {
+    expect(message(failures, completed)) as the_message_of_a_generation_error {
+        let failures = 1;
+        let completed = 1;
+
+        to counts_one_failure_and_one_page { equal("1 static generation failure, 1 page completed".to_owned()) }
+        when no_page_completed {
+            let completed = 0;
+            to counts_no_page { equal("1 static generation failure, 0 pages completed".to_owned()) }
+        }
+        when several_pages_completed {
+            let completed = 2;
+            to counts_the_pages { equal("1 static generation failure, 2 pages completed".to_owned()) }
+        }
+        when several_paths_failed {
+            let failures = 2;
+            to counts_the_failures_and_one_page { equal("2 static generation failures, 1 page completed".to_owned()) }
+            when no_page_completed {
+                let completed = 0;
+                to counts_no_page { equal("2 static generation failures, 0 pages completed".to_owned()) }
+            }
+            when several_pages_completed {
+                let completed = 2;
+                to counts_the_pages { equal("2 static generation failures, 2 pages completed".to_owned()) }
+            }
+        }
+    }
+
+    // The number of completed pages is not opened: `source` does not read it.
+    expect(cause(failures)) as the_source_of_a_generation_error {
+        let failures = vec![("/one", StaticPolicyError::UnlistedRoute)];
+
+        to is_the_error_of_its_failure { match_pattern!(Some(StaticPolicyError::UnlistedRoute)) }
+        when the_path_is_invalid {
+            let failures = vec![("/one", StaticPolicyError::InvalidPath)];
+            to is_the_error_of_its_failure { match_pattern!(Some(StaticPolicyError::InvalidPath)) }
+        }
+        when several_paths_failed {
+            let failures = vec![
+                ("/b", StaticPolicyError::InvalidPath),
+                ("/a", StaticPolicyError::AlreadyStarted),
+                ("/c", StaticPolicyError::UnlistedRoute),
+            ];
+            to is_the_error_of_one_of_the_failures {
+                match_pattern!(Some(
+                    StaticPolicyError::InvalidPath
+                        | StaticPolicyError::AlreadyStarted
+                        | StaticPolicyError::UnlistedRoute
+                ))
+            }
         }
     }
 }

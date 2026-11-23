@@ -1,0 +1,11 @@
+about = "setting the render limit of static work limits sets the subscription limit to the same value"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_work_limits::when_only_the_renders_are_bounded::to_gives_only_the_render_bound",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        self.renders = Some(maximum);\n"
+replace = "        self.renders = Some(maximum);\n        self.subscriptions = Some(maximum);\n"

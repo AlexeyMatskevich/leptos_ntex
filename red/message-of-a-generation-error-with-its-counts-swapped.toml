@@ -1,0 +1,19 @@
+about = "the Display of a generation error writes the number of completed pages where the number of failures belongs, and the other way round"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_no_page_completed::to_counts_no_page",
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_several_pages_completed::to_counts_the_pages",
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_several_paths_failed::to_counts_the_failures_and_one_page",
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_several_paths_failed::when_no_page_completed::to_counts_no_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            plural(failures),\n            plural(completed)\n        )\n"
+replace = "            plural(completed),\n            plural(failures)\n        )\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "\"{failures} static generation failure{}, {completed} page{} completed\","
+replace = "\"{completed} static generation failure{}, {failures} page{} completed\","

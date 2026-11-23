@@ -1,0 +1,11 @@
+about = "an initial generation leaves out a path that cannot name a page file when it comes before the generation started"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_try_generate_into_a_site_root::when_an_invalid_path_comes_before_the_page::to_lists_the_invalid_path_and_makes_the_site_root_for_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            for (path, parsed) in paths {\n"
+replace = "                            for (path, parsed) in paths {\n                                if parsed.is_err() && matches!(start, GenerationStart::Pending) {\n                                    continue;\n                                }\n"

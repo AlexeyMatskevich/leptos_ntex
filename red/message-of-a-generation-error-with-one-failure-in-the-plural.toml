@@ -1,0 +1,13 @@
+about = "the Display of a generation error writes failures in the plural for one failure"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::to_counts_one_failure_and_one_page",
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_no_page_completed::to_counts_no_page",
+    "static_routes::work_specs::expect_the_message_of_a_generation_error::when_several_pages_completed::to_counts_the_pages",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            plural(failures),\n"
+replace = "            \"s\",\n"

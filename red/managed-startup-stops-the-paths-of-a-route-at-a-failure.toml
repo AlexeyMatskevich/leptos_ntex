@@ -1,0 +1,13 @@
+about = "a managed initial generation generates no later path of a route once a path of that route failed"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup::when_a_path_between_two_others_cannot_name_a_page_file::to_completes_both_other_paths",
+    "static_routes::work_specs::expect_managed_static_startup::when_the_first_path_cannot_name_a_page_file::to_completes_the_other_path",
+    "static_routes::work_specs::expect_managed_static_startup::when_the_publication_of_a_path_between_two_others_fails::to_completes_both_other_paths",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        Err(failure) => failures.push((path, failure.error)),\n                                    }\n                                } else {\n"
+replace = "                                        Err(failure) => {\n                                            failures.push((path, failure.error));\n                                            break;\n                                        }\n                                    }\n                                } else {\n"

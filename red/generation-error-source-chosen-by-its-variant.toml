@@ -1,0 +1,11 @@
+about = "the source of a generation error is only ever the error of a failure for an unlisted route"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_the_source_of_a_generation_error::when_the_path_is_invalid::to_is_the_error_of_its_failure",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        self.failures.first().map(|(_, error)| error as _)\n"
+replace = "        self.failures\n            .iter()\n            .find(|(_, error)| matches!(error, StaticPolicyError::UnlistedRoute))\n            .map(|(_, error)| error as _)\n"
