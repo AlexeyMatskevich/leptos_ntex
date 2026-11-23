@@ -83,13 +83,13 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
 /// Builds a route that serves `500 Internal Server Error` for an
 /// [`SsrMode`] this integration does not know how to render.
 ///
-/// [`SsrMode`] is `#[non_exhaustive]`, so the rendering `match` behind
-/// [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context)
-/// needs a catch-all arm. Rather than
-/// silently rendering an unknown future variant as out-of-order — which could
-/// emit subtly wrong output — or panicking the worker with `unreachable!()`,
-/// log and serve a typed 500. Mirrors `unsupported_ssr_mode_route` in
-/// `leptos_actix` (leptos-rs/leptos#4755).
+/// The dispatch behind
+/// [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context) has a
+/// handler for each variant of [`SsrMode`], which is not `#[non_exhaustive]`, so no listing
+/// reaches this route. Its catch-all arm still calls this builder, so that a `leptos_router`
+/// release that adds a mode is logged and served a typed 500 rather than silently rendered as
+/// out-of-order — which could emit subtly wrong output — or panicking the worker with
+/// `unreachable!()`. Upstream reference: leptos-rs/leptos#4755.
 ///
 /// The route takes the methods of [`Methods::of`] for `method`, as the
 /// render routes do, so a HEAD to such a route for `GET` also 500s rather
