@@ -108,15 +108,37 @@ not dependencies of the Rust library or its release checks.
 
 ## Test specifications
 
-Build unit and request/API specifications from observable behavior:
+A specification describes the behavior of one subject for one consumer under
+one responsibility. Work it out before the code of the test:
 
-1. List the characteristics that affect the behavior, their distinct states and
+1. Name the subject, the consumer whose need explains it, the work the
+   subject answers for to that consumer, and what the consumer observes of
+   it. When that work needs "and" to be named, no consumer can be named but
+   "the caller", the preparation is heavy, or the check needs a private field
+   or a count of calls, the defect is in the design of the code: restructure
+   the code, in the same change or in one of its own, rather than write the
+   heavy specification.
+2. List the characteristics that affect the behavior, their distinct states and
    a default state for each characteristic.
-2. Identify dependencies between characteristics. Prune impossible combinations
+3. Identify dependencies between characteristics. Prune impossible combinations
    and combinations with equivalent behavior, and explain each omission.
-3. Arrange the remaining cases in a context tree. Put defaults at the root and
+   Write independent characteristics as nested levels in one order and do not
+   write out their product: every pair of states meets in at least one leaf,
+   so four characteristics of three states take about nine leaves, not
+   eighty-one. Whoever claims that characteristics are independent gives the
+   argument in a comment at those levels; characteristics that share state or
+   a branch of the behavior are crossed in full.
+4. Move a group of related characteristics that answers for a work of its own
+   into a subject of its own, with its own specification. It leaves one
+   characteristic in the specification of its caller, such as "did the payment
+   go through?", with the states that the caller tells apart.
+5. Arrange the remaining cases in a context tree. Put defaults at the root and
    override states in nested contexts; trace each leaf to its expected behavior.
-4. Write the specification and run the selected tests. Then record what makes
+6. Write each expectation in its leaf as a value from the domain: the rustdoc,
+   the README, an RFC, the official Leptos adapters. An expectation is not
+   computed by a helper from the parameters of the case and not copied from
+   what the code returns.
+7. Write the specification and run the selected tests. Then record what makes
    it fail: add an entry under `red/` that names small edits of the code and
    the `lets_expect` leaves that must fail under them. For a fix, the edits
    narrow the fixed rule back to the single case that was reported; for a new
@@ -125,14 +147,47 @@ Build unit and request/API specifications from observable behavior:
    index first. An entry counts when the run reports it `Red`; the docstring of
    `scripts/red` shows the form of an entry, and its `classify` names the
    states of a run; an entry holds the leaves of its `spec` only (`Misfiled`).
+   A leaf that fails because a step of the test support reached its deadline
+   makes the entry `Panicked`, which is not evidence. When the defect shows as
+   an answer that never comes, the step that reads the answer returns a
+   `Result` and the leaf expects `Ok`, so the leaf fails by its assertion.
    Entries run their leaves with `--all-features`; an edit of code under
    `cfg(not(feature = …))` is outside what an entry records.
 
-A synchronous `lets_expect` subject can run an ntex runtime fixture; do not
-switch the application runtime to satisfy a test macro. A test takes a
-directory in the system temporary directory from `support::root::TempRoot` in
-`tests/support/root.rs`. Keep other required cleanup under RAII, because
-`after` does not execute after a panic.
+The shared stands are modules of `tests/support/`; the documentation of a
+stand states what it delivers and what it refuses. Choose the stand by the
+property under test. `call` of `tests/support/http.rs` delivers a
+request to a service in process and returns the response as data; a request
+has no version and no framing there. A property of the bytes of HTTP/1, such
+as the version, the framing, a target that does not parse, the order of the
+header names or the end of a connection, takes a peer of
+`tests/support/wire.rs`: `MemoryPeer` without a port or a kernel, `TcpPeer`
+when the property is how a real connection ends. `tests/support/h2.rs` is the
+peer of HTTP/2 and `tests/support/ws.rs` reads WebSocket frames over the peers
+of HTTP/1. `tests/support/blocking.rs` bounds blocking work and observes an
+attempt made while a holder is alive, and `tests/support/process.rs` gives a
+case a fresh process.
+
+A leaf runs a future on an ntex System through a run of
+`tests/support/runtime.rs`; do not switch the application runtime to satisfy
+a test macro. The documentation of that module states how a run and a named
+step of a scenario are bounded and how the deadline is set.
+
+A leaf does not read the clock and does not wait for a duration. It waits for
+an event, and it gives the code a moment as a value. Threads and tasks of a
+scenario meet at an event, for which `tests/support/gate.rs` has a gate. The
+lints of `ci/clippy-library-tests` and `ci/clippy-integration-tests` refuse
+the calls that a specification does not make, and the reason of each entry
+names what it uses instead, for a wait the bound; a place that needs a
+refused call allows it and names why. A positive expectation waits for its
+event, not for a number of yields. The documentation of `settle` in
+`tests/support/runtime.rs` states which observation it serves and where a
+leaf does not call it. Whether a wake is delivered is observed as a value,
+with a waker that counts its wakes.
+
+A test takes a directory in the system temporary directory from
+`support::root::TempRoot` in `tests/support/root.rs`. Keep other required
+cleanup under RAII, because `after` does not execute after a panic.
 
 Keep investigation notes and command logs outside product documentation. In
 PRs, report the exact test commands and results, including filters that select
