@@ -16,6 +16,8 @@ authors = ["Aleksey Matskevich"]
 # A file that a packaged test needs is named here. A test that needs a git
 # checkout is left out with `!`; that line stays after "/tests/**", since the
 # last pattern that matches a path decides.
+# `the_targets_of_the_manifest` in tests/source_claims.rs names each target
+# that this list leaves out of the package.
 include = [
     "/src/**",
     "/tests/**",

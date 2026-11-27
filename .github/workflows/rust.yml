@@ -392,6 +392,10 @@ jobs:
         run: CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --no-default-features -- -D warnings
       - name: Clippy over the library tests with ci/clippy-library-tests/clippy.toml
         run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
+      # Reads the test code under `cfg(not(feature = "..."))`, which
+      # --all-features leaves out.
+      - name: Clippy over the library tests without features with ci/clippy-library-tests/clippy.toml
+        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings
       # SystemRunner::run_local exists only with the tokio feature of ntex-rt,
       # which ntex/tokio turns on, so both steps build with ntex/tokio; the
       # second reads the test code that --all-features leaves out.

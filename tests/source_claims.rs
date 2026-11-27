@@ -13,7 +13,9 @@
 //!
 //! The workflows under `.github/workflows/` are compared with the manifest
 //! ([`unexecuted_declarations`], which runs `rustc`) and checked for bounded
-//! and pinned jobs ([`workflow_problems`]).
+//! and pinned jobs ([`workflow_problems`]). The targets of the manifest are
+//! compared with the files of the package ([`targets_outside_the_package`],
+//! which runs `cargo`).
 //!
 //! The walk ([`tracked_files`], [`walked`]) reads the tracked files of the
 //! working tree ([`tracked_paths`]), so the specifications over it need a
@@ -35,7 +37,11 @@ use lets_expect::*;
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use semver::{Op, Version, VersionReq};
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
 use support::root::TempRoot;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -1563,6 +1569,82 @@ fn workflow_problems(root: &Path) -> Vec<String> {
     problems
 }
 
+/// The part of the output of `cargo metadata --format-version 1` that
+/// [`targets_outside_the_package`] reads.
+#[derive(serde::Deserialize)]
+struct Metadata {
+    packages: Vec<MetadataPackage>,
+}
+
+#[derive(serde::Deserialize)]
+struct MetadataPackage {
+    manifest_path: PathBuf,
+    targets: Vec<Target>,
+}
+
+#[derive(serde::Deserialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+    src_path: PathBuf,
+}
+
+/// The standard output of `cargo <arguments> --manifest-path
+/// <root>/Cargo.toml`. Panics with the error of the command when it fails.
+fn cargo_output(root: &Path, arguments: &[&str]) -> Vec<u8> {
+    let output = Command::new(env!("CARGO"))
+        .args(arguments)
+        .arg("--manifest-path")
+        .arg(root.join("Cargo.toml"))
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "cargo {}: {}",
+        arguments.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// `<kinds> <name>` of each target that `cargo metadata` lists for the
+/// manifest in `root` whose root file is not among the files that
+/// `cargo package --list` lists, sorted. Written for a manifest of one
+/// package; otherwise, panics naming that assumption.
+fn targets_outside_the_package(root: &Path) -> Vec<String> {
+    let metadata: Metadata = serde_json::from_slice(&cargo_output(
+        root,
+        &["metadata", "--no-deps", "--offline", "--format-version=1"],
+    ))
+    .expect("cargo metadata prints format 1");
+    let Ok([package]) = <[MetadataPackage; 1]>::try_from(metadata.packages) else {
+        panic!("the rule assumes that cargo metadata lists one package; revisit it");
+    };
+    let listing = String::from_utf8(cargo_output(
+        root,
+        &["package", "--list", "--allow-dirty", "--offline"],
+    ))
+    .expect("cargo package --list prints UTF-8 paths");
+    let packaged: BTreeSet<&Path> = listing.lines().map(Path::new).collect();
+    let directory = package
+        .manifest_path
+        .parent()
+        .expect("the manifest path names a file");
+    let mut outside: Vec<String> = package
+        .targets
+        .iter()
+        .filter(|target| {
+            !target
+                .src_path
+                .strip_prefix(directory)
+                .is_ok_and(|path| packaged.contains(path))
+        })
+        .map(|target| format!("{} {}", target.kind.join(","), target.name))
+        .collect();
+    outside.sort();
+    outside
+}
+
 fn read(path: &str) -> String {
     std::fs::read_to_string(root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
@@ -2058,6 +2140,10 @@ lets_expect! {
 
     expect(workflow_problems(root())) as the_workflows {
         to bound_and_pin_every_job { equal(Vec::<String>::new()) }
+    }
+
+    expect(targets_outside_the_package(root())) as the_targets_of_the_manifest {
+        to are_in_the_package_except_this_specification { equal(strings(&["test source_claims"])) }
     }
 
     expect(walked_paths(root()).contains(path)) as the_walk {

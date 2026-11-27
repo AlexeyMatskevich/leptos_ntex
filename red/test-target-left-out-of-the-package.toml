@@ -1,0 +1,9 @@
+about = "the include list of the manifest leaves the test target request_scope out of the package"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_targets_of_the_manifest::to_are_in_the_package_except_this_specification"]
+
+[[edit]]
+file = "Cargo.toml"
+find = "    \"!/tests/source_claims.rs\",\n"
+replace = "    \"!/tests/source_claims.rs\",\n    \"!/tests/request_scope.rs\",\n"

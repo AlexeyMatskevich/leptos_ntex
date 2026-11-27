@@ -14,6 +14,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --all-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --no-default-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
+CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings
 cp Cargo.lock ci/consumer/Cargo.lock

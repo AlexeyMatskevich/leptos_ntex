@@ -1,0 +1,9 @@
+about = "the include list of the manifest puts tests/source_claims.rs into the package"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_targets_of_the_manifest::to_are_in_the_package_except_this_specification"]
+
+[[edit]]
+file = "Cargo.toml"
+find = "    \"!/tests/source_claims.rs\",\n"
+replace = ""
