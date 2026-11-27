@@ -14,6 +14,9 @@
 //! and of the routes of the `render_app_*` functions are rendered by one
 //! function, `crate::response::render_page`, as is the shell of the file
 //! fallback, so a route of `render_app_to_stream` stands for those pages.
+//!
+//! The third subject is the same request, and what `snapshot` answered
+//! when each clone was kept, before the application code wrote there.
 
 use super::*;
 use lets_expect::*;
@@ -425,20 +428,24 @@ lets_expect! {
 // Where the handlers of the adapter commit the options they provide.
 // ---------------------------------------------------------------------------
 
-/// The clones of the options that the application code of a request kept,
-/// each with what `is_committed` answered when it was kept.
+/// A clone of options kept by application code, with what `is_committed`
+/// and `snapshot` answered when it was kept.
+type KeptClone = (bool, Option<Parts>, crate::ResponseOptions);
+
+/// The clones of the options that the application code of a request kept.
 #[derive(Clone, Default)]
-struct Kept(Arc<Mutex<Vec<(bool, crate::ResponseOptions)>>>);
+struct Kept(Arc<Mutex<Vec<KeptClone>>>);
 
 impl Kept {
     /// Keeps a clone of the options of the context.
     fn keep(&self) {
         let options =
             use_context::<crate::ResponseOptions>().expect("the entry provides ResponseOptions");
+        let snapshot = options.snapshot().map(parts_of);
         self.0
             .lock()
             .unwrap()
-            .push((options.is_committed(), options));
+            .push((options.is_committed(), snapshot, options));
     }
 
     /// The kept clones, read now: what `is_committed` answered when each
@@ -448,12 +455,22 @@ impl Kept {
             .lock()
             .unwrap()
             .iter()
-            .map(|(before, options)| {
+            .map(|(before, _, options)| {
                 (
                     *before,
                     options.is_committed() && options.snapshot().is_none(),
                 )
             })
+            .collect()
+    }
+
+    /// What `snapshot` answered when each clone was kept.
+    fn snapshots(&self) -> Vec<Option<Parts>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, snapshot, _)| snapshot.clone())
             .collect()
     }
 }
@@ -551,129 +568,145 @@ async fn own_handler(
     answer.await.take()
 }
 
-/// A request to `entry` over a [`MemoryPeer`], or the static generation of
-/// `entry`, and what its application code kept.
+/// The status of the answer to a request to `entry`, and what
+/// [`Kept::read`] gives once it arrived, or once the static generation of
+/// `entry` returned.
 fn committed_by(entry: Entry) -> Seen {
     support::runtime::run(move || async move {
         let kept = Kept::default();
-        if let Entry::PublishedStatic | Entry::InlineStatic = entry {
-            return Seen {
-                status: None,
-                kept: generated(entry, kept).await,
-            };
-        }
-        if let Entry::SuspendedPage = entry {
-            return suspended(kept).await;
-        }
-        let site = crate::tests::support::root::TempRoot::new("response_options_commit");
-        std::fs::write(site.join("hello.txt"), "world!").unwrap();
-        let options = LeptosOptions::builder()
-            .output_name("response_options_commit")
-            .site_root(site.to_string_lossy().into_owned())
-            .site_pkg_dir("")
-            .build();
-        let context = {
-            let kept = kept.clone();
-            move || provide_context(kept.clone())
-        };
-        let app = App::new().with_config(ntex::web::WebAppConfig::new().set_value(options));
-        let mut peer = match entry {
-            Entry::Page => {
-                let kept = kept.clone();
-                MemoryPeer::serve(app.route(
-                    "/",
-                    crate::render_app_to_stream(
-                        move || {
-                            kept.keep();
-                            view! { <p>"page"</p> }
-                        },
-                        leptos_router::Method::Get,
-                    ),
-                ))
-                .await
-            }
-            Entry::Shell => {
-                let kept = kept.clone();
-                MemoryPeer::serve(app.route(
-                    "/{tail}*",
-                    crate::file_and_error_handler(move |_| {
-                        kept.keep();
-                        view! { <p>"shell"</p> }
-                    }),
-                ))
-                .await
-            }
-            Entry::FoundFile | Entry::RefusedFile => {
-                let kept = kept.clone();
-                MemoryPeer::serve(app.route(
-                    "/{tail}*",
-                    crate::file_and_error_handler_with_context(
-                        move || kept.keep(),
-                        |_| view! { <p>"shell"</p> },
-                    ),
-                ))
-                .await
-            }
-            Entry::ServerFn | Entry::PanickingServerFn | Entry::WebSocket => {
-                MemoryPeer::serve(app.route(
-                    "/committing/{tail}*",
-                    crate::handle_server_fns_with_context(context),
-                ))
-                .await
-            }
-            Entry::WebSocketService => {
-                let kept = kept.clone();
-                MemoryPeer::serve(app.route(
-                    "/committing/{tail}*",
-                    ntex::web::get().to(
-                        move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
-                            own_handler(kept.clone(), req, payload)
-                        },
-                    ),
-                ))
-                .await
-            }
-            Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
-                unreachable!("answered above")
-            }
-        };
-        let call = match entry {
-            Entry::Page => Call::get("/"),
-            Entry::Shell => Call::get("/missing.txt"),
-            Entry::FoundFile => Call::get("/hello.txt"),
-            Entry::RefusedFile => {
-                Call::get("/hello.txt").header("accept-encoding", "identity;q=0,*;q=0")
-            }
-            Entry::ServerFn => Call::post(KeepsItsOptions::PATH)
-                .header("content-type", "application/x-www-form-urlencoded"),
-            Entry::PanickingServerFn => Call::post(KeepsItsOptionsAndPanics::PATH)
-                .header("content-type", "application/x-www-form-urlencoded"),
-            Entry::WebSocket | Entry::WebSocketService => {
-                support::ws::handshake(KeepsItsOptionsOverWebSocket::PATH)
-            }
-            Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
-                unreachable!("answered above")
-            }
-        };
-        peer.send(&wire::request(
-            &call,
-            Version::Http11,
-            Framing::ContentLength,
-        ));
-        let status = peer.response(&call).await.head.status;
+        let status = requested(entry, kept.clone()).await;
         Seen {
-            status: Some(status),
+            status,
             kept: kept.read(),
         }
     })
 }
 
+/// What [`Kept::snapshots`] gives once the answer to a request to `entry`
+/// arrived, or once the static generation of `entry` returned.
+fn first_read_by(entry: Entry) -> Vec<Option<Parts>> {
+    support::runtime::run(move || async move {
+        let kept = Kept::default();
+        requested(entry, kept.clone()).await;
+        kept.snapshots()
+    })
+}
+
+/// A request to `entry` over a [`MemoryPeer`], whose application code keeps
+/// its options in `kept`, and the status of its answer; or the static
+/// generation of `entry`, and `None`.
+async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
+    if let Entry::PublishedStatic | Entry::InlineStatic = entry {
+        generated(entry, kept).await;
+        return None;
+    }
+    if let Entry::SuspendedPage = entry {
+        return Some(suspended(kept).await);
+    }
+    let site = crate::tests::support::root::TempRoot::new("response_options_commit");
+    std::fs::write(site.join("hello.txt"), "world!").unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("response_options_commit")
+        .site_root(site.to_string_lossy().into_owned())
+        .site_pkg_dir("")
+        .build();
+    let context = {
+        let kept = kept.clone();
+        move || provide_context(kept.clone())
+    };
+    let app = App::new().with_config(ntex::web::WebAppConfig::new().set_value(options));
+    let mut peer = match entry {
+        Entry::Page => {
+            let kept = kept.clone();
+            MemoryPeer::serve(app.route(
+                "/",
+                crate::render_app_to_stream(
+                    move || {
+                        kept.keep();
+                        view! { <p>"page"</p> }
+                    },
+                    leptos_router::Method::Get,
+                ),
+            ))
+            .await
+        }
+        Entry::Shell => {
+            let kept = kept.clone();
+            MemoryPeer::serve(app.route(
+                "/{tail}*",
+                crate::file_and_error_handler(move |_| {
+                    kept.keep();
+                    view! { <p>"shell"</p> }
+                }),
+            ))
+            .await
+        }
+        Entry::FoundFile | Entry::RefusedFile => {
+            let kept = kept.clone();
+            MemoryPeer::serve(app.route(
+                "/{tail}*",
+                crate::file_and_error_handler_with_context(
+                    move || kept.keep(),
+                    |_| view! { <p>"shell"</p> },
+                ),
+            ))
+            .await
+        }
+        Entry::ServerFn | Entry::PanickingServerFn | Entry::WebSocket => {
+            MemoryPeer::serve(app.route(
+                "/committing/{tail}*",
+                crate::handle_server_fns_with_context(context),
+            ))
+            .await
+        }
+        Entry::WebSocketService => {
+            let kept = kept.clone();
+            MemoryPeer::serve(app.route(
+                "/committing/{tail}*",
+                ntex::web::get().to(
+                    move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                        own_handler(kept.clone(), req, payload)
+                    },
+                ),
+            ))
+            .await
+        }
+        Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
+            unreachable!("answered above")
+        }
+    };
+    let call = match entry {
+        Entry::Page => Call::get("/"),
+        Entry::Shell => Call::get("/missing.txt"),
+        Entry::FoundFile => Call::get("/hello.txt"),
+        Entry::RefusedFile => {
+            Call::get("/hello.txt").header("accept-encoding", "identity;q=0,*;q=0")
+        }
+        Entry::ServerFn => Call::post(KeepsItsOptions::PATH)
+            .header("content-type", "application/x-www-form-urlencoded"),
+        Entry::PanickingServerFn => Call::post(KeepsItsOptionsAndPanics::PATH)
+            .header("content-type", "application/x-www-form-urlencoded"),
+        Entry::WebSocket | Entry::WebSocketService => {
+            support::ws::handshake(KeepsItsOptionsOverWebSocket::PATH)
+        }
+        Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
+            unreachable!("answered above")
+        }
+    };
+    peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    Some(peer.response(&call).await.head.status)
+}
+
 /// A GET of the page of [`Entry::SuspendedPage`], served in process: the
 /// resource of its `<Suspense>` is released once the head of the answer
-/// arrived, and the body is read to its end; [`Kept::read`] then. The view
-/// of the fragment keeps the options on its first run only, since the
-/// render may run it again once the resource resolved.
-async fn suspended(kept: Kept) -> Seen {
+/// arrived, and the body is read to its end; the status of the answer then.
+/// The view of the fragment keeps the options in `kept` on its first run
+/// only, since the render may run it again once the resource resolved.
+async fn suspended(kept: Kept) -> u16 {
     let (release, released) = futures::channel::oneshot::channel::<()>();
     let released = Arc::new(Mutex::new(Some(released)));
     let first_run = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -743,16 +776,12 @@ async fn suspended(kept: Kept) -> Seen {
         String::from_utf8_lossy(&body).contains("resolved"),
         "the fragment of the resource is streamed after the head"
     );
-    Seen {
-        status: Some(status),
-        kept: kept.read(),
-    }
+    status
 }
 
 /// The static generation of the route `/kept`, whose view keeps its
-/// options, and sets `404` for [`Entry::InlineStatic`]; [`Kept::read`] once
-/// the generation returned.
-async fn generated(entry: Entry, kept: Kept) -> Vec<(bool, bool)> {
+/// options in `kept`, and sets `404` for [`Entry::InlineStatic`].
+async fn generated(entry: Entry, kept: Kept) {
     use leptos_router::{
         SsrMode,
         components::{Route, Router, Routes},
@@ -796,7 +825,6 @@ async fn generated(entry: Entry, kept: Kept) -> Vec<(bool, bool)> {
         )
         .await
         .expect("static generation");
-    kept.read()
 }
 
 lets_expect! {
@@ -874,6 +902,64 @@ lets_expect! {
                 to are_open_while_the_view_renders_and_committed_once_the_generation_returns {
                     equal(Seen { status: None, kept: vec![(false, true)] })
                 }
+            }
+        }
+    }
+}
+
+// A handler of the application that runs the service of a WebSocket
+// function provides options of its own, so `Entry::WebSocketService` gives
+// no options of the adapter and is left out here.
+lets_expect! {
+    expect(first_read_by(entry)) as the_options_that_an_entry_gives_its_application {
+        let entry = Entry::Page;
+
+        to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+
+        when a_suspense_of_the_page_resolves_after_the_head {
+            let entry = Entry::SuspendedPage;
+            to are_empty_in_the_page_and_committed_in_the_fragment {
+                equal(vec![Some(parts(None, &[])), None])
+            }
+        }
+
+        when it_is_the_shell_of_the_file_fallback {
+            let entry = Entry::Shell;
+            to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+        }
+
+        when it_is_a_file_that_the_fallback_finds {
+            let entry = Entry::FoundFile;
+            to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+
+            when the_request_refuses_each_coding_of_the_file {
+                let entry = Entry::RefusedFile;
+                to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+            }
+        }
+
+        when it_is_a_server_function {
+            let entry = Entry::ServerFn;
+            to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+
+            when the_function_panics {
+                let entry = Entry::PanickingServerFn;
+                to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+            }
+
+            when it_is_a_websocket_function {
+                let entry = Entry::WebSocket;
+                to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+            }
+        }
+
+        when it_is_a_static_route_whose_render_is_published {
+            let entry = Entry::PublishedStatic;
+            to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
+
+            when the_render_sets_an_error_status {
+                let entry = Entry::InlineStatic;
+                to are_empty_until_it_writes { equal(vec![Some(parts(None, &[]))]) }
             }
         }
     }

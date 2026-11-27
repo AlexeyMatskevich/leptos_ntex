@@ -1,0 +1,18 @@
+about = "a page starts with the status 404 written in its ResponseOptions before the code of the application runs, so the shell of the file fallback reads it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::to_are_empty_at_each_read_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_context_sets_200::to_are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_context_sets_a_status_that_leaves_the_shell_its_content::to_are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::to_are_empty_at_each_read_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::when_the_context_sets_200::to_are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::when_the_context_sets_a_status_that_leaves_the_shell_its_content::to_are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::when_the_shell_sets_a_status_once_its_resource_is_loaded::to_are_empty_at_each_read_before_it_and_the_answer_has_that_status",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_shell_sets_a_status_once_its_resource_is_loaded::to_are_empty_at_each_read_before_it_and_the_answer_has_that_status",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    let res_options = ResponseOptions::default();\n"
+replace = "    let res_options = ResponseOptions::default();\n    res_options.set_status(StatusCode::NOT_FOUND);\n"

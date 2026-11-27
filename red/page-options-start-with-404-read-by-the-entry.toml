@@ -1,0 +1,13 @@
+about = "a page starts with the status 404 written in its ResponseOptions before the code of the application runs"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_gives_its_application::to_are_empty_until_it_writes",
+    "tests::response_options::expect_the_options_that_an_entry_gives_its_application::when_a_suspense_of_the_page_resolves_after_the_head::to_are_empty_in_the_page_and_committed_in_the_fragment",
+    "tests::response_options::expect_the_options_that_an_entry_gives_its_application::when_it_is_the_shell_of_the_file_fallback::to_are_empty_until_it_writes",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    let res_options = ResponseOptions::default();\n"
+replace = "    let res_options = ResponseOptions::default();\n    res_options.set_status(StatusCode::NOT_FOUND);\n"

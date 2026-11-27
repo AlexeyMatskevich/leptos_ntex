@@ -138,7 +138,6 @@ where
             add_context,
             stream_builder,
             provided.of(method),
-            ResponseOptions::default(),
             std::convert::identity,
         )
     };
@@ -224,7 +223,6 @@ where
             AppContext::new(additional_context),
             stream_builder,
             PageMethod::UNROUTED,
-            ResponseOptions::default(),
             std::convert::identity,
         )
     }))
@@ -286,9 +284,9 @@ pub struct ResponseFutureSend;
 
 /// The reply of the page that `app_fn` renders for the request that
 /// `entered` admitted, in the [`Environment::Page`] of that request with
-/// `method` and `res_options`, with the status that `status` makes of the
-/// status set there; or the reply of the refusal of its admission or of its
-/// URL by `Entered::url`.
+/// `method` and options that start empty, with the status that `status`
+/// makes of the status set there; or the reply of the refusal of its
+/// admission or of its URL by `Entered::url`.
 #[allow(clippy::type_complexity)]
 pub(crate) async fn page<IV>(
     entered: Result<Entered, Refusal>,
@@ -300,7 +298,6 @@ pub(crate) async fn page<IV>(
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
     method: PageMethod,
-    res_options: ResponseOptions,
     status: fn(Option<StatusCode>) -> Option<StatusCode>,
 ) -> Reply
 where
@@ -316,6 +313,7 @@ where
     };
     let selection = PageSelection::of(entered.http().headers());
     let (meta_context, meta_output) = ServerMetaContext::new();
+    let res_options = ResponseOptions::default();
 
     let scope = entered.scope();
     let environment = Environment::Page {

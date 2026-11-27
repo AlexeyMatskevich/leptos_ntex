@@ -907,9 +907,6 @@ async fn render_shell<IV>(
 where
     IV: IntoView + 'static,
 {
-    let res_options = ResponseOptions::default();
-    res_options.set_status(StatusCode::NOT_FOUND);
-
     // The shell answers a path without a file: a status that the
     // application left unset or set to `200` is `404`.
     crate::render::page(
@@ -918,7 +915,6 @@ where
         additional_context,
         async_stream_builder,
         PageMethod::UNROUTED,
-        res_options,
         |status| match status {
             None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
             Some(status) => Some(status),

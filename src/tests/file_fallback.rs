@@ -429,6 +429,210 @@ lets_expect! {
     }
 }
 
+/// What the application of the shell of [`shell_reading_its_options`] does
+/// with the status of its answer.
+#[derive(Clone, Copy, Debug)]
+enum ShellStatus {
+    /// It sets no status.
+    Unset,
+    /// The context callback sets the status, after it read its options.
+    SetByTheContext(StatusCode),
+    /// The shell sets the status once its resource is loaded, after it read
+    /// its options there.
+    SetOnceLoaded(StatusCode),
+}
+
+/// What [`crate::ResponseOptions::snapshot`] returned: the status as a
+/// number and the number of header lines of the parts.
+type Read = Option<(Option<u16>, usize)>;
+
+#[derive(Debug, PartialEq)]
+struct ShellReads {
+    /// What the application read from its options in the context callback,
+    /// in the shell before its `Suspense` and once its resource is loaded,
+    /// in that order.
+    read: Vec<Read>,
+    status: u16,
+}
+
+/// What the application of `file_and_error_handler_with_context` at
+/// `/{tail}*` over an empty site root reads from its options for a request
+/// of `method` to `/missing`, and the status of the answer, when it does
+/// with the status what `set` says. Its shell waits under a `Suspense` for a
+/// resource, which loads once the shell reads it and the other tasks of the
+/// run settled; the view of the `Suspense` reads and sets on its first run
+/// once the resource is loaded only, since the render may run it again.
+async fn shell_reading_its_options(set: ShellStatus, method: HttpMethod) -> ShellReads {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    let root = crate::tests::support::root::TempRoot::new("shell_reads");
+    let options = LeptosOptions::builder()
+        .output_name("shell_reads")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("")
+        .build();
+    let reads = Arc::new(Mutex::new(Vec::<Read>::new()));
+    let read = |reads: &Mutex<Vec<Read>>| {
+        let read = expect_context::<crate::ResponseOptions>()
+            .snapshot()
+            .map(|parts| {
+                (
+                    parts.status.map(|status| status.as_u16()),
+                    parts.headers.len(),
+                )
+            });
+        reads.lock().unwrap().push(read);
+    };
+    let (mut gate, pass) = support::gate::gate();
+    let slot = Arc::new(Mutex::new(Some(pass)));
+    let context = {
+        let reads = Arc::clone(&reads);
+        move || {
+            read(&reads);
+            if let ShellStatus::SetByTheContext(status) = set {
+                expect_context::<crate::ResponseOptions>().set_status(status);
+            }
+        }
+    };
+    let shell = {
+        let reads = Arc::clone(&reads);
+        move |_: LeptosOptions| {
+            read(&reads);
+            let slot = Arc::clone(&slot);
+            let data = Resource::new(
+                || (),
+                move |()| {
+                    let pass = slot
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("the specification hands the resource of the shell one pass");
+                    pass.through()
+                },
+            );
+            let reads = Arc::clone(&reads);
+            let first_run = Arc::new(AtomicBool::new(true));
+            view! {
+                <Suspense fallback=|| view! { <p>"Waiting Shell"</p> }>
+                    {move || {
+                        let reads = Arc::clone(&reads);
+                        let first_run = Arc::clone(&first_run);
+                        Suspend::new(async move {
+                            data.await;
+                            if first_run.swap(false, Ordering::SeqCst) {
+                                read(&reads);
+                                if let ShellStatus::SetOnceLoaded(status) = set {
+                                    expect_context::<crate::ResponseOptions>().set_status(status);
+                                }
+                            }
+                            view! { <h1>{LOADED_SHELL}</h1> }
+                        })
+                    }}
+                </Suspense>
+            }
+        }
+    };
+    let app = test::init_service(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .default_service(ntex::web::to(untaken))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler_with_context(context, shell),
+            ),
+    )
+    .await;
+    let answer = async {
+        let response = test::call_service(
+            &app,
+            test::TestRequest::with_uri("/missing")
+                .method(method)
+                .to_request(),
+        )
+        .await;
+        let status = response.status().as_u16();
+        test::read_body(response).await;
+        status
+    };
+    let lets_load = async move {
+        gate.reached("the shell reads its resource").await;
+        support::runtime::settle().await;
+        gate.open();
+    };
+    let (status, ()) = futures::join!(
+        support::runtime::within("the shell answers", answer),
+        lets_load
+    );
+    let read = reads.lock().unwrap().clone();
+    ShellReads { read, status }
+}
+
+// The options that the application of the shell of the file fallback reads
+// hold only what it wrote there: the `404` of a shell whose application left
+// the status unset or set `200` is the status of the answer alone.
+lets_expect! {
+    expect(support::runtime::run(move || shell_reading_its_options(set, method))) as the_response_options_that_the_application_of_the_shell_reads {
+        let set = ShellStatus::Unset;
+        let method = HttpMethod::GET;
+
+        to are_empty_at_each_read_and_the_answer_is_404 {
+            equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 404 })
+        }
+
+        when the_context_sets_200 {
+            let set = ShellStatus::SetByTheContext(StatusCode::OK);
+            to are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404 {
+                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], status: 404 })
+            }
+        }
+
+        when the_context_sets_a_status_that_leaves_the_shell_its_content {
+            let set = ShellStatus::SetByTheContext(StatusCode::ACCEPTED);
+            to are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it {
+                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], status: 202 })
+            }
+        }
+
+        when the_shell_sets_a_status_once_its_resource_is_loaded {
+            let set = ShellStatus::SetOnceLoaded(StatusCode::FOUND);
+            to are_empty_at_each_read_before_it_and_the_answer_has_that_status {
+                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 302 })
+            }
+        }
+
+        when the_request_is_head {
+            let method = HttpMethod::HEAD;
+
+            to are_empty_at_each_read_and_the_answer_is_404 {
+                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 404 })
+            }
+
+            when the_context_sets_200 {
+                let set = ShellStatus::SetByTheContext(StatusCode::OK);
+                to are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404 {
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], status: 404 })
+                }
+            }
+
+            when the_context_sets_a_status_that_leaves_the_shell_its_content {
+                let set = ShellStatus::SetByTheContext(StatusCode::ACCEPTED);
+                to are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it {
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], status: 202 })
+                }
+            }
+
+            when the_shell_sets_a_status_once_its_resource_is_loaded {
+                let set = ShellStatus::SetOnceLoaded(StatusCode::FOUND);
+                to are_empty_at_each_read_before_it_and_the_answer_has_that_status {
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 302 })
+                }
+            }
+        }
+    }
+}
+
 /// Each status from 200 to 999 other than 200, 204, 205 and 304 that the
 /// context of `file_and_error_handler_with_context` at `/{tail}*` over an
 /// empty site root sets for `GET /missing`, whose answer either does not have

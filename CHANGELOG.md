@@ -85,6 +85,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `options.snapshot()` in place of `options.0.read()`, and write them with
   `set_status`, `insert_header`, `append_header` and `overwrite` in place of
   `options.0.write()`.
+- Give the shell of `file_and_error_handler` and of
+  `file_and_error_handler_with_context`, and the context callback that runs
+  for it, `ResponseOptions` without a status; the status of its answer is the
+  same. With 0.8.0, these options held `404` before the callback and the shell
+  ran.
+  Migration: code that read that `404` from these options reads no status
+  there; the answer is `404` unless the application sets a status other than
+  `200`.
 - Make `NtexExecutor` `#[non_exhaustive]`, so that code outside this crate
   can construct it neither as `NtexExecutor` nor as `NtexExecutor {}`. With
   0.8.0, code outside the crate could construct it and pass it to
