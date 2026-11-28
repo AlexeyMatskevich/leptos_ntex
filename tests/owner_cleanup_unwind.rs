@@ -1,6 +1,6 @@
-//! The destructor steps that the adapter runs for a page, its deferred work
-//! and the native requests of a request scope, when application code panics
-//! in them, or in the page.
+//! The destructor steps that the adapter runs for a page, and for the
+//! native requests of a request scope, when application code panics in
+//! them, or in the page.
 //!
 //! A panic that leaves a destructor while the thread is already unwinding
 //! aborts the process, so every observation runs in a fresh child process:
@@ -33,7 +33,6 @@ const PAGE_PANIC: &str = "the page fails";
 const HOOK_PANIC: &str = "the cleanup hook fails";
 const BODY_PANIC: &str = "the body fails when it is dropped";
 const CALLER_PANIC: &str = "the caller fails while it holds the response";
-const DEFERRED_PANIC: &str = "the deferred work fails when it is dropped";
 
 /// How the page's `app_fn` ends.
 #[derive(Clone, Copy, Debug)]
@@ -78,17 +77,6 @@ enum Drop {
     WhileUnwinding,
 }
 
-/// Where the two units of deferred work of the page of [`deferred`] are when
-/// the future of its response is dropped.
-#[derive(Clone, Copy, Debug)]
-enum Deferred {
-    /// In the shared context of the page: its render waits for ever before
-    /// the page asks for them.
-    Registered,
-    /// In the batch that the page awaits.
-    Awaited,
-}
-
 /// What the child serves.
 #[derive(Clone, Copy, Debug)]
 enum Child {
@@ -96,10 +84,6 @@ enum Child {
     Served(Page, Hook),
     /// The response of `handle_response_inner`, dropped before its end.
     Dropped(Step, Drop),
-    /// The future of the response of `handle_response_inner`, dropped after
-    /// its first poll, whose page registered two units of deferred work that
-    /// each panic with [`DEFERRED_PANIC`] when they are dropped.
-    DeferredWork(Deferred, Drop),
     /// A request scope whose native request panics with [`BODY_PANIC`]
     /// when it is dropped, closed while a panic of the caller unwinds and a
     /// handle of that request is held.
@@ -120,9 +104,8 @@ struct Observation {
     exit_code: Option<i32>,
     /// `escaped <payload>` when a panic left what the child served,
     /// `finished` otherwise, with ` with <status>` when the child read a
-    /// response, followed by `, <n> cleanup hook runs`, and for
-    /// [`Child::DeferredWork`] by `, <n> units of deferred work destroyed`;
-    /// `None` when the child did not get that far.
+    /// response, followed by `, <n> cleanup hook runs`; `None` when the
+    /// child did not get that far.
     outcome: Option<String>,
 }
 
@@ -167,9 +150,6 @@ fn observe(child: Child) -> Observation {
 
 static HOOK_RUNS: AtomicUsize = AtomicUsize::new(0);
 
-/// The units of deferred work whose destructor ran.
-static UNITS_DESTROYED: AtomicUsize = AtomicUsize::new(0);
-
 /// The child of the leaf, as [`CHILD`] names it.
 fn child_of_the_environment() -> Child {
     let name = std::env::var(CHILD).unwrap();
@@ -184,10 +164,6 @@ fn child_of_the_environment() -> Child {
         Child::Dropped(Step::Body, Drop::WhileUnwinding),
         Child::Dropped(Step::Hook, Drop::Plainly),
         Child::Dropped(Step::Hook, Drop::WhileUnwinding),
-        Child::DeferredWork(Deferred::Registered, Drop::Plainly),
-        Child::DeferredWork(Deferred::Registered, Drop::WhileUnwinding),
-        Child::DeferredWork(Deferred::Awaited, Drop::Plainly),
-        Child::DeferredWork(Deferred::Awaited, Drop::WhileUnwinding),
         Child::ScopeClosedWhileUnwinding,
         Child::LastHandleDroppedWhileUnwinding,
         Child::ScopeClosedOverTwoPanickingRequests,
@@ -212,10 +188,6 @@ fn run_child() -> ! {
         Child::Served(page, hook) => Some(serve(page, hook)),
         Child::Dropped(step, drop) => {
             dropped(step, drop);
-            None
-        }
-        Child::DeferredWork(deferred, drop) => {
-            dropped_over_deferred_work(deferred, drop);
             None
         }
         Child::ScopeClosedWhileUnwinding => {
@@ -244,16 +216,9 @@ fn run_child() -> ! {
         ),
     };
     let runs = HOOK_RUNS.load(Ordering::SeqCst);
-    let units = match child {
-        Child::DeferredWork(..) => format!(
-            ", {} units of deferred work destroyed",
-            UNITS_DESTROYED.load(Ordering::SeqCst)
-        ),
-        _ => String::new(),
-    };
     // libtest has already written this leaf's name without a line break.
     println!();
-    println!("{OUTCOME}{ending}, {runs} cleanup hook runs{units}");
+    println!("{OUTCOME}{ending}, {runs} cleanup hook runs");
     let _ = finished.send(());
     std::process::exit(0)
 }
@@ -323,17 +288,6 @@ impl std::ops::Drop for PanicsWhenDropped {
     }
 }
 
-/// A unit of deferred work that counts in [`UNITS_DESTROYED`] and then
-/// panics with [`DEFERRED_PANIC`] when it is dropped.
-struct DeferredUnit;
-
-impl std::ops::Drop for DeferredUnit {
-    fn drop(&mut self) {
-        UNITS_DESTROYED.fetch_add(1, Ordering::SeqCst);
-        panic!("{DEFERRED_PANIC}");
-    }
-}
-
 /// The stream of the page of [`dropped`]: a first chunk, then a wait that
 /// never ends, while it holds a [`PanicsWhenDropped`] made to panic when the
 /// child is of [`Step::Body`].
@@ -372,57 +326,6 @@ fn dropped(step: Step, drop: Drop) {
             waiting_body,
         )
         .await;
-        match drop {
-            Drop::Plainly => std::mem::drop(response),
-            Drop::WhileUnwinding => {
-                let _held = response;
-                panic!("{CALLER_PANIC}");
-            }
-        }
-    });
-}
-
-/// The stream of a page that never comes.
-fn never_rendered(
-    _: &'static str,
-    _: BoxedFnOnce<PinnedStream<String>>,
-    _: bool,
-) -> PinnedFuture<PinnedStream<String>> {
-    Box::pin(futures::future::pending())
-}
-
-/// Polls once the future of the response of a page from
-/// `handle_response_inner` that registers two units of deferred work, each
-/// waiting for ever and holding a [`DeferredUnit`], where `deferred` says,
-/// and drops it as `drop` says.
-fn dropped_over_deferred_work(deferred: Deferred, drop: Drop) {
-    let builder = match deferred {
-        Deferred::Registered => never_rendered,
-        Deferred::Awaited => waiting_body,
-    };
-    support::runtime::run_expecting_panics(2, move || async move {
-        let mut response = Box::pin(handle_response_inner(
-            || {
-                register_hook(false);
-                for _ in 0..2 {
-                    let guard = DeferredUnit;
-                    Owner::current_shared_context()
-                        .expect("the root Owner of a page has a shared context")
-                        .defer_stream(Box::pin(async move {
-                            let _guard = guard;
-                            futures::future::pending::<()>().await;
-                        }));
-                }
-            },
-            || "page",
-            test::TestRequest::get().uri("/").to_http_request(),
-            ntex::http::Payload::None,
-            builder,
-        ));
-        assert!(
-            futures::poll!(response.as_mut()).is_pending(),
-            "the response waits"
-        );
         match drop {
             Drop::Plainly => std::mem::drop(response),
             Drop::WhileUnwinding => {
@@ -594,48 +497,6 @@ lets_expect! {
                     equal(Observation {
                         exit_code: Some(0),
                         outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
-                    })
-                }
-            }
-        }
-    }
-
-    expect(observe(Child::DeferredWork(deferred, drop))) as the_future_of_a_page_dropped_over_two_units_of_deferred_work_whose_destructors_panic {
-        let deferred = Deferred::Registered;
-        let drop = Drop::Plainly;
-
-        to keeps_both_panics_inside_the_adapter_and_runs_the_hook_once {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some("finished, 1 cleanup hook runs, 2 units of deferred work destroyed".to_owned()),
-            })
-        }
-
-        when the_page_awaits_them {
-            let deferred = Deferred::Awaited;
-            to keeps_both_panics_inside_the_adapter_and_runs_the_hook_once {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some("finished, 1 cleanup hook runs, 2 units of deferred work destroyed".to_owned()),
-                })
-            }
-        }
-
-        when it_is_dropped_while_a_panic_of_the_caller_unwinds {
-            let drop = Drop::WhileUnwinding;
-            to lets_the_panic_of_the_caller_go_on {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs, 2 units of deferred work destroyed")),
-                })
-            }
-
-            when the_page_awaits_them {
-                let deferred = Deferred::Awaited;
-                to lets_the_panic_of_the_caller_go_on {
-                    equal(Observation {
-                        exit_code: Some(0),
-                        outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs, 2 units of deferred work destroyed")),
                     })
                 }
             }

@@ -16,5 +16,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        let life = Life::install(owner, Tasks::Run, Some(shared.clone()), scope);\n"
-replace = "        let life = Life::install(owner, Tasks::Run, Some(shared.clone()), {\n            let _ = scope;\n            None\n        });\n"
+find = "        (Life::install(owner, Tasks::Run, scope), stream, shared)\n"
+replace = "        (Life::install(owner, Tasks::Run, {\n            let _ = scope;\n            None\n        }), stream, shared)\n"

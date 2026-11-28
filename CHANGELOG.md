@@ -483,14 +483,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Destroy the deferred work that a page registered with
-  `SharedContext::defer_stream` and that was not polled yet under the
-  reactive Owner of the page, before the `on_cleanup` hooks of that Owner
-  run. In 0.8.0, it was destroyed after those hooks ran.
-- Destroy one unit at a time, each under the reactive Owner of the page, the
-  deferred work that is still in the shared context of a page when the page
-  ends, also after the destructor of a unit panicked or registered more
-  work. In 0.8.0, a second panic of such a destructor aborted the process.
 - Return an error from the futures and the stream that `Req` builds from an
   `NtexRequest`, and from the future of `extract`, when polled on another
   thread or after the request scope closed, and let them drop on any thread,

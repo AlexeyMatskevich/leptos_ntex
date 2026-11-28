@@ -83,6 +83,12 @@ pub use response::NtexServerResponse;
 /// - In each of these scopes, a task of the `Server::spawn` of
 ///   [`NtexServerFnBackend`] that keeps the scope, until the task ends.
 ///
+/// The destructor of work that a page registered with
+/// `SharedContext::defer_stream` and that its render had not begun to await
+/// when the scope of the page ended may run after the `on_cleanup` hooks of
+/// that scope, when the reactive Owner of the page is no longer current:
+/// Leptos destroys such work with the shared context of the page.
+///
 /// A client that ends or resets the connection of a request over HTTP/1
 /// whose head does not have the upgrade flag ends none of these scopes by
 /// itself: the adapter does not watch that connection. While the adapter

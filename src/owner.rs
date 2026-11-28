@@ -3,13 +3,11 @@
 //! destructor steps that it runs.
 
 use crate::request::{ScopeOfLives, Teardown};
-use crate::shared::Shared;
-use futures::StreamExt;
 use hydration_context::SharedContext;
 use leptos::IntoView;
 use leptos::reactive::graph::AnySubscriber;
-use leptos::reactive::owner::{Owner, Sandboxed};
-use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
+use leptos::reactive::owner::Owner;
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream, build_response};
 use ntex::http::body::{Body, BodySize, MessageBody};
 use ntex::util::Bytes;
 use ntex::web::HttpResponse;
@@ -29,7 +27,7 @@ use std::{
 };
 
 /// The `stream_builder` of a render: it turns the view into a stream of HTML
-/// chunks, as [`Life::rendering`] takes it.
+/// chunks, as `build_response` of `leptos_integration_utils` takes it.
 pub(crate) type StreamBuilder<IV> =
     fn(IV, BoxedFnOnce<PinnedStream<String>>, bool) -> PinnedFuture<PinnedStream<String>>;
 
@@ -76,9 +74,8 @@ pub(crate) enum Boundary {
     /// that payload by [`Unbound::end`], that `RequestBody::poll_unread` and
     /// `RequestBody::poll_discard` of `crate::entry` make outside it.
     Handler,
-    /// A step of a batch that [`contained`] runs, the destructor of the
-    /// payload that a [`Caught`] drops, or of a value that [`destroy_each`]
-    /// destroys while the thread unwinds.
+    /// A step of a batch that [`contained`] runs, or the destructor of the
+    /// payload that a [`Caught`] drops.
     Destructor,
     /// The service of a server function that `get_server_fn_service`
     /// returned, in [`caught`], [`bounded`] and [`bounded_body`].
@@ -171,10 +168,6 @@ struct LifeInner {
     scope: Option<ScopeOfLives>,
     /// The root Owner, `Some` until `end`; `None` for a branch.
     owner: RefCell<Option<Owner>>,
-    /// The shared context that the constructor gave the root Owner, whose
-    /// deferred work `end` destroys; `None` for a life of [`Life::over`], a
-    /// root Owner without one and a branch.
-    deferred: Option<Arc<Shared>>,
     /// What the life does with the tasks that [`spawn`] is given for it.
     tasks: Tasks,
     /// The tasks that the life keeps, with [`Tasks::Park`].
@@ -285,24 +278,13 @@ impl Drop for Ending {
     }
 }
 
-/// A new root Owner with the shared context `shared`. The Owner that was
-/// current before is current again afterwards.
-fn new_root(shared: Option<Arc<Shared>>) -> Owner {
-    let _restore = RestoreOwner::capture();
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the end of a life destroys the deferred work of the shared context of its root Owner, which this gives it"
-    )]
-    Owner::new_root(shared.map(|shared| shared as Arc<dyn SharedContext + Send + Sync>))
-}
-
 impl Life {
-    /// The life of a render, over a new root Owner with a new [`Shared`], in
-    /// `scope`, as the documentation of [`Life`] says; with it, the future of
-    /// the render and that shared context. The future takes the steps of the
-    /// future that `build_response` of `leptos_integration_utils` 0.8.8
-    /// returns: it runs `additional_context` and `app_fn` under that Owner in
-    /// its first poll, not when this is called. The caller polls it in
+    /// The life of a render, over the root Owner that `build_response`
+    /// creates, in `scope`, as the documentation of [`Life`] says; with it,
+    /// the future of the render and the shared context of that Owner.
+    /// `build_response` of `leptos_integration_utils` 0.8.8 runs
+    /// `additional_context` and `app_fn` in the first poll of the future that
+    /// it returns, not when it is called; the caller polls that future in
     /// [`Life::work`].
     pub(crate) fn rendering<IV: IntoView + 'static>(
         app_fn: impl FnOnce() -> IV + Send + 'static,
@@ -315,68 +297,41 @@ impl Life {
         PinnedFuture<PinnedStream<String>>,
         Arc<dyn SharedContext + Send + Sync>,
     ) {
-        let shared = Arc::new(Shared::new());
-        let owner = new_root(Some(shared.clone()));
-        let stream = {
+        let (owner, stream) = {
             let _restore = RestoreOwner::capture();
-            owner.set();
-            let owner = owner.clone();
-            let data: Arc<dyn SharedContext + Send + Sync> = shared.clone();
-            Box::pin(Sandboxed::new(async move {
-                owner
-                    .with(|| {
-                        additional_context();
-                        let app = app_fn();
-                        #[allow(
-                            clippy::disallowed_methods,
-                            reason = "the <script> tags of the data of a render carry the nonce of the page"
-                        )]
-                        let nonce = leptos::nonce::use_nonce()
-                            .as_ref()
-                            .map(|nonce| format!(" nonce=\"{nonce}\""))
-                            .unwrap_or_default();
-                        let chunks: BoxedFnOnce<PinnedStream<String>> = Box::new(move || {
-                            Box::pin(
-                                data.pending_data()
-                                    .expect("an SsrSharedContext has pending data")
-                                    .map(move |chunk| format!("<script{nonce}>{chunk}</script>")),
-                            ) as PinnedStream<String>
-                        });
-                        stream_builder(app, chunks, supports_ooo)
-                    })
-                    .await
-            })) as PinnedFuture<PinnedStream<String>>
+            build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        let life = Life::install(owner, Tasks::Run, Some(shared.clone()), scope);
-        (life, stream, shared)
+        let shared = owner
+            .shared_context()
+            .expect("build_response gives its root Owner a shared context");
+        (Life::install(owner, Tasks::Run, scope), stream, shared)
     }
 
-    /// A life over a new root Owner, with the shared context `shared` when it
-    /// is `Some`, in `scope`, as the documentation of [`Life`] says.
-    pub(crate) fn root(tasks: Tasks, shared: Option<Shared>, scope: Option<ScopeOfLives>) -> Life {
-        let deferred = shared.map(Arc::new);
-        let owner = new_root(deferred.clone());
-        Life::install(owner, tasks, deferred, scope)
+    /// A life over a new root Owner with the shared context `shared`, in
+    /// `scope`, as the documentation of [`Life`] says.
+    pub(crate) fn root(
+        tasks: Tasks,
+        shared: Option<Arc<dyn SharedContext + Send + Sync>>,
+        scope: Option<ScopeOfLives>,
+    ) -> Life {
+        let owner = {
+            let _restore = RestoreOwner::capture();
+            Owner::new_root(shared)
+        };
+        Life::install(owner, tasks, scope)
     }
 
     /// A life over `owner`, which the caller created and no other life
     /// holds, in `scope`, as the documentation of [`Life`] says. `owner`
-    /// keeps its parent and its shared context, whose deferred work the end
-    /// of the life does not destroy.
+    /// keeps its parent and its shared context.
     pub(crate) fn over(owner: Owner, scope: Option<ScopeOfLives>) -> Life {
-        Life::install(owner, Tasks::Run, None, scope)
+        Life::install(owner, Tasks::Run, scope)
     }
 
     /// A life over `owner`, in `scope`, as the documentation of [`Life`]
     /// says, that provides its key on `owner`; a life that this does not
-    /// end is registered in `LIVES`. `deferred` is the shared context that
-    /// the caller gave `owner`.
-    fn install(
-        owner: Owner,
-        tasks: Tasks,
-        deferred: Option<Arc<Shared>>,
-        scope: Option<ScopeOfLives>,
-    ) -> Life {
+    /// end is registered in `LIVES`.
+    fn install(owner: Owner, tasks: Tasks, scope: Option<ScopeOfLives>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -392,7 +347,6 @@ impl Life {
             id,
             scope: scope.filter(|_| teardown != Some(Teardown::Forget)),
             owner: RefCell::new(Some(owner)),
-            deferred,
             tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
@@ -419,7 +373,6 @@ impl Life {
             id: trunk.0.id,
             scope: trunk.0.scope.clone(),
             owner: RefCell::new(None),
-            deferred: None,
             tasks: trunk.0.tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
@@ -658,13 +611,8 @@ impl LifeInner {
     /// more; it reads that teardown from the scope that the life holds, not
     /// from a thread-local value. Otherwise it wakes the tasks whose wakers
     /// `branch_holders` keeps, whose next poll finds no Owner then. The
-    /// tasks that it keeps are destroyed next. Then the units of deferred
-    /// work that `deferred`, the shared context that the constructor gave its
-    /// root Owner, holds are taken out one at a time, each destroyed under
-    /// that Owner, until none is left, also after a destructor panicked or
-    /// registered more; this is one [`contained`] step, which reports the
-    /// first such panic and closes that shared context. Then its root Owner
-    /// is made current and cleaned up with `unset_with_forced_cleanup`, which
+    /// tasks that it keeps are destroyed next. Then its root Owner is made
+    /// current and cleaned up with `unset_with_forced_cleanup`, which
     /// removes it as the current Owner first, so `on_cleanup` hooks run
     /// without a current Owner. The Owner that was current before is current
     /// again afterwards, also when a hook panics, which is [`contained`]. A
@@ -689,21 +637,6 @@ impl LifeInner {
         let Some(owner) = owner else {
             return;
         };
-        if let Some(shared) = &self.deferred {
-            contained([|| {
-                let mut reported = false;
-                while let Some(work) = shared.take_or_close() {
-                    if let Err(payload) = run_app(Scope::In(&owner, None), move || drop(work)) {
-                        if !std::mem::replace(&mut reported, true) {
-                            report_panic(Boundary::Destructor, &*payload);
-                        }
-                        // Before the next unit is taken: its destructor may
-                        // register work.
-                        drop(payload);
-                    }
-                }
-            }]);
-        }
         let _restore = RestoreOwner::capture();
         owner.set();
         contained([|| owner.unset_with_forced_cleanup()]);
@@ -1454,38 +1387,6 @@ fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
 /// aborting the process.
 pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
     finish(Panics::Resume, steps);
-}
-
-/// Destroys each of `values`, also after a destructor panicked, and resumes
-/// the first panic, or reports it when the thread was unwinding. It takes
-/// no [`app_run`](crate::routes::walk_gate::app_run): the application may
-/// hold the values on a thread of its own.
-pub(crate) fn destroy_each<T>(values: impl IntoIterator<Item = T>) {
-    let destroy = |payload| {
-        crate::payload::destroy(
-            payload,
-            || (),
-            |next| report_panic(Boundary::Destructor, next),
-        );
-    };
-    let unwinding = std::thread::panicking();
-    let mut first = None;
-    for value in values {
-        let destroyed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(value)));
-        if let Err(payload) = destroyed {
-            match first {
-                None => first = Some(payload),
-                Some(_) => destroy(payload),
-            }
-        }
-    }
-    if let Some(payload) = first {
-        if !unwinding {
-            std::panic::resume_unwind(payload);
-        }
-        report_panic(Boundary::Destructor, &*payload);
-        destroy(payload);
-    }
 }
 
 /// Runs a batch of destructor steps and reports their panics: every step

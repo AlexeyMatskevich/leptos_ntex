@@ -34,7 +34,6 @@ enum Stage {
     CancelBody,
     Deferred,
     CancelDeferred,
-    CancelDeferredBeforePoll,
 }
 
 /// What the application registers as deferred work of the page.
@@ -53,8 +52,6 @@ enum Deferring {
 enum Building {
     /// A future that waits forever, holding a [`DropProbe`].
     WaitsHoldingAProbe,
-    /// A future that waits forever.
-    WaitsForever,
     /// A future that yields once, records the marker in `resumed`, drops its
     /// [`DropProbe`] and gives a page with that marker.
     ThePageAfterASuspension,
@@ -119,11 +116,6 @@ impl Stage {
                 Deferring::WorkThatWaitsHoldingAProbe,
                 Building::ThePageAtOnce,
                 Driving::UntilTheDeferredWorkResumes,
-            ),
-            Self::CancelDeferredBeforePoll => (
-                Deferring::WorkThatWaitsHoldingAProbe,
-                Building::WaitsForever,
-                Driving::OnePoll,
             ),
         };
         Script {
@@ -218,7 +210,6 @@ fn builder(
                 futures::future::pending().await
             })
         }
-        Building::WaitsForever => Box::pin(futures::future::pending()),
         Building::ThePageAfterASuspension => {
             let probe = DropProbe::new(state.clone());
             Box::pin(async move {
@@ -394,8 +385,8 @@ fn contain(expected: &'static str) -> impl Fn(&String) -> AssertionResult {
 }
 lets_expect! {
     // For the code of an application: each part of the work that the adapter
-    // runs for a request, including the destructor of cancelled work, runs in
-    // the scope of that request.
+    // runs for a request, including the destructor of work cancelled after
+    // its first poll, runs in the scope of that request.
     expect(ssr(stage, caller_present, request_value)) as ssr_request_scope {
         let stage = Stage::Setup;
         let caller_present = true;
@@ -463,18 +454,6 @@ lets_expect! {
                 have(cleaned) equal(1)
             }
         }
-        when deferred_work_is_cancelled_before_its_first_poll {
-            let stage = Stage::CancelDeferredBeforePoll;
-            to keeps_request_scope_in_destructor {
-                have(initial) equal(Some(Some(42))),
-                have(resumed) equal(None),
-                have(dropped) equal(Some(Some(42))),
-                have(stored_on_drop) equal(Some(314)),
-                have(caller_after_poll) equal(Some(7)),
-                have(caller_after_drop) equal(Some(7)),
-                have(cleaned) equal(1)
-            }
-        }
         when caller_has_no_owner {
             let caller_present = false;
             to keeps_request_context_after_pending_setup {
@@ -533,18 +512,6 @@ lets_expect! {
                 to keeps_request_scope_in_destructor {
                     have(initial) equal(Some(Some(42))),
                     have(resumed) equal(Some(Some(42))),
-                    have(dropped) equal(Some(Some(42))),
-                    have(stored_on_drop) equal(Some(314)),
-                    have(caller_after_poll) equal(None),
-                    have(caller_after_drop) equal(None),
-                    have(cleaned) equal(1)
-                }
-            }
-            when deferred_work_is_cancelled_before_its_first_poll {
-                let stage = Stage::CancelDeferredBeforePoll;
-                to keeps_request_scope_in_destructor {
-                    have(initial) equal(Some(Some(42))),
-                    have(resumed) equal(None),
                     have(dropped) equal(Some(Some(42))),
                     have(stored_on_drop) equal(Some(314)),
                     have(caller_after_poll) equal(None),
@@ -622,18 +589,6 @@ lets_expect! {
                 to does_not_inherit_caller_context_in_destructor {
                     have(initial) equal(Some(None)),
                     have(resumed) equal(Some(None)),
-                    have(dropped) equal(Some(None)),
-                    have(stored_on_drop) equal(Some(314)),
-                    have(caller_after_poll) equal(Some(7)),
-                    have(caller_after_drop) equal(Some(7)),
-                    have(cleaned) equal(1)
-                }
-            }
-            when deferred_work_is_cancelled_before_its_first_poll {
-                let stage = Stage::CancelDeferredBeforePoll;
-                to does_not_inherit_caller_context_in_destructor {
-                    have(initial) equal(Some(None)),
-                    have(resumed) equal(None),
                     have(dropped) equal(Some(None)),
                     have(stored_on_drop) equal(Some(314)),
                     have(caller_after_poll) equal(Some(7)),

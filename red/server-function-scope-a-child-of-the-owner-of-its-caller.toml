@@ -11,8 +11,8 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        let owner = new_root(deferred.clone());\n"
-replace = "        let owner = {\n            let _ = &deferred;\n            Owner::new()\n        };\n"
+find = "            Owner::new_root(shared)\n"
+replace = "            {\n                let _ = shared;\n                Owner::new()\n            }\n"
 
 [[edit]]
 file = "src/owner.rs"
