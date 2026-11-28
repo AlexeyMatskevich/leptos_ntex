@@ -1,0 +1,11 @@
+about = "a failed open of the HTML of a stored page whose name holds what is not a regular file does not have its read look the path up again, so the read is refused in place of a second locate"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            if !error.get_ref().is_some_and(|inner| inner.is::<NotRegular>()) {\n                self.look_again();\n            }\n"

@@ -2,23 +2,11 @@ about = "the error of a failed open is not classified, so a socket or a director
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
-    "fs_boundary::specs::expect_the_read_located_entry::when_a_socket_replaced_the_file::to_is_refused",
-    "fs_boundary::specs::expect_the_read_located_entry::when_a_directory_without_permissions_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_a_directory_takes_its_name_after_the_open_failed::to_is_refused",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_a_socket_takes_its_name_after_the_second_locate::to_is_refused",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-                return Err(
-                    if crate::platform::names_no_regular_file(&error)
-                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
-                    {
-                        not_regular()
-                    } else {
-                        error
-                    },
-                );
-"""
-replace = """
-                return Err(error);
-"""
+find = "                return Err(\n                    if crate::platform::names_no_regular_file(&error)\n                        || dir.metadata(path).is_ok_and(|status| !status.is_file())\n                    {\n                        not_regular()\n                    } else {\n                        error\n                    },\n                );\n"
+replace = "                return Err(error);\n"

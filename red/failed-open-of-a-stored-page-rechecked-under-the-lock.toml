@@ -1,0 +1,26 @@
+about = "a failed open of the HTML or the metadata record of a stored page read without the lock goes on to the recheck of the lock, so an error of that recheck replaces the failure of the open"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let pinned = pin_snapshot(lockless)??;\n"
+replace = "        let pinned = pin_snapshot(lockless)?;\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let legacy = pinned.1.is_none();\n"
+replace = "        let legacy = pinned.as_ref().is_ok_and(|pinned| pinned.1.is_none());\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let mut snapshot = parse(pinned);\n"
+replace = "        let mut snapshot = pinned.and_then(parse);\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    let pinned = pin_snapshot(false)??;\n                    drop(lock);\n                    snapshot = parse(pinned);\n"
+replace = "                    let pinned = pin_snapshot(false)?;\n                    drop(lock);\n                    snapshot = pinned.and_then(parse);\n"

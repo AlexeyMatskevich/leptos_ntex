@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let opened = match crate::platform::open_entry(&self.dir, &self.name) {\n"
-replace = "        let opened = match fs::OpenOptions::new().read(true).open(&self.path) {\n"
+find = "        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {\n"
+replace = "        let opened = fs::OpenOptions::new().read(true).open(&self.path).map_err(|error| {\n"

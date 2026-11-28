@@ -1,4 +1,4 @@
-about = "a read of a located file refuses it when its open finds it replaced by a symlink, in place of locating it again"
+about = "a failed open of a located file does not have its read look the path up again, so the read gives the fault of that open"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
@@ -6,10 +6,11 @@ fails = [
     "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_reads_the_target",
     "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file::to_reads_the_target",
     "fs_boundary::specs::expect_the_read_located_entry::when_an_absolute_symlink_to_a_file_of_the_root_replaced_the_file::to_reads_the_target",
-    "fs_boundary::specs::expect_a_read_whose_entry_a_symlink_replaces_after_each_locate::to_is_refused_after_two_locates",
+    "fs_boundary::specs::expect_the_locates_of_a_read::when_the_file_cannot_be_read::to_are_two_before_the_failure",
+    "fs_boundary::specs::expect_the_locates_of_a_read::when_a_symlink_takes_the_name_of_the_file_after_each_locate::to_are_two_before_the_refusal",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?)"
-replace = "        read(&self.locate(relative)?)"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"

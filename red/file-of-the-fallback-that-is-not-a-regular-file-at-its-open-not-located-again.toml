@@ -1,0 +1,13 @@
+about = "a failed open of a located file whose name holds what is not a regular file does not have its read look the path up again, so the read is refused in place of a second locate"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::to_is_answered_as_a_request_after_the_change",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::when_it_is_the_br_sibling_that_the_request_accepts::to_is_answered_as_a_request_after_the_change",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::when_the_package_directory_serves_it::to_is_answered_as_a_request_after_the_change",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            if !error.get_ref().is_some_and(|inner| inner.is::<NotRegular>()) {\n                self.look_again();\n            }\n"

@@ -5,25 +5,11 @@ fails = [
     "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::to_fails",
     "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_it_is_removed_after_the_open_failed::to_fails",
     "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_fails",
-    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_can_no_longer_be_searched::to_fails",
-    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_was_removed::to_is_absent",
-    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_was_removed::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_is_absent",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_it_is_removed_after_the_second_locate::to_is_absent",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_it_is_removed_after_the_second_locate::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_is_absent",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-                return Err(
-                    if crate::platform::names_no_regular_file(&error)
-                        || dir.metadata(path).is_ok_and(|status| !status.is_file())
-                    {
-                        not_regular()
-                    } else {
-                        error
-                    },
-                );
-"""
-replace = """
-                drop(error);
-                return Err(not_regular());
-"""
+find = "                return Err(\n                    if crate::platform::names_no_regular_file(&error)\n                        || dir.metadata(path).is_ok_and(|status| !status.is_file())\n                    {\n                        not_regular()\n                    } else {\n                        error\n                    },\n                );\n"
+replace = "                drop(error);\n                return Err(not_regular());\n"

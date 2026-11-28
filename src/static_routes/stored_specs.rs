@@ -863,8 +863,10 @@ mod outcome {
     }
 }
 
-/// What the read of a stored page gives when a value of `Taken` takes its
-/// HTML, or the directory of the page, after a lookup of the HTML.
+/// What the read of a stored page gives when its HTML, its metadata record
+/// or its directory change after a step of the read: a value of `Taken`
+/// after the lookup of the HTML, and a change of a page whose directory has
+/// no publication lock after the open of its HTML, or before it.
 #[cfg(all(test, unix))]
 mod taken_after_the_lookup {
     use super::*;
@@ -876,16 +878,160 @@ mod taken_after_the_lookup {
     /// or the [`Unread`] that it ends with, by its name.
     type Page = Result<(String, Option<u16>), &'static str>;
 
+    /// What changes in the site root `site` of [`changed_read`], and after
+    /// which steps of the read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Change {
+        /// The value takes `folder/page.html` or `folder` after the lookup
+        /// of `folder/page.html`.
+        Taken(Taken),
+        /// After the open of the HTML of a read without the publication
+        /// lock: a symlink to `target.html` takes `folder/page.html`, and a
+        /// directory takes the name of its metadata record.
+        TheHtmlRelinkedAndItsRecordADirectoryAfterItsOpen,
+        /// After the open of the HTML of a read without the publication
+        /// lock: a symlink to `target.html` takes `folder/page.html`, and
+        /// its metadata record loses the permission to be read.
+        TheHtmlRelinkedAndItsRecordUnreadableAfterItsOpen,
+        /// Before the open of the HTML of a read without the publication
+        /// lock: a symlink to `../other/target.html` takes
+        /// `folder/page.html`, and a directory takes the name of the
+        /// publication lock of `folder`.
+        TheHtmlRelinkedOutOfItsDirectoryAndTheLockADirectoryBeforeItsOpen,
+        /// Before the open of the HTML of a read without the publication
+        /// lock, a symlink to `target.html` takes `folder/page.html`; before
+        /// the open of the HTML of the next such read of the page,
+        /// `folder/target.html` is removed and a directory takes the name
+        /// of the publication lock of `folder`.
+        TheHtmlRelinkedThenItsTargetRemovedAndTheLockADirectoryBeforeItsOpens,
+    }
+
+    /// One step of a [`Change`].
+    #[derive(Clone, Copy)]
+    enum Made {
+        /// A symlink to the path takes `folder/page.html`.
+        TheHtmlRelinkedTo(&'static str),
+        /// A directory takes the name of the metadata record of
+        /// `folder/page.html`.
+        ItsRecordADirectory,
+        /// The metadata record of `folder/page.html` loses the permission to
+        /// be read.
+        ItsRecordUnreadable,
+        /// A directory takes the name of the publication lock of `folder`.
+        TheLockADirectory,
+        /// `folder/target.html` is removed.
+        TheTargetRemoved,
+    }
+
+    impl Made {
+        /// Makes the step in `folder`.
+        fn make(self, folder: &Path) -> io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let record = folder.join(metadata_name(Path::new("page.html")));
+            match self {
+                Self::TheHtmlRelinkedTo(to) => {
+                    fs::remove_file(folder.join("page.html"))?;
+                    std::os::unix::fs::symlink(to, folder.join("page.html"))
+                }
+                Self::ItsRecordADirectory => {
+                    fs::remove_file(&record)?;
+                    fs::create_dir(&record)
+                }
+                Self::ItsRecordUnreadable => {
+                    fs::set_permissions(&record, fs::Permissions::from_mode(0o0))
+                }
+                Self::TheLockADirectory => fs::create_dir(folder.join(PUBLICATION_LOCK)),
+                Self::TheTargetRemoved => fs::remove_file(folder.join("target.html")),
+            }
+        }
+    }
+
+    impl Change {
+        /// The step of the read after which each part of the change is made,
+        /// keyed by the path of `folder/page.html`, in the order of the
+        /// parts; a part whose step is passed again is made at its next
+        /// pass.
+        fn steps(self) -> &'static [(BlockingStep, &'static [Made])] {
+            match self {
+                Self::Taken(_) => &[(BlockingStep::EntryLocated, &[])],
+                Self::TheHtmlRelinkedAndItsRecordADirectoryAfterItsOpen => &[(
+                    BlockingStep::LocklessHtmlPinned,
+                    &[
+                        Made::TheHtmlRelinkedTo("target.html"),
+                        Made::ItsRecordADirectory,
+                    ],
+                )],
+                Self::TheHtmlRelinkedAndItsRecordUnreadableAfterItsOpen => &[(
+                    BlockingStep::LocklessHtmlPinned,
+                    &[
+                        Made::TheHtmlRelinkedTo("target.html"),
+                        Made::ItsRecordUnreadable,
+                    ],
+                )],
+                Self::TheHtmlRelinkedOutOfItsDirectoryAndTheLockADirectoryBeforeItsOpen => &[(
+                    BlockingStep::LocklessReadStarted,
+                    &[
+                        Made::TheHtmlRelinkedTo("../other/target.html"),
+                        Made::TheLockADirectory,
+                    ],
+                )],
+                Self::TheHtmlRelinkedThenItsTargetRemovedAndTheLockADirectoryBeforeItsOpens => &[
+                    (
+                        BlockingStep::LocklessReadStarted,
+                        &[Made::TheHtmlRelinkedTo("target.html")],
+                    ),
+                    (
+                        BlockingStep::LocklessReadStarted,
+                        &[Made::TheTargetRemoved, Made::TheLockADirectory],
+                    ),
+                ],
+            }
+        }
+
+        /// Lays `site` out before the read: [`Taken::prepare`] for a value
+        /// of `Taken`, and the removal of the publication lock of `folder`
+        /// for the other changes.
+        fn prepare(self, site: &Path) -> io::Result<()> {
+            match self {
+                Self::Taken(taken) => taken.prepare(site),
+                _ => fs::remove_file(site.join("folder").join(PUBLICATION_LOCK)),
+            }
+        }
+
+        /// Makes the part `part` of the change in `site`, next to the
+        /// directory `outside`.
+        fn make(self, part: usize, site: &Path, outside: &Path) -> io::Result<()> {
+            if let Self::Taken(taken) = self {
+                return taken.take(site, outside, "page.html", "target.html");
+            }
+            let folder = site.join("folder");
+            self.steps()[part]
+                .1
+                .iter()
+                .try_for_each(|made| made.make(&folder))
+        }
+
+        /// Undoes what keeps `site` from being removed: [`Taken::restore`]
+        /// for a value of `Taken`.
+        fn restore(self, site: &Path) -> io::Result<()> {
+            match self {
+                Self::Taken(taken) => taken.restore(site),
+                _ => Ok(()),
+            }
+        }
+    }
+
     /// What [`read_paired_static_file`] of `folder/page.html` gives in a site
-    /// root `site` below a new temporary root `parent`, when `taken` takes
-    /// the name after the locate of `folder/page.html`, or, without
-    /// `after_the_lookup`, before the read.
+    /// root `site` below a new temporary root `parent`, when `change` is
+    /// made after its steps of the read, or, without `during_the_read`,
+    /// before the read, and the number of the parts of `change` that were
+    /// made. [`Change::prepare`] lays `site` out before that.
     ///
     /// The pages `/folder/page`, `/folder/target`, `/other/page` and
     /// `/other/target` are published in `site` with the HTML `<path>-html`
     /// and the statuses 201, 202, 203 and 204; `outside`, next to `site`,
     /// holds `page.html` ("outside-html").
-    async fn taken_read(taken: Taken, after_the_lookup: bool) -> Page {
+    async fn changed_read(change: Change, during_the_read: bool) -> (Page, usize) {
         let parent = TempRoot::new("taken_page");
         let site = parent.join("site");
         let options = LeptosOptions::builder()
@@ -904,26 +1050,31 @@ mod taken_after_the_lookup {
                 .await
                 .expect("the page is published");
         }
-        fs::create_dir(parent.join("outside")).unwrap();
-        fs::write(parent.join("outside/page.html"), "outside-html").unwrap();
-        let (took, takes) = std::sync::mpsc::channel();
-        let take = {
-            let (site, outside) = (site.clone(), parent.join("outside"));
+        let outside = parent.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("page.html"), "outside-html").unwrap();
+        change.prepare(&site).expect("the site is laid out");
+        let (made, makes) = std::sync::mpsc::channel();
+        let make = |part: usize| {
+            let (site, outside, made) = (site.clone(), outside.clone(), made.clone());
             move || {
-                taken.take(&site, &outside, "page.html", "target.html")?;
-                took.send(()).map_err(io::Error::other)
+                change.make(part, &site, &outside)?;
+                made.send(()).map_err(io::Error::other)
             }
         };
-        let _armed = if after_the_lookup {
-            Some(arm_blocking(
-                BlockingStep::EntryLocated,
-                Key::path(&site.canonicalize().unwrap().join("folder/page.html")),
-                BlockingAction::Run(Box::new(take)),
-            ))
-        } else {
-            take().expect("the name is taken before the read");
-            None
-        };
+        let key = Key::path(&site.canonicalize().unwrap().join("folder/page.html"));
+        let mut armed = Vec::new();
+        for (part, &(step, _)) in change.steps().iter().enumerate() {
+            if during_the_read {
+                armed.push(arm_blocking(
+                    step,
+                    key.clone(),
+                    BlockingAction::Run(Box::new(make(part))),
+                ));
+            } else {
+                make(part)().expect("the site changes before the read");
+            }
+        }
         let crate::fs_boundary::Resolution::Open(root, ()) =
             crate::fs_boundary::SiteRoot::of(&site).expect("the site root resolves")
         else {
@@ -935,8 +1086,9 @@ mod taken_after_the_lookup {
             asset.relative(),
             publication_fixture::settled_read_moment(),
         );
-        takes.try_recv().expect("the name is taken");
-        match read {
+        let parts_made = makes.try_iter().count();
+        change.restore(&site).expect("the site is restored");
+        let page = match read {
             Ok((mut html, parts)) => {
                 let mut body = String::new();
                 html.read_to_string(&mut body).expect("the HTML reads");
@@ -950,16 +1102,24 @@ mod taken_after_the_lookup {
             Err(Unread::Absent(_)) => Err("Absent"),
             Err(Unread::Damaged(_)) => Err("Damaged"),
             Err(Unread::Failed(_)) => Err("Failed"),
-        }
+        };
+        (page, parts_made)
     }
 
-    /// The values of `Taken` at `folder/page.html` for which [`taken_read`]
-    /// after the locate gives what it does not give before the read.
-    async fn unlike_a_later_read() -> Vec<Taken> {
+    /// The changes, each value of `Taken` and the changes of a page without
+    /// the publication lock, for which [`changed_read`] during the read
+    /// gives what it does not give before the read.
+    async fn unlike_a_later_read() -> Vec<Change> {
+        let changes = Taken::ALL.into_iter().map(Change::Taken).chain([
+            Change::TheHtmlRelinkedAndItsRecordADirectoryAfterItsOpen,
+            Change::TheHtmlRelinkedAndItsRecordUnreadableAfterItsOpen,
+            Change::TheHtmlRelinkedOutOfItsDirectoryAndTheLockADirectoryBeforeItsOpen,
+            Change::TheHtmlRelinkedThenItsTargetRemovedAndTheLockADirectoryBeforeItsOpens,
+        ]);
         let mut unlike = Vec::new();
-        for taken in Taken::ALL {
-            if taken_read(taken, true).await != taken_read(taken, false).await {
-                unlike.push(taken);
+        for change in changes {
+            if changed_read(change, true).await != changed_read(change, false).await {
+                unlike.push(change);
             }
         }
         unlike
@@ -967,7 +1127,7 @@ mod taken_after_the_lookup {
 
     lets_expect! {
         expect(support::runtime::run(unlike_a_later_read)) as a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup {
-            to reads_what_a_read_after_the_change_reads { equal(Vec::<Taken>::new()) }
+            to reads_what_a_read_after_the_change_reads { equal(Vec::<Change>::new()) }
         }
     }
 }

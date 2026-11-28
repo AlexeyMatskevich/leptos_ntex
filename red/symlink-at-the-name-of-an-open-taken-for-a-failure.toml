@@ -1,14 +1,11 @@
-about = "the open of a located file does not take the error of a symlink at its name for a replaced entry, and gives it as a failure"
+about = "the open of a located file gives the error of a symlink at its name as it is, so a symlink at the name at the open after the second locate is a failure in place of an entry that is not a regular file"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
-    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_reads_the_target",
-    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file::to_reads_the_target",
-    "fs_boundary::specs::expect_the_read_located_entry::when_an_absolute_symlink_to_a_file_of_the_root_replaced_the_file::to_reads_the_target",
-    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+    "fs_boundary::specs::expect_the_locates_of_a_read::when_a_symlink_takes_the_name_of_the_file_after_each_locate::to_are_two_before_the_refusal",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "            Err(error) if crate::platform::names_a_symlink(&error) || self.behind_a_new_link() => {\n"
-replace = "            Err(error) if self.behind_a_new_link() => {\n"
+find = "        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {\n            if crate::platform::names_a_symlink(&error) {\n                not_regular()\n            } else {\n                error\n            }\n        });\n"
+replace = "        let opened = crate::platform::open_entry(&self.dir, &self.name);\n"

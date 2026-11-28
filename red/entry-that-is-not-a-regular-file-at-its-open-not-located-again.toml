@@ -1,0 +1,11 @@
+about = "a failed open of a located file whose name holds what is not a regular file does not have its read look the path up again, so the read is refused in place of a second locate"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            if !error.get_ref().is_some_and(|inner| inner.is::<NotRegular>()) {\n                self.look_again();\n            }\n"

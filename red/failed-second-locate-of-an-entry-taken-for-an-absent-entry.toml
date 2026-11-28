@@ -1,0 +1,12 @@
+about = "a failed second locate of a read is taken for an absent entry, so a read whose directory cannot be searched at its second locate is absent in place of failed"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_was_removed::when_its_directory_can_no_longer_be_searched_after_the_open_failed::to_fails",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Ok(self.attempt(relative, &read)?.0)\n"
+replace = "        Ok(self\n            .attempt(relative, &read)\n            .map_err(|fault| OpenFault::Absent(io::Error::other(format!(\"{fault:?}\"))))?\n            .0)\n"

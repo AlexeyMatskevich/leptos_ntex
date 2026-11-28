@@ -1,0 +1,16 @@
+about = "the open of a located file has its read look the path up again only when the open itself fails, so a located name that a directory takes is refused in place of a second locate"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {\n"
+replace = "        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {\n            self.look_again();\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"

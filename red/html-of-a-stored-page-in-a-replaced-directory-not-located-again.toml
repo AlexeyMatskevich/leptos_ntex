@@ -1,4 +1,4 @@
-about = "the open of a located file does not look at the directories of its path, so a symlink that took the place of its removed directory gives an absence in place of a second locate"
+about = "the open of the HTML of a stored page has its read look the path up again only when a symlink is at its name, so a failed open in a replaced directory or of a removed file gives its own fault in place of a second locate"
 spec = "src/static_routes/stored_specs.rs"
 target = "lib"
 fails = [
@@ -7,5 +7,10 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "|| self.behind_a_new_link() => {"
-replace = "|| (false && self.behind_a_new_link()) => {"
+find = "            if crate::platform::names_a_symlink(&error) {\n                not_regular()\n"
+replace = "            if crate::platform::names_a_symlink(&error) {\n                self.look_again();\n                not_regular()\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"

@@ -483,13 +483,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Look up again, on Unix targets, a file of `file_and_error_handler`,
-  `file_and_error_handler_with_context` or `site_pkg_dir_service`, or a
-  stored page of a static route, whose open fails while its name, or the
-  name of a directory on its path below the served directory, has become a
-  symlink since the lookup, and answer as a read after that change; the
-  section "Static routes and deployment" of the README gives the
-  rule.
+- Look the path up once more when a read of `file_and_error_handler`,
+  `file_and_error_handler_with_context` or `site_pkg_dir_service` cannot
+  open the file that its lookup found, or a read of a stored page cannot
+  open its HTML or its metadata record, and answer by that second lookup;
+  the section "Static routes and deployment" of the README gives the rule.
 - Return an error from the futures and the stream that `Req` builds from an
   `NtexRequest`, and from the future of `extract`, when polled on another
   thread or after the request scope closed, and let them drop on any thread,

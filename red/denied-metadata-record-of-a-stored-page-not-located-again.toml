@@ -1,0 +1,11 @@
+about = "a failed open of the metadata record of a stored page has the read look its path up again only when the record is damaged, so a record that cannot be read gives the failure of its open"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Ok(open_static_metadata(dir, name)\n                .inspect_err(|_| located.look_again())\n"
+replace = "            Ok(open_static_metadata(dir, name)\n                .inspect_err(|unread| {\n                    if matches!(unread, Unread::Damaged(_)) {\n                        located.look_again()\n                    }\n                })\n"

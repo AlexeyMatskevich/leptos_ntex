@@ -1,12 +1,13 @@
-about = "a read of a located file refuses it when its open finds it replaced by a symlink, in place of locating it again"
+about = "a failed open of a located file does not have its read look the path up again, so the read gives the fault of that open"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
     "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::to_is_answered_as_a_request_after_the_change",
-    "tests::file_fallback::taken_after_the_lookup::expect_a_br_sibling_that_a_symlink_to_another_directory_replaces_after_its_lookup::to_is_answered_as_a_request_after_the_change",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::when_it_is_the_br_sibling_that_the_request_accepts::to_is_answered_as_a_request_after_the_change",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::when_the_package_directory_serves_it::to_is_answered_as_a_request_after_the_change",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?)"
-replace = "        read(&self.locate(relative)?)"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"

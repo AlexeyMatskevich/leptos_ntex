@@ -10,15 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """
-        let metadata = open_static_metadata(dir, name)?;
-"""
-replace = """
-        let metadata = open_static_metadata(
-            &cap_std::fs::Dir::open_ambient_dir(
-                path.parent().expect("a page has a parent"),
-                cap_std::ambient_authority(),
-            )?,
-            name,
-        )?;
-"""
+find = "            Ok(open_static_metadata(dir, name)\n"
+replace = "            Ok(open_static_metadata(\n                &cap_std::fs::Dir::open_ambient_dir(\n                    path.parent().expect(\"a page has a parent\"),\n                    cap_std::ambient_authority(),\n                )?,\n                name,\n            )\n"

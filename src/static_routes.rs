@@ -1472,7 +1472,7 @@ pub(crate) enum Pairing {
 ///
 /// Ask after the file to be served is open: a publisher renames the
 /// metadata record of a page into place before its HTML.
-pub(crate) fn pairing(located: &crate::fs_boundary::Located<'_>) -> Pairing {
+pub(crate) fn pairing(located: &crate::fs_boundary::Located) -> Pairing {
     match open_static_metadata(located.dir(), located.name()) {
         Ok(None) => Pairing::Plain,
         Err(Unread::Failed(error)) => Pairing::Failed(error),
@@ -1775,10 +1775,11 @@ impl Unread {
 /// - [`Unread::Failed`] with an error of the lock of the directory of the
 ///   page other than one of the kind `NotFound`.
 ///
-/// [`Replaced`](crate::fs_boundary::Replaced) of the open of the HTML is the
-/// [`Replaced`](crate::fs_boundary::Replaced) of the read.
+/// A failed open of the HTML or of the metadata record calls
+/// [`Located::look_again`] and ends the read before the recheck of the lock.
 ///
 /// [`Directory::read`]: crate::fs_boundary::Directory::read
+/// [`Located::look_again`]: crate::fs_boundary::Located::look_again
 fn read_paired_static_file(
     root: &crate::fs_boundary::Directory,
     file: &crate::path::Relative,
@@ -1788,12 +1789,12 @@ fn read_paired_static_file(
     let file_path = &root.canonical().join(file.as_path());
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
-    let attempt = |located: &crate::fs_boundary::Located<'_>| -> Result<_, Attempt> {
+    let attempt = |located: &crate::fs_boundary::Located| -> Result<_, Unread> {
         let (path, dir, name) = (located.path(), located.dir(), located.name());
         let lock = match publication_lock(dir, false) {
             Ok(lock) => Some(lock),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(Unread::Failed(error).into()),
+            Err(error) => return Err(Unread::Failed(error)),
         };
         let lockless = lock.is_none();
         #[cfg(test)]
@@ -1802,45 +1803,44 @@ fn read_paired_static_file(
             BlockingStep::LocklessReadStarted,
             Key::path(file_path),
         )?;
+        type Pinned = (Opened, Option<Opened>);
         // The argument says whether the snapshot is pinned without the lock;
-        // only the checkpoint of test builds reads it.
-        let pin_snapshot = |_lockless: bool| -> Result<(Opened, Option<Opened>), Attempt> {
+        // only the checkpoint of test builds reads it. The inner error is the
+        // one of a failed open.
+        let pin_snapshot = |_lockless: bool| -> Result<Result<Pinned, Unread>, Unread> {
             // Open HTML first: absence of metadata then identifies a pinned legacy
             // generation, since publishers always commit metadata before HTML.
             #[allow(
                 clippy::disallowed_methods,
                 reason = "the read of a stored page opens the HTML of its response here"
             )]
-            let opened = located.open().map_err(|error| match error {
-                crate::fs_boundary::OpenError::Replaced(replaced) => Attempt::Replaced(replaced),
-                crate::fs_boundary::OpenError::Fault(fault) => Unread::of_fault(fault).into(),
-            })?;
+            let opened = match located.open() {
+                Ok(opened) => opened,
+                Err(fault) => return Ok(Err(Unread::of_fault(fault))),
+            };
             #[cfg(test)]
             crate::checkpoint::blocking_when(
                 _lockless,
                 BlockingStep::LocklessHtmlPinned,
                 Key::path(file_path),
             )?;
-            let metadata = open_static_metadata(dir, name)?;
-            Ok((opened, metadata))
+            Ok(open_static_metadata(dir, name)
+                .inspect_err(|_| located.look_again())
+                .map(|metadata| (opened, metadata)))
         };
-        let pinned = pin_snapshot(lockless);
+        let pinned = pin_snapshot(lockless)??;
         // Publishers replace both inodes. Once their handles are pinned together,
         // neither JSON parsing nor hashing needs to hold the directory read lock.
         drop(lock);
-        let legacy = pinned
-            .as_ref()
-            .is_ok_and(|(_, metadata)| metadata.is_none());
+        let legacy = pinned.1.is_none();
         #[cfg(test)]
         crate::checkpoint::blocking_when(
             legacy,
             BlockingStep::LegacyClassified,
             Key::path(file_path),
         )?;
-        let parse = |pinned: (Opened, Option<Opened>)| {
-            parse_static_snapshot(path, pinned, now).map_err(Attempt::from)
-        };
-        let mut snapshot = pinned.and_then(parse);
+        let parse = |pinned: Pinned| parse_static_snapshot(path, pinned, now);
+        let mut snapshot = parse(pinned);
         if lockless && !legacy {
             #[cfg(test)]
             crate::checkpoint::blocking(
@@ -1851,42 +1851,19 @@ fn read_paired_static_file(
             // reopen both formats under its lock before returning that failure.
             match publication_lock(dir, false) {
                 Ok(lock) => {
-                    let pinned = pin_snapshot(false);
+                    let pinned = pin_snapshot(false)??;
                     drop(lock);
-                    snapshot = pinned.and_then(parse);
+                    snapshot = parse(pinned);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(Unread::Failed(error).into()),
+                Err(error) => return Err(Unread::Failed(error)),
             }
         }
         let (opened, page) = snapshot?;
         let (parts, tag) = page.unzip();
         Ok((Representation::of_page(opened, path, tag.as_ref())?, parts))
     };
-    root.read(file, |located| match attempt(located) {
-        Ok(page) => Ok(Ok(page)),
-        Err(Attempt::Unread(unread)) => Ok(Err(unread)),
-        Err(Attempt::Replaced(replaced)) => Err(replaced),
-    })
-    .map_err(Unread::of_fault)?
-}
-
-/// Why an attempt of [`read_paired_static_file`] gives no page.
-enum Attempt {
-    Replaced(crate::fs_boundary::Replaced),
-    Unread(Unread),
-}
-
-impl From<Unread> for Attempt {
-    fn from(unread: Unread) -> Self {
-        Self::Unread(unread)
-    }
-}
-
-impl From<io::Error> for Attempt {
-    fn from(error: io::Error) -> Self {
-        Self::Unread(error.into())
-    }
+    root.read(file, attempt).map_err(Unread::of_fault)?
 }
 
 /// [`read_paired_static_file`] at
@@ -1986,7 +1963,7 @@ fn remember_published(
         .map_err(Unread::into_error)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
     let path = root
-        .read(file, |located| Ok(located.path().to_path_buf()))
+        .read(file, |located| located.path().to_path_buf())
         .map_err(crate::fs_boundary::OpenFault::into_error)?;
     verified::remember(
         &path,

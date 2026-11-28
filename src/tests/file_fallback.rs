@@ -4081,65 +4081,96 @@ mod lookup {
     }
 }
 
-/// What `file_and_error_handler` answers for a file whose entry, or the
-/// directory of the entry, a value of `Taken` takes after a lookup.
+/// What `file_and_error_handler` and `site_pkg_dir_service` answer for a
+/// file whose entry, or the directory of the entry, a value of `Taken` takes
+/// after a lookup.
 #[cfg(all(test, unix))]
 mod taken_after_the_lookup {
     use super::*;
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     use crate::tests::support::taken::Taken;
-    use std::{io, path::Path};
+    use std::io;
 
     /// The status, `Content-Type` and `Content-Encoding` of an answer, and
     /// its body when the status is 200: the body of the shell holds a nonce.
     type Answer = (u16, Option<String>, Option<String>, Option<String>);
 
-    /// The answer of `file_and_error_handler` at `/{tail}*` to a `GET` of
-    /// `/folder/file.txt`, with `Accept-Encoding: <accept>` when `accept` is
-    /// set, over a site `site` below a new temporary root `parent`, when
-    /// `change` is given `parent` after the locate of the path `after` below
-    /// the site, or, for `None`, before the request.
+    /// The route that answers a request of [`answer`].
+    #[derive(Clone, Copy)]
+    enum Route {
+        /// `file_and_error_handler` at `/{tail}*`, for `/folder/file.txt` of
+        /// the site root `site`.
+        TheFileFallback,
+        /// `site_pkg_dir_service` of the directory `pkg` of the site root
+        /// `site`, for `/pkg/folder/file.txt`.
+        ThePackageDirectory,
+    }
+
+    /// The entry of `folder` that a value of `Taken` takes in [`answer`].
+    #[derive(Clone, Copy)]
+    enum Named {
+        /// `file.txt`, of a request without `Accept-Encoding`.
+        TheFile,
+        /// `file.txt.br`, of a request with `Accept-Encoding: br`.
+        ItsBrSibling,
+    }
+
+    /// The answer of `route` to a `GET` of `file.txt` below the directory
+    /// that it serves, the site root `site` or `site/pkg` below a new
+    /// temporary root `parent`, when `taken` takes the name that `named`
+    /// says after the locate of that name, or, without `after_the_lookup`,
+    /// before the request. [`Taken::prepare`] lays the served directory out
+    /// before the request.
     ///
-    /// `site` holds the directories `folder` and `other`, each with
-    /// `file.txt`, `target.css`, `file.txt.br` and `target.css.br`, which
+    /// The served directory holds the directories `folder` and `other`, each
+    /// with `file.txt`, `target.css`, `file.txt.br` and `target.css.br`, which
     /// hold `<DIR>-FILE`, `<DIR>-TARGET`, `<DIR>-FILE-BR` and
     /// `<DIR>-TARGET-BR` with `<DIR>` `FOLDER` or `OTHER`; `outside`, next to
-    /// `site`, holds `file.txt` ("OUTSIDE").
-    async fn answer(
-        change: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
-        after: Option<&'static str>,
-        accept: Option<&'static str>,
-    ) -> Answer {
+    /// `site`, holds `file.txt` ("OUTSIDE") and `file.txt.br`
+    /// ("OUTSIDE-BR").
+    async fn answer(route: Route, taken: Taken, named: Named, after_the_lookup: bool) -> Answer {
         let parent = crate::tests::support::root::TempRoot::new("taken_file");
         let site = parent.join("site");
+        let (served, uri) = match route {
+            Route::TheFileFallback => (site.clone(), "/folder/file.txt"),
+            Route::ThePackageDirectory => (site.join("pkg"), "/pkg/folder/file.txt"),
+        };
+        let (entry, target, accept) = match named {
+            Named::TheFile => ("file.txt", "target.css", None),
+            Named::ItsBrSibling => ("file.txt.br", "target.css.br", Some("br")),
+        };
         for (dir, name) in [("folder", "FOLDER"), ("other", "OTHER")] {
-            let dir = site.join(dir);
+            let dir = served.join(dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("file.txt"), format!("{name}-FILE")).unwrap();
             std::fs::write(dir.join("target.css"), format!("{name}-TARGET")).unwrap();
             std::fs::write(dir.join("file.txt.br"), format!("{name}-FILE-BR")).unwrap();
             std::fs::write(dir.join("target.css.br"), format!("{name}-TARGET-BR")).unwrap();
         }
-        std::fs::create_dir(parent.join("outside")).unwrap();
-        std::fs::write(parent.join("outside/file.txt"), "OUTSIDE").unwrap();
+        let outside = parent.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("file.txt"), "OUTSIDE").unwrap();
+        std::fs::write(outside.join("file.txt.br"), "OUTSIDE-BR").unwrap();
+        taken
+            .prepare(&served)
+            .expect("the served directory is laid out");
         let (changed, changes) = std::sync::mpsc::channel();
         let change = {
-            let parent = parent.to_path_buf();
+            let served = served.clone();
             move || {
-                change(&parent)?;
+                taken.take(&served, &outside, entry, target)?;
                 changed.send(()).map_err(io::Error::other)
             }
         };
-        let _armed = match after {
-            Some(below) => Some(arm_blocking(
+        let _armed = if after_the_lookup {
+            Some(arm_blocking(
                 BlockingStep::EntryLocated,
-                Key::path(&site.canonicalize().unwrap().join(below)),
+                Key::path(&served.canonicalize().unwrap().join("folder").join(entry)),
                 BlockingAction::Run(Box::new(change)),
-            )),
-            None => {
-                change().expect("the site changes before the request");
-                None
-            }
+            ))
+        } else {
+            change().expect("the site changes before the request");
+            None
         };
         let options = LeptosOptions::builder()
             .output_name("taken_file")
@@ -4148,7 +4179,10 @@ mod taken_after_the_lookup {
             .build();
         let app = test::init_service(
             NtexApp::new()
-                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+                .configure(|cfg| {
+                    cfg.service(crate::site_pkg_dir_service::<(), ()>(&options));
+                })
                 .route(
                     "/{tail}*",
                     crate::file_and_error_handler(|_: LeptosOptions| {
@@ -4157,7 +4191,7 @@ mod taken_after_the_lookup {
                 ),
         )
         .await;
-        let mut request = test::TestRequest::with_uri("/folder/file.txt");
+        let mut request = test::TestRequest::with_uri(uri);
         if let Some(accept) = accept {
             request = request.header(header::ACCEPT_ENCODING, accept);
         }
@@ -4167,6 +4201,9 @@ mod taken_after_the_lookup {
         let encoding = field(response.headers(), header::CONTENT_ENCODING);
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         changes.try_recv().expect("the site changes");
+        taken
+            .restore(&served)
+            .expect("the served directory is restored");
         (
             status,
             content_type,
@@ -4175,43 +4212,30 @@ mod taken_after_the_lookup {
         )
     }
 
-    /// The values of `Taken` at `folder/file.txt` for which [`answer`] after
-    /// the locate of `folder/file.txt` is not [`answer`] before the request.
-    async fn unlike_a_later_request() -> Vec<Taken> {
+    /// The values of `Taken` for which [`answer`] of `route` after the locate
+    /// of the name that `named` says is not [`answer`] before the request.
+    async fn unlike_a_later_request(route: Route, named: Named) -> Vec<Taken> {
         let mut unlike = Vec::new();
         for taken in Taken::ALL {
-            let change = move |parent: &Path| {
-                taken.take(
-                    &parent.join("site"),
-                    &parent.join("outside"),
-                    "file.txt",
-                    "target.css",
-                )
-            };
-            if answer(change, Some("folder/file.txt"), None).await
-                != answer(change, None, None).await
-            {
+            if answer(route, taken, named, true).await != answer(route, taken, named, false).await {
                 unlike.push(taken);
             }
         }
         unlike
     }
 
-    /// Puts a symlink to `../other/target.css.br` at `folder/file.txt.br` of
-    /// the site below `parent`.
-    fn br_sibling_relinked(parent: &Path) -> io::Result<()> {
-        let at = parent.join("site/folder/file.txt.br");
-        std::fs::remove_file(&at)?;
-        std::os::unix::fs::symlink("../other/target.css.br", &at)
-    }
-
     lets_expect! {
-        expect(support::runtime::run(unlike_a_later_request)) as a_file_whose_entry_or_its_directory_is_taken_after_its_lookup {
+        expect(support::runtime::run(move || unlike_a_later_request(route, named))) as a_file_whose_entry_or_its_directory_is_taken_after_its_lookup {
+            let route = Route::TheFileFallback;
+            let named = Named::TheFile;
             to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
-        }
-        expect(support::runtime::run(|| answer(br_sibling_relinked, Some("folder/file.txt.br"), Some("br")))) as a_br_sibling_that_a_symlink_to_another_directory_replaces_after_its_lookup {
-            to is_answered_as_a_request_after_the_change {
-                equal((200, Some("text/plain".to_owned()), Some("br".to_owned()), Some("OTHER-TARGET-BR".to_owned())))
+            when it_is_the_br_sibling_that_the_request_accepts {
+                let named = Named::ItsBrSibling;
+                to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
+            }
+            when the_package_directory_serves_it {
+                let route = Route::ThePackageDirectory;
+                to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
             }
         }
     }

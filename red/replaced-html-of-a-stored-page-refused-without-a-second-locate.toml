@@ -1,4 +1,4 @@
-about = "a read of a located file refuses it when its open finds it replaced by a symlink, in place of locating it again"
+about = "a failed open of the HTML of a stored page does not have the read of the page look its path up again, so the read gives the fault of that open"
 spec = "src/static_routes/stored_specs.rs"
 target = "lib"
 fails = [
@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?)"
-replace = "        read(&self.locate(relative)?)"
+find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"
