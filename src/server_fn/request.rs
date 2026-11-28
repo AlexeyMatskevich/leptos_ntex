@@ -502,6 +502,9 @@ where
     /// the code and the description of the refusal and nothing more, and
     /// discards the bytes of the client, without decoding them, until the
     /// transport stops or one second passes, and then closes the transport.
+    /// When either of these waits ends as one second passes, a client that
+    /// is still sending then may get a reset of the connection in place of
+    /// its orderly close, and so may not read the Close frame of the task.
     /// After one that ends at the stop of the transport, it sends nothing.
     /// The client receives no Close frame of the task when reading or
     /// writing the transport failed before the task sends it, as ntex IO

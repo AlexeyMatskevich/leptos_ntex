@@ -1085,6 +1085,13 @@ lets_expect! {
                 to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::IM_A_TEAPOT), have(content_type) equal(Some("text/plain".to_owned())) }
             }
         }
+        // A value that is not a media type is not opened under this status:
+        // its outcome does not depend on the status, as the statuses above
+        // show.
+        when the_context_sets_a_server_error_status {
+            let set_status = Some(StatusCode::NOT_IMPLEMENTED);
+            to is_the_media_type_of_the_file { have(status) equal(StatusCode::NOT_IMPLEMENTED), have(content_type) equal(Some("text/x-app".to_owned())) }
+        }
     }
 }
 

@@ -1,0 +1,21 @@
+about = "a render of a static route commits its ResponseOptions before it renders its page, so a Suspense of the page sees them committed"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_static_route_whose_render_is_published::when_a_suspense_of_its_page_resolves_once_its_resource_is_loaded::to_are_open_in_the_fragment_and_committed_once_the_generation_returns",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            options: ResponseOptions::default(),\n"
+replace = "            options: taken.clone(),\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let environment = Environment::Page {\n"
+replace = "        let taken = ResponseOptions::default();\n        let environment = Environment::Page {\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                let stream = stream.await;\n"
+replace = "                let _taken = taken.commit();\n                let stream = stream.await;\n"

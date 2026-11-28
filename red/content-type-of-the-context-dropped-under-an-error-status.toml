@@ -1,0 +1,12 @@
+about = "the last Content-Type set in the context of file_and_error_handler_with_context selects the media type of the file that it finds only under no status or an informational, success or redirection status"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_context_sets_an_error_status::to_is_the_media_type_of_the_file",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_context_sets_a_server_error_status::to_is_the_media_type_of_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            if let Some(media_type) = media_type {\n"
+replace = "            if let Some(media_type) = media_type.filter(|_| parts.status.is_none_or(|status| status.is_informational() || status.is_success() || status.is_redirection())) {\n"

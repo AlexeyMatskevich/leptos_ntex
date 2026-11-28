@@ -102,9 +102,13 @@ pub struct LeptosServerFnConfig {
     /// does not drop the work, as the rustdoc of
     /// [`NtexExecutor`](crate::NtexExecutor) says.
     /// When it stops before the end of the body that the HTTP/1 service of
-    /// ntex 4.8 handed to the route, that service closes the connection after
+    /// ntex 4.8 handed to the route, or does not read that body for its
+    /// declared `Content-Length`, that service closes the connection after
     /// the response unless it had already read the end of that body; a read
     /// that reaches the end of the body does not make it close the connection.
+    /// A client that is still sending that body when the service closes the
+    /// connection may get a reset of the connection in place of its orderly
+    /// end, and then may read the response in part or not at all.
     ///
     /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
     /// or of the path of a server function among the routes of

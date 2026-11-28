@@ -156,13 +156,12 @@ impl ResponseParts {
 /// selects the media type of that file if each byte of that value is ASCII
 /// and it is a valid media type, and else the static route gives that file
 /// the media type `text/html; charset=utf-8`. A static route gives the file
-/// of its page that has no metadata the media type of its name. When the
-/// context of `file_and_error_handler_with_context` set no status, or a
-/// status of success (`2xx`) or of redirection (`3xx`), for the file that it
-/// finds, the last `Content-Type` set in that context selects the media type
-/// of that file if each byte of that value is ASCII and it is a valid media
-/// type, and else that file has the media type of its name. The section
-/// "Status" gives the responses that the adapter builds in place of the
+/// of its page that has no metadata the media type of its name. The last
+/// `Content-Type` set in the context of `file_and_error_handler_with_context`
+/// for the file that it finds selects the media type of that file, whatever
+/// status that context set, if each byte of that value is ASCII and it is a
+/// valid media type, and else that file has the media type of its name. The
+/// section "Status" gives the responses that the adapter builds in place of the
 /// response of a stored file. The response of a render of a static
 /// route that set an error status, `4xx` or `5xx`, has
 /// `Content-Type: text/html; charset=utf-8` before the fields set here join
@@ -214,6 +213,21 @@ impl ResponseParts {
 /// finds or refuses with `406`, and of a server function, and for the
 /// published or inline page of a render of a static route; the service of a
 /// WebSocket server function takes them for its `101`.
+/// For a page other than the page of a render of a static route, the adapter
+/// takes them once the first chunk of the HTML of the page is ready, or as it
+/// answers in place of a page whose render stopped before that chunk was
+/// ready. That chunk is ready only once each blocking resource that the page
+/// created before the adapter first waited for a resource has loaded. For a
+/// page that the adapter renders whole before it answers, a page of a route
+/// of `SsrMode::Async`, of `render_app_async` or of
+/// `render_app_async_with_context`, and for the shell of the file fallback,
+/// that chunk holds the whole render of the page. A render of a static route
+/// takes them for the page that it publishes or returns inline, once that
+/// whole page is rendered. So a write that a page makes before that chunk is
+/// ready, also with the data of such a blocking resource, is a write to open
+/// options, and a write that it makes afterwards, such as in the content of
+/// a `Suspense` whose resource loads once that chunk is ready, is a write to
+/// committed options.
 /// [`is_committed`](Self::is_committed) tells whether the options are
 /// committed, and [`snapshot`](Self::snapshot) returns `None` once they are.
 /// A write to committed options is not applied, and the first such write

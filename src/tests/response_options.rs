@@ -517,6 +517,10 @@ enum Entry {
     /// A static route whose render sets `404`, which the generation does
     /// not publish.
     InlineStatic,
+    /// That published static route, with a `<Suspense>` whose resource
+    /// loads by itself; its view keeps the options again once the resource
+    /// loaded.
+    SuspendedStatic,
 }
 
 #[server(name = KeepsItsOptions, prefix = "/committing", endpoint = "keeps", server = crate::NtexServerFnBackend)]
@@ -596,7 +600,7 @@ fn first_read_by(entry: Entry) -> Vec<Option<Parts>> {
 /// its options in `kept`, and the status of its answer; or the static
 /// generation of `entry`, and `None`.
 async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
-    if let Entry::PublishedStatic | Entry::InlineStatic = entry {
+    if let Entry::PublishedStatic | Entry::InlineStatic | Entry::SuspendedStatic = entry {
         generated(entry, kept).await;
         return None;
     }
@@ -671,7 +675,10 @@ async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
             ))
             .await
         }
-        Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
+        Entry::SuspendedPage
+        | Entry::PublishedStatic
+        | Entry::InlineStatic
+        | Entry::SuspendedStatic => {
             unreachable!("answered above")
         }
     };
@@ -689,7 +696,10 @@ async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
         Entry::WebSocket | Entry::WebSocketService => {
             support::ws::handshake(KeepsItsOptionsOverWebSocket::PATH)
         }
-        Entry::SuspendedPage | Entry::PublishedStatic | Entry::InlineStatic => {
+        Entry::SuspendedPage
+        | Entry::PublishedStatic
+        | Entry::InlineStatic
+        | Entry::SuspendedStatic => {
             unreachable!("answered above")
         }
     };
@@ -780,7 +790,10 @@ async fn suspended(kept: Kept) -> u16 {
 }
 
 /// The static generation of the route `/kept`, whose view keeps its
-/// options in `kept`, and sets `404` for [`Entry::InlineStatic`].
+/// options in `kept`, and sets the status `NOT_FOUND` for
+/// [`Entry::InlineStatic`]. For [`Entry::SuspendedStatic`], the view of a
+/// `<Suspense>` of the route keeps the options again on its first run, once
+/// its resource loaded.
 async fn generated(entry: Entry, kept: Kept) {
     use leptos_router::{
         SsrMode,
@@ -790,10 +803,13 @@ async fn generated(entry: Entry, kept: Kept) {
     };
     let site = crate::tests::support::root::TempRoot::new("response_options_commit_static");
     let not_found = matches!(entry, Entry::InlineStatic);
+    let suspends = matches!(entry, Entry::SuspendedStatic);
+    let first_run = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let app = {
         let kept = kept.clone();
         move || {
             let kept = kept.clone();
+            let first_run = Arc::clone(&first_run);
             view! {
                 <Router>
                     <Routes fallback=|| view! { <p>"not found"</p> }>
@@ -806,7 +822,27 @@ async fn generated(entry: Entry, kept: Kept) {
                                     expect_context::<crate::ResponseOptions>()
                                         .set_status(StatusCode::NOT_FOUND);
                                 }
-                                view! { <p>"kept"</p> }
+                                let suspended = suspends.then(|| {
+                                    let resource = Resource::new(|| (), |_| async {});
+                                    let kept = kept.clone();
+                                    let first_run = Arc::clone(&first_run);
+                                    view! {
+                                        <Suspense fallback=|| view! { <p>"waiting"</p> }>
+                                            {move || {
+                                                let kept = kept.clone();
+                                                let first_run = Arc::clone(&first_run);
+                                                Suspend::new(async move {
+                                                    resource.await;
+                                                    if first_run.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                                        kept.keep();
+                                                    }
+                                                    view! { <p>"resolved"</p> }
+                                                })
+                                            }}
+                                        </Suspense>
+                                    }
+                                });
+                                view! { <p>"kept"</p> {suspended} }
                             }
                         />
                     </Routes>
@@ -903,13 +939,22 @@ lets_expect! {
                     equal(Seen { status: None, kept: vec![(false, true)] })
                 }
             }
+
+            when a_suspense_of_its_page_resolves_once_its_resource_is_loaded {
+                let entry = Entry::SuspendedStatic;
+                to are_open_in_the_fragment_and_committed_once_the_generation_returns {
+                    equal(Seen { status: None, kept: vec![(false, true), (false, true)] })
+                }
+            }
         }
     }
 }
 
 // A handler of the application that runs the service of a WebSocket
 // function provides options of its own, so `Entry::WebSocketService` gives
-// no options of the adapter and is left out here.
+// no options of the adapter and is left out here. `Entry::SuspendedStatic`
+// is left out as well: its page reads its options first as the page of
+// `Entry::PublishedStatic` does.
 lets_expect! {
     expect(first_read_by(entry)) as the_options_that_an_entry_gives_its_application {
         let entry = Entry::Page;

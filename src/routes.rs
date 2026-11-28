@@ -851,11 +851,32 @@ impl NtexRouteListing {
 /// destructions of application code that the adapter makes on another thread,
 /// where that code starts no walk of these functions:
 ///
-/// - the calls and polls of the code of a page of a route of
-///   `leptos_routes_service*`, [`LeptosRoutes`](crate::LeptosRoutes) or
-///   [`register_leptos_routes`](crate::register_leptos_routes) rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async`, and
-///   the `on_cleanup` hooks that run as the adapter cleans up the root Owner
-///   of such a page;
+/// - the code that the application gave for a route or a service, or to
+///   [`handle_response_inner`](crate::handle_response_inner), as it runs in
+///   each poll and in the destruction of the future with which a route that a
+///   function of this crate builds answers a request or that
+///   `handle_response_inner` returns, and in a run of a service that
+///   [`get_server_fn_service`](crate::get_server_fn_service) returned and in
+///   the polls and the destruction of the future of that run, such as
+///   the code of a page of a route of `leptos_routes_service*`,
+///   [`LeptosRoutes`](crate::LeptosRoutes) or
+///   [`register_leptos_routes`](crate::register_leptos_routes), of a page of a
+///   `render_app_*` route and of the shell of the file fallback, the
+///   additional context of a route, also for a file that
+///   `file_and_error_handler_with_context` finds, and a server function with
+///   its middleware;
+/// - the polls and the destruction of the body of the response of such a
+///   route, and of the streams of the regeneration of a static route;
+/// - the polls and the destruction of a task spawned through
+///   [`NtexExecutor`](crate::NtexExecutor) or through the `Server::spawn` of
+///   [`NtexServerFnBackend`](crate::NtexServerFnBackend), and of the task in
+///   which the adapter renders the page of a static route for a request, and
+///   the destruction of the payload of a panic of such a task;
+/// - the `on_cleanup` hooks that run as the adapter cleans up the root Owner
+///   of such a page, of a server function or of the render of a static route;
+/// - the call of the function of a [`PanicResponse`](crate::PanicResponse)
+///   registered with `App::with_config`, and the polls of the body of its
+///   response;
 /// - the polls and the destruction, also before its first poll, of the future
 ///   of [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate),
 ///   which destroy the values of the application that the generator holds;
@@ -867,18 +888,13 @@ impl NtexRouteListing {
 ///   `leptos_routes_service*`, `LeptosRoutes` or `register_leptos_routes` for
 ///   the listing of a static route;
 /// - the destruction, as a `leptos_routes_service*` function, a method of
-///   `LeptosRoutes` or [`register_leptos_routes`](crate::register_leptos_routes)
-///   returns, of the app that it takes with no listing and of a listing that
-///   it takes excluded;
-/// - the destruction of the function of a
-///   [`PanicResponse`](crate::PanicResponse) registered with `App::with_config`, as
-///   ntex drops the service of the application;
+///   `LeptosRoutes` or `register_leptos_routes` returns, of the app that it
+///   takes with no listing and of a listing that it takes excluded;
+/// - the destruction of the function of a `PanicResponse` registered with
+///   `App::with_config`, as ntex drops the service of the application;
 /// - the destruction of the middleware of the function of a service that
-///   [`get_server_fn_service`](crate::get_server_fn_service) returned, as the
-///   service is dropped after a run of it;
-/// - the destruction of the payload of a panic of a task spawned through
-///   `leptos::task::spawn_local` that [`NtexExecutor`](crate::NtexExecutor)
-///   runs.
+///   `get_server_fn_service` returned, as the service is dropped after a run
+///   of it.
 ///
 /// The walk waits until that thread returns from the outermost of them, so a
 /// resource that such code creates loads, and a call or poll of the code of
@@ -897,14 +913,25 @@ impl NtexRouteListing {
 /// for example by calling `LeptosRoutes::leptos_routes`, by polling or dropping
 /// the future of `StaticRouteGenerator::try_generate`, or by dropping a service
 /// or a value that the list names: that call, poll or destruction waits until
-/// the walk ends.
+/// the walk ends. Nor make application code that the adapter runs block its
+/// thread until another of these calls, polls and destructions has run on
+/// another thread: when a walk of these functions starts on a third thread
+/// meanwhile, the walk waits for the first thread, the other call, poll or
+/// destruction may wait for the walk, and then none of the three goes on.
 ///
 /// The list above does not name these: the destruction of a
 /// [`NtexRouteListing`] or a [`StaticRouteGenerator`] that the application
 /// holds or drops, with the values of the application that it holds; the
 /// destruction of a value of the application in a copy that the application
 /// keeps itself; a walk of `RouteList::generate` of `leptos_router` that the
-/// application calls directly, which is no walk of these functions.
+/// application calls directly, which is no walk of these functions; the call
+/// with which the task of the connection of a WebSocket server function
+/// builds, in the input error type of the function, the terminal input error
+/// that the rustdoc of `try_into_websocket` of
+/// [`NtexRequest`](crate::NtexRequest) gives, and the destruction in that
+/// task of the messages that the function gave its outgoing stream; the
+/// calls that the adapter makes of a subscriber of `tracing`, such as around
+/// each poll and the destruction of the future of a route.
 /// [`try_init_executor`] says when a resource that a task of an executor
 /// other than [`NtexExecutor`](crate::NtexExecutor) creates during a walk of
 /// these functions on another thread does not load.
