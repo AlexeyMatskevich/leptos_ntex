@@ -344,7 +344,14 @@ installation of a policy while they run, and a policy while the policy lives.
 directory `site_pkg_dir` under `site_root` when it first reads a file. The
 later reads of the handlers, static routes and `site_pkg_dir_service` open
 files and stored pages through the directory taken then; while no directory
-could be opened, each read tries to open it again. A read of a file by
+could be opened, each read tries to open it again. On Unix targets, when one
+of these reads cannot open the file that its lookup found because the name of
+the file is then a symlink, or cannot open it while the name of a directory on
+its path below the directory that it reads has become a symlink since the
+lookup, the read looks the
+path up again and answers as a read that starts after that change does; a
+second such failure is answered as for a path whose entry is not a regular
+file. A read of a file by
 `file_and_error_handler`, `file_and_error_handler_with_context` or
 `site_pkg_dir_service` that fails with an error other than one that says that
 no regular file is at the path that it reads in the served directory, or

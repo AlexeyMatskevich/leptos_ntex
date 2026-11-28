@@ -90,6 +90,40 @@ mod imp {
         (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32
     }
 
+    /// The entry `name` of `dir`, opened for reading by `openat` with
+    /// `O_NONBLOCK` and `O_NOFOLLOW`; `InvalidInput` when `name` is not one
+    /// normal component.
+    pub(crate) fn open_entry(dir: &Dir, name: &OsStr) -> io::Result<fs::File> {
+        use rustix::fs::{Mode, OFlags};
+        if Path::new(name).file_name() != Some(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not the name of an entry",
+            ));
+        }
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        Ok(rustix::fs::openat(dir, name, flags, Mode::empty())?.into())
+    }
+
+    /// What `openat` with `O_NOFOLLOW` gives for a symlink at the name, as
+    /// cap-primitives 4.0.3 reads it in src/rustix/fs/open_unchecked.rs:
+    /// `ELOOP`.
+    #[cfg(not(any(target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd")))]
+    const SYMLINK_OPEN_ERROR: rustix::io::Errno = rustix::io::Errno::LOOP;
+
+    /// `EMLINK`, on FreeBSD and DragonFly.
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    const SYMLINK_OPEN_ERROR: rustix::io::Errno = rustix::io::Errno::MLINK;
+
+    /// `EFTYPE`, on NetBSD.
+    #[cfg(target_os = "netbsd")]
+    const SYMLINK_OPEN_ERROR: rustix::io::Errno = rustix::io::Errno::FTYPE;
+
+    /// Whether `error` is `SYMLINK_OPEN_ERROR`.
+    pub(crate) fn names_a_symlink(error: &io::Error) -> bool {
+        rustix::io::Errno::from_io_error(error) == Some(SYMLINK_OPEN_ERROR)
+    }
+
     /// The error `ELOOP`, of too many symlinks in a path.
     pub(crate) fn too_many_links() -> io::Error {
         rustix::io::Errno::LOOP.into()
@@ -333,6 +367,17 @@ mod imp {
 
     /// Leaves `options` as they are.
     pub(crate) fn unfollowed_by_path(_options: &mut fs::OpenOptions) {}
+
+    /// The entry `name` of `dir`, opened by [`Dir::open`], which follows a
+    /// symlink at `name`.
+    pub(crate) fn open_entry(dir: &Dir, name: &OsStr) -> io::Result<fs::File> {
+        dir.open(name).map(cap_std::fs::File::into_std)
+    }
+
+    /// `false`.
+    pub(crate) fn names_a_symlink(_error: &io::Error) -> bool {
+        false
+    }
 
     /// An error of the kind `Other`, of too many symlinks in a path.
     pub(crate) fn too_many_links() -> io::Error {

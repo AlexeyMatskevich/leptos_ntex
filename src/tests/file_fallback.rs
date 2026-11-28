@@ -4080,3 +4080,139 @@ mod lookup {
         }
     }
 }
+
+/// What `file_and_error_handler` answers for a file whose entry, or the
+/// directory of the entry, a value of `Taken` takes after a lookup.
+#[cfg(all(test, unix))]
+mod taken_after_the_lookup {
+    use super::*;
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    use crate::tests::support::taken::Taken;
+    use std::{io, path::Path};
+
+    /// The status, `Content-Type` and `Content-Encoding` of an answer, and
+    /// its body when the status is 200: the body of the shell holds a nonce.
+    type Answer = (u16, Option<String>, Option<String>, Option<String>);
+
+    /// The answer of `file_and_error_handler` at `/{tail}*` to a `GET` of
+    /// `/folder/file.txt`, with `Accept-Encoding: <accept>` when `accept` is
+    /// set, over a site `site` below a new temporary root `parent`, when
+    /// `change` is given `parent` after the locate of the path `after` below
+    /// the site, or, for `None`, before the request.
+    ///
+    /// `site` holds the directories `folder` and `other`, each with
+    /// `file.txt`, `target.css`, `file.txt.br` and `target.css.br`, which
+    /// hold `<DIR>-FILE`, `<DIR>-TARGET`, `<DIR>-FILE-BR` and
+    /// `<DIR>-TARGET-BR` with `<DIR>` `FOLDER` or `OTHER`; `outside`, next to
+    /// `site`, holds `file.txt` ("OUTSIDE").
+    async fn answer(
+        change: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+        after: Option<&'static str>,
+        accept: Option<&'static str>,
+    ) -> Answer {
+        let parent = crate::tests::support::root::TempRoot::new("taken_file");
+        let site = parent.join("site");
+        for (dir, name) in [("folder", "FOLDER"), ("other", "OTHER")] {
+            let dir = site.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("file.txt"), format!("{name}-FILE")).unwrap();
+            std::fs::write(dir.join("target.css"), format!("{name}-TARGET")).unwrap();
+            std::fs::write(dir.join("file.txt.br"), format!("{name}-FILE-BR")).unwrap();
+            std::fs::write(dir.join("target.css.br"), format!("{name}-TARGET-BR")).unwrap();
+        }
+        std::fs::create_dir(parent.join("outside")).unwrap();
+        std::fs::write(parent.join("outside/file.txt"), "OUTSIDE").unwrap();
+        let (changed, changes) = std::sync::mpsc::channel();
+        let change = {
+            let parent = parent.to_path_buf();
+            move || {
+                change(&parent)?;
+                changed.send(()).map_err(io::Error::other)
+            }
+        };
+        let _armed = match after {
+            Some(below) => Some(arm_blocking(
+                BlockingStep::EntryLocated,
+                Key::path(&site.canonicalize().unwrap().join(below)),
+                BlockingAction::Run(Box::new(change)),
+            )),
+            None => {
+                change().expect("the site changes before the request");
+                None
+            }
+        };
+        let options = LeptosOptions::builder()
+            .output_name("taken_file")
+            .site_root(site.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let app = test::init_service(
+            NtexApp::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .route(
+                    "/{tail}*",
+                    crate::file_and_error_handler(|_: LeptosOptions| {
+                        view! { <h1>"Not Found Shell"</h1> }
+                    }),
+                ),
+        )
+        .await;
+        let mut request = test::TestRequest::with_uri("/folder/file.txt");
+        if let Some(accept) = accept {
+            request = request.header(header::ACCEPT_ENCODING, accept);
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let status = response.status().as_u16();
+        let content_type = field(response.headers(), header::CONTENT_TYPE);
+        let encoding = field(response.headers(), header::CONTENT_ENCODING);
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        changes.try_recv().expect("the site changes");
+        (
+            status,
+            content_type,
+            encoding,
+            (status == 200).then_some(body),
+        )
+    }
+
+    /// The values of `Taken` at `folder/file.txt` for which [`answer`] after
+    /// the locate of `folder/file.txt` is not [`answer`] before the request.
+    async fn unlike_a_later_request() -> Vec<Taken> {
+        let mut unlike = Vec::new();
+        for taken in Taken::ALL {
+            let change = move |parent: &Path| {
+                taken.take(
+                    &parent.join("site"),
+                    &parent.join("outside"),
+                    "file.txt",
+                    "target.css",
+                )
+            };
+            if answer(change, Some("folder/file.txt"), None).await
+                != answer(change, None, None).await
+            {
+                unlike.push(taken);
+            }
+        }
+        unlike
+    }
+
+    /// Puts a symlink to `../other/target.css.br` at `folder/file.txt.br` of
+    /// the site below `parent`.
+    fn br_sibling_relinked(parent: &Path) -> io::Result<()> {
+        let at = parent.join("site/folder/file.txt.br");
+        std::fs::remove_file(&at)?;
+        std::os::unix::fs::symlink("../other/target.css.br", &at)
+    }
+
+    lets_expect! {
+        expect(support::runtime::run(unlike_a_later_request)) as a_file_whose_entry_or_its_directory_is_taken_after_its_lookup {
+            to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
+        }
+        expect(support::runtime::run(|| answer(br_sibling_relinked, Some("folder/file.txt.br"), Some("br")))) as a_br_sibling_that_a_symlink_to_another_directory_replaces_after_its_lookup {
+            to is_answered_as_a_request_after_the_change {
+                equal((200, Some("text/plain".to_owned()), Some("br".to_owned()), Some("OTHER-TARGET-BR".to_owned())))
+            }
+        }
+    }
+}

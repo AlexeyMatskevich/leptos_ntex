@@ -2,8 +2,8 @@ about = "the look at the name of an open that failed does not follow symlinks, s
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
-    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_can_no_longer_be_read::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_fails",
-    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_is_absent",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_can_no_longer_be_read::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_fails",
+    "fs_boundary::specs::expect_the_read_located_entry::when_the_file_was_removed::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_is_absent",
 ]
 
 [[edit]]

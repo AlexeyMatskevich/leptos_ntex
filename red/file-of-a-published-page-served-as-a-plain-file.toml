@@ -46,8 +46,8 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        Pairing::Plain => chosen,\n        Pairing::Page => Asset::Missing,\n        Pairing::Failed(error) => Asset::Failed(error),\n"
-replace = "        Pairing::Plain | Pairing::Page | Pairing::Failed(_) => chosen,\n"
+find = "            Pairing::Plain => chosen,\n            Pairing::Page => Asset::Missing,\n            Pairing::Failed(error) => Asset::Failed(error),\n"
+replace = "            Pairing::Plain | Pairing::Page | Pairing::Failed(_) => chosen,\n"
 
 [[edit]]
 file = "src/files.rs"

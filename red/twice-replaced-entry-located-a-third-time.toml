@@ -1,0 +1,11 @@
+about = "a read of a located file locates it a third time after a second replaced open, in place of refusing it"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_a_symlink_replaces_after_each_locate::to_is_refused_after_two_locates",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        read(&self.locate(relative)?).map_err(|Replaced(error)| OpenFault::Refused(error))\n"
+replace = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?).map_err(|Replaced(error)| OpenFault::Refused(error))\n"

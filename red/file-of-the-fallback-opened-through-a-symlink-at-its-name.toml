@@ -1,0 +1,11 @@
+about = "the open of a located file follows a symlink at its name, so it reads what a symlink that took the name after the locate names"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_whose_entry_or_its_directory_is_taken_after_its_lookup::to_is_answered_as_a_request_after_the_change",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
+replace = "OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC"

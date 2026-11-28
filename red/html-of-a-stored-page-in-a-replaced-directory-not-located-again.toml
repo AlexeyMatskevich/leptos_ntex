@@ -1,0 +1,11 @@
+about = "the open of a located file does not look at the directories of its path, so a symlink that took the place of its removed directory gives an absence in place of a second locate"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "|| self.behind_a_new_link() => {"
+replace = "|| (false && self.behind_a_new_link()) => {"

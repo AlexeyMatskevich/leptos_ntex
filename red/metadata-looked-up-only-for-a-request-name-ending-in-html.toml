@@ -9,10 +9,10 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {\n        return chosen;\n    }\n"
-replace = "    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable)\n        || !asset\n            .relative()\n            .as_path()\n            .to_string_lossy()\n            .ends_with(\".html\")\n    {\n        return chosen;\n    }\n"
+find = "        if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {\n            return Ok(chosen);\n        }\n"
+replace = "        if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable)\n            || !asset\n                .relative()\n                .as_path()\n                .to_string_lossy()\n                .ends_with(\".html\")\n        {\n            return Ok(chosen);\n        }\n"
 
 [[edit]]
 file = "src/files.rs"
-find = "        return match opened_for_response(&located) {\n"
-replace = "        let html = asset\n            .relative()\n            .as_path()\n            .to_string_lossy()\n            .ends_with(\".html\");\n        let opened = if html {\n            opened_for_response(&located)\n        } else {\n            located.open().map_err(Unopened::Fault)\n        };\n        return match opened {\n"
+find = "            return Ok(match opened_for_response(located) {\n"
+replace = "            let html = asset\n                .relative()\n                .as_path()\n                .to_string_lossy()\n                .ends_with(\".html\");\n            let opened = if html {\n                opened_for_response(located)\n            } else {\n                located.open().map_err(|error| match error {\n                    crate::fs_boundary::OpenError::Replaced(replaced) => Unopened::Replaced(replaced),\n                    crate::fs_boundary::OpenError::Fault(fault) => Unopened::Fault(fault),\n                })\n            };\n            return Ok(match opened {\n"

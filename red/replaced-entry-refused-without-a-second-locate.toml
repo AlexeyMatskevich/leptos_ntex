@@ -1,0 +1,15 @@
+about = "a read of a located file refuses it when its open finds it replaced by a symlink, in place of locating it again"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_reads_the_target",
+    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file::to_reads_the_target",
+    "fs_boundary::specs::expect_the_read_located_entry::when_an_absolute_symlink_to_a_file_of_the_root_replaced_the_file::to_reads_the_target",
+    "fs_boundary::specs::expect_a_read_whose_entry_a_symlink_replaces_after_each_locate::to_is_refused_after_two_locates",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?)"
+replace = "        read(&self.locate(relative)?)"

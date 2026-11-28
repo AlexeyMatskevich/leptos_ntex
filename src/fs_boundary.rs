@@ -546,43 +546,68 @@ impl Directory {
     /// canonical path that [`Directory::canonical_below`] gives for
     /// `relative`, and is not a regular file unless the metadata that it
     /// gives is the one of a regular file. [`OpenFault::of`] classifies the
-    /// error of the step that fails.
-    pub(crate) fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
+    /// error of the step that fails. [`Directory::read`] is its entry.
+    fn locate(&self, relative: &crate::path::Relative) -> Result<Located<'_>, OpenFault> {
         self.locate_path(relative.as_path())
+    }
+
+    /// What `read` gives for the file that [`Directory::locate`] finds for
+    /// `relative`; after [`Replaced`], what it gives for the file of a second
+    /// locate, whose [`Replaced`] is [`OpenFault::Refused`].
+    pub(crate) fn read<T>(
+        &self,
+        relative: &crate::path::Relative,
+        read: impl Fn(&Located<'_>) -> Result<T, Replaced>,
+    ) -> Result<T, OpenFault> {
+        if let Ok(value) = read(&self.locate(relative)?) {
+            return Ok(value);
+        }
+        read(&self.locate(relative)?).map_err(|Replaced(error)| OpenFault::Refused(error))
     }
 
     /// The regular file `<name>.<extension>` next to the file of `located`,
     /// found as [`Directory::locate`] finds a file.
-    pub(crate) fn sibling(&self, located: &Located, extension: &str) -> Result<Located, OpenFault> {
+    pub(crate) fn sibling(
+        &self,
+        located: &Located<'_>,
+        extension: &str,
+    ) -> Result<Located<'_>, OpenFault> {
         let mut path = located.entry.clone().into_os_string();
         path.push(".");
         path.push(extension);
         self.locate_path(Path::new(&path))
     }
 
-    fn locate_path(&self, path: &Path) -> Result<Located, OpenFault> {
+    fn locate_path(&self, path: &Path) -> Result<Located<'_>, OpenFault> {
         self.located(path).map_err(OpenFault::of)
     }
 
-    fn located(&self, path: &Path) -> io::Result<Located> {
-        let (dir, name, entry) = self.directory_of(path)?;
+    fn located(&self, path: &Path) -> io::Result<Located<'_>> {
+        let (dir, name, entry, links) = self.directory_of(path)?;
         let metadata = dir.symlink_metadata(&name)?;
-        let (dir, name, entry) = if metadata.is_symlink() {
+        let (dir, name, entry, links) = if metadata.is_symlink() {
             let (target, followed) = self.canonical_below(path)?;
             if !followed.is_file() {
                 return Err(not_regular());
             }
             self.directory_of(&target)?
         } else if metadata.is_file() {
-            (dir, name, entry)
+            (dir, name, entry, links)
         } else {
             return Err(not_regular());
         };
+        #[cfg(test)]
+        crate::checkpoint::blocking(
+            crate::checkpoint::BlockingStep::EntryLocated,
+            crate::checkpoint::Key::path(&self.canonical.join(path)),
+        )?;
         Ok(Located {
+            root: self,
             path: self.canonical.join(&entry),
             dir,
             name,
             entry,
+            links,
         })
     }
 
@@ -591,20 +616,34 @@ impl Directory {
     /// entry in it, and the path of the entry below the root: the name
     /// under the path that names the directory, or the name alone when that
     /// path is `.`. A path without a last name is the root, which is not a
-    /// regular file.
-    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString, PathBuf)> {
+    /// regular file. Last, the directories of `path` that were symlinks.
+    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString, PathBuf, Vec<PathBuf>)> {
         let name = path.file_name().ok_or_else(not_regular)?;
         let parent = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
+        let mut links = Vec::new();
+        if parent != Path::new(".") {
+            let mut prefix = PathBuf::new();
+            for component in parent.components() {
+                prefix.push(component);
+                if self
+                    .dir
+                    .symlink_metadata(&prefix)
+                    .is_ok_and(|metadata| metadata.is_symlink())
+                {
+                    links.push(prefix.clone());
+                }
+            }
+        }
         let (dir, named) = self.named_dir_below(parent)?;
         let entry = if named == Path::new(".") {
             PathBuf::from(name)
         } else {
             named.join(name)
         };
-        Ok((dir, name.to_os_string(), entry))
+        Ok((dir, name.to_os_string(), entry, links))
     }
 }
 
@@ -885,7 +924,9 @@ impl Hash for RootKey {
 }
 
 /// A regular file below a site root, as [`Directory::locate`] found it.
-pub(crate) struct Located {
+pub(crate) struct Located<'a> {
+    /// The directory that found it.
+    root: &'a Directory,
     /// The directory that holds the entry, opened through the root.
     dir: Dir,
     /// The name of the entry in `dir`.
@@ -894,13 +935,42 @@ pub(crate) struct Located {
     entry: PathBuf,
     /// `entry` under the canonical path of the root.
     path: PathBuf,
+    /// Directories of the path that were symlinks at the locate.
+    links: Vec<PathBuf>,
 }
 
-impl Located {
-    /// Opens the file, as [`Opened::regular`] opens it; [`OpenFault::of`]
-    /// classifies its error.
-    pub(crate) fn open(&self) -> Result<Opened, OpenFault> {
-        Opened::regular(&self.dir, Path::new(&self.name)).map_err(OpenFault::of)
+impl Located<'_> {
+    /// Opens the file with [`crate::platform::open_entry`], checked as
+    /// [`Opened::regular`] checks its open, with [`OpenFault::of`] of an
+    /// error. A failed open is [`OpenError::Replaced`] instead when
+    /// [`crate::platform::names_a_symlink`] holds for its error or
+    /// [`Located::behind_a_new_link`] holds.
+    pub(crate) fn open(&self) -> Result<Opened, OpenError> {
+        let opened = match crate::platform::open_entry(&self.dir, &self.name) {
+            Err(error) if crate::platform::names_a_symlink(&error) || self.behind_a_new_link() => {
+                return Err(OpenError::Replaced(Replaced(error)));
+            }
+            opened => opened,
+        };
+        Opened::checked(&self.dir, Path::new(&self.name), opened)
+            .map_err(|error| OpenError::Fault(OpenFault::of(error)))
+    }
+
+    /// Whether a directory of the path of the entry below the root, looked
+    /// at without following it, is a symlink not in [`Located::links`].
+    fn behind_a_new_link(&self) -> bool {
+        let mut prefix = PathBuf::new();
+        self.entry.parent().is_some_and(|parent| {
+            parent.components().any(|component| {
+                prefix.push(component);
+                !self.links.contains(&prefix)
+                    && self
+                        .root
+                        .dir
+                        .symlink_metadata(&prefix)
+                        .is_ok_and(|metadata| metadata.is_symlink())
+            })
+        })
     }
 
     /// The directory that holds the entry.
@@ -920,13 +990,28 @@ impl Located {
     }
 }
 
-/// Why [`Directory::locate`] or [`Located::open`] gives no file, with the
-/// error of the step that failed.
+/// What [`Located::open`] gives for an entry that a symlink replaced.
+#[must_use]
+#[derive(Debug)]
+pub(crate) struct Replaced(io::Error);
+
+/// Why [`Located::open`] gives no file.
+#[derive(Debug)]
+pub(crate) enum OpenError {
+    /// See [`Located::open`].
+    Replaced(Replaced),
+    /// Any other error.
+    Fault(OpenFault),
+}
+
+/// Why [`Directory::read`], [`Directory::sibling`] or [`Located::open`]
+/// gives no file, with the error of the step that failed.
 #[derive(Debug)]
 pub(crate) enum OpenFault {
     /// An error that [`OpenFault::of`] takes for an absent entry.
     Absent(io::Error),
-    /// An error that [`OpenFault::of`] takes for a refused entry.
+    /// An error that [`OpenFault::of`] takes for a refused entry, or the
+    /// error of a second [`Replaced`] in [`Directory::read`].
     Refused(io::Error),
     /// Any other error.
     Failed(io::Error),
@@ -1039,7 +1124,7 @@ pub(crate) fn existing_prefix(
 }
 
 /// A regular file opened for reading, with the status of the file that
-/// [`Opened::regular`] read when it opened it.
+/// [`Opened::regular`] or [`Located::open`] read when it opened it.
 pub(crate) struct Opened {
     pub(crate) file: fs::File,
     pub(crate) metadata: fs::Metadata,
@@ -1057,8 +1142,15 @@ impl Opened {
         let mut options = OpenOptions::new();
         options.read(true);
         crate::platform::nonblocking(&mut options);
-        let file = match dir.open_with(path, &options) {
-            Ok(file) => file.into_std(),
+        let opened = dir.open_with(path, &options);
+        Self::checked(dir, path, opened.map(cap_std::fs::File::into_std))
+    }
+
+    /// `opened`, of `path` in `dir`, checked as [`Opened::regular`] checks
+    /// its open.
+    fn checked(dir: &Dir, path: &Path, opened: io::Result<fs::File>) -> io::Result<Self> {
+        let file = match opened {
+            Ok(file) => file,
             Err(error) => {
                 #[cfg(test)]
                 crate::checkpoint::blocking(

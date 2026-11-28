@@ -23,6 +23,8 @@ pub mod root;
 pub mod runtime;
 pub mod server_fns;
 pub mod surface;
+#[cfg(unix)]
+pub mod taken;
 pub mod thread_end;
 pub mod wire;
 pub mod ws;

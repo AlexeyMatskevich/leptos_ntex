@@ -330,6 +330,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::SiteRootOpening
         | BlockingStep::LockEntryClassified
         | BlockingStep::OpenFailed
+        | BlockingStep::EntryLocated
         | BlockingStep::EntryLookedUp
         | BlockingStep::Inventory(_) => (),
     }

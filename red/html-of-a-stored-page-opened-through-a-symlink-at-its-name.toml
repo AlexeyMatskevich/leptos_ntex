@@ -1,0 +1,11 @@
+about = "the open of a located file follows a symlink at its name, so it reads what a symlink that took the name after the locate names"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
+replace = "OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC"

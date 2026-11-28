@@ -109,12 +109,18 @@ pub(crate) enum BlockingStep {
     /// of the directory capability that the entry is looked up through, or
     /// the path of the directory that names the entry.
     LockEntryClassified,
-    /// The open of [`Opened::regular`] failed, and its error is classified
-    /// next; the key is the [`Key::address`] of the directory capability
-    /// that the entry is opened through.
+    /// The open of [`Opened::regular`] or [`Located::open`] failed, and its
+    /// error is classified next; the key is the [`Key::address`] of the
+    /// directory capability that the entry is opened through.
     ///
     /// [`Opened::regular`]: crate::fs_boundary::Opened::regular
+    /// [`Located::open`]: crate::fs_boundary::Located::open
     OpenFailed,
+    /// `Directory::locate` or `Directory::sibling` found a regular file and
+    /// hands it on next; the key is the path that it was given, under the
+    /// canonical path of the directory. An error of the action is one of
+    /// the locate.
+    EntryLocated,
     /// [`crate::platform::stored_entry_name`] looked its entry up, and lists
     /// the directory of the entry next; the key is the [`Key::Object`] of
     /// the directory.

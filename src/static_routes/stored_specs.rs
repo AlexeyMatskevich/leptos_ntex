@@ -862,3 +862,112 @@ mod outcome {
         }
     }
 }
+
+/// What the read of a stored page gives when a value of `Taken` takes its
+/// HTML, or the directory of the page, after a lookup of the HTML.
+#[cfg(all(test, unix))]
+mod taken_after_the_lookup {
+    use super::*;
+    use crate::checkpoint::{BlockingAction, arm_blocking};
+    use crate::tests::support::taken::Taken;
+    use std::io::Read;
+
+    /// What a read gives: the HTML and the status of the parts of the page,
+    /// or the [`Unread`] that it ends with, by its name.
+    type Page = Result<(String, Option<u16>), &'static str>;
+
+    /// What [`read_paired_static_file`] of `folder/page.html` gives in a site
+    /// root `site` below a new temporary root `parent`, when `taken` takes
+    /// the name after the locate of `folder/page.html`, or, without
+    /// `after_the_lookup`, before the read.
+    ///
+    /// The pages `/folder/page`, `/folder/target`, `/other/page` and
+    /// `/other/target` are published in `site` with the HTML `<path>-html`
+    /// and the statuses 201, 202, 203 and 204; `outside`, next to `site`,
+    /// holds `page.html` ("outside-html").
+    async fn taken_read(taken: Taken, after_the_lookup: bool) -> Page {
+        let parent = TempRoot::new("taken_page");
+        let site = parent.join("site");
+        let options = LeptosOptions::builder()
+            .output_name("taken_page")
+            .site_root(site.to_string_lossy().into_owned())
+            .build();
+        for (page, status) in [
+            ("/folder/page", StatusCode::CREATED),
+            ("/folder/target", StatusCode::ACCEPTED),
+            ("/other/page", StatusCode::NON_AUTHORITATIVE_INFORMATION),
+            ("/other/target", StatusCode::NO_CONTENT),
+        ] {
+            let response = ResponseOptions::default();
+            response.set_status(status);
+            publish(&options, Some(response), page, format!("{page}-html"))
+                .await
+                .expect("the page is published");
+        }
+        fs::create_dir(parent.join("outside")).unwrap();
+        fs::write(parent.join("outside/page.html"), "outside-html").unwrap();
+        let (took, takes) = std::sync::mpsc::channel();
+        let take = {
+            let (site, outside) = (site.clone(), parent.join("outside"));
+            move || {
+                taken.take(&site, &outside, "page.html", "target.html")?;
+                took.send(()).map_err(io::Error::other)
+            }
+        };
+        let _armed = if after_the_lookup {
+            Some(arm_blocking(
+                BlockingStep::EntryLocated,
+                Key::path(&site.canonicalize().unwrap().join("folder/page.html")),
+                BlockingAction::Run(Box::new(take)),
+            ))
+        } else {
+            take().expect("the name is taken before the read");
+            None
+        };
+        let crate::fs_boundary::Resolution::Open(root, ()) =
+            crate::fs_boundary::SiteRoot::of(&site).expect("the site root resolves")
+        else {
+            panic!("the site root exists");
+        };
+        let asset = crate::path::AssetPath::parse("folder/page.html", 0).expect("an accepted path");
+        let read = read_paired_static_file(
+            root.directory(),
+            asset.relative(),
+            publication_fixture::settled_read_moment(),
+        );
+        takes.try_recv().expect("the name is taken");
+        match read {
+            Ok((mut html, parts)) => {
+                let mut body = String::new();
+                html.read_to_string(&mut body).expect("the HTML reads");
+                Ok((
+                    body,
+                    parts
+                        .and_then(|parts| parts.status)
+                        .map(|status| status.as_u16()),
+                ))
+            }
+            Err(Unread::Absent(_)) => Err("Absent"),
+            Err(Unread::Damaged(_)) => Err("Damaged"),
+            Err(Unread::Failed(_)) => Err("Failed"),
+        }
+    }
+
+    /// The values of `Taken` at `folder/page.html` for which [`taken_read`]
+    /// after the locate gives what it does not give before the read.
+    async fn unlike_a_later_read() -> Vec<Taken> {
+        let mut unlike = Vec::new();
+        for taken in Taken::ALL {
+            if taken_read(taken, true).await != taken_read(taken, false).await {
+                unlike.push(taken);
+            }
+        }
+        unlike
+    }
+
+    lets_expect! {
+        expect(support::runtime::run(unlike_a_later_read)) as a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup {
+            to reads_what_a_read_after_the_change_reads { equal(Vec::<Taken>::new()) }
+        }
+    }
+}

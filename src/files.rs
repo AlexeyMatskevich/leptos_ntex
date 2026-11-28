@@ -465,25 +465,27 @@ fn unserved(req: &HttpRequest, dir: &Path, error: &io::Error) -> Reply {
     Reply::refused(Refusal::LookupFailed, None)
 }
 
-/// The file of `asset` under `root` for `accepted_encodings`: what
-/// [`chosen_sibling`] gives, and for `None` the file itself as
-/// [`opened_for_response`] opens it, where [`Unopened::Fault`] is the lookup
-/// that [`Asset::of_fault`] gives for its fault, [`Unopened::Page`] is
-/// [`Asset::Missing`], and [`Unopened::Failed`] is [`Asset::Failed`] with
-/// its error.
+/// The file of `asset` under `root` for `accepted_encodings`, read with
+/// [`Directory::read`]: what [`chosen_sibling`] gives, and for `None` the
+/// file itself as [`opened_for_response`] opens it, where
+/// [`Unopened::Fault`] is the lookup that [`Asset::of_fault`] gives for its
+/// fault, [`Unopened::Page`] is [`Asset::Missing`], and [`Unopened::Failed`]
+/// is [`Asset::Failed`] with its error. [`Replaced`] of either ends the
+/// attempt.
 ///
 /// When [`chosen_sibling`] gives [`Asset::Found`] or
 /// [`Asset::NotAcceptable`], [`pairing`] of the file itself is asked after
 /// it: the lookup is what [`chosen_sibling`] gave for [`Pairing::Plain`],
 /// [`Asset::Missing`] for [`Pairing::Page`], and [`Asset::Failed`] with its
 /// error for [`Pairing::Failed`]. [`Asset::of_fault`] gives the lookup for
-/// an [`OpenFault`] of [`Directory::locate`] of the file, and an error of
+/// an [`OpenFault`] of [`Directory::read`], and an error of
 /// [`Representation::of_file`] is [`Asset::Failed`].
 ///
 /// [`pairing`]: crate::static_routes::pairing
 /// [`Pairing::Plain`]: crate::static_routes::Pairing::Plain
 /// [`Pairing::Page`]: crate::static_routes::Pairing::Page
 /// [`Pairing::Failed`]: crate::static_routes::Pairing::Failed
+/// [`Replaced`]: crate::fs_boundary::Replaced
 fn open_asset(
     root: &Directory,
     asset: &crate::path::AssetPath,
@@ -497,30 +499,30 @@ fn open_asset(
     ) {
         return Asset::Failed(error);
     }
-    let located = match root.locate(asset.relative()) {
-        Ok(located) => located,
-        Err(fault) => return Asset::of_fault(fault),
-    };
-    let Some(chosen) = chosen_sibling(root, &located, accepted_encodings) else {
-        return match opened_for_response(&located) {
-            Ok(opened) => found(Representation::of_file(
-                opened,
-                located.path(),
-                Coding::Identity,
-            )),
-            Err(Unopened::Fault(fault)) => Asset::of_fault(fault),
-            Err(Unopened::Page) => Asset::Missing,
-            Err(Unopened::Failed(error)) => Asset::Failed(error),
+    root.read(asset.relative(), |located| {
+        let Some(chosen) = chosen_sibling(root, located, accepted_encodings)? else {
+            return Ok(match opened_for_response(located) {
+                Ok(opened) => found(Representation::of_file(
+                    opened,
+                    located.path(),
+                    Coding::Identity,
+                )),
+                Err(Unopened::Replaced(replaced)) => return Err(replaced),
+                Err(Unopened::Fault(fault)) => Asset::of_fault(fault),
+                Err(Unopened::Page) => Asset::Missing,
+                Err(Unopened::Failed(error)) => Asset::Failed(error),
+            });
         };
-    };
-    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {
-        return chosen;
-    }
-    match crate::static_routes::pairing(&located) {
-        Pairing::Plain => chosen,
-        Pairing::Page => Asset::Missing,
-        Pairing::Failed(error) => Asset::Failed(error),
-    }
+        if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {
+            return Ok(chosen);
+        }
+        Ok(match crate::static_routes::pairing(located) {
+            Pairing::Plain => chosen,
+            Pairing::Page => Asset::Missing,
+            Pairing::Failed(error) => Asset::Failed(error),
+        })
+    })
+    .unwrap_or_else(Asset::of_fault)
 }
 
 /// [`Asset::Found`] with the representation of `representation`, and
@@ -543,14 +545,15 @@ fn found(representation: io::Result<Representation>) -> Asset {
 /// [`OpenFault::Refused`], or [`opened_for_response`] gives
 /// [`Unopened::Fault`] with one of them or [`Unopened::Page`], is passed
 /// over; [`OpenFault::Failed`] of either and [`Unopened::Failed`] are
-/// [`Asset::Failed`] with their error. When each of these siblings is
-/// passed over, the lookup is [`Asset::NotAcceptable`] if the request
+/// [`Asset::Failed`] with their error, and [`Unopened::Replaced`] is its
+/// [`Replaced`](crate::fs_boundary::Replaced). When each of these siblings
+/// is passed over, the lookup is [`Asset::NotAcceptable`] if the request
 /// refuses `identity`, and otherwise `None`.
 fn chosen_sibling(
     root: &Directory,
-    located: &crate::fs_boundary::Located,
+    located: &crate::fs_boundary::Located<'_>,
     accepted_encodings: AcceptedEncodings,
-) -> Option<Asset> {
+) -> Result<Option<Asset>, crate::fs_boundary::Replaced> {
     for (variant, weight) in precompressed_preference(accepted_encodings) {
         if accepted_encodings
             .identity_q
@@ -568,21 +571,26 @@ fn chosen_sibling(
                 continue;
             }
             Err(Unopened::Fault(OpenFault::Failed(error)) | Unopened::Failed(error)) => {
-                return Some(Asset::Failed(error));
+                return Ok(Some(Asset::Failed(error)));
             }
+            Err(Unopened::Replaced(replaced)) => return Err(replaced),
         };
-        return Some(found(Representation::of_file(
+        return Ok(Some(found(Representation::of_file(
             opened,
             located.path(),
             Coding::Precompressed(variant),
-        )));
+        ))));
     }
 
-    (!accepted_encodings.identity).then_some(Asset::NotAcceptable)
+    Ok((!accepted_encodings.identity).then_some(Asset::NotAcceptable))
 }
 
 /// Why [`opened_for_response`] gives no file.
 enum Unopened {
+    /// [`Located::open`] of the file gave this.
+    ///
+    /// [`Located::open`]: crate::fs_boundary::Located::open
+    Replaced(crate::fs_boundary::Replaced),
     /// [`Located::open`] of the file failed with this fault.
     ///
     /// [`Located::open`]: crate::fs_boundary::Located::open
@@ -609,9 +617,13 @@ enum Unopened {
     clippy::disallowed_methods,
     reason = "the file lookup opens the file of a response here"
 )]
-fn opened_for_response(entry: &crate::fs_boundary::Located) -> Result<Opened, Unopened> {
+fn opened_for_response(entry: &crate::fs_boundary::Located<'_>) -> Result<Opened, Unopened> {
+    use crate::fs_boundary::OpenError;
     use crate::static_routes::Pairing;
-    let opened = entry.open().map_err(Unopened::Fault)?;
+    let opened = entry.open().map_err(|error| match error {
+        OpenError::Replaced(replaced) => Unopened::Replaced(replaced),
+        OpenError::Fault(fault) => Unopened::Fault(fault),
+    })?;
     #[cfg(test)]
     crate::checkpoint::blocking(
         crate::checkpoint::BlockingStep::AssetChosen,

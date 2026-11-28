@@ -1,0 +1,11 @@
+about = "a read of a located file refuses it when its open finds it replaced by a symlink, in place of locating it again"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup::to_reads_what_a_read_after_the_change_reads",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        if let Ok(value) = read(&self.locate(relative)?) {\n            return Ok(value);\n        }\n        read(&self.locate(relative)?)"
+replace = "        read(&self.locate(relative)?)"

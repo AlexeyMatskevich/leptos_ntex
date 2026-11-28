@@ -1,0 +1,12 @@
+about = "the open of a located file does not look at the directories of its path, so a symlink that took the place of its removed directory gives an absence in place of a second locate"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_was_removed_and_a_symlink_out_of_the_root_took_its_path::to_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "|| self.behind_a_new_link() => {"
+replace = "|| (false && self.behind_a_new_link()) => {"

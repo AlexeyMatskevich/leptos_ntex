@@ -1,0 +1,12 @@
+about = "the open of a located file follows a symlink at its name, so it reads what a symlink that took the name after the locate names"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_read_whose_entry_or_its_directory_is_taken_after_the_first_locate::to_gives_what_a_read_after_the_change_gives",
+    "fs_boundary::specs::expect_the_read_located_entry::when_a_symlink_out_of_the_root_replaced_the_file::to_is_refused",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
+replace = "OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC"

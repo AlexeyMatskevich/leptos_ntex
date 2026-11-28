@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "            Err(Unopened::Fault(OpenFault::Failed(error)) | Unopened::Failed(error)) => {\n                return Some(Asset::Failed(error));\n            }\n"
-replace = "            Err(Unopened::Fault(OpenFault::Failed(error))) => return Some(Asset::Failed(error)),\n            Err(Unopened::Failed(_)) => continue,\n"
+find = "            Err(Unopened::Fault(OpenFault::Failed(error)) | Unopened::Failed(error)) => {\n                return Ok(Some(Asset::Failed(error)));\n            }\n"
+replace = "            Err(Unopened::Fault(OpenFault::Failed(error))) => return Ok(Some(Asset::Failed(error))),\n            Err(Unopened::Failed(_)) => continue,\n"

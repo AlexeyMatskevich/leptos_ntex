@@ -858,8 +858,8 @@ fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
 }
 
 /// Whether src/<module>.rs of this package, read with `syn`, writes the
-/// function `name` in an inherent impl block of `owner` at its top level,
-/// outside test code. Such a function is written in that file and in no
+/// function `name` in an inherent impl block of `owner`, with or without
+/// generic arguments, at its top level, outside test code. Such a function is written in that file and in no
 /// other, since a second inherent function of that name for `owner` does
 /// not compile. Without that file, it does not hold.
 fn writes_method(module: &str, owner: &str, name: &str) -> bool {
@@ -879,7 +879,10 @@ fn writes_method(module: &str, owner: &str, name: &str) -> bool {
         };
         let of_owner = matches!(
             &*block.self_ty,
-            Type::Path(ty) if ty.qself.is_none() && ty.path.is_ident(owner)
+            Type::Path(ty) if ty.qself.is_none()
+                && ty.path.leading_colon.is_none()
+                && ty.path.segments.len() == 1
+                && ty.path.segments[0].ident == owner
         );
         !is_test(&block.attrs)
             && block.trait_.is_none()
