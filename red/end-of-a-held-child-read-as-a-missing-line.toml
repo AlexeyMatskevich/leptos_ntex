@@ -1,0 +1,11 @@
+about = "a read of a holder waits for the step deadline after its child ended without the line"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_child::when_it_ends_without_a_line::to_is_an_error_with_the_step_and_the_end_of_the_child",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            let status = self.launched.process.ended()?;\n            Some(self.next_sent().ok_or_else(|| {\n                format!(\n                    \"{step}: the child ended with {} without that line\",\n                    end(status)\n                )\n            }))\n"
+replace = "            None\n"

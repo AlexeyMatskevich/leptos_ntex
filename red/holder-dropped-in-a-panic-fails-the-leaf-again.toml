@@ -1,0 +1,11 @@
+about = "a holder that drops while its leaf panics fails the leaf again, which aborts the process"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_holder_of_a_process_that_does_not_end_dropped_while_the_leaf_panics::to_lets_the_panic_of_the_leaf_go_on",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            && !thread::panicking()\n"
+replace = ""

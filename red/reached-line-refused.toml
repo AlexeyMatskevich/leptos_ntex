@@ -1,0 +1,11 @@
+about = "reach refuses the line it awaits"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_line_reached_as_a_step_of_preparation::to_lets_the_leaf_go_on",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            Ok(sent) if sent == line => {}\n"
+replace = "            Ok(sent) if sent == line && sent.is_empty() => {}\n"

@@ -1,0 +1,11 @@
+about = "the end of a holder waits for its child without a deadline"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_end_of_a_held_child::when_it_does_not_end_within_the_deadline::to_is_killed_and_fails_the_leaf_with_its_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        self.launched.awaited(limit).code()\n"
+replace = "        let _ = limit;\n        loop {\n            if let Some(status) = self.launched.process.ended() {\n                break status.code();\n            }\n            thread::sleep(Duration::from_millis(1));\n        }\n"

@@ -3098,41 +3098,43 @@ mod publication_namespace_specs {
 #[cfg(all(test, unix))]
 mod publication_process_specs {
     use super::*;
-    use crate::tests::support::{self, root::TempRoot};
-    use lets_expect::*;
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        process::{Child, ChildStdin, Command, Stdio},
-        sync::mpsc::{self, Receiver},
+    use crate::tests::support::{
+        self,
+        process::{self, Holder},
+        root::TempRoot,
     };
+    use lets_expect::*;
+    use std::io::Read;
 
-    const CHILD_ROOT: &str = "LEPTOS_NTEX_PUBLICATION_ROOT";
-    const CHILD_SEGMENT: &str = "LEPTOS_NTEX_PUBLICATION_SEGMENT";
-    const CHILD_PAUSE: &str = "LEPTOS_NTEX_PUBLICATION_PAUSE";
-    const EVENT: &str = "STATIC_PUBLICATION ";
-    fn emit(event: &str) {
-        let mut output = std::io::stdout().lock();
-        writeln!(output, "{EVENT}{event}").unwrap();
-        output.flush().unwrap();
+    /// The case of a publisher process of the leaf: whether it pauses once
+    /// its metadata is committed, the segment of its page and its site root.
+    fn publisher(root: &Path, segment: &str, paused: bool) -> String {
+        let mode = if paused { "paused" } else { "running" };
+        format!("{mode} {segment} {}", root.display())
     }
-    fn child(root: String) -> io::Result<()> {
-        let segment = std::env::var(CHILD_SEGMENT).unwrap();
-        let paused = std::env::var_os(CHILD_PAUSE).is_some();
+
+    /// Plays the publisher process of `case`, as [`publisher`] writes it.
+    fn child(case: &str) -> io::Result<()> {
+        let mut words = case.splitn(3, ' ');
+        let (Some(mode), Some(segment), Some(root)) = (words.next(), words.next(), words.next())
+        else {
+            panic!("the case of a publisher is `<mode> <segment> <root>`, not {case:?}");
+        };
+        let paused = mode == "paused";
+        let root = root.to_owned();
         let path = Path::new(&root).join(format!("{segment}.html"));
         let _registration = paused.then(|| {
             crate::checkpoint::arm_blocking(
                 crate::checkpoint::BlockingStep::MetadataCommitted,
                 crate::checkpoint::Key::Path(path.clone()),
                 crate::checkpoint::BlockingAction::Run(Box::new(|| {
-                    emit("metadata");
-                    let mut line = String::new();
-                    let read = std::io::stdin().read_line(&mut line)?;
-                    if read == 0 {
-                        return Err(io::Error::other(
+                    process::sent("metadata");
+                    match process::told() {
+                        Some(_) => Ok(()),
+                        None => Err(io::Error::other(
                             "parent ended before releasing publication",
-                        ));
+                        )),
                     }
-                    Ok(())
                 })),
             )
         });
@@ -3148,7 +3150,7 @@ mod publication_process_specs {
                         Err(fs4::TryLockError::WouldBlock)
                     );
                     drop(lock);
-                    emit(if blocked {
+                    process::sent(if blocked {
                         "blocked=true"
                     } else {
                         "blocked=false"
@@ -3161,7 +3163,8 @@ mod publication_process_specs {
             .output_name("publication_process")
             .site_root(root)
             .build();
-        emit("ready");
+        let segment = segment.to_owned();
+        process::sent("ready");
         support::runtime::run(move || async move {
             let response = ResponseOptions::default();
             response.set_status(if paused {
@@ -3178,84 +3181,23 @@ mod publication_process_specs {
             .await
         })
         .map_err(io::Error::other)?;
-        emit("done");
+        process::sent("done");
         Ok(())
     }
-    struct Worker {
-        process: Child,
-        input: ChildStdin,
-        events: Receiver<String>,
-        reader: Option<std::thread::JoinHandle<()>>,
+
+    /// The publisher process of `segment` under `root`, a child of the leaf.
+    fn held_publisher(root: &Path, segment: &str, paused: bool) -> Holder {
+        process::held(&process::this_test(), &publisher(root, segment, paused))
     }
-    impl Worker {
-        fn start(root: &Path, segment: &str, paused: bool) -> Self {
-            let name = std::thread::current().name().unwrap().to_owned();
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command
-                .args(["--exact", &name, "--nocapture"])
-                .env(CHILD_ROOT, root)
-                .env(CHILD_SEGMENT, segment)
-                .env_remove(CHILD_PAUSE)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit());
-            if paused {
-                command.env(CHILD_PAUSE, "1");
-            }
-            let mut process = command.spawn().unwrap();
-            let input = process.stdin.take().unwrap();
-            let output = process.stdout.take().unwrap();
-            let (sender, events) = mpsc::channel();
-            let reader = std::thread::spawn(move || {
-                for line in BufReader::new(output).lines() {
-                    let Ok(line) = line else { break };
-                    if let Some(event) = line.strip_prefix(EVENT)
-                        && sender.send(event.to_owned()).is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            Self {
-                process,
-                input,
-                events,
-                reader: Some(reader),
-            }
-        }
-        fn next_event(&self) -> String {
-            // This deadline only bounds a failed experiment. The lock result,
-            // not elapsed time or missing output, proves exclusion.
-            self.events
-                .recv_timeout(crate::tests::step_deadline())
-                .expect("child exited or failed to reach the requested publication boundary")
-        }
-        fn event(&self, expected: &str) {
-            assert_eq!(self.next_event(), expected);
-        }
-        fn release(&mut self) {
-            writeln!(self.input, "continue").unwrap();
-            self.input.flush().unwrap();
-        }
-        fn finish(&mut self) -> bool {
-            self.event("done");
-            self.process.wait().unwrap().success()
-        }
+
+    /// Whether `worker` reports `done` and then exits with status 0.
+    fn finished(mut worker: Holder) -> Result<bool, String> {
+        let done = worker.received("the publisher reports done")? == "done";
+        Ok(done && worker.end() == Some(0))
     }
-    impl Drop for Worker {
-        fn drop(&mut self) {
-            let _ = self.process.kill();
-            let _ = self.process.wait();
-            if let Some(reader) = self.reader.take() {
-                let _ = reader.join();
-            }
-        }
-    }
+
     fn observation(long: bool, existing: bool, crash: bool) -> Result<(bool, bool, bool), String> {
-        if let Ok(root) = std::env::var(CHILD_ROOT) {
-            child(root).map_err(|error| error.to_string())?;
-            return Ok((true, true, true));
-        }
+        process::play(|case| child(case).expect("the publisher process publishes"));
         let root = TempRoot::new("publication_process");
         let (first, second) = if long {
             (
@@ -3285,9 +3227,9 @@ mod publication_process_specs {
             })
             .map_err(|error| error.to_string())?;
         }
-        let mut first_worker = Worker::start(&root, &first, true);
-        first_worker.event("ready");
-        first_worker.event("metadata");
+        let mut first_worker = held_publisher(&root, &first, true);
+        first_worker.reach("ready");
+        first_worker.reach("metadata");
         let lock =
             fs::File::open(root.join(PUBLICATION_LOCK)).map_err(|error| error.to_string())?;
         let excluded = matches!(
@@ -3297,23 +3239,17 @@ mod publication_process_specs {
         // If a mutation incorrectly lets this probe acquire SH, release it
         // before proceeding so the assertion fails without creating a hang.
         drop(lock);
-        let mut second_worker = Worker::start(&root, &second, false);
-        second_worker.event("ready");
-        let other_process_excluded = second_worker.next_event() == "blocked=true";
+        let mut second_worker = held_publisher(&root, &second, false);
+        second_worker.reach("ready");
+        let other_process_excluded = second_worker
+            .received("the second publisher reports the publication lock")?
+            == "blocked=true";
         let completed = if crash {
-            first_worker
-                .process
-                .kill()
-                .map_err(|error| error.to_string())?;
-            let killed = !first_worker
-                .process
-                .wait()
-                .map_err(|error| error.to_string())?
-                .success();
-            killed && second_worker.finish()
+            let killed = first_worker.kill() != Some(0);
+            killed && finished(second_worker)?
         } else {
-            first_worker.release();
-            first_worker.finish() && second_worker.finish()
+            first_worker.tell("continue");
+            finished(first_worker)? && finished(second_worker)?
         };
         let read = |segment: &str| -> io::Result<(String, Option<StatusCode>)> {
             let (mut file, parts) = read_page(&root, &root.join(format!("{segment}.html")))?;
@@ -3371,11 +3307,7 @@ mod publication_process_specs {
     /// killed with its HTML staged and another process publishes the same
     /// page.
     fn entries_after_a_killed_publisher(long: bool, existing: bool) -> Result<Vec<String>, String> {
-        if let Ok(root) = std::env::var(CHILD_ROOT) {
-            child(root).map_err(|error| error.to_string())?;
-            // A worker reports through its events; it has no listing to check.
-            std::process::exit(0);
-        }
+        process::play(|case| child(case).expect("the publisher process publishes"));
         let root = TempRoot::new("publication_killed");
         let segment = if long {
             format!("P{}", "a".repeat(249))
@@ -3393,23 +3325,17 @@ mod publication_process_specs {
             })
             .map_err(|error| error.to_string())?;
         }
-        let mut killed = Worker::start(&root, &segment, true);
-        killed.event("ready");
+        let mut killed = held_publisher(&root, &segment, true);
+        killed.reach("ready");
         // The paused publisher has staged its HTML and published its metadata.
-        killed.event("metadata");
-        let next = Worker::start(&root, &segment, false);
-        next.event("ready");
+        killed.reach("metadata");
+        let mut next = held_publisher(&root, &segment, false);
+        next.reach("ready");
         // Its digest checkpoint reports before it waits for the scratch lock.
-        next.next_event();
-        killed.process.kill().map_err(|error| error.to_string())?;
-        killed.process.wait().map_err(|error| error.to_string())?;
+        next.received("the next publisher reports the publication lock")?;
+        killed.kill();
         // A worker reports `done` only after its publication succeeded.
-        if next
-            .events
-            .recv_timeout(crate::tests::step_deadline())
-            .as_deref()
-            != Ok("done")
-        {
+        if next.received("the next publisher reports done")? != "done" {
             return Err("the next publication of the page failed".into());
         }
         let mut names = Vec::new();

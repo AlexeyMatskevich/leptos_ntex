@@ -1424,93 +1424,68 @@ mod filesystem {
         )
     }
 
-    struct ChildProcess(std::process::Child);
-    impl Drop for ChildProcess {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    fn process_lock(crash: bool) -> (Attempt, Result<(), StaticStorageError>, Usage) {
-        use std::io::BufRead;
-        const ROOT_ENV: &str = "LEPTOS_STORAGE_PROCESS_ROOT";
-        const CRASH_ENV: &str = "LEPTOS_STORAGE_PROCESS_CRASH";
+    /// How a publication waits for the lease of a storage that another
+    /// process of the leaf holds, and what it admits after the release.
+    /// When `crash`, the other process stages a page behind an announced
+    /// publication and is killed instead of releasing the lease.
+    fn process_lock(
+        crash: bool,
+    ) -> Result<(Attempt, Result<(), StaticStorageError>, Usage), String> {
+        use crate::tests::support::process::{self, Holder};
         let limits =
             StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 64 + 16);
-        if let Some(root) = std::env::var_os(ROOT_ENV) {
+        process::play(|case| {
+            let (mode, root) = case
+                .split_once(' ')
+                .expect("the case of the other process is `<mode> <root>`");
             let root = PathBuf::from(root);
             let storage = install(&root, limits).unwrap();
             let guard = coordinate(Publisher::Bound(&storage)).unwrap();
-            if std::env::var_os(CRASH_ENV).is_some() {
+            if mode == "crashing" {
                 // A cooperating publisher stages only after admission; the
                 // remnant therefore appears behind an announced publication.
                 admit_page(&guard, "page.html", 64, 16).unwrap();
                 fs::write(root.join(".abandoned-publication"), [0; 17]).unwrap();
             }
-            println!("STORAGE_HELD");
-            io::stdout().flush().unwrap();
-            let mut release = [0];
-            io::stdin().read_exact(&mut release).unwrap();
+            process::sent("STORAGE_HELD");
+            let _release = process::told();
             drop(guard);
-            std::process::exit(0);
-        }
+        });
         let root = TempRoot::new("static_storage_process");
         let storage = install(&root, limits).unwrap();
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .arg(std::thread::current().name().unwrap())
-            .args(["--exact", "--nocapture"])
-            .env(ROOT_ENV, &*root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
-        if crash {
-            command.env(CRASH_ENV, "1");
+        let mode = if crash { "crashing" } else { "releasing" };
+        let mut holder =
+            process::held(&process::this_test(), &format!("{mode} {}", root.display()));
+        let held = holder.received("the other process holds the lease")?;
+        if held != "STORAGE_HELD" {
+            return Err(format!("the other process sent {held:?}"));
         }
-        let mut child = ChildProcess(command.spawn().unwrap());
-        let output = child.0.stdout.take().unwrap();
-        let (held, lines) = bounded("the other process holds the lease", move || {
-            let mut lines = io::BufReader::new(output).lines();
-            let held = lines
-                .by_ref()
-                .map_while(Result::ok)
-                .any(|line| line.ends_with("STORAGE_HELD"));
-            (held, lines)
-        });
-        assert!(held, "child did not reach the held-lock event");
         /// The other process, which holds the lease until this drops: it
-        /// writes the byte that releases the lease, or kills the process,
-        /// and waits for the end of its output within the step deadline.
+        /// releases the lease and awaits the end of the process, or kills
+        /// the process. A leaf that panics leaves the kill to the holder.
         struct Release {
-            child: Option<ChildProcess>,
-            lines: Option<io::Lines<io::BufReader<std::process::ChildStdout>>>,
+            holder: Option<Holder>,
             crash: bool,
         }
         impl Drop for Release {
             fn drop(&mut self) {
+                let Some(mut holder) = self.holder.take() else {
+                    return;
+                };
                 if std::thread::panicking() {
                     return;
                 }
-                let mut child = self.child.take().unwrap();
                 if self.crash {
-                    child.0.kill().unwrap();
+                    holder.kill();
                 } else {
-                    child.0.stdin.take().unwrap().write_all(&[1]).unwrap();
+                    holder.tell("release");
+                    let end = holder.end();
+                    assert!(end == Some(0), "released worker failed: {end:?}");
                 }
-                let lines = self.lines.take().unwrap();
-                bounded("the other process ends", move || {
-                    lines.map_while(Result::ok).for_each(drop);
-                });
-                let status = child.0.wait().unwrap();
-                assert!(
-                    self.crash || status.success(),
-                    "released worker failed: {status}"
-                );
             }
         }
         let release = Release {
-            child: Some(child),
-            lines: Some(lines),
+            holder: Some(holder),
             crash,
         };
         let competing = storage.clone();
@@ -1521,7 +1496,7 @@ mod filesystem {
         });
         let guard = coordinate(Publisher::Bound(&storage)).unwrap();
         let after = result.and_then(|()| admit_page(&guard, "page.html", 64, 16));
-        (during, after, inventory(guard.dir()).unwrap())
+        Ok((during, after, inventory(guard.dir()).unwrap()))
     }
 
     lets_expect! {
@@ -1590,10 +1565,10 @@ mod filesystem {
         }
         expect(process_lock(crash)) as cooperating_storage_process {
             let crash = false;
-            to waits_for_the_competing_publication_before_admitting { equal((Attempt::WaitedForRelease, Ok(()), Usage { bytes: RECORD_LEN as u64, entries: 1 })) }
+            to waits_for_the_competing_publication_before_admitting { equal(Ok((Attempt::WaitedForRelease, Ok(()), Usage { bytes: RECORD_LEN as u64, entries: 1 }))) }
             when the_publisher_is_killed_after_staging {
                 let crash = true;
-                to releases_the_lock_and_charges_the_remnant { equal((Attempt::WaitedForRelease, Err(exceeded("logical file bytes", RECORD_LEN as u64 + 80, RECORD_LEN as u64 + 97)), Usage { bytes: RECORD_LEN as u64 + 17, entries: 2 })) }
+                to releases_the_lock_and_charges_the_remnant { equal(Ok((Attempt::WaitedForRelease, Err(exceeded("logical file bytes", RECORD_LEN as u64 + 80, RECORD_LEN as u64 + 97)), Usage { bytes: RECORD_LEN as u64 + 17, entries: 2 }))) }
             }
         }
         expect(installed()) as opening_static_storage {

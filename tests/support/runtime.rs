@@ -134,7 +134,7 @@ pub(super) fn on_a_thread_of_the_stand() -> bool {
 }
 
 /// The deadline of a named step on this thread.
-pub(super) fn step_deadline() -> Duration {
+pub fn step_deadline() -> Duration {
     bound().0.step()
 }
 

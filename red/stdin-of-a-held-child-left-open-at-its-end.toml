@@ -1,0 +1,11 @@
+about = "the end of a holder awaits its child with the stdin of the child still open"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_end_of_a_held_child::to_is_its_exit_code_once_its_stdin_is_closed",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        drop(self.stdin.take());\n"
+replace = ""

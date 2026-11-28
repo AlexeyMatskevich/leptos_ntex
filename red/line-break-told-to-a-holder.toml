@@ -1,0 +1,11 @@
+about = "a holder writes a line with a line break, which its child reads as two lines"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_answer_of_a_held_child_to_a_told_line::when_the_line_holds_a_line_break::to_fails_the_leaf_before_the_line_is_told",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        if line.contains('\\n') {\n"
+replace = "        if false {\n"

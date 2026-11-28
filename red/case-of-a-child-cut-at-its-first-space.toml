@@ -4,6 +4,7 @@ target = "support_specs"
 fails = [
     "expect_a_case_played_in_a_fresh_process::to_reports_what_the_case_observed",
     "expect_a_case_played_in_a_fresh_process::when_the_role_reads_its_case_itself::to_reports_what_the_case_observed",
+    "expect_a_child_awaited_to_its_end::to_gives_its_exit_code_and_what_it_observed",
 ]
 
 [[edit]]

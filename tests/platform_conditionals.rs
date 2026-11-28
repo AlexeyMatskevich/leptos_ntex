@@ -1148,14 +1148,7 @@ lets_expect! {
     expect(files_naming_an_output_function()) as the_files_that_name_an_output_function {
         to are_the_diagnostics_module_and_test_code {
             equal(
-                [
-                    "src/diag.rs",
-                    "src/owner_specs.rs",
-                    "src/static_routes/work_cell_specs.rs",
-                    "src/static_routes/work_specs.rs",
-                    "src/tests/diagnostic_sites.rs",
-                    "src/tests/static_routes.rs",
-                ]
+                ["src/diag.rs", "src/tests/diagnostic_sites.rs"]
                 .map(String::from)
                 .to_vec(),
             )

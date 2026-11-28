@@ -1,0 +1,11 @@
+about = "killed_within waits for the end of a killed process without a limit"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_killed_within_a_limit::when_it_ends_long_after_the_limit::to_looks_no_more_after_the_limit_and_fails_with_its_end_not_seen",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    seen_by(clock, until, || process.ended())\n"
+replace = "    seen_by(clock, Duration::MAX, || process.ended())\n"

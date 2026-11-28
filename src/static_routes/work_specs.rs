@@ -1555,9 +1555,6 @@ lets_expect! {
     }
 }
 
-const UNRESOLVED_ROOT_CHILD: &str = "LEPTOS_NTEX_UNRESOLVED_ROOT_CHILD";
-const UNRESOLVED_ROOT_EVENT: &str = "UNRESOLVED_ROOT_CALLER ";
-
 /// How the site root of a caller of a managed page is spelled.
 #[derive(Clone, Copy)]
 enum RootSpelling {
@@ -1592,33 +1589,38 @@ fn spelled(root: &Path, spelling: RootSpelling, route: &str) -> (PathBuf, String
 
 /// Runs in a child process: a caller joins a managed work whose refresh
 /// waits for the render slot, then the slot is released and the refresh
-/// publishes. Prints how the caller was answered.
+/// publishes. Observes how the caller was answered; each wait is a named
+/// step, so that a child whose step does not happen ends by itself before
+/// its parent stops waiting.
 async fn unresolved_root_child(joiner: RootSpelling) {
+    use support::runtime::within;
     let live = live().await;
     let held = live.policy.render().unwrap();
     live.signals.senders.lock().unwrap()[0]
         .unbounded_send(())
         .unwrap();
-    futures::future::poll_fn(|cx| {
-        if live.runtime.snapshot().iter().any(|row| row.awaiting_slot) {
-            Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
+    within(
+        "the refresh awaits the render slot",
+        futures::future::poll_fn(|cx| {
+            if live.runtime.snapshot().iter().any(|row| row.awaiting_slot) {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }),
+    )
     .await;
     let (root, route) = spelled(&live.root, joiner, "/pages/live");
-    let answer = match live
-        .runtime
-        .render(
-            Demand::Request,
-            options(&root),
-            route.as_str().into(),
-            || "joiner",
-            crate::environment::AppContext::new(|| {}),
-            Vec::new(),
-        )
+    let answered = live.runtime.render(
+        Demand::Request,
+        options(&root),
+        route.as_str().into(),
+        || "joiner",
+        crate::environment::AppContext::new(|| {}),
+        Vec::new(),
+    );
+    let answer = match within("the joining caller is answered", answered)
         .await
         .map_err(|failure| failure.error)
     {
@@ -1626,7 +1628,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         Err(StaticPolicyError::WorkCapacity { resource, .. }) => format!("{resource} capacity"),
         Err(error) => format!("other: {error}"),
     };
-    println!("{UNRESOLVED_ROOT_EVENT}{answer}");
+    support::process::observed(format_args!("{answer}"));
     let (published_tx, published_rx) = oneshot::channel();
     let _publication = crate::checkpoint::arm_blocking(
         crate::checkpoint::BlockingStep::MetadataCommitted,
@@ -1637,37 +1639,25 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         })),
     );
     drop(held);
-    published_rx.await.unwrap();
+    within("the refresh publishes", published_rx).await.unwrap();
     let (sender, receiver) = oneshot::channel();
     *live.signals.dropped.lock().unwrap() = Some(sender);
     live.signals.close();
-    receiver.await.unwrap();
+    within("the signals of the work drop", receiver)
+        .await
+        .unwrap();
 }
 
-/// The answer the joining caller printed and the exit code of the child
+/// The answer the joining caller observed and the exit code of the child
 /// process that ran the scenario.
 fn unresolved_root(joiner: RootSpelling) -> (Option<String>, Option<i32>) {
-    if std::env::var_os(UNRESOLVED_ROOT_CHILD).is_some() {
-        run(move || unresolved_root_child(joiner));
-        // The exit code of the child reports that the scenario ran to its end.
-        std::process::exit(0);
-    }
-    let name = std::thread::current().name().unwrap().to_owned();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
-        .env(UNRESOLVED_ROOT_CHILD, "1")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .unwrap();
-    let answer = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        // The harness may print the name of the test on the same line.
-        .find_map(|line| {
-            line.split_once(UNRESOLVED_ROOT_EVENT)
-                .map(|(_, answer)| answer.to_owned())
-        });
-    (answer, output.status.code())
+    support::process::play(|_| run(move || unresolved_root_child(joiner)));
+    let ending = support::process::fresh_to_its_end(
+        &support::process::this_test(),
+        "a caller joins a refresh that waits for a slot",
+        support::process::Stderr::Read,
+    );
+    (ending.observation, ending.exit_code)
 }
 lets_expect! {
     expect(unresolved_root(joiner)) as a_caller_joining_a_refresh_that_waits_for_a_slot {

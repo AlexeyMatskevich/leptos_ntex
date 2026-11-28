@@ -1,0 +1,11 @@
+about = "the end of a holder gives the exit code 0 for every exit code of its child"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_end_of_a_held_child::when_it_exits_with_another_code::to_is_that_code",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        self.launched.awaited(limit).code()\n"
+replace = "        self.launched.awaited(limit).code().map(|_| 0)\n"

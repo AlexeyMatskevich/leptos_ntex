@@ -3,9 +3,10 @@ spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_a_case_played_in_a_fresh_process::when_it_is_started_by_a_child::to_fails_in_that_child_without_starting_a_child",
+    "expect_a_holder_started_by_a_child::to_fails_in_that_child_without_starting_a_child",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    if let Some(own) = self::case() {\n        fail(format!(\n            \"fresh is called in the child that plays {own:?}; a child starts no children\"\n        ));\n    }\n"
+find = "    if let Some(own) = self::case() {\n        fail(format!(\n            \"{entry} is called in the child that plays {own:?}; a child starts no children\"\n        ));\n    }\n"
 replace = ""

@@ -1,0 +1,11 @@
+about = "a holder that drops lets the leaf go on when the end of its child is not seen after its kill"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_held_process_that_does_not_end_after_its_kill::to_fails_the_leaf_as_its_holder_drops",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            self.refuse(step);\n"
+replace = "            let _ = step;\n"

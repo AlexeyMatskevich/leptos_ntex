@@ -4,13 +4,13 @@
 //! finishes with the same outcome when the subscriber panics in a call for
 //! the span of a request, also with a payload whose destructor panics.
 //!
-//! Every observation runs in a fresh child process, since the reports about
-//! the process configuration are made at most once per process, and a stderr
-//! whose writes fail and a global `tracing` subscriber hold for a whole
-//! process: the subject re-executes this binary for the selected leaf, the
-//! child performs one start under one sink, writes [`RETURNED`] on stderr
-//! once the start has returned and prints its outcome on stdout, and the
-//! parent reads the child's stderr.
+//! Every observation runs in a child process of the leaf, since the reports
+//! about the process configuration are made at most once per process, and a
+//! stderr whose writes fail and a global `tracing` subscriber hold for a
+//! whole process: the child performs one start under one sink, writes
+//! [`RETURNED`] on stderr once the start has returned, sends the recorded
+//! events and observes the outcome, and the leaf reads them with the stderr
+//! of the child.
 
 mod support;
 
@@ -27,19 +27,9 @@ use leptos_router::{
 };
 use lets_expect::*;
 use ntex::web::test;
-use std::{
-    io::{BufRead, Read, Write},
-    process::{Command, Stdio},
-};
-use support::root::TempRoot;
+use std::io::Write;
+use support::{process, root::TempRoot};
 
-const CHILD_START: &str = "LEPTOS_NTEX_DIAG_START";
-const CHILD_SINK: &str = "LEPTOS_NTEX_DIAG_SINK";
-/// The length of the chain of payloads that a panicking subscriber panics
-/// with; `0` for a text payload.
-const CHILD_CHAIN: &str = "LEPTOS_NTEX_DIAG_CHAIN";
-const OUTCOME: &str = "outcome: ";
-const EVENT: &str = "event: ";
 /// The line that the child writes on stderr once the start has returned.
 const RETURNED: &str = "the start returned";
 /// Opening words of the report about a missing request scope.
@@ -86,8 +76,8 @@ enum Start {
 enum Sink {
     /// stderr open, no `tracing` subscriber installed.
     Unobserved,
-    /// A write to stderr fails: stderr is a pipe whose reading end is closed
-    /// before the start.
+    /// A write to stderr fails: the stderr of the child is
+    /// `process::Stderr::Refused`.
     FailedWriteToStderr,
     /// A global `tracing` subscriber records every event.
     #[cfg(feature = "tracing")]
@@ -164,90 +154,49 @@ fn observe(start: Start, sink: Sink) -> Observation {
 /// payloads, each of which panics in its destructor with the next one; the
 /// last panics with a text.
 fn observe_with_chain(start: Start, sink: Sink, chain: u32) -> Observation {
-    if std::env::var_os(CHILD_START).is_some() {
-        child();
-    }
-    let leaf = std::thread::current()
-        .name()
-        .expect("libtest names the selected leaf")
-        .to_owned();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-        .env(CHILD_START, format!("{start:?}"))
-        .env(CHILD_SINK, format!("{sink:?}"))
-        .env(CHILD_CHAIN, chain.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the observed process");
-    let stderr = child.stderr.take().unwrap();
+    process::play(child);
     let stderr = match sink {
-        Sink::FailedWriteToStderr => {
-            drop(stderr);
-            None
-        }
-        _ => Some(std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = { stderr }.read_to_string(&mut text);
-            text
-        })),
+        Sink::FailedWriteToStderr => process::Stderr::Refused,
+        _ => process::Stderr::Read,
     };
-    // The child waits for this line, so the reading end of its stderr is
-    // already closed when it starts.
-    writeln!(child.stdin.take().unwrap(), "start").expect("release the observed process");
-    let mut stdout = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .expect("read the observed process");
-    child.wait().expect("wait for the observed process");
-    let stderr = stderr
-        .map(|reader| reader.join().expect("read stderr"))
-        .unwrap_or_default();
-    let lines: Vec<&str> = stderr.lines().collect();
+    let ending = process::fresh_to_its_end(
+        &process::this_test(),
+        &format!("{start:?} {sink:?} {chain}"),
+        stderr,
+    );
+    let lines = ending.stderr_lines;
     Observation {
-        stderr: report_openings(&stderr),
+        stderr: report_openings(&lines.join("\n")),
         stderr_before_the_start_returned: lines
             .iter()
             .position(|line| *line == RETURNED)
             .map(|at| report_openings(&lines[..at].join("\n"))),
-        events: stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix(EVENT))
-            .map(str::to_owned)
-            .collect(),
-        outcome: stdout
-            .lines()
-            .find_map(|line| line.strip_prefix(OUTCOME))
-            .map(str::to_owned),
+        events: ending.sent,
+        outcome: ending.observation,
     }
 }
 
-fn child() -> ! {
-    let start = std::env::var(CHILD_START).unwrap();
-    let sink = std::env::var(CHILD_SINK).unwrap();
+/// Plays the case `<start> <sink> <chain>` of [`observe_with_chain`].
+fn child(case: &str) {
+    let mut words = case.split(' ');
+    let (Some(start), Some(sink), Some(_chain), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        panic!("the case of a child is `<start> <sink> <chain>`, not {case:?}");
+    };
     #[cfg(feature = "tracing")]
-    let chain: u32 = std::env::var(CHILD_CHAIN).unwrap().parse().unwrap();
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .expect("wait for the parent");
-    // A technical deadline for a broken child, not a synchronization point;
-    // a start that panics drops `finished` and ends the child at once.
+    let chain: u32 = _chain.parse().expect("the chain of a child is a number");
+    // The child exits with status 2 at once when the start panics, since the
+    // payload of that panic may not let it end, and once the step deadline
+    // has passed when the start does not end, before its leaf stops waiting.
     let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
+    let deadline = support::runtime::step_deadline();
     std::thread::spawn(move || {
-        if finished_rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .is_err()
-        {
+        if finished_rx.recv_timeout(deadline).is_err() {
             std::process::exit(2);
         }
     });
-    match sink.as_str() {
+    match sink {
         "Unobserved" | "FailedWriteToStderr" => {}
         #[cfg(feature = "tracing")]
         "RecordingSubscriber" => recording::install(None, chain),
@@ -265,7 +214,7 @@ fn child() -> ! {
         "PanickingInTryClose" => recording::install(Some("try_close"), chain),
         other => panic!("this spec has no sink named {other}"),
     }
-    let outcome = match start.as_str() {
+    let outcome = match start {
         "PageHandler" => page_handler(),
         "StaticGenerator" => static_generator(),
         "RouteListingAfterForeignExecutor" => route_listing_after_foreign_executor(),
@@ -281,17 +230,12 @@ fn child() -> ! {
         other => panic!("this spec has no start named {other}"),
     };
     let _ = writeln!(std::io::stderr(), "{RETURNED}");
-    let mut stdout = std::io::stdout().lock();
-    // libtest has already written this leaf's name without a line break.
-    let _ = writeln!(stdout);
     #[cfg(feature = "tracing")]
     for event in recording::events() {
-        let _ = writeln!(stdout, "{EVENT}{event}");
+        process::sent(event);
     }
-    let _ = writeln!(stdout, "{OUTCOME}{outcome}");
-    let _ = stdout.flush();
+    process::observed(format_args!("{outcome}"));
     let _ = finished.send(());
-    std::process::exit(0)
 }
 
 fn site_root(name: &str) -> TempRoot {

@@ -1,0 +1,12 @@
+about = "fresh_to_its_end gives no lines that the child sent"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_child_awaited_to_its_end::when_it_sends_lines::to_gives_them_in_their_order",
+    "on_unix::expect_the_ending_of_a_child::when_a_signal_ended_it_after_it_observed_and_sent::to_has_no_exit_code_and_what_it_reported",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        sent: after(stdout, SENT),\n"
+replace = "        sent: Vec::new(),\n"

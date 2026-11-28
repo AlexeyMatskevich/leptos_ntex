@@ -1,0 +1,14 @@
+about = "killed_within waits for the end of a process that it does not kill"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_killed_within_a_limit::to_is_killed_once_and_gives_its_end",
+    "expect_a_held_child_whose_holder_drops::to_is_killed_before_the_leaf_goes_on",
+    "expect_a_held_child_whose_holder_drops::when_the_leaf_panics::to_is_killed_and_lets_the_panic_of_the_leaf_go_on",
+    "on_unix::expect_a_held_child_killed_by_its_leaf::to_gives_no_exit_code",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    P::kill(process);\n"
+replace = ""

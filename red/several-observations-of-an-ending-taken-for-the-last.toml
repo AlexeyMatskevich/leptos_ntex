@@ -1,0 +1,11 @@
+about = "fresh_to_its_end gives the last of several observations instead of refusing the child"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_child_awaited_to_its_end::when_it_observes_twice::to_fails_the_leaf_with_the_number_of_its_observations",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    if observations.len() > 1 {\n"
+replace = "    if false {\n"

@@ -1,0 +1,12 @@
+about = "a holder that drops leaves its child running"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_held_child_whose_holder_drops::to_is_killed_before_the_leaf_goes_on",
+    "expect_a_held_child_whose_holder_drops::when_the_leaf_panics::to_is_killed_and_lets_the_panic_of_the_leaf_go_on",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let limit = self.step();\n        let killed = killed_within(&mut Elapsed::started(), limit, &mut self.launched.process);\n"
+replace = "        let killed: Result<ExitStatus, String> = Ok(ExitStatus::default());\n"

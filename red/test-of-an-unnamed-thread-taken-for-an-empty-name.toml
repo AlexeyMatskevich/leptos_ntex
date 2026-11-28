@@ -1,0 +1,11 @@
+about = "this_test gives an empty path on a thread without a name"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_test_of_the_calling_thread::when_it_is_a_thread_without_a_name::to_fails_the_leaf",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        None => fail(\"this_test is called on a thread without a name\".to_owned()),\n"
+replace = "        None => String::new(),\n"

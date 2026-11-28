@@ -3,10 +3,10 @@
 //! them, or in the page.
 //!
 //! A panic that leaves a destructor while the thread is already unwinding
-//! aborts the process, so every observation runs in a fresh child process:
-//! the subject re-executes this binary for the selected leaf, the child serves
-//! one page inside `catch_unwind` and prints what it observed on stdout, and
-//! the parent reads that line and the child's exit code.
+//! aborts the process, so every observation runs in a child process of the
+//! leaf: the child serves one page inside `catch_unwind` and observes what
+//! it saw, and the leaf reads that observation and the exit code of the
+//! child.
 
 mod support;
 
@@ -21,14 +21,9 @@ use leptos_ntex_unofficial::{
 use leptos_router::{Method, SsrMode};
 use lets_expect::*;
 use ntex::web::{App, test};
-use std::{
-    io::Read,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use support::process;
 
-const CHILD: &str = "LEPTOS_NTEX_UNWIND_CHILD";
-const OUTCOME: &str = "outcome: ";
 const PAGE_PANIC: &str = "the page fails";
 const HOOK_PANIC: &str = "the cleanup hook fails";
 const BODY_PANIC: &str = "the body fails when it is dropped";
@@ -110,49 +105,23 @@ struct Observation {
 }
 
 fn observe(child: Child) -> Observation {
-    if std::env::var_os(CHILD).is_some() {
-        run_child();
-    }
-    let leaf = std::thread::current()
-        .name()
-        .expect("libtest names the selected leaf")
-        .to_owned();
-    let mut process = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-        .env(CHILD, format!("{child:?}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the observed process");
-    let mut stderr = process.stderr.take().unwrap();
-    let stderr = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-    });
-    let mut stdout = String::new();
-    process
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .expect("read the observed process");
-    let status = process.wait().expect("wait for the observed process");
-    stderr.join().expect("read stderr");
+    process::play(|_| run_child());
+    let ending = process::fresh_to_its_end(
+        &process::this_test(),
+        &format!("{child:?}"),
+        process::Stderr::Read,
+    );
     Observation {
-        exit_code: status.code(),
-        outcome: stdout
-            .lines()
-            .find_map(|line| line.strip_prefix(OUTCOME))
-            .map(str::to_owned),
+        exit_code: ending.exit_code,
+        outcome: ending.observation,
     }
 }
 
 static HOOK_RUNS: AtomicUsize = AtomicUsize::new(0);
 
-/// The child of the leaf, as [`CHILD`] names it.
+/// The child of the leaf, as its case names it.
 fn child_of_the_environment() -> Child {
-    let name = std::env::var(CHILD).unwrap();
+    let name = process::case().expect("a child of the leaf has a case");
     [
         Child::Served(Page::Returns, Hook::Returns),
         Child::Served(Page::Returns, Hook::Panics),
@@ -173,17 +142,8 @@ fn child_of_the_environment() -> Child {
     .unwrap_or_else(|| panic!("this spec has no child {name}"))
 }
 
-fn run_child() -> ! {
+fn run_child() {
     let child = child_of_the_environment();
-    // A technical deadline for a broken child, not a synchronization point.
-    let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            finished_rx.recv_timeout(std::time::Duration::from_secs(60))
-        {
-            std::process::exit(2);
-        }
-    });
     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match child {
         Child::Served(page, hook) => Some(serve(page, hook)),
         Child::Dropped(step, drop) => {
@@ -216,11 +176,7 @@ fn run_child() -> ! {
         ),
     };
     let runs = HOOK_RUNS.load(Ordering::SeqCst);
-    // libtest has already written this leaf's name without a line break.
-    println!();
-    println!("{OUTCOME}{ending}, {runs} cleanup hook runs");
-    let _ = finished.send(());
-    std::process::exit(0)
+    process::observed(format_args!("{ending}, {runs} cleanup hook runs"));
 }
 
 /// Registers the `on_cleanup` hook of the page, which panics with

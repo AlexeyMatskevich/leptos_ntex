@@ -42,7 +42,7 @@ use support::{
     blocking::{Attempt, Contention, attempt_while_held, bounded},
     gate::gate,
     http::{self, Call, Head, Snapshot},
-    process::{self, Report},
+    process::{self, Ending, Report},
     root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
@@ -368,6 +368,39 @@ fn process_role() {
             process::observed(2);
             exit_in_failure()
         }
+        "Sends three lines" => {
+            process::sent("alpha");
+            process::sent("beta gamma");
+            process::observed(7);
+            process::sent("delta");
+        }
+        "Sends a line with a line break" => process::sent("a\nb"),
+        "Writes to stderr and observes whether the write failed" => {
+            process::observed(writeln!(std::io::stderr(), "a line").is_err());
+        }
+        "Aborts after it observed" => {
+            process::observed(7);
+            std::process::abort()
+        }
+        "Sends ready and answers what it is told" => {
+            process::sent("ready");
+            while let Some(line) = process::told() {
+                if let Some(code) = line.strip_prefix("exit ") {
+                    std::process::exit(code.parse().expect("an exit code"));
+                }
+                process::sent(format!("told {line}"));
+            }
+        }
+        "Sends nothing until it is told" => {
+            let _ = process::told();
+        }
+        "Drops a holder of a process that does not end while its leaf panics" => {
+            let seen: Ended<()> = ended(|| {
+                let _holder = an_endless_holder(Rc::default());
+                std::panic::resume_unwind(Box::new("the leaf fails"))
+            });
+            process::observed(seen);
+        }
         _ => play_with_a_path(case),
     });
 }
@@ -379,6 +412,7 @@ fn play_with_a_path(case: &str) {
         let held = File::create(dir.join("held")).expect("create the held file");
         held.lock().expect("lock the held file");
         eprintln!("holding");
+        process::sent("holding");
         // Thirty times the limit of its leaf.
         #[allow(
             clippy::disallowed_methods,
@@ -389,6 +423,10 @@ fn play_with_a_path(case: &str) {
     } else if let Some(path) = case.strip_prefix("Starts a child that marks ") {
         process::observed(ended(|| {
             process::fresh("process_role", &format!("Marks {path}"))
+        }));
+    } else if let Some(path) = case.strip_prefix("Starts a holder that marks ") {
+        process::observed(ended(|| {
+            drop(process::held("process_role", &format!("Marks {path}")));
         }));
     } else if let Some(path) = case.strip_prefix("Marks ") {
         std::fs::write(path, "").expect("write the marker");
@@ -466,6 +504,203 @@ fn paths_played_otherwise(
             (ended != no_test).then(|| format!("{path:?}: {ended:?}"))
         })
         .collect()
+}
+
+/// How a child that plays `case` in [`process_role`], with `stderr` as its
+/// stderr, ends for a leaf that waits for its end on `called_on`, within
+/// `limit` when it is named and within the run limit otherwise.
+fn an_ending(
+    called_on: CalledOn,
+    limit: Option<Duration>,
+    case: &str,
+    stderr: process::Stderr,
+) -> Ended<Ending> {
+    let case = case.to_owned();
+    let play = move || match limit {
+        Some(limit) => process::fresh_to_its_end_within(limit, "process_role", &case, stderr),
+        None => process::fresh_to_its_end("process_role", &case, stderr),
+    };
+    match called_on {
+        CalledOn::TheThreadOfTheLeaf => ended(play),
+        CalledOn::AThreadOfARun => ended(|| run(move || async move { play() })),
+    }
+}
+
+/// The child ended with `code` and sent no line.
+fn end_with_the_code_without_a_sent_line(code: i32) -> impl Fn(&Ended<Ending>) -> AssertionResult {
+    move |ended| match ended {
+        Ended::Returned(ending) if ending.exit_code == Some(code) && ending.sent.is_empty() => {
+            Ok(())
+        }
+        other => Err(AssertionError::new(vec![format!(
+            "expected an end with the code {code} without a sent line, got {other:?}"
+        )])),
+    }
+}
+
+/// The case of `process_role` that sends `ready` and then `told <line>`
+/// for each line it is told, and exits with the code of a line `exit
+/// <code>`.
+const ANSWERING: &str = "Sends ready and answers what it is told";
+
+/// A holder of a child that plays `case` in [`process_role`], with the
+/// step deadline `step` when it is named.
+fn a_holder(step: Option<Duration>, case: &str) -> process::Holder {
+    match step {
+        Some(step) => process::held_within(step, "process_role", case),
+        None => process::held("process_role", case),
+    }
+}
+
+/// The first line that a held child that plays `case` sends, read by a
+/// leaf that holds it from `called_on`.
+fn the_first_line(
+    called_on: CalledOn,
+    step: Option<Duration>,
+    case: &str,
+) -> Ended<Result<String, String>> {
+    let case = case.to_owned();
+    let read = move || a_holder(step, &case).received("the first line");
+    match called_on {
+        CalledOn::TheThreadOfTheLeaf => ended(read),
+        CalledOn::AThreadOfARun => ended(|| run(move || async move { read() })),
+    }
+}
+
+/// The answer of the child of [`ANSWERING`], once it sent `ready`, to the
+/// last of `lines`, told one after another, each once the child answered the
+/// one before.
+fn an_answer_to(lines: Vec<String>) -> Ended<Result<String, String>> {
+    ended(|| {
+        let mut holder = a_holder(None, ANSWERING);
+        holder.reach("ready");
+        lines.iter().try_fold(String::new(), |_, line| {
+            holder.tell(line);
+            holder.received("the answer")
+        })
+    })
+}
+
+/// How a leaf goes on once it reached `line` of the child of [`ANSWERING`].
+fn reached(line: &str) -> Ended<()> {
+    ended(|| a_holder(None, ANSWERING).reach(line))
+}
+
+/// The exit code of a held child that plays `case`, which the leaf awaits
+/// with [`process::Holder::end`] once it told it `told`.
+fn the_end_of_a_holder(
+    step: Option<Duration>,
+    case: &str,
+    told: Option<&str>,
+) -> Ended<Option<i32>> {
+    ended(|| {
+        let mut holder = a_holder(step, case);
+        if let Some(line) = told {
+            holder.tell(line);
+        }
+        holder.end()
+    })
+}
+
+/// How the leaf ends that holds a child that plays `case` and has sent
+/// `holding`, and drops its holder as `dropped` says.
+fn a_holder_dropped(case: &str, dropped: Dropped) -> Ended<()> {
+    ended(|| {
+        let mut holder = a_holder(None, case);
+        holder.reach("holding");
+        if let Dropped::WhileTheLeafPanics = dropped {
+            std::panic::resume_unwind(Box::new("the leaf fails"));
+        }
+    })
+}
+
+/// When a leaf drops its holder.
+#[derive(Clone, Copy, Debug)]
+enum Dropped {
+    AtItsEnd,
+    WhileTheLeafPanics,
+}
+
+/// The case that a holder of an [`Endless`] process names.
+const ENDLESS: &str = "Does not end after its kill";
+
+/// A process that does not end, even once it is killed.
+struct Endless {
+    killed: Rc<Cell<bool>>,
+}
+
+impl process::Awaited for Endless {
+    type End = std::process::ExitStatus;
+
+    fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        None
+    }
+
+    fn kill(&mut self) {
+        self.killed.set(true);
+    }
+}
+
+/// A holder of an [`Endless`] process with a step deadline of 50 ms.
+fn an_endless_holder(killed: Rc<Cell<bool>>) -> process::Holder<Endless> {
+    process::holder_of(
+        Endless { killed },
+        Duration::from_millis(50),
+        "process_role",
+        ENDLESS,
+    )
+}
+
+/// What a leaf does last with its holder: drops it, or calls
+/// [`process::Holder::kill`] or [`process::Holder::end`].
+#[derive(Clone, Copy, Debug)]
+enum LastUse {
+    Drop,
+    Kill,
+    End,
+}
+
+/// How a leaf ends that does `last` with a holder of an [`Endless`]
+/// process, and whether the holder tried to kill the process.
+#[derive(Debug, PartialEq)]
+struct Outlived {
+    ended: Ended<Option<i32>>,
+    killed: bool,
+}
+
+/// How a leaf ends that does `last` with [`an_endless_holder`].
+fn an_endless_process_held(last: LastUse) -> Outlived {
+    let killed = Rc::new(Cell::new(false));
+    let holder = an_endless_holder(killed.clone());
+    let ended = ended(|| match last {
+        LastUse::Drop => {
+            drop(holder);
+            None
+        }
+        LastUse::Kill => holder.kill(),
+        LastUse::End => holder.end(),
+    });
+    Outlived {
+        ended,
+        killed: killed.get(),
+    }
+}
+
+/// The thread that calls `support::process::this_test`.
+#[derive(Clone, Copy, Debug)]
+enum CallingThread {
+    TheThreadOfTheLeaf,
+    AThreadWithoutAName,
+}
+
+/// What `support::process::this_test` gives on `thread`.
+fn the_test_of(thread: CallingThread) -> Ended<String> {
+    match thread {
+        CallingThread::TheThreadOfTheLeaf => ended(process::this_test),
+        CallingThread::AThreadWithoutAName => std::thread::spawn(|| ended(process::this_test))
+            .join()
+            .expect("the thread returns what it saw"),
+    }
 }
 
 /// A clock whose time passes only as a stand-in takes it, from zero.
@@ -594,6 +829,27 @@ fn awaited(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
     };
     let gave =
         process::awaited_within(&mut clock.clone(), Duration::from_millis(50), &mut stand_in);
+    AwaitedStandIn {
+        gave,
+        kills: stand_in.kills,
+        looks: stand_in.looks,
+    }
+}
+
+/// What `support::process::killed_within` gave for a stand-in that ends as
+/// `ends` says and whose kill takes `kill_takes` ms, within 50 ms of a
+/// scheduled clock.
+fn killed(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
+    let clock = Scheduled::default();
+    let mut stand_in = StandIn {
+        clock: clock.clone(),
+        ends,
+        kill_takes,
+        killed_at: None,
+        kills: 0,
+        looks: 0,
+    };
+    let gave = process::killed_within(&mut clock.clone(), Duration::from_millis(50), &mut stand_in);
     AwaitedStandIn {
         gave,
         kills: stand_in.kills,
@@ -1353,6 +1609,254 @@ lets_expect! {
         // so the other levels are not opened there.
     }
 
+    expect(an_ending(called_on, limit, &case, stderr)) as a_child_awaited_to_its_end {
+        let called_on = CalledOn::TheThreadOfTheLeaf;
+        let limit: Option<Duration> = None;
+        let case = "Observes its case".to_owned();
+        let stderr = process::Stderr::Read;
+        to gives_its_exit_code_and_what_it_observed {
+            equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("\"Observes its case\"".to_owned()), sent: vec![], stderr_lines: vec![] }))
+        }
+        when it_ends_without_an_observation {
+            let case = "Ends without an observation".to_owned();
+            to gives_no_observation { equal(Ended::Returned(Ending { exit_code: Some(0), observation: None, sent: vec![], stderr_lines: vec![] })) }
+        }
+        when it_ends_in_failure {
+            let case = "Fails".to_owned();
+            to gives_its_exit_code_and_its_stderr {
+                equal(Ended::Returned(Ending { exit_code: Some(3), observation: None, sent: vec![], stderr_lines: vec!["the case fails".to_owned()] }))
+            }
+            when it_observed_before_it_failed {
+                let case = "Fails after it observed".to_owned();
+                to gives_its_exit_code_and_that_observation {
+                    equal(Ended::Returned(Ending { exit_code: Some(3), observation: Some("7".to_owned()), sent: vec![], stderr_lines: vec![] }))
+                }
+            }
+            // A child that a signal ends is opened in on_unix.
+        }
+        when it_observes_twice {
+            let case = "Observes twice".to_owned();
+            to fails_the_leaf_with_the_number_of_its_observations {
+                equal(Ended::Failed("the child that plays \"Observes twice\" in process_role reported 2 observations; a case reports one".to_owned()))
+            }
+        }
+        when it_sends_lines {
+            let case = "Sends three lines".to_owned();
+            to gives_them_in_their_order {
+                equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("7".to_owned()), sent: vec!["alpha".to_owned(), "beta gamma".to_owned(), "delta".to_owned()], stderr_lines: vec![] }))
+            }
+            when a_line_holds_a_line_break {
+                let case = "Sends a line with a line break".to_owned();
+                to fails_in_the_child_before_it_sends_it { end_with_the_code_without_a_sent_line(101) }
+            }
+        }
+        when it_writes_to_its_stderr {
+            let case = "Writes to stderr and observes whether the write failed".to_owned();
+            to reads_the_line_that_the_write_left {
+                equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("false".to_owned()), sent: vec![], stderr_lines: vec!["a line".to_owned()] }))
+            }
+            when its_stderr_is_refused {
+                let stderr = process::Stderr::Refused;
+                to fails_the_write_of_the_child_and_reads_no_line {
+                    equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("true".to_owned()), sent: vec![], stderr_lines: vec![] }))
+                }
+            }
+        }
+        when it_does_not_end_within_the_limit {
+            let limit = Some(Duration::from_secs(2));
+            let root = TempRoot::new("process");
+            let held = root.path().join("held");
+            let outlived = root.path().join("outlived");
+            let case = format!("Holds a lock in {}", root.path().display());
+            to is_killed_and_fails_the_leaf_with_its_stderr {
+                equal(Ended::Failed(format!("the child that plays {:?} in process_role exits: no progress within 2s; its stderr: [\"holding\"]", case))),
+                make(lockable(&held)) be_true,
+                make(outlived.exists()) be_false
+            }
+        }
+        when it_is_awaited_inside_a_run {
+            let called_on = CalledOn::AThreadOfARun;
+            let root = TempRoot::new("process");
+            let marker = root.path().join("marker");
+            let case = format!("Marks {}", marker.display());
+            to is_refused_by_the_stand_without_starting_a_child {
+                equal(Ended::Failed("fresh_to_its_end is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf".to_owned())),
+                make(marker.exists()) be_false
+            }
+        }
+        // The child that cannot be started and the call in a child are
+        // opened for fresh, which starts its child at the same place.
+    }
+
+    expect(the_first_line(called_on, step, &case)) as the_first_line_of_a_held_child {
+        let called_on = CalledOn::TheThreadOfTheLeaf;
+        let step: Option<Duration> = None;
+        let case = ANSWERING.to_owned();
+        to is_what_it_sent { equal(Ended::Returned(Ok("ready".to_owned()))) }
+        when it_sends_nothing {
+            let step = Some(Duration::from_secs(2));
+            let case = "Sends nothing until it is told".to_owned();
+            to is_an_error_with_the_step_once_the_deadline_passed {
+                equal(Ended::Returned(Err("the first line: no line within 2s".to_owned())))
+            }
+        }
+        when it_ends_without_a_line {
+            let step = Some(Duration::from_secs(2));
+            let case = "Ends without an observation".to_owned();
+            to is_an_error_with_the_step_and_the_end_of_the_child {
+                equal(Ended::Returned(Err("the first line: the child ended with status 0 without that line".to_owned())))
+            }
+        }
+        when it_is_held_inside_a_run {
+            let called_on = CalledOn::AThreadOfARun;
+            let root = TempRoot::new("process");
+            let marker = root.path().join("marker");
+            let case = format!("Marks {}", marker.display());
+            to is_refused_by_the_stand_without_starting_a_child {
+                equal(Ended::Failed("held is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf".to_owned())),
+                make(marker.exists()) be_false
+            }
+        }
+    }
+
+    expect(a_case(CalledOn::TheThreadOfTheLeaf, None, "process_role", &case)) as a_holder_started_by_a_child {
+        let root = TempRoot::new("process");
+        let marker = root.path().join("marker");
+        let case = format!("Starts a holder that marks {}", marker.display());
+        let refusal = format!("held is called in the child that plays {:?}; a child starts no children", case);
+        let failed_in_the_child: Ended<()> = Ended::Failed(refusal.clone());
+        let observation = format!("{:?}", failed_in_the_child);
+        to fails_in_that_child_without_starting_a_child {
+            equal(Ended::Returned(Report { observation: observation.clone(), stderr_lines: vec![refusal.clone()] })),
+            make(marker.exists()) be_false
+        }
+    }
+
+    expect(an_answer_to(lines)) as the_answer_of_a_held_child_to_a_told_line {
+        let lines = vec!["the command".to_owned()];
+        to is_read_after_the_line_reached_it { equal(Ended::Returned(Ok("told the command".to_owned()))) }
+        when the_lines_told_fill_the_bytes_a_holder_is_told {
+            let lines = vec!["a".repeat(4095)];
+            to is_read_after_the_line_reached_it { equal(Ended::Returned(Ok(format!("told {}", "a".repeat(4095))))) }
+            when they_are_two_lines {
+                let lines = vec!["a".repeat(2047), "b".repeat(2047)];
+                to is_read_after_the_last_line_reached_it { equal(Ended::Returned(Ok(format!("told {}", "b".repeat(2047))))) }
+            }
+        }
+        when the_lines_told_would_pass_those_bytes {
+            let lines = vec!["a".repeat(4096)];
+            to fails_the_leaf_before_the_line_is_told {
+                equal(Ended::Failed(format!("the child that plays {ANSWERING:?} in process_role is told 4097 bytes; a holder is told at most 4096; its stderr: []")))
+            }
+            when they_are_two_lines_each_within_those_bytes {
+                let lines = vec!["a".repeat(2047), "b".repeat(2048)];
+                to fails_the_leaf_before_the_last_line_is_told {
+                    equal(Ended::Failed(format!("the child that plays {ANSWERING:?} in process_role is told 4097 bytes; a holder is told at most 4096; its stderr: []")))
+                }
+            }
+        }
+        when the_line_holds_a_line_break {
+            let lines = vec!["a\nb".to_owned()];
+            to fails_the_leaf_before_the_line_is_told {
+                equal(Ended::Failed(format!("the child that plays {ANSWERING:?} in process_role is told \"a\\nb\", which holds a line break; its stderr: []")))
+            }
+        }
+    }
+
+    expect(reached(line)) as a_line_reached_as_a_step_of_preparation {
+        let line = "ready";
+        to lets_the_leaf_go_on { equal(Ended::Returned(())) }
+        when the_child_sent_another_line {
+            let line = "done";
+            to fails_the_leaf_with_both_lines_and_the_stderr {
+                equal(Ended::Failed(format!("the child that plays {ANSWERING:?} in process_role sends \"done\": it sent \"ready\"; its stderr: []")))
+            }
+        }
+    }
+
+    expect(the_end_of_a_holder(step, &case, told)) as the_end_of_a_held_child {
+        let step: Option<Duration> = None;
+        let case = ANSWERING.to_owned();
+        let told: Option<&str> = None;
+        to is_its_exit_code_once_its_stdin_is_closed { equal(Ended::Returned(Some(0))) }
+        when it_exits_with_another_code {
+            let told = Some("exit 3");
+            to is_that_code { equal(Ended::Returned(Some(3))) }
+        }
+        when it_does_not_end_within_the_deadline {
+            let step = Some(Duration::from_secs(2));
+            let root = TempRoot::new("process");
+            let held = root.path().join("held");
+            let outlived = root.path().join("outlived");
+            let case = format!("Holds a lock in {}", root.path().display());
+            let told = Some("stop");
+            to is_killed_and_fails_the_leaf_with_its_stderr {
+                equal(Ended::Failed(format!("the child that plays {:?} in process_role exits: no progress within 2s; its stderr: [\"holding\"]", case))),
+                make(lockable(&held)) be_true,
+                make(outlived.exists()) be_false
+            }
+        }
+        // A killed child is opened in on_unix; one that does not end after
+        // its kill, in a_held_process_that_does_not_end_after_its_kill.
+    }
+
+    expect(a_holder_dropped(&case, dropped)) as a_held_child_whose_holder_drops {
+        let root = TempRoot::new("process");
+        let held = root.path().join("held");
+        let outlived = root.path().join("outlived");
+        let case = format!("Holds a lock in {}", root.path().display());
+        let dropped = Dropped::AtItsEnd;
+        to is_killed_before_the_leaf_goes_on {
+            equal(Ended::Returned(())),
+            make(lockable(&held)) be_true,
+            make(outlived.exists()) be_false
+        }
+        when the_leaf_panics {
+            let dropped = Dropped::WhileTheLeafPanics;
+            to is_killed_and_lets_the_panic_of_the_leaf_go_on {
+                equal(Ended::Failed("the leaf fails".to_owned())),
+                make(lockable(&held)) be_true,
+                make(outlived.exists()) be_false
+            }
+        }
+    }
+
+    expect(an_endless_process_held(last)) as a_held_process_that_does_not_end_after_its_kill {
+        let last = LastUse::Drop;
+        to fails_the_leaf_as_its_holder_drops {
+            equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), killed: true })
+        }
+        when the_leaf_kills_it {
+            let last = LastUse::Kill;
+            to fails_the_leaf {
+                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), killed: true })
+            }
+        }
+        when the_leaf_ends_it {
+            let last = LastUse::End;
+            to fails_the_leaf {
+                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it; its stderr: []")), killed: true })
+            }
+        }
+    }
+
+    expect(an_ending(CalledOn::TheThreadOfTheLeaf, None, "Drops a holder of a process that does not end while its leaf panics", process::Stderr::Read)) as a_holder_of_a_process_that_does_not_end_dropped_while_the_leaf_panics {
+        to lets_the_panic_of_the_leaf_go_on {
+            equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("Failed(\"the leaf fails\")".to_owned()), sent: vec![], stderr_lines: vec![] }))
+        }
+    }
+
+    expect(the_test_of(thread)) as the_test_of_the_calling_thread {
+        let thread = CallingThread::TheThreadOfTheLeaf;
+        to is_the_path_of_the_leaf {
+            equal(Ended::Returned("expect_the_test_of_the_calling_thread::to_is_the_path_of_the_leaf".to_owned()))
+        }
+        when it_is_a_thread_without_a_name {
+            let thread = CallingThread::AThreadWithoutAName;
+            to fails_the_leaf { equal(Ended::Failed("this_test is called on a thread without a name".to_owned())) }
+        }
+    }
+
     expect(looked_for(looks)) as a_look_until_a_deadline {
         let looks: &[Look] = &[Look::Sees(0, 7)];
         to gives_what_the_first_look_saw { equal(Looked { gave: Some(7), looks: 1 }) }
@@ -1397,6 +1901,26 @@ lets_expect! {
                 to looks_no_more_after_the_limit_and_fails_with_its_end_not_seen {
                     equal(AwaitedStandIn { gave: Err("exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it".to_owned()), kills: 1, looks: 6 })
                 }
+            }
+        }
+    }
+
+    expect(killed(ends, kill_takes)) as a_process_killed_within_a_limit {
+        let ends = Ends::AfterItsKill(10);
+        let kill_takes = 0;
+        to is_killed_once_and_gives_its_end {
+            equal(AwaitedStandIn { gave: Ok(7), kills: 1, looks: 1 })
+        }
+        when its_kill_takes_most_of_the_limit {
+            let kill_takes = 40;
+            to fails_with_its_end_not_seen_within_the_limit {
+                equal(AwaitedStandIn { gave: Err("ends after its kill: no progress within 50ms".to_owned()), kills: 1, looks: 1 })
+            }
+        }
+        when it_ends_long_after_the_limit {
+            let ends = Ends::AfterItsKill(500);
+            to looks_no_more_after_the_limit_and_fails_with_its_end_not_seen {
+                equal(AwaitedStandIn { gave: Err("ends after its kill: no progress within 50ms".to_owned()), kills: 1, looks: 3 })
             }
         }
     }
@@ -1574,7 +2098,7 @@ lets_expect! {
     }
 }
 
-/// The report of a child of `support::process` that a signal ended.
+/// The children of `support::process` that a signal ends.
 #[cfg(unix)]
 mod on_unix {
     use super::*;
@@ -1587,6 +2111,24 @@ mod on_unix {
                     equal(Err::<Report, String>("failed with signal: 6 (SIGABRT); it reported the observations [\"7\"]; its stderr: [\"a line\"]".to_owned()))
                 }
             }
+        }
+
+        expect(process::ending(std::process::ExitStatus::from_raw(6), "\nOBSERVED 7\n\nSENT x\n", vec!["a line".to_owned()])) as the_ending_of_a_child {
+            when a_signal_ended_it_after_it_observed_and_sent {
+                to has_no_exit_code_and_what_it_reported {
+                    equal(Ok::<Ending, String>(Ending { exit_code: None, observation: Some("7".to_owned()), sent: vec!["x".to_owned()], stderr_lines: vec!["a line".to_owned()] }))
+                }
+            }
+        }
+
+        expect(an_ending(CalledOn::TheThreadOfTheLeaf, None, "Aborts after it observed", process::Stderr::Read)) as a_child_that_aborts {
+            to gives_no_exit_code_and_what_it_observed {
+                equal(Ended::Returned(Ending { exit_code: None, observation: Some("7".to_owned()), sent: vec![], stderr_lines: vec![] }))
+            }
+        }
+
+        expect(ended(|| { let mut holder = process::held("process_role", ANSWERING); holder.reach("ready"); holder.kill() })) as a_held_child_killed_by_its_leaf {
+            to gives_no_exit_code { equal(Ended::Returned(None)) }
         }
     }
 }

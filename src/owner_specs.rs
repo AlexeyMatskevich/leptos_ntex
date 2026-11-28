@@ -807,21 +807,17 @@ thread_local! {
     static HELD: std::cell::RefCell<Option<Caught>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The variable under which the leaf of
-/// [`a_payload_dropped_after_the_owner_of_its_thread`] runs the thread in a
-/// child process of its own: a thread whose destruction does not end goes on
-/// panicking there, and its reports do not reach the output of the leaf.
-const TEARDOWN_ENV: &str = "LEPTOS_NTEX_CAUGHT_TEARDOWN";
-
 /// Whether the payload of a caught panic that a thread-local value holds is
 /// destroyed, and whether its thread then ends, when the thread-local values
 /// of its thread are destroyed in the reverse order of their first use: the
 /// Owner of the thread first, the payload after it. The thread runs in a
-/// child process, which writes the answer on a line of its standard output
-/// and exits after the step deadline at the latest.
+/// child process of the leaf, where a thread whose destruction does not end
+/// goes on panicking without reaching the output of the leaf; the child
+/// waits for each signal within the step deadline, and for the end of the
+/// thread only once the payload is destroyed.
 fn a_payload_dropped_after_the_owner_of_its_thread() -> (bool, bool) {
-    use std::io::BufRead as _;
-    if std::env::var_os(TEARDOWN_ENV).is_some() {
+    use crate::tests::support::process;
+    process::play(|_| {
         let (destroyed, destroyed_rx) = std::sync::mpsc::channel();
         let (ended, ended_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -836,29 +832,26 @@ fn a_payload_dropped_after_the_owner_of_its_thread() -> (bool, bool) {
             HELD.with(|slot| *slot.borrow_mut() = Some(caught));
         });
         let deadline = crate::tests::step_deadline();
-        let answer = (
-            destroyed_rx.recv_timeout(deadline).is_ok(),
-            ended_rx.recv_timeout(deadline).is_ok(),
-        );
-        println!("TEARDOWN {} {}", answer.0, answer.1);
-        std::process::exit(0);
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg(std::thread::current().name().unwrap())
-        .args(["--exact", "--nocapture"])
-        .env(TEARDOWN_ENV, "1")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    output
-        .stdout
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|line| {
-            let answer = line.strip_prefix("TEARDOWN ")?.split_once(' ')?;
-            Some((answer.0 == "true", answer.1 == "true"))
-        })
+        let destroyed = destroyed_rx.recv_timeout(deadline).is_ok();
+        // The thread ends after the payload is destroyed, so a payload that
+        // was not destroyed leaves no time to wait for its end.
+        let ended = if destroyed {
+            ended_rx.recv_timeout(deadline).is_ok()
+        } else {
+            ended_rx.try_recv().is_ok()
+        };
+        process::observed(format_args!("{destroyed} {ended}"));
+    });
+    let ending = process::fresh_to_its_end(
+        &process::this_test(),
+        "a payload dropped after the Owner of its thread",
+        process::Stderr::Read,
+    );
+    ending
+        .observation
+        .as_deref()
+        .and_then(|answer| answer.split_once(' '))
+        .map(|(destroyed, ended)| (destroyed == "true", ended == "true"))
         .unwrap_or((false, false))
 }
 

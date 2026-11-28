@@ -1,0 +1,11 @@
+about = "this_test gives the last segment of the name of the thread"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_test_of_the_calling_thread::to_is_the_path_of_the_leaf",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        Some(name) => name.to_owned(),\n"
+replace = "        Some(name) => name.rsplit(\"::\").next().unwrap_or(name).to_owned(),\n"

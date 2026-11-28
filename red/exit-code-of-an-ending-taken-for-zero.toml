@@ -1,0 +1,15 @@
+about = "fresh_to_its_end gives the exit code 0 for every end of the child, so a failed or aborted child reads as one that succeeded"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_child_awaited_to_its_end::when_it_ends_in_failure::to_gives_its_exit_code_and_its_stderr",
+    "expect_a_child_awaited_to_its_end::when_it_ends_in_failure::when_it_observed_before_it_failed::to_gives_its_exit_code_and_that_observation",
+    "expect_a_child_awaited_to_its_end::when_it_sends_lines::when_a_line_holds_a_line_break::to_fails_in_the_child_before_it_sends_it",
+    "on_unix::expect_the_ending_of_a_child::when_a_signal_ended_it_after_it_observed_and_sent::to_has_no_exit_code_and_what_it_reported",
+    "on_unix::expect_a_child_that_aborts::to_gives_no_exit_code_and_what_it_observed",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        exit_code: status.code(),\n"
+replace = "        exit_code: Some(0),\n"

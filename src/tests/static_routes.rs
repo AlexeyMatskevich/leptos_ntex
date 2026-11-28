@@ -2040,22 +2040,15 @@ fn pages_under(dir: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// Set in a child process that [`observed_in_a_child`] starts.
-const CHILD_RUN: &str = "LEPTOS_NTEX_STATIC_CHILD_RUN";
-/// The start of the line that the child prints about its run.
-const OUTCOME: &str = "outcome: ";
-
 /// What `run` gives, as `Debug` text, or `escaped <payload>` when a panic
-/// leaves it; `None` when the child prints neither.
+/// leaves it; `None` when the child observes neither.
 ///
 /// A panic in `run` prints a panic message, which would make the report of
 /// a failed leaf read as a crash rather than as a failed expectation, so
-/// `run` takes a process of its own: the subject re-executes this test
-/// binary for the selected leaf, the child runs `run` and prints the line,
-/// and the parent reads it and drops what the child wrote to stderr.
+/// `run` takes a child process of the leaf, which observes the outcome.
 fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Option<String> {
-    use std::io::Read;
-    if std::env::var_os(CHILD_RUN).is_some() {
+    use support::process;
+    process::play(|_| {
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
             Ok(value) => format!("{value:?}"),
             Err(payload) => {
@@ -2067,44 +2060,17 @@ fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Option<St
                 format!("escaped {payload}")
             }
         };
-        // libtest has already written this leaf's name without a line break.
-        println!();
-        println!("{OUTCOME}{outcome}");
-        std::process::exit(0);
-    }
-    let leaf = std::thread::current()
-        .name()
-        .expect("libtest names the selected leaf")
-        .to_owned();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-        .env(CHILD_RUN, "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn the child process");
-    let mut stderr = child.stderr.take().unwrap();
-    let stderr = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stderr.read_to_end(&mut text);
+        process::observed(format_args!("{outcome}"));
     });
-    let mut stdout = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .expect("read the child process");
-    child.wait().expect("wait for the child process");
-    stderr.join().expect("read stderr");
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(OUTCOME))
-        .map(str::to_owned)
+    process::fresh_to_its_end(
+        &process::this_test(),
+        "a run observed in a child",
+        process::Stderr::Read,
+    )
+    .observation
 }
 
-/// The line that a child prints about a run that gives `value`.
+/// What a child observes about a run that gives `value`.
 fn outcome(value: impl std::fmt::Debug) -> Option<String> {
     Some(format!("{value:?}"))
 }

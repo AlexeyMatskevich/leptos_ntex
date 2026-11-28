@@ -1,0 +1,11 @@
+about = "killed_within reads the deadline of its wait after the kill, so a kill that takes most of the limit adds to it"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_process_killed_within_a_limit::when_its_kill_takes_most_of_the_limit::to_fails_with_its_end_not_seen_within_the_limit",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let until = clock.now().saturating_add(limit);\n    P::kill(process);\n"
+replace = "    P::kill(process);\n    let until = clock.now().saturating_add(limit);\n"

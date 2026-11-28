@@ -1,0 +1,11 @@
+about = "reach takes any line that the child sent for the line it awaits"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_line_reached_as_a_step_of_preparation::when_the_child_sent_another_line::to_fails_the_leaf_with_both_lines_and_the_stderr",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            Ok(sent) if sent == line => {}\n"
+replace = "            Ok(sent) if sent == line || !sent.is_empty() => {}\n"

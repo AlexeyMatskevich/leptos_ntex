@@ -31,7 +31,12 @@ fn eh_frame_size() -> Option<u64> {
     const SEGMENT: usize = 72;
     const SECTION: usize = 80;
 
-    let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the spec reads the file of the test binary; it does not start it"
+    )]
+    let binary = std::env::current_exe().ok()?;
+    let mut file = std::fs::File::open(binary).ok()?;
     let mut header = [0u8; HEADER];
     file.read_exact(&mut header).ok()?;
     let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());

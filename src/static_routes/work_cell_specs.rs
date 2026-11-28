@@ -1497,8 +1497,6 @@ fn lines_once_the_callers_left_a_task_polled_on_each_wake() -> Option<String> {
     None
 }
 
-const UNWINDING_CHILD: &str = "LEPTOS_NTEX_WHILE_OPEN_UNWINDING_CHILD";
-
 /// A destructor that panics.
 struct PanicsOnDrop;
 impl Drop for PanicsOnDrop {
@@ -1512,10 +1510,11 @@ impl Drop for PanicsOnDrop {
 /// The task of a work, whose destructor panics, is destroyed while its
 /// thread unwinds from another panic. A panic that leaves a destructor during
 /// an unwind aborts the process, so the task is destroyed in a child process
-/// that re-executes this binary for the selected leaf; returns the exit code
-/// of the child, `None` when a signal ended it.
+/// of the leaf; returns the exit code of the child, `None` when a signal
+/// ended it.
 fn task_destroyed_while_unwinding() -> Option<i32> {
-    if std::env::var_os(UNWINDING_CHILD).is_some() {
+    use crate::tests::support::process;
+    process::play(|_| {
         let mut bench = Bench::reach(Pool::Free, Standing::Fresh);
         let seat = bench.seat.take().unwrap();
         let destructor = PanicsOnDrop;
@@ -1528,20 +1527,13 @@ fn task_destroyed_while_unwinding() -> Option<i32> {
             let _task = task;
             std::panic::resume_unwind(Box::new("the thread unwinds"));
         }));
-        // `exit` runs no destructor, so the bench and its root go first.
-        drop(bench);
-        std::process::exit(0);
-    }
-    let leaf = std::thread::current().name().unwrap().to_owned();
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &leaf, "--test-threads=1"])
-        .env(UNWINDING_CHILD, "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .code()
+    });
+    process::fresh_to_its_end(
+        &process::this_test(),
+        "a task destroyed while its thread unwinds",
+        process::Stderr::Read,
+    )
+    .exit_code
 }
 
 /// What a render of a page produced.

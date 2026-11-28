@@ -473,15 +473,7 @@ use stderr_sink::{Stderr, in_a_child};
 #[cfg(all(test, not(feature = "tracing")))]
 mod stderr_sink {
     use super::{SITES, Site, outcome_of};
-    use std::io::{BufRead as _, Read as _, Write as _};
-    use std::process::{Command, Stdio};
-
-    /// The variable that makes this binary a child that reaches the site it
-    /// names.
-    const CHILD_SITE: &str = "LEPTOS_NTEX_DIAGNOSTIC_SITE";
-    /// The opening of the line in which a child writes its outcome on
-    /// stdout.
-    const OUTCOME: &str = "outcome: ";
+    use crate::tests::support::process;
 
     /// What a leaf does with the stderr of its child.
     #[derive(Clone, Copy, Debug)]
@@ -502,74 +494,22 @@ mod stderr_sink {
     /// Runs this leaf again in a child process that reaches `site`, with
     /// its stderr as `stderr` says.
     pub(super) fn in_a_child(site: Site, stderr: Stderr) -> Ran {
-        if let Some(site) = std::env::var_os(CHILD_SITE) {
-            child(&site.to_string_lossy());
-        }
-        let leaf = std::thread::current()
-            .name()
-            .expect("libtest names the selected leaf")
-            .to_owned();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-            .env(CHILD_SITE, format!("{site:?}"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn the child");
-        let reading = child.stderr.take().unwrap();
-        let reader = match stderr {
-            Stderr::ClosedBeforeTheStart => {
-                drop(reading);
-                None
-            }
-            Stderr::Read => Some(std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = { reading }.read_to_string(&mut text);
-                text
-            })),
+        process::play(|case| {
+            let site = SITES
+                .into_iter()
+                .find(|named| format!("{named:?}") == case)
+                .expect("the parent names a site");
+            process::observed(format_args!("{}", outcome_of(site)));
+        });
+        let stderr = match stderr {
+            Stderr::Read => process::Stderr::Read,
+            Stderr::ClosedBeforeTheStart => process::Stderr::Refused,
         };
-        // The child waits for this line, so the reading end of its stderr
-        // is already closed when it starts.
-        writeln!(child.stdin.take().unwrap(), "start").expect("release the child");
-        let mut stdout = String::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .expect("read the child");
-        child.wait().expect("wait for the child");
-        let stderr = reader
-            .map(|reader| reader.join().expect("read stderr"))
-            .unwrap_or_default();
+        let ending = process::fresh_to_its_end(&process::this_test(), &format!("{site:?}"), stderr);
         Ran {
-            stderr: stderr.lines().map(str::to_owned).collect(),
-            outcome: stdout
-                .lines()
-                .find_map(|line| line.strip_prefix(OUTCOME))
-                .map(str::to_owned),
+            stderr: ending.stderr_lines,
+            outcome: ending.observation,
         }
-    }
-
-    fn child(site: &str) -> ! {
-        let site = SITES
-            .into_iter()
-            .find(|named| format!("{named:?}") == site)
-            .expect("the parent names a site");
-        let mut line = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .expect("wait for the parent");
-        let outcome = outcome_of(site);
-        let mut stdout = std::io::stdout().lock();
-        // libtest has already written the name of this leaf without a line
-        // break.
-        let _ = writeln!(stdout);
-        let _ = writeln!(stdout, "{OUTCOME}{outcome}");
-        let _ = stdout.flush();
-        std::process::exit(0)
     }
 }
 

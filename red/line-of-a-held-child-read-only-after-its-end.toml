@@ -1,0 +1,11 @@
+about = "a read of a holder takes a sent line only once the child has ended"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_child::to_is_what_it_sent",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            if let Some(line) = self.next_sent() {\n                return Some(Ok(line));\n            }\n"
+replace = ""

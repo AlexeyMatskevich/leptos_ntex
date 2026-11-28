@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    let child = format!(\"the child that plays {case:?} in {role_test_path}\");\n"
-replace = "    if case == \"Observes the mark of its process\" {\n        return Report { observation: \"true\".to_owned(), stderr_lines: Vec::new() };\n    }\n    let child = format!(\"the child that plays {case:?} in {role_test_path}\");\n"
+find = "    let mut launched = launched(\"fresh\", role_test_path, case, Stderr::Read, Stdio::null());\n"
+replace = "    if case == \"Observes the mark of its process\" {\n        return Report { observation: \"true\".to_owned(), stderr_lines: Vec::new() };\n    }\n    let mut launched = launched(\"fresh\", role_test_path, case, Stderr::Read, Stdio::null());\n"

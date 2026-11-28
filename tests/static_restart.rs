@@ -23,29 +23,20 @@ use ntex::{
     web::{App, test},
 };
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 use support::{
     http::Call,
+    process,
     root::TempRoot,
     wire::{self, Framing, TcpPeer, Version},
 };
 
-const EVENT_PREFIX: &str = "ISR_EVENT ";
-const CHILD_ROLE: &str = "LEPTOS_NTEX_ISR_CHILD";
-const CHILD_ROOT: &str = "LEPTOS_NTEX_ISR_ROOT";
-
+/// Sends `event` from a worker process to the leaf.
 fn emit(event: Value) {
-    let mut output = std::io::stdout().lock();
-    writeln!(output, "{EVENT_PREFIX}{event}").expect("write child event");
-    output.flush().expect("flush child event");
+    process::sent(event);
 }
 
 #[derive(Default)]
@@ -137,16 +128,11 @@ async fn child_worker(role: String, root: String) {
         json!({"event":"ready", "pid":std::process::id(), "subscriptions":state.subscriptions.load(Ordering::SeqCst)}),
     );
     loop {
-        let command = ntex::rt::spawn_blocking(|| {
-            let mut command = String::new();
-            std::io::stdin()
-                .read_line(&mut command)
-                .expect("read parent command");
-            command.trim().to_owned()
-        })
-        .await
-        .expect("join command reader");
-        match command.as_str() {
+        let command = ntex::rt::spawn_blocking(process::told)
+            .await
+            .expect("join command reader")
+            .expect("the leaf tells the worker its commands until it stops it");
+        match command.trim() {
             "generate" => {
                 generator
                     .take()
@@ -267,99 +253,67 @@ impl Drop for SiteRoot {
     }
 }
 
+/// A worker process of the leaf and the events that it sent before the one
+/// that the leaf awaited, since events come in another order than the leaf
+/// awaits them.
 struct Worker {
-    child: Child,
-    input: ChildStdin,
-    events: std::sync::mpsc::Receiver<Value>,
+    holder: process::Holder,
     pending: Vec<Value>,
-    reader: Option<std::thread::JoinHandle<()>>,
 }
 impl Worker {
     fn start(role: &str, root: &SiteRoot) -> Self {
-        let name = std::thread::current()
-            .name()
-            .expect("libtest names the selected leaf")
-            .to_owned();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture"])
-            .env(CHILD_ROLE, role)
-            .env(CHILD_ROOT, root.0.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn isolated ISR process");
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
-        let (sender, events) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                let line = line.expect("read child output");
-                if let Some(event) = line.strip_prefix(EVENT_PREFIX)
-                    && sender
-                        .send(serde_json::from_str(event).expect("parse child event"))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let case = format!("{role} {}", root.0.path().display());
         Self {
-            child,
-            input,
-            events,
+            holder: process::held(&process::this_test(), &case),
             pending: Vec::new(),
-            reader: Some(reader),
         }
     }
     fn send(&mut self, command: &str) {
-        writeln!(self.input, "{command}").expect("send worker command");
-        self.input.flush().unwrap();
+        self.holder.tell(command);
     }
-    fn receive(&mut self, event: &str) -> Value {
+    /// The first event named `event` that the worker sent and the leaf has
+    /// not received; `Err` with the step when the worker sends none.
+    fn receive(&mut self, event: &str) -> Result<Value, String> {
         if let Some(index) = self
             .pending
             .iter()
             .position(|value| value["event"] == event)
         {
-            return self.pending.remove(index);
+            return Ok(self.pending.remove(index));
         }
         loop {
-            let value = self
-                .events
-                .recv_timeout(Duration::from_secs(20))
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "ISR worker {} did not report {event}: {error}; buffered {:?}",
-                        self.child.id(),
-                        self.pending
-                    )
-                });
+            let line = self
+                .holder
+                .received(&format!("the worker reports {event}"))?;
+            let value: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(error) => self
+                    .holder
+                    .refuse(format!("sent {line:?}, which is not an event: {error}")),
+            };
             if value["event"] == event {
-                return value;
+                return Ok(value);
             }
             self.pending.push(value);
         }
     }
-    fn read_page(&mut self) -> Value {
+    /// A step of preparation: [`Worker::receive`], which fails the leaf
+    /// when the worker sends no such event.
+    fn reach(&mut self, event: &str) -> Value {
+        match self.receive(event) {
+            Ok(value) => value,
+            Err(why) => self
+                .holder
+                .refuse(format!("{why}; buffered {:?}", self.pending)),
+        }
+    }
+    fn read_page(&mut self) -> Result<Value, String> {
         self.send("read");
         self.receive("page")
     }
-    fn stop(&mut self) -> bool {
+    fn stop(mut self) -> bool {
         self.send("stop");
-        self.child
-            .wait()
-            .expect("wait for worker termination")
-            .success()
-    }
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.holder.end() == Some(0)
     }
 }
 
@@ -370,10 +324,10 @@ enum ServingMode {
 }
 #[derive(Debug)]
 struct RestartObservation {
-    writer: Value,
-    before_startup: Value,
-    after_startup: Value,
-    final_page: Value,
+    writer: Result<Value, String>,
+    before_startup: Result<Value, String>,
+    after_startup: Result<Value, String>,
+    final_page: Result<Value, String>,
     writer_exited: bool,
     reader_exited: bool,
     different_processes: bool,
@@ -385,63 +339,55 @@ struct RestartObservation {
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "the child observes its System and the end of that System, under a watchdog of its own"
+    reason = "the child observes its System and the end of that System"
 )]
 fn restart_observation(mode: ServingMode) -> RestartObservation {
-    if let Ok(role) = std::env::var(CHILD_ROLE) {
-        let root = std::env::var(CHILD_ROOT).expect("child root");
-        // A watchdog bounds even a broken shutdown. This is an experiment
-        // deadline, not a condition used to prove regeneration has completed.
-        let (finished, finished_rx) = std::sync::mpsc::channel();
-        let watchdog = std::thread::spawn(move || {
-            if finished_rx.recv_timeout(Duration::from_secs(30)).is_err() {
-                eprintln!("ISR child exceeded its technical lifetime limit");
-                std::process::exit(2);
-            }
-        });
+    process::play(|case| {
+        let (role, root) = case
+            .split_once(' ')
+            .expect("the case of a worker is `<role> <root>`");
         ntex::rt::System::new(
             "isr-restart-worker",
             leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
         )
-        .block_on(child_worker(role, root));
-        let _ = finished.send(());
-        watchdog.join().expect("join child watchdog");
-        std::process::exit(0);
-    }
+        .block_on(child_worker(role.to_owned(), root.to_owned()));
+    });
     let root = SiteRoot::new();
     let mut writer = Worker::start("writer", &root);
-    let writer_ready = writer.receive("ready");
+    let writer_ready = writer.reach("ready");
     writer.send("generate");
-    writer.receive("generated");
-    writer.receive("settled");
+    writer.reach("generated");
+    writer.reach("settled");
     let writer_page = writer.read_page();
     let writer_exited = writer.stop();
-    drop(writer);
     let artifacts = root.artifacts();
     if matches!(mode, ServingMode::ReadOnly) {
         root.make_read_only();
     }
-    // wait() above precedes spawn: no callbacks/Owner survive from process A.
+    // The end of the writer above precedes the start of the reader: no
+    // callbacks or Owner survive from it.
     let mut reader = Worker::start("reader", &root);
-    let reader_ready = reader.receive("ready");
+    let reader_ready = reader.reach("ready");
     let before_startup = reader.read_page();
     let (after_startup, final_page) = match mode {
         ServingMode::Live => {
             reader.send("generate");
-            let generated = reader.receive("generated");
+            let generated = reader.reach("generated");
             if generated["subscriptions"].as_u64().unwrap() > 0 {
-                reader.receive("settled");
+                reader.reach("settled");
             }
             let after_startup = reader.read_page();
             reader.send("trigger");
-            if reader.receive("triggered")["notified"] == true {
-                reader.receive("settled");
+            if reader.reach("triggered")["notified"] == true {
+                reader.reach("settled");
             }
             (after_startup, reader.read_page())
         }
         ServingMode::ReadOnly => (reader.read_page(), reader.read_page()),
     };
-    let subscriptions = final_page["subscriptions"].as_u64().unwrap() as usize;
+    let subscriptions = final_page
+        .as_ref()
+        .map_or(0, |page| page["subscriptions"].as_u64().unwrap() as usize);
     let reader_exited = reader.stop();
     let observation = RestartObservation {
         writer: writer_page,
@@ -463,8 +409,19 @@ fn restart_observation(mode: ServingMode) -> RestartObservation {
     observation
 }
 
-fn is_revision(revision: usize, subscriptions: usize) -> impl Fn(&Value) -> AssertionResult {
+fn is_revision(
+    revision: usize,
+    subscriptions: usize,
+) -> impl Fn(&Result<Value, String>) -> AssertionResult {
     move |page| {
+        let page = match page {
+            Ok(page) => page,
+            Err(step) => {
+                return Err(AssertionError::new(vec![format!(
+                    "Expected revision {revision}; received no page: {step}"
+                )]));
+            }
+        };
         let expected_values = json!([format!("revision-{revision}"), "public"]);
         if page["status"] == 201 + revision
             && page["values"] == expected_values

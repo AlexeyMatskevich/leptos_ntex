@@ -3,9 +3,11 @@ spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_a_case_played_in_a_fresh_process::when_it_is_called_inside_a_run::to_is_refused_by_the_stand_without_starting_a_child",
+    "expect_a_child_awaited_to_its_end::when_it_is_awaited_inside_a_run::to_is_refused_by_the_stand_without_starting_a_child",
+    "expect_the_first_line_of_a_held_child::when_it_is_held_inside_a_run::to_is_refused_by_the_stand_without_starting_a_child",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    if on_a_thread_of_the_stand() {\n        fail(\"fresh is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf\".to_owned());\n    }\n"
+find = "    if on_a_thread_of_the_stand() {\n        fail(format!(\n            \"{entry} is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf\"\n        ));\n    }\n"
 replace = ""
