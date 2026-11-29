@@ -1,0 +1,13 @@
+about = "the drop of the last handle of a request on its origin destroys its native request outside a batch of destructor steps, so a destructor that panics while a panic unwinds aborts the process"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_panic_of_the_caller_unwinds::to_destroys_both_and_lets_the_panic_of_the_caller_go_on",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_panic_of_the_caller_unwinds::when_both_destructors_panic::to_destroys_both_and_lets_the_panic_of_the_caller_go_on",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                drop_entries(entry);\n"
+replace = "                drop(entry);\n"

@@ -2,7 +2,8 @@ about = "a batch of destructor steps resumes its first panic at once on a thread
 spec = "tests/owner_cleanup_unwind.rs"
 target = "owner_cleanup_unwind"
 fails = [
-    "expect_a_request_scope_closed_over_two_native_requests_whose_destructors_panic::to_resumes_one_destructor_panic_after_the_whole_batch",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_their_scope_closes::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
 ]
 
 [[edit]]

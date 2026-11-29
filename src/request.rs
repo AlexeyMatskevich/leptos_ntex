@@ -974,7 +974,10 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// does not change reentrancy restrictions inside ntex or user extensions.
 /// [`Self::collect`] and the Drop of the scope complete the cleanup batch
 /// before resuming its first destructor panic, and suppress a second
-/// destructor panic during an existing unwind. When [`RequestRuntime`]
+/// destructor panic during an existing unwind. The drop of the last handle
+/// of a value on its origin thread resumes a panic of the destructor that it
+/// runs once the scope has released the value, and suppresses that panic
+/// during an existing unwind. When [`RequestRuntime`]
 /// collects them in its root future, a destructor panic does not leave that
 /// root future.
 ///

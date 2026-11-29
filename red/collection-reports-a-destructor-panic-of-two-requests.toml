@@ -1,0 +1,12 @@
+about = "RequestScope::collect reports the panic of a native destructor instead of resuming it after its batch, so the collection of two requests returns"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::to_destroys_both_and_resumes_the_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let count = entries.len();\n        drop_entries(entries);\n"
+replace = "        let count = entries.len();\n        crate::owner::contained(entries.into_iter().map(|entry| move || drop(entry)));\n"

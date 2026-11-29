@@ -61,8 +61,9 @@ enum Step {
     Hook,
 }
 
-/// What the child does with the response of the page before it read its
-/// body to the end.
+/// What the child does with what it holds: the response of the page before
+/// it read its body to the end, or the native requests of a request scope
+/// before the cleanup of [`Cleanup`].
 #[derive(Clone, Copy, Debug)]
 enum Drop {
     /// Drops it.
@@ -72,6 +73,41 @@ enum Drop {
     WhileUnwinding,
 }
 
+impl Drop {
+    const ALL: [Self; 2] = [Self::Plainly, Self::WhileUnwinding];
+}
+
+/// The cleanup that destroys the two native requests of a request scope.
+#[derive(Clone, Copy, Debug)]
+enum Cleanup {
+    /// The drop of their last handles, a tuple, on their origin while the
+    /// scope is open.
+    LastHandlesDrop,
+    /// `RequestScope::collect` after their last handles dropped on another
+    /// thread.
+    Collection,
+    /// The drop of the scope while their handles are held.
+    ScopeCloses,
+}
+
+impl Cleanup {
+    const ALL: [Self; 3] = [Self::LastHandlesDrop, Self::Collection, Self::ScopeCloses];
+}
+
+/// Which of the two native requests of a request scope panic with
+/// [`BODY_PANIC`] when they are destroyed.
+#[derive(Clone, Copy, Debug)]
+enum Panicking {
+    /// The first registered, whose handle is the first field of the tuple.
+    One,
+    /// Both.
+    Both,
+}
+
+impl Panicking {
+    const ALL: [Self; 2] = [Self::One, Self::Both];
+}
+
 /// What the child serves.
 #[derive(Clone, Copy, Debug)]
 enum Child {
@@ -79,30 +115,22 @@ enum Child {
     Served(Page, Hook),
     /// The response of `handle_response_inner`, dropped before its end.
     Dropped(Step, Drop),
-    /// A request scope whose native request panics with [`BODY_PANIC`]
-    /// when it is dropped, closed while a panic of the caller unwinds and a
-    /// handle of that request is held.
-    ScopeClosedWhileUnwinding,
-    /// The last handle of a native request that panics with [`BODY_PANIC`]
-    /// when it is dropped, dropped on its origin while a panic of the caller
-    /// unwinds and its scope is open.
-    LastHandleDroppedWhileUnwinding,
-    /// A request scope with two native requests that each panic with
-    /// [`BODY_PANIC`] when they are dropped, closed while their handles are
-    /// held and no panic unwinds.
-    ScopeClosedOverTwoPanickingRequests,
+    /// The two native requests of a request scope, destroyed by a cleanup.
+    Requests(Cleanup, Panicking, Drop),
 }
 
 /// What the child observed: `escaped <payload>` when a panic left what it
 /// served, `finished` otherwise, with ` with <status>` when it read a
-/// response, followed by `, <n> cleanup hook runs`; `Err` with why the
-/// child did not exit with status 0 and that observation.
+/// response, followed by `, <n> native requests destroyed` for
+/// [`Child::Requests`] and by `, <n> cleanup hook runs` for the others;
+/// `Err` with why the child did not exit with status 0 and that observation.
 fn observe(child: Child) -> Result<String, String> {
     process::play(|_| run_child());
     process::answered(&process::this_test(), &format!("{child:?}")).map(|report| report.observation)
 }
 
 static HOOK_RUNS: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_DESTROYED: AtomicUsize = AtomicUsize::new(0);
 
 /// The child of the leaf, as its case names it.
 fn child_of_the_environment() -> Child {
@@ -118,37 +146,36 @@ fn child_of_the_environment() -> Child {
         Child::Dropped(Step::Body, Drop::WhileUnwinding),
         Child::Dropped(Step::Hook, Drop::Plainly),
         Child::Dropped(Step::Hook, Drop::WhileUnwinding),
-        Child::ScopeClosedWhileUnwinding,
-        Child::LastHandleDroppedWhileUnwinding,
-        Child::ScopeClosedOverTwoPanickingRequests,
     ]
     .into_iter()
+    .chain(Cleanup::ALL.into_iter().flat_map(|cleanup| {
+        Panicking::ALL.into_iter().flat_map(move |panicking| {
+            Drop::ALL
+                .into_iter()
+                .map(move |drop| Child::Requests(cleanup, panicking, drop))
+        })
+    }))
     .find(|child| format!("{child:?}") == name)
     .unwrap_or_else(|| panic!("this spec has no child {name}"))
 }
 
 fn run_child() {
-    let child = child_of_the_environment();
-    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match child {
-        Child::Served(page, hook) => Some(serve(page, hook)),
-        Child::Dropped(step, drop) => {
+    let served = match child_of_the_environment() {
+        Child::Served(page, hook) => std::panic::catch_unwind(|| Some(serve(page, hook))),
+        Child::Dropped(step, drop) => std::panic::catch_unwind(|| {
             dropped(step, drop);
             None
-        }
-        Child::ScopeClosedWhileUnwinding => {
-            closed_while_unwinding();
-            None
-        }
-        Child::LastHandleDroppedWhileUnwinding => {
-            last_handle_dropped_while_unwinding();
-            None
-        }
-        Child::ScopeClosedOverTwoPanickingRequests => {
-            closed_over_two_panicking_requests();
-            None
-        }
-    }));
-    let ending = match served {
+        }),
+        Child::Requests(cleanup, panicking, drop) => return requests(cleanup, panicking, drop),
+    };
+    let runs = HOOK_RUNS.load(Ordering::SeqCst);
+    process::observed(format_args!("{}, {runs} cleanup hook runs", ending(served)));
+}
+
+/// The start of an observation for how what the child served ended, with
+/// the status of the response it read, if any.
+fn ending(served: std::thread::Result<Option<u16>>) -> String {
+    match served {
         Ok(Some(status)) => format!("finished with {status}"),
         Ok(None) => "finished".to_owned(),
         Err(payload) => format!(
@@ -159,9 +186,7 @@ fn run_child() {
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a payload that is not text".to_owned())
         ),
-    };
-    let runs = HOOK_RUNS.load(Ordering::SeqCst);
-    process::observed(format_args!("{ending}, {runs} cleanup hook runs"));
+    }
 }
 
 /// Registers the `on_cleanup` hook of the page, which panics with
@@ -277,57 +302,176 @@ fn dropped(step: Step, drop: Drop) {
     });
 }
 
-/// Registers in the current scope a native request whose destruction
-/// panics, and returns its handle.
-fn panicking_request() -> Request {
+/// A value of a native request that counts its destruction in
+/// [`NATIVE_DESTROYED`] and then panics with [`BODY_PANIC`] when it was made
+/// to.
+struct CountsItsDestruction(bool);
+
+impl std::ops::Drop for CountsItsDestruction {
+    fn drop(&mut self) {
+        NATIVE_DESTROYED.fetch_add(1, Ordering::SeqCst);
+        if self.0 {
+            panic!("{BODY_PANIC}");
+        }
+    }
+}
+
+/// Registers in the current scope a native request that holds a
+/// [`CountsItsDestruction`] made to panic when `panics`, and returns its
+/// handle.
+fn native_request(panics: bool) -> Request {
     let native = test::TestRequest::default().to_http_request();
-    native.extensions_mut().insert(PanicsWhenDropped(true));
+    native.extensions_mut().insert(CountsItsDestruction(panics));
     Request::new(&native)
 }
 
-/// Opens a request scope, registers a native request in it whose
-/// destruction panics, and panics while it holds the scope and the handle;
-/// the scope is declared after the handle, so the unwind closes it first.
-fn closed_while_unwinding() {
-    let scope = RequestScope::new();
-    let _request = panicking_request();
-    let _scope = scope;
-    panic!("{CALLER_PANIC}");
+/// Runs its cleanup when it is dropped.
+struct CleansUpWhenDropped<'a>(Option<Box<dyn FnOnce() + 'a>>);
+
+impl std::ops::Drop for CleansUpWhenDropped<'_> {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.0.take() {
+            cleanup();
+        }
+    }
 }
 
-/// Opens a request scope, registers a native request in it whose
-/// destruction panics, and panics while it holds the scope and the handle;
-/// the handle is declared after the scope, so the unwind drops it first.
-fn last_handle_dropped_while_unwinding() {
-    let _scope = RequestScope::new();
-    let _request = panicking_request();
-    panic!("{CALLER_PANIC}");
-}
-
-/// Opens a request scope, registers two native requests in it whose
-/// destruction panics, and closes the scope while it holds their handles.
-fn closed_over_two_panicking_requests() {
-    let scope = RequestScope::new();
-    let _requests = [panicking_request(), panicking_request()];
-    std::mem::drop(scope);
+/// Opens a request scope, registers two native requests in it, the first
+/// of which, or both, panic as `panicking` says, and destroys them with
+/// `cleanup`, plainly or while a panic of the caller unwinds as `drop` says.
+/// It observes while the scope or the handles that the cleanup does not
+/// take are still alive, and drops them after that.
+fn requests(cleanup: Cleanup, panicking: Panicking, drop: Drop) {
+    let mut scope = Some(RequestScope::new());
+    let mut handles = Some((
+        native_request(true),
+        native_request(matches!(panicking, Panicking::Both)),
+    ));
+    let run: Box<dyn FnOnce() + '_> = match cleanup {
+        Cleanup::LastHandlesDrop => {
+            let handles = handles.take();
+            Box::new(move || std::mem::drop(handles))
+        }
+        Cleanup::Collection => {
+            let held = handles.take();
+            std::thread::spawn(move || std::mem::drop(held))
+                .join()
+                .expect("the last handles drop on another thread");
+            let scope = scope.as_ref().expect("the scope is open");
+            Box::new(move || {
+                scope.collect();
+            })
+        }
+        Cleanup::ScopeCloses => {
+            let scope = scope.take();
+            Box::new(move || std::mem::drop(scope))
+        }
+    };
+    let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || match drop {
+        Drop::Plainly => run(),
+        Drop::WhileUnwinding => {
+            let _cleans_up = CleansUpWhenDropped(Some(run));
+            panic!("{CALLER_PANIC}");
+        }
+    }));
+    let destroyed = NATIVE_DESTROYED.load(Ordering::SeqCst);
+    process::observed(format_args!(
+        "{}, {destroyed} native requests destroyed",
+        ending(cleaned.map(|()| None))
+    ));
+    std::mem::drop((scope, handles));
 }
 
 lets_expect! {
-    expect(observe(Child::ScopeClosedWhileUnwinding)) as a_request_scope_closed_while_a_panic_unwinds {
-        to lets_that_panic_go_on_past_a_panicking_native_destructor {
-            equal(Ok(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")))
-        }
-    }
+    // Two native requests, so that a destructor panic leaves another
+    // destructor to run. Without a panicking destructor the rule of these
+    // leaves does not apply; the leaves of `request_retirement`,
+    // `nested_scopes` and `runtime_close` in tests/managed_request.rs destroy
+    // native requests without one. By default, the last handles drop.
+    expect(observe(Child::Requests(cleanup, panicking, drop))) as two_native_requests_of_a_scope_destroyed_while_a_destructor_panics {
+        let cleanup = Cleanup::LastHandlesDrop;
+        let panicking = Panicking::One;
+        let drop = Drop::Plainly;
 
-    expect(observe(Child::LastHandleDroppedWhileUnwinding)) as the_last_handle_of_a_request_dropped_while_a_panic_unwinds {
-        to lets_that_panic_go_on_past_a_panicking_native_destructor {
-            equal(Ok(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")))
+        to destroys_both_and_resumes_the_destructor_panic {
+            equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
         }
-    }
 
-    expect(observe(Child::ScopeClosedOverTwoPanickingRequests)) as a_request_scope_closed_over_two_native_requests_whose_destructors_panic {
-        to resumes_one_destructor_panic_after_the_whole_batch {
-            equal(Ok(format!("escaped {BODY_PANIC}, 0 cleanup hook runs")))
+        when both_destructors_panic {
+            let panicking = Panicking::Both;
+            to destroys_both_and_resumes_one_destructor_panic {
+                equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
+            }
+        }
+
+        when a_panic_of_the_caller_unwinds {
+            let drop = Drop::WhileUnwinding;
+            to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+            }
+
+            when both_destructors_panic {
+                let panicking = Panicking::Both;
+                to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                    equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+                }
+            }
+        }
+
+        when a_collection_destroys_them {
+            let cleanup = Cleanup::Collection;
+            to destroys_both_and_resumes_the_destructor_panic {
+                equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
+            }
+
+            when both_destructors_panic {
+                let panicking = Panicking::Both;
+                to destroys_both_and_resumes_one_destructor_panic {
+                    equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
+                }
+            }
+
+            when a_panic_of_the_caller_unwinds {
+                let drop = Drop::WhileUnwinding;
+                to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                    equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+                }
+
+                when both_destructors_panic {
+                    let panicking = Panicking::Both;
+                    to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                        equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+                    }
+                }
+            }
+        }
+
+        when their_scope_closes {
+            let cleanup = Cleanup::ScopeCloses;
+            to destroys_both_and_resumes_the_destructor_panic {
+                equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
+            }
+
+            when both_destructors_panic {
+                let panicking = Panicking::Both;
+                to destroys_both_and_resumes_one_destructor_panic {
+                    equal(Ok(format!("escaped {BODY_PANIC}, 2 native requests destroyed")))
+                }
+            }
+
+            when a_panic_of_the_caller_unwinds {
+                let drop = Drop::WhileUnwinding;
+                to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                    equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+                }
+
+                when both_destructors_panic {
+                    let panicking = Panicking::Both;
+                    to destroys_both_and_lets_the_panic_of_the_caller_go_on {
+                        equal(Ok(format!("escaped {CALLER_PANIC}, 2 native requests destroyed")))
+                    }
+                }
+            }
         }
     }
 

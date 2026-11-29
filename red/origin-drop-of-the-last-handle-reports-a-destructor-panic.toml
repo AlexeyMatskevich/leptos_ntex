@@ -1,0 +1,11 @@
+about = "the drop of the last handle of a request on its origin reports the panic of its native destructor instead of resuming it"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_panicking_destructor_outside_a_close::when_the_last_handle_drops_on_its_origin::to_resumes_the_panic_from_the_drop_after_destroying_the_request_and_keeps_the_scope_serving",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                drop_entries(entry);\n"
+replace = "                crate::owner::contained(entry.into_iter().map(|entry| move || drop(entry)));\n"

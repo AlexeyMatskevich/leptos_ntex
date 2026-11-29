@@ -1,0 +1,12 @@
+about = "the drop of the last handle of a request on its origin reports the panic of its native destructor instead of resuming it, so the drop of the last handles of two requests returns"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::to_destroys_both_and_resumes_the_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                drop_entries(entry);\n"
+replace = "                crate::owner::contained(entry.into_iter().map(|entry| move || drop(entry)));\n"

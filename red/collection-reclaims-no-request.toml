@@ -1,0 +1,14 @@
+about = "RequestScope::collect reclaims no request, so the close of the scope destroys them"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = [
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::to_destroys_both_and_resumes_the_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::when_both_destructors_panic::to_destroys_both_and_resumes_one_destructor_panic",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::when_a_panic_of_the_caller_unwinds::to_destroys_both_and_lets_the_panic_of_the_caller_go_on",
+    "expect_two_native_requests_of_a_scope_destroyed_while_a_destructor_panics::when_a_collection_destroys_them::when_a_panic_of_the_caller_unwinds::when_both_destructors_panic::to_destroys_both_and_lets_the_panic_of_the_caller_go_on",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        self.registry.collect()\n"
+replace = "        0\n"

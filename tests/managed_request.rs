@@ -1301,9 +1301,11 @@ lets_expect! {
         }
         when the_last_handle_drops_on_its_origin {
             let cleanup = PanicCleanup::LastHandleOnOrigin;
-            // Whether the panic leaves the drop of the handle is not decided here.
-            to destroys_the_request_once_and_keeps_the_scope_serving {
-                have(aftermath) equal(Aftermath { destroyed: 1, on_origin: true, kept: Ok("/managed".to_owned()) })
+            to resumes_the_panic_from_the_drop_after_destroying_the_request_and_keeps_the_scope_serving {
+                equal(AfterAPanic {
+                    panic: Some("controlled native destructor panic".to_owned()),
+                    aftermath: Aftermath { destroyed: 1, on_origin: true, kept: Ok("/managed".to_owned()) },
+                })
             }
         }
         // The collection of the root future of RequestRuntime: runtime_retirement_of_a_native_request_whose_destructor_panics.
