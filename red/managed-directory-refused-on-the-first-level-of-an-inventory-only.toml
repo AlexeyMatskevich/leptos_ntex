@@ -1,0 +1,11 @@
+about = "an inventory refuses a managed directory on the first level below the site root only"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_static_storage_scope::when_a_descendant_is_managed::when_it_is_two_levels_below_the_root::to_refuses_an_overlapping_scope",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            let Some(dir) = unless_gone(entry.open_dir())? else {\n                continue;\n            };\n            if active_policy(Anchor::Capability(&dir))? {\n"
+replace = "            let Some(dir) = unless_gone(entry.open_dir())? else {\n                continue;\n            };\n            if directories.len() == 1 && active_policy(Anchor::Capability(&dir))? {\n"

@@ -1,0 +1,13 @@
+about = "an installation makes a directory at the path of its site root, whatever directory the root holds"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_directory_is_replaced::to_installs_into_the_first_directory",
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_directory_is_removed::to_fails_and_installs_nothing_at_the_path",
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_root_symlink_is_repointed::to_installs_into_the_first_directory",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "    Ok(storage::Storage::open(&lease, limits)?)\n"
+replace = "    let _ = std::fs::create_dir_all(root.join(\"stray\"));\n    Ok(storage::Storage::open(&lease, limits)?)\n"

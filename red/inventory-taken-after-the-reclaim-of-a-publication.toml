@@ -21,6 +21,7 @@ fails = [
     "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
     "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_with_the_new_record",
     "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_removal_of_the_staged_file_fails::to_takes_one_before_it",
 ]
 
 [[edit]]

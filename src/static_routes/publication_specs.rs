@@ -262,6 +262,72 @@ mod unix {
         Repointed,
     }
 
+    /// What is at the path of a site root.
+    #[derive(Debug, PartialEq)]
+    enum PathEntry {
+        /// No entry.
+        Nothing,
+        /// A directory.
+        ADirectory(PathDirectory),
+        /// A symlink to a directory.
+        ASymlinkToADirectory(PathDirectory),
+        /// Any other entry.
+        AnotherEntry,
+    }
+
+    /// The directory at the path of a site root.
+    #[derive(Debug, PartialEq)]
+    enum PathDirectory {
+        /// The directory that was at the path when the fixture took the
+        /// site root.
+        TheFirst,
+        /// Another directory, and the sorted relative paths of the entries
+        /// below it, found without following a symlink.
+        Another { below: Vec<String> },
+    }
+
+    /// What is at `path`, whose own entry is read without following a
+    /// symlink; `first` is where the directory that was at `path` when the
+    /// fixture took the site root is now.
+    fn entry_at(path: &Path, first: &Path) -> PathEntry {
+        let object = |at: &Path| {
+            fs::metadata(at)
+                .ok()
+                .and_then(|metadata| crate::platform::object(&metadata))
+        };
+        let directory = || match object(first) {
+            Some(first) if object(path) == Some(first) => PathDirectory::TheFirst,
+            _ => {
+                let mut below = Vec::new();
+                entries_below(path, Path::new(""), &mut below);
+                below.sort();
+                PathDirectory::Another { below }
+            }
+        };
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => PathEntry::Nothing,
+            Err(error) => panic!("the status of the entry at the path: {error}"),
+            Ok(metadata) if metadata.is_dir() => PathEntry::ADirectory(directory()),
+            Ok(metadata) if metadata.file_type().is_symlink() && path.is_dir() => {
+                PathEntry::ASymlinkToADirectory(directory())
+            }
+            Ok(_) => PathEntry::AnotherEntry,
+        }
+    }
+
+    /// Adds to `below` the paths of the entries below the directory `dir`,
+    /// each after `prefix`, and descends into the directories among them.
+    fn entries_below(dir: &Path, prefix: &Path, below: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("the directory lists") {
+            let entry = entry.expect("an entry of the directory");
+            let relative = prefix.join(entry.file_name());
+            below.push(relative.to_str().expect("the name is UTF-8").to_owned());
+            if entry.file_type().expect("the type of the entry").is_dir() {
+                entries_below(&entry.path(), &relative, below);
+            }
+        }
+    }
+
     /// Where the publication of `/page` put the page, or the installation
     /// of a policy its control file: the entry of the row.
     #[derive(Debug, PartialEq)]
@@ -273,6 +339,8 @@ mod unix {
         in_the_first_directory: bool,
         /// The entry is at the path of the site root.
         at_the_path: bool,
+        /// What is at the path of the site root afterwards.
+        the_path: PathEntry,
     }
 
     /// The site root `site` in `parent` for `since`, and the directory that
@@ -347,6 +415,7 @@ mod unix {
             published,
             in_the_first_directory: first.join("page.html").is_file(),
             at_the_path: site.join("page.html").is_file(),
+            the_path: entry_at(&site, &first),
         }
     }
 
@@ -368,6 +437,7 @@ mod unix {
             published: installed,
             in_the_first_directory: first.join(CONTROL).is_file(),
             at_the_path: site.join(CONTROL).is_file(),
+            the_path: entry_at(&site, &first),
         }
     }
 
@@ -376,34 +446,34 @@ mod unix {
             let since = Since::Nothing;
             when the_publisher_has_no_policy {
                 let publisher = Publisher::WithoutAPolicy;
-                to publishes_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true }) }
+                to publishes_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true, the_path: PathEntry::ADirectory(PathDirectory::TheFirst) }) }
                 when the_directory_is_replaced {
                     let since = Since::Replaced;
-                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec![] }) }) }
                 }
                 when the_directory_is_removed {
                     let since = Since::Removed;
-                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false }) }
+                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
                 }
                 when the_root_symlink_is_repointed {
                     let since = Since::Repointed;
-                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec![] }) }) }
                 }
             }
             when the_publisher_is_under_the_policy {
                 let publisher = Publisher::UnderThePolicy;
-                to publishes_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true }) }
+                to publishes_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true, the_path: PathEntry::ADirectory(PathDirectory::TheFirst) }) }
                 when the_directory_is_replaced {
                     let since = Since::Replaced;
-                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec![] }) }) }
                 }
                 when the_directory_is_removed {
                     let since = Since::Removed;
-                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false }) }
+                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
                 }
                 when the_root_symlink_is_repointed {
                     let since = Since::Repointed;
-                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                    to publishes_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec![] }) }) }
                 }
             }
         }
@@ -412,18 +482,18 @@ mod unix {
     lets_expect! {
         expect(support::runtime::run(move || installation_into(since))) as the_installation_root {
             let since = Since::Nothing;
-            to installs_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true }) }
+            to installs_into_the_site_root { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: true, the_path: PathEntry::ADirectory(PathDirectory::TheFirst) }) }
             when the_directory_is_replaced {
                 let since = Since::Replaced;
-                to installs_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                to installs_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec![] }) }) }
             }
             when the_directory_is_removed {
                 let since = Since::Removed;
-                to fails_and_installs_nothing_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false }) }
+                to fails_and_installs_nothing_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
             }
             when the_root_symlink_is_repointed {
                 let since = Since::Repointed;
-                to installs_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false }) }
+                to installs_into_the_first_directory { equal(Landing { published: Ok(()), in_the_first_directory: true, at_the_path: false, the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec![] }) }) }
             }
         }
     }
@@ -475,6 +545,8 @@ mod unix {
         /// In `b` of that directory, in `a` or `b` of the directory at the
         /// path after the change, or in `outside`.
         elsewhere: bool,
+        /// What is at the path of the site root afterwards.
+        the_path: PathEntry,
     }
 
     /// Makes in `dir` the directories `a` and `b` and `alias`, a symlink to
@@ -561,6 +633,7 @@ mod unix {
             published,
             in_the_target: first.join("a/page.html").is_file(),
             elsewhere: elsewhere.iter().any(|path| path.is_file()),
+            the_path: entry_at(&site, &first),
         }
     }
 
@@ -569,6 +642,7 @@ mod unix {
             published: Ok(()),
             in_the_target: true,
             elsewhere: false,
+            the_path: PathEntry::ADirectory(PathDirectory::TheFirst),
         }
     }
 
@@ -577,6 +651,7 @@ mod unix {
             published: Err(Some(io::ErrorKind::NotFound)),
             in_the_target: false,
             elsewhere: false,
+            the_path: PathEntry::Nothing,
         }
     }
 
@@ -586,30 +661,30 @@ mod unix {
             when the_publisher_has_no_policy {
                 let publisher = Publisher::WithoutAPolicy;
                 to publishes_into_the_target { equal(into_the_target()) }
-                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::Nothing, ..into_the_target() }) } }
                 when the_directory_is_removed { let through = Through::Removed; to fails_and_publishes_nothing { equal(removed()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
             }
             when the_publisher_is_under_the_policy {
                 let publisher = Publisher::UnderThePolicy;
                 to publishes_into_the_target { equal(into_the_target()) }
-                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::Nothing, ..into_the_target() }) } }
                 when the_directory_is_removed { let through = Through::Removed; to fails_and_publishes_nothing { equal(removed()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
-                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "b".into()] }), ..into_the_target() }) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(Written { the_path: PathEntry::ASymlinkToADirectory(PathDirectory::Another { below: vec!["a".into(), "alias".into(), "b".into()] }), ..into_the_target() }) } }
             }
         }
     }
@@ -2744,10 +2819,7 @@ mod steps {
                 BlockingAction::Fail(io::ErrorKind::Other),
             )
         });
-        let inventories = watch(
-            Observed::InventoryTaken,
-            Key::address(storage.root().directory().dir()),
-        );
+        let inventories = crate::tests::inventories_of(&root);
         let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
         let parts = crate::response::ResponseParts {
             status: Some(StatusCode::CREATED),
@@ -2785,13 +2857,14 @@ mod steps {
         (published, cache)
     }
 
-    /// The outcome of [`after_an_ended_publisher`], which no step ends, and
-    /// the inventories of the site root that it took.
+    /// The outcome of [`after_an_ended_publisher`] and the inventories of
+    /// the site root that it took.
     fn inventories_after_an_ended_publisher(
         installed: Installed,
         page: &'static str,
+        step: Option<Step>,
     ) -> (Outcome, u64) {
-        let (published, taken, _) = after_an_ended_publisher(installed, page, None);
+        let (published, taken, _) = after_an_ended_publisher(installed, page, step);
         (published, taken)
     }
 
@@ -2860,12 +2933,11 @@ mod steps {
             .await
             .expect("the policy installs");
         let file = static_path(&options, "/page").expect("the fixture names a page");
-        let site_root = Key::address(policy.storage().root().directory().dir());
         let generation = || storage::generation(&root).expect("the generation");
         let mut observed = Vec::new();
         for event in &events {
             let before = generation();
-            let inventories = watch(Observed::InventoryTaken, site_root.clone());
+            let inventories = crate::tests::inventories_of(&root);
             let armed = match event {
                 Event::FailsAtAStepAfterItsAdmission => {
                     Some((Step::Staging, BlockingAction::Fail(io::ErrorKind::Other)))
@@ -2937,13 +3009,32 @@ mod steps {
     // record was committed, the next publication takes one inventory of the
     // site root unless the storage keeps one at the generation it left.
     lets_expect! {
-        expect(inventories_after_an_ended_publisher(installed, page)) as inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed {
+        expect(inventories_after_an_ended_publisher(installed, page, step)) as inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed {
             let installed = Installed::BeforeThatPublisherBegan;
             let page = "/page";
+            let step = None;
             to takes_one { equal((Outcome::Published, 1)) }
-            when another_page_is_published { let page = "/other"; to takes_one { equal((Outcome::Published, 1)) } }
-            // Another page here is `it_follows_the_installation`, and a failed
-            // lookup of the names takes none before it reads an inventory.
+            // The publication reads an inventory before it removes a staged
+            // file of the page, or else in its admission. The steps below end
+            // it before both reads; for `/page`, at the removal of its staged
+            // file and after it; and after both. `/other` has no staged file,
+            // so its publication does not take `Step::Reclaim`. The steps
+            // after `Step::Staging` read none, as it reads none.
+            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
+            when the_removal_of_the_staged_file_fails { let step = Some(Step::Reclaim); to takes_one_before_it { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+            when the_admission_fails { let step = Some(Step::Admission); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+            when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+            when another_page_is_published {
+                let page = "/other";
+                to takes_one { equal((Outcome::Published, 1)) }
+                when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
+                when the_admission_fails { let step = Some(Step::Admission); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
+                when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+            }
+            // Here the storage keeps the inventory of the generation that the
+            // record carries, so the whole publication takes none, and one that
+            // a step ends takes only its steps up to that one; another page
+            // here is `it_follows_the_installation`.
             when the_policy_is_installed_after_that_publisher_ended { let installed = Installed::AfterThatPublisherEnded; to takes_none { equal((Outcome::Published, 0)) } }
         }
     }

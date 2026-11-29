@@ -616,6 +616,17 @@ pub(crate) fn lock_contention_at(
     ))
 }
 
+/// Watches the inventories of the entries below the directory at `path`,
+/// through whichever descriptor of the directory the library takes them.
+pub(crate) fn inventories_of(path: &std::path::Path) -> crate::checkpoint::Watch {
+    use crate::checkpoint::{Key, Observed, watch};
+    let object = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| crate::platform::object(&metadata))
+        .expect("the directory of the fixture has an object");
+    watch(Observed::InventoryTaken, Key::Object(object))
+}
+
 /// [`lock_contention_at`] whose attempt announces the held file through
 /// `contention`.
 pub(crate) fn contention_at(

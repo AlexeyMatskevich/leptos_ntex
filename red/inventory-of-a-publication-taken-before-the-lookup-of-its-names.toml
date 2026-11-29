@@ -1,0 +1,19 @@
+about = "a publication takes an inventory of the site root before it looks up the names of its page when the storage keeps none at the generation that it read"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::to_takes_one",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_lookup_of_the_names_fails::to_takes_none",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_removal_of_the_staged_file_fails::to_takes_one_before_it",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_admission_fails::to_takes_one",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_the_staging_fails::to_takes_one",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::to_takes_one",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::when_the_lookup_of_the_names_fails::to_takes_none",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::when_the_admission_fails::to_takes_none",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_after_a_publisher_process_that_ended_once_its_metadata_record_was_committed::when_another_page_is_published::when_the_staging_fails::to_takes_one",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            let managed = Managed {\n                storage: storage.clone(),\n                version: Cell::new(record.version),\n"
+replace = "            if storage.cached(record.version).is_none() {\n                inventory(dir)?;\n            }\n            let managed = Managed {\n                storage: storage.clone(),\n                version: Cell::new(record.version),\n"

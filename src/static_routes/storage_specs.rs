@@ -498,6 +498,9 @@ mod filesystem {
         Same,
         ParentManaged,
         ChildManaged,
+        /// The directory `a/managed`, two levels below the root, is managed,
+        /// and `a` is not.
+        GrandchildManaged,
         ChildDestination,
         SiblingDestination,
     }
@@ -517,6 +520,12 @@ mod filesystem {
             }
             Scope::ChildManaged => {
                 install(&child, limits)?;
+                install(&root, limits).map(|_| ())
+            }
+            Scope::GrandchildManaged => {
+                let managed = root.join("a/managed");
+                fs::create_dir_all(&managed).unwrap();
+                install(&managed, limits).unwrap();
                 install(&root, limits).map(|_| ())
             }
             Scope::ChildDestination => {
@@ -1796,6 +1805,14 @@ mod filesystem {
             when a_descendant_is_managed {
                 let which = Scope::ChildManaged;
                 to refuses_an_overlapping_scope { equal(Err(StaticStorageError::UnsupportedRoot)) }
+                // The inventory opens a directory of the first level from the
+                // listing of the root and each deeper one from the listing of
+                // a directory that it opened, by the same step, so a depth
+                // past two is as two.
+                when it_is_two_levels_below_the_root {
+                    let which = Scope::GrandchildManaged;
+                    to refuses_an_overlapping_scope { equal(Err(StaticStorageError::UnsupportedRoot)) }
+                }
             }
             when an_unlimited_writer_enters_a_managed_child {
                 let which = Scope::ChildDestination;
@@ -2265,7 +2282,6 @@ lets_expect! {
 #[cfg(all(test, unix))]
 mod accounting {
     use super::*;
-    use crate::checkpoint::{Key, Observed, watch};
 
     /// What the ledger of a publication knows when its admission takes it.
     #[derive(Clone, Copy, Debug)]
@@ -2314,10 +2330,7 @@ mod accounting {
         let file = below("page.html");
         let probe = guard.site_root().probe(&file).unwrap();
         let ledger = ledger_of(changes);
-        let inventories = watch(
-            Observed::InventoryTaken,
-            Key::address(storage.root().directory().dir()),
-        );
+        let inventories = crate::tests::inventories_of(&root);
         let admitted = guard.admit(&probe, &file, 7, 2, &ledger);
         (admitted, inventories.passes())
     }

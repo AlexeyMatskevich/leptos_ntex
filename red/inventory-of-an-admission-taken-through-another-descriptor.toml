@@ -1,0 +1,16 @@
+about = "an admission takes one more inventory of the site root through another descriptor of its directory"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_ledger_knows_its_changes::to_takes_none",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_changes_take_the_inventory_past_the_range_of_a_u64::to_takes_one",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_an_operation_failed::to_takes_one",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_storage_keeps_no_inventory::when_the_ledger_knows_its_changes::to_takes_one",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_storage_keeps_no_inventory::when_the_changes_take_the_inventory_past_the_range_of_a_u64::to_takes_two",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_storage_keeps_no_inventory::when_an_operation_failed::to_takes_two",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        let dir = &probe.deepest;\n"
+replace = "        let dir = &probe.deepest;\n        inventory(&self.root.directory().dir().try_clone()?)?;\n"

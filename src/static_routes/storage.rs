@@ -916,10 +916,7 @@ fn inventory_naming(
     object: Option<crate::platform::Object>,
 ) -> Result<(Usage, u64), StaticStorageError> {
     #[cfg(test)]
-    crate::checkpoint::observed(
-        crate::checkpoint::Observed::InventoryTaken,
-        crate::checkpoint::Key::address(root),
-    );
+    crate::checkpoint::observed_directory(crate::checkpoint::Observed::InventoryTaken, root);
     let mut usage = Usage::default();
     let mut names = 0u64;
     let mut directories = vec![root.entries()?];

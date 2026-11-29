@@ -208,7 +208,7 @@ pub(crate) enum Observed {
     /// [`crate::diag::report`] next; the key is the path of the page file.
     DirectoryUnsynced,
     /// An inventory of the entries below a site root starts; the key is the
-    /// [`Key::address`] of the directory of the site root.
+    /// [`Key::Object`] of the directory of the site root.
     InventoryTaken,
     /// A listing of a directory, for its case rule or for the stored
     /// spelling of an entry of it, starts; the key is the [`Key::Object`] of
@@ -274,6 +274,19 @@ pub(crate) async fn suspended(step: AsyncStep, key: Key) {
 /// Passes `point` for `key`; a [`Watch`] of them counts the pass.
 pub(crate) fn observed(point: Observed, key: Key) {
     record(point, key, None::<fn() -> String>);
+}
+
+/// [`observed`] for the [`Key::Object`] of `dir`, when its status gives
+/// one.
+pub(crate) fn observed_directory(point: Observed, dir: &cap_std::fs::Dir) {
+    if let Some(object) = dir
+        .dir_metadata()
+        .ok()
+        .as_ref()
+        .and_then(crate::platform::capability_object)
+    {
+        observed(point, Key::Object(object));
+    }
 }
 
 /// [`observed`], with the line that `note` makes as the line of the pass.
