@@ -1,0 +1,16 @@
+about = "a binding of a policy through no listing is refused"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::to_succeeds_and_binds_no_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::when_a_runtime_of_the_process_holds_another_handle_for_the_root::to_succeeds_and_leaves_the_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::when_a_runtime_of_the_process_generates_into_the_root_without_a_policy::to_succeeds_and_leaves_the_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::when_the_runtime_is_the_one_of_hand_composed_listings::to_succeeds_and_binds_no_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::when_the_runtime_is_the_one_of_hand_composed_listings::when_it_holds_another_handle_for_the_root::to_succeeds_and_leaves_the_runtime",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_no_listing::when_the_runtime_is_the_one_of_hand_composed_listings::when_it_generates_into_the_root_without_a_policy::to_succeeds_and_leaves_the_runtime",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));\n"
+replace = "        runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));\n        if runtimes.is_empty() {\n            return Err(StaticPolicyError::ConflictingPolicy);\n        }\n"

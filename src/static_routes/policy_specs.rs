@@ -965,6 +965,15 @@ mod route_list {
         AGenerationWithoutAPolicy,
     }
 
+    /// The runtime of the process that a leaf observes.
+    #[derive(Clone, Copy, Debug)]
+    enum Observed {
+        /// The runtime of a `generate_route_list*` call.
+        OfACall,
+        /// The runtime that listings and generators composed by hand share.
+        OfHandComposedListings,
+    }
+
     /// Makes the runtime of `listings` and `generator` hold what `holds`
     /// says for `root`: binds `another` through `listings`, or starts
     /// generating into `root` through `generator`.
@@ -1147,6 +1156,40 @@ mod route_list {
         })
     }
 
+    /// A fresh site root, and the runtime `observed` of the process, which
+    /// holds for the root what `held` says, nothing for `None`: the outcome
+    /// of binding the supplied handle through no listing, then of binding
+    /// another handle through the listings of that runtime, then of binding
+    /// the supplied handle through them; or what is missing.
+    fn through_no_listing(
+        observed: Observed,
+        held: Option<Holds>,
+    ) -> Result<(Outcome, Outcome, Outcome), String> {
+        crate::tests::support::runtime::run(move || async move {
+            let root = crate::tests::support::root::TempRoot::new("route_list_no_listing");
+            let (supplied, another) = two_handles(&root).await?;
+            let (a, generator_a) = match observed {
+                Observed::OfACall => call(Shape::Routes),
+                Observed::OfHandComposedListings => (
+                    vec![crate::routes::NtexRouteListing::default()],
+                    crate::StaticRouteGenerator::new(
+                        &leptos_router::RouteList::default(),
+                        || (),
+                        || {},
+                    ),
+                ),
+            };
+            if let Some(held) = held {
+                hold(held, &another, &a, generator_a, &root).await?;
+            }
+            Ok((
+                outcome(supplied.configure_routes(&[])),
+                outcome(another.configure_routes(&a)),
+                outcome(supplied.configure_routes(&a)),
+            ))
+        })
+    }
+
     /// The outcome of binding `handle` through `listings` on a thread of
     /// its own, once the binding returns.
     fn binding_aside(
@@ -1267,8 +1310,47 @@ mod route_list {
                     }
                 }
             }
-            // Not opened: whether a binding through no listing succeeds is
-            // not decided, and a generator is of one call.
+            // Not opened: a binding through a generator, which is of one call.
+        }
+        expect(through_no_listing(observed, held)) as a_policy_bound_through_no_listing {
+            // Not opened: a runtime that holds the supplied handle, which no
+            // runtime refuses.
+            // Crossed in full with what the runtime holds: one check decides by both.
+            let observed = Observed::OfACall;
+            let held = None;
+            to succeeds_and_binds_no_runtime {
+                equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+            }
+            when a_runtime_of_the_process_holds_another_handle_for_the_root {
+                let held = Some(Holds::AnotherHandle);
+                to succeeds_and_leaves_the_runtime {
+                    equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                }
+            }
+            when a_runtime_of_the_process_generates_into_the_root_without_a_policy {
+                let held = Some(Holds::AGenerationWithoutAPolicy);
+                to succeeds_and_leaves_the_runtime {
+                    equal(Ok((Outcome::Bound, Outcome::Started, Outcome::Started)))
+                }
+            }
+            when the_runtime_is_the_one_of_hand_composed_listings {
+                let observed = Observed::OfHandComposedListings;
+                to succeeds_and_binds_no_runtime {
+                    equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                }
+                when it_holds_another_handle_for_the_root {
+                    let held = Some(Holds::AnotherHandle);
+                    to succeeds_and_leaves_the_runtime {
+                        equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                    }
+                }
+                when it_generates_into_the_root_without_a_policy {
+                    let held = Some(Holds::AGenerationWithoutAPolicy);
+                    to succeeds_and_leaves_the_runtime {
+                        equal(Ok((Outcome::Bound, Outcome::Started, Outcome::Started)))
+                    }
+                }
+            }
         }
         expect(refused_by_one_of_two(refusal, accepting)) as a_policy_refused_by_one_of_two_runtimes {
             let accepting = Accepting::Free;
@@ -1298,7 +1380,6 @@ mod route_list {
             }
         }
         expect(refused_by_both()) as a_policy_refused_by_two_runtimes_for_different_reasons {
-            // Which of the two refusals the call returns is not decided.
             to refuses_with_one_of_the_reasons_and_binds_neither {
                 match_pattern!(Ok((Outcome::Conflicting | Outcome::Started, Outcome::Conflicting, Outcome::Started)))
             }

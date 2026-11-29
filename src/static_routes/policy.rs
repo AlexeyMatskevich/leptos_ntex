@@ -316,6 +316,9 @@ impl StaticRoutePolicy {
     /// generating into that root without a policy refuses with
     /// [`StaticPolicyError::AlreadyStarted`]; the handle that is bound is not
     /// refused, also after the runtime has started generating into the root.
+    /// When runtimes behind `routes` refuse it with different errors, the call
+    /// returns one of those errors, and which one is unspecified. An empty
+    /// `routes` names no runtime: the call binds nothing and returns `Ok`.
     pub fn configure_routes(
         &self,
         routes: &[crate::routes::NtexRouteListing],
