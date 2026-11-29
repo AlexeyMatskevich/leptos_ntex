@@ -1,0 +1,11 @@
+about = "a static work that ends keeps its render slot taken, so a request whose render was destroyed does not return it"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_request_whose_render_is_destroyed_at_its_suspension::to_holds_a_render_slot_and_a_waiting_unit_and_returns_both",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            drop((turn, render_slot, streams));\n"
+replace = "            std::mem::forget(render_slot);\n            drop((turn, streams));\n"

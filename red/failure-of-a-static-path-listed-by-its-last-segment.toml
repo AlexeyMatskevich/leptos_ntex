@@ -1,0 +1,16 @@
+about = "try_generate lists each failed static path by its last segment instead of the whole path"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_try_generate_into_a_site_root::when_an_invalid_path_comes_before_the_page::to_lists_the_invalid_path_and_makes_the_site_root_for_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        Err(failure) => failures.push((path, failure.error)),\n"
+replace = "                                        Err(failure) => failures.push((path.rsplit('/').next().unwrap_or_default().to_owned(), failure.error)),\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "\n                                Err(failure) => failures.push((path, failure.error)),\n"
+replace = "\n                                Err(failure) => failures.push((path.rsplit('/').next().unwrap_or_default().to_owned(), failure.error)),\n"

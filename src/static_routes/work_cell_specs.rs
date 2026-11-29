@@ -3,6 +3,7 @@
 //! where they are destroyed, and the policy has real permit pools.
 
 use super::*;
+use crate::static_routes::outcome_fixture::PolicyErrorValue;
 use crate::static_routes::{RenderedPage, StaticOutcome, StaticStorageLimits, StaticWorkLimits};
 use lets_expect::*;
 use std::cell::Cell;
@@ -310,9 +311,10 @@ enum Outcome {
     Shared,
     /// The caller joined and offered its callbacks to the next render.
     Offered,
-    Refused(String),
+    /// The caller was refused with this error.
+    Refused(PolicyErrorValue),
     /// The caller found no open work and had no request scope to own one.
-    Unowned(String),
+    Unowned(RequestAccessError),
     Left,
     Lost,
     Ready,
@@ -336,7 +338,7 @@ struct Seen {
     was_open: bool,
     outcome: Outcome,
     /// What the callers of the cell received, in the order they arrived.
-    delivered: Vec<Result<(), String>>,
+    delivered: Vec<Result<(), PolicyErrorValue>>,
     /// The callers of the cell whose result channel was dropped without a
     /// result.
     lost_channels: usize,
@@ -384,7 +386,7 @@ struct Bench {
     /// The work and the number of each caller that arrived as a page of
     /// startup generation.
     startup_callers: Vec<(usize, u64)>,
-    delivered: Vec<Result<(), String>>,
+    delivered: Vec<Result<(), PolicyErrorValue>>,
     /// The callers of the cell whose result channel was dropped without a
     /// result.
     lost_channels: usize,
@@ -544,8 +546,11 @@ impl Bench {
                     continue;
                 }
             };
-            self.delivered
-                .push(result.map(|_| ()).map_err(|error| error.to_string()));
+            self.delivered.push(
+                result
+                    .map(|_| ())
+                    .map_err(|failure| PolicyErrorValue::of(&failure.error)),
+            );
         }
         self.callers = waiting;
     }
@@ -706,15 +711,13 @@ impl Bench {
             }
             Admission::Refused { refusal, unused } => {
                 self.returned.push(Box::new(unused));
-                Outcome::Refused(
-                    self.runtime
-                        .not_admitted(&"/cell".into(), refusal)
-                        .to_string(),
-                )
+                Outcome::Refused(PolicyErrorValue::of(
+                    &self.runtime.not_admitted(&"/cell".into(), refusal),
+                ))
             }
             Admission::Unowned { error, unused } => {
                 self.returned.push(Box::new(unused));
-                Outcome::Unowned(error.to_string())
+                Outcome::Unowned(error)
             }
         }
     }
@@ -1124,11 +1127,12 @@ fn interrupted_steps() -> Vec<String> {
             Some("the work did not end")
         } else if seen.slot_held {
             Some("the render slot was not returned")
-        } else if seen
-            .delivered
-            .iter()
-            .any(|delivered| delivered != &Err("static generation was interrupted".to_owned()))
-        {
+        } else if seen.delivered.iter().any(|delivered| {
+            delivered
+                != &Err(PolicyErrorValue::Render(
+                    "static generation was interrupted".to_owned(),
+                ))
+        }) {
             Some("a caller did not receive the interruption")
         } else {
             None
@@ -1656,8 +1660,11 @@ fn refusal_report(refused: Refused) -> Option<String> {
     admission_report(&"/cell".into(), &refusal).map(|report| report.to_string())
 }
 
-const LOST: &str = "static render task ended before completion";
-const OWNER_STOPPED: &str = "request scope is closed";
+/// The refusal of a caller for want of a unit of `resource`, of which the
+/// policy allows `limit`.
+fn exhausted(resource: &'static str, limit: u64) -> PolicyErrorValue {
+    PolicyErrorValue::WorkCapacity { resource, limit }
+}
 
 lets_expect! {
     expect(after(pool, standing, event)) as a_static_work {
@@ -1673,7 +1680,7 @@ lets_expect! {
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused(exhausted("waiters", 4))) }
             }
             when a_request_arrives_without_stream_capacity {
                 let event = Event::ARequestArrivesWithoutStreamCapacity;
@@ -1696,24 +1703,24 @@ lets_expect! {
                     let pool = Pool::HeldByAnotherWork;
                     to begins_nothing { have(outcome) equal(Outcome::Nothing) }
                     to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
-                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err(exhausted("renders", 1))]) }
                 }
                 when the_policy_has_no_render_slot {
                     let pool = Pool::WithoutSlots;
                     to begins_nothing { have(outcome) equal(Outcome::Nothing) }
                     to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
-                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned())]) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err(exhausted("renders", 0))]) }
                 }
             }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
-                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(PolicyErrorValue::Render("static render task ended before completion".to_owned()))]) }
                 to leaves_the_registry { have(registered) equal(false) }
             }
             when the_owner_scope_closes {
                 let event = Event::TheOwnerScopeCloses;
                 to ends { have(position) equal(Position::Closed) }
-                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(PolicyErrorValue::Request(RequestAccessError::Closed))]) }
                 to leaves_the_registry { have(registered) equal(false) }
                 to returns_the_waiting_unit_of_the_creator { have(waiting_units) equal(0) }
                 to returns_the_stream_unit_it_reserved { have(stream_units) equal(0) }
@@ -1737,14 +1744,14 @@ lets_expect! {
                     let pool = Pool::HeldByAnotherWork;
                     to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
                     to keeps_its_creator_waiting { have(startup_waiting) equal(1) }
-                    to answers_nobody { have(delivered) equal(Vec::<Result<(), String>>::new()) }
+                    to answers_nobody { have(delivered) equal(Vec::<Result<(), PolicyErrorValue>>::new()) }
                     to is_handed_the_slot_once_it_returns { have(slot_held) equal(true) }
                 }
                 when the_policy_has_no_render_slot {
                     let pool = Pool::WithoutSlots;
                     to begins_nothing { have(outcome) equal(Outcome::Nothing) }
                     to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
-                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned())]) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err(exhausted("renders", 0))]) }
                 }
             }
         }
@@ -1757,14 +1764,14 @@ lets_expect! {
                 when another_work_holds_the_render_slot {
                     let pool = Pool::HeldByAnotherWork;
                     to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
-                    to refuses_the_request_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+                    to refuses_the_request_for_the_render_slot { have(delivered) equal(vec![Err(exhausted("renders", 1))]) }
                     to keeps_the_startup_page_waiting { have(startup_waiting) equal(1) }
                     to returns_the_waiting_unit_of_the_request { have(waiting_units) equal(1) }
                 }
                 when the_policy_has_no_render_slot {
                     let pool = Pool::WithoutSlots;
                     to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
-                    to refuses_both_callers_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned()); 2]) }
+                    to refuses_both_callers_for_the_render_slot { have(delivered) equal(vec![Err(exhausted("renders", 0)); 2]) }
                 }
             }
         }
@@ -1847,11 +1854,11 @@ lets_expect! {
         when awaiting_a_slot_for_a_refresh {
             let standing = Standing::AwaitingSlotForRefresh;
             when a_request_arrives {
-                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused(exhausted("renders", 1))) }
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused(exhausted("renders", 1))) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -1883,7 +1890,7 @@ lets_expect! {
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused(exhausted("waiters", 4))) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -1908,7 +1915,7 @@ lets_expect! {
         when awaiting_a_slot_for_startup {
             let standing = Standing::AwaitingSlotForStartup;
             when a_request_arrives {
-                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused(exhausted("renders", 1))) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -1927,12 +1934,12 @@ lets_expect! {
             }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
-                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(PolicyErrorValue::Render("static render task ended before completion".to_owned()))]) }
                 to leaves_the_slot_reusable { have(slot_held) equal(false) }
             }
             when the_owner_scope_closes {
                 let event = Event::TheOwnerScopeCloses;
-                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(PolicyErrorValue::Request(RequestAccessError::Closed))]) }
                 to leaves_the_slot_reusable { have(slot_held) equal(false) }
             }
         }
@@ -1945,7 +1952,7 @@ lets_expect! {
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused(exhausted("waiters", 4))) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -2034,7 +2041,7 @@ lets_expect! {
             }
             when the_owner_scope_closes {
                 let event = Event::TheOwnerScopeCloses;
-                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(PolicyErrorValue::Request(RequestAccessError::Closed))]) }
                 to returns_the_render_slot { have(slot_held) equal(false) }
             }
         }
@@ -2065,23 +2072,23 @@ lets_expect! {
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused(exhausted("waiters", 4))) }
             }
             when a_request_arrives_without_stream_capacity {
                 let event = Event::ARequestArrivesWithoutStreamCapacity;
-                to is_refused_for_stream_capacity { have(outcome) equal(Outcome::Refused("static subscriptions capacity exhausted (limit 2)".to_owned())) }
+                to is_refused_for_stream_capacity { have(outcome) equal(Outcome::Refused(exhausted("subscriptions", 2))) }
             }
             when a_request_arrives_without_waiting_or_stream_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingOrStreamCapacity;
-                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused(exhausted("waiters", 4))) }
             }
             when a_request_arrives_without_a_scope {
                 let event = Event::ARequestArrivesWithoutAScope;
-                to is_refused_without_starting_a_work { have(outcome) equal(Outcome::Unowned("no active RequestScope on this thread".to_owned())) }
+                to is_refused_without_starting_a_work { have(outcome) equal(Outcome::Unowned(RequestAccessError::MissingScope)) }
             }
             when a_request_arrives_without_a_scope_or_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutAScopeOrWaitingCapacity;
-                to is_refused_for_the_missing_scope { have(outcome) equal(Outcome::Unowned("no active RequestScope on this thread".to_owned())) }
+                to is_refused_for_the_missing_scope { have(outcome) equal(Outcome::Unowned(RequestAccessError::MissingScope)) }
             }
         }
     }

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::LeptosRoutes;
+use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
 use crate::tests::support::runtime::run;
 use futures::channel::{mpsc, oneshot};
 use leptos::prelude::*;
@@ -485,8 +486,8 @@ fn docs() -> impl IntoView {
 /// What `try_generate` over [`docs`] left.
 #[derive(Debug)]
 struct NeverAdmitted {
-    /// Each failed path, with its error as `Debug` writes it.
-    failures: Vec<(String, String)>,
+    /// What `try_generate` returned.
+    generated: Generated,
     /// The lines of the static runtime afterwards.
     reports: Vec<String>,
 }
@@ -498,20 +499,9 @@ async fn never_admitted() -> NeverAdmitted {
     let (routes, generator) = crate::generate_route_list_with_ssg(docs);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
-    let failures = generator
-        .try_generate(&options(&root))
-        .await
-        .err()
-        .map(|error| {
-            error
-                .failures()
-                .iter()
-                .map(|(path, error)| (path.clone(), format!("{error:?}")))
-                .collect()
-        })
-        .unwrap_or_default();
+    let generated = Generated::of(&generator.try_generate(&options(&root)).await);
     NeverAdmitted {
-        failures,
+        generated,
         reports: reports.notes(),
     }
 }
@@ -612,9 +602,9 @@ enum Site {
 
 /// What `try_generate` of [`overlong_page`] returned and left.
 #[derive(Debug, PartialEq, Eq)]
-struct Generated {
-    /// Each failed path with the text of its error.
-    failures: Vec<(String, String)>,
+struct Startup {
+    /// What `try_generate` returned.
+    generated: Generated,
     renders: usize,
     /// The lines of the static runtime of the route.
     reports: Vec<String>,
@@ -622,7 +612,7 @@ struct Generated {
 
 /// `try_generate` over [`overlong_page`] with `view` in `site`, under a
 /// policy opened for the site root when `bounded` holds.
-async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Generated {
+async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Startup {
     let temp = crate::tests::support::root::TempRoot::new("static_reports_overlong");
     let root = match site {
         Site::NoRoot => temp.join("site"),
@@ -653,16 +643,9 @@ async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Gene
             .configure_generator(&generator)
             .expect("the policy binds");
     }
-    let failures = match generator.try_generate(&options(&root)).await {
-        Ok(_) => Vec::new(),
-        Err(error) => error
-            .failures()
-            .iter()
-            .map(|(path, error)| (path.clone(), error.to_string()))
-            .collect(),
-    };
-    Generated {
-        failures,
+    let generated = Generated::of(&generator.try_generate(&options(&root)).await);
+    Startup {
+        generated,
         renders: renders.load(Ordering::SeqCst),
         reports: reports.notes(),
     }
@@ -670,21 +653,30 @@ async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Gene
 
 /// What `try_generate` of [`overlong_page`] gives when the probe of the
 /// names of its page file finds a name longer than the file system holds.
-fn refused_before_its_render() -> Generated {
-    Generated {
-        failures: vec![(overlong_path(), name_too_long().to_string())],
+fn refused_before_its_render() -> Startup {
+    Startup {
+        generated: Generated::Error {
+            completed: 0,
+            failures: vec![(
+                overlong_path(),
+                PolicyErrorValue::Io(io::ErrorKind::InvalidFilename),
+            )],
+        },
         renders: 0,
         reports: vec![overlong_failed(&name_too_long())],
     }
 }
 
 /// What `try_generate` of [`overlong_page`] gives when the publication of
-/// its one render fails with `error`.
-fn failed_after_its_render(error: &dyn std::fmt::Display) -> Generated {
-    Generated {
-        failures: vec![(overlong_path(), error.to_string())],
+/// its one render fails with an `io::Error` of `kind` and `message`.
+fn failed_after_its_render(kind: io::ErrorKind, message: &str) -> Startup {
+    Startup {
+        generated: Generated::Error {
+            completed: 0,
+            failures: vec![(overlong_path(), PolicyErrorValue::Io(kind))],
+        },
         renders: 1,
-        reports: vec![overlong_failed(error)],
+        reports: vec![overlong_failed(&message)],
     }
 }
 
@@ -763,7 +755,12 @@ lets_expect! {
     }
 
     expect(run(never_admitted)) as a_path_that_is_never_admitted {
-        to fails_as_an_invalid_path { have(failures) equal(vec![("/docs/index".to_owned(), "InvalidPath".to_owned())]) }
+        to fails_as_an_invalid_path {
+            have(generated) equal(Generated::failed(
+                1,
+                vec![("/docs/index".to_owned(), PolicyErrorValue::InvalidPath)],
+            ))
+        }
         to is_reported_with_its_path { have(reports) equal(vec![NEVER_ADMITTED.to_owned()]) }
     }
 
@@ -812,7 +809,7 @@ lets_expect! {
         }
         when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
             let site = Site::ARegularFileAtThePagesDirectory;
-            to renders_the_page_and_lists_its_failed_publication { equal(failed_after_its_render(&"Not a directory (os error 20)")) }
+            to renders_the_page_and_lists_its_failed_publication { equal(failed_after_its_render(io::ErrorKind::NotADirectory, "Not a directory (os error 20)")) }
         }
         when the_site_root_is_not_made_yet {
             let site = Site::NoRoot;

@@ -4,6 +4,8 @@ target = "lib"
 fails = [
     "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::to_refuses_late_configuration_and_binds_nothing",
     "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::when_it_goes_through_the_generator::to_refuses_late_configuration_and_binds_nothing",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::when_the_handle_was_opened_through_a_symlink_to_the_root::to_refuses_late_configuration_and_binds_nothing",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_without_a_policy::when_the_handle_was_opened_through_a_symlink_to_the_root::when_the_runtime_already_serves_another_managed_root::to_refuses_late_configuration_and_binds_nothing_for_this_root",
 ]
 
 [[edit]]

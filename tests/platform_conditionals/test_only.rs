@@ -72,7 +72,6 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ("src/static_routes/policy.rs", "fn units_in_use"),
     ("src/static_routes/policy.rs", "fn renders_in_use"),
     ("src/static_routes/policy.rs", "fn work_pools"),
-    ("src/static_routes/policy.rs", "fn bound"),
     ("src/static_routes/policy.rs", "fn acquire_one"),
     ("src/static_routes/storage.rs", "fn dir"),
     ("src/static_routes/storage.rs", "fn control_file"),

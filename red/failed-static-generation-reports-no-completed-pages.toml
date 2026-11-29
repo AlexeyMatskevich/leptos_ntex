@@ -1,0 +1,11 @@
+about = "the error of a try_generate with failures counts no completed page"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_try_generate_into_a_site_root::when_an_invalid_path_comes_before_the_page::to_lists_the_invalid_path_and_makes_the_site_root_for_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                completed: report.completed,\n"
+replace = "                                completed: 0,\n"

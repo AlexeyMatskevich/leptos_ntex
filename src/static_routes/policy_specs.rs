@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(all(test, unix))]
+use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
 use lets_expect::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -250,30 +252,43 @@ fn poisoned_pool() -> Result<(bool, u64), String> {
     .map_err(|_| "the pool panicked".to_owned())
 }
 
-/// What the runtime holds for the site root when a handle is bound. A root
-/// without a bound handle has no mode with another handle: there, every
-/// handle of the root meets the same state.
+/// What the runtime holds for the site root before the call.
 #[cfg(all(test, unix))]
-#[derive(Clone, Copy)]
-enum Binding {
-    Initial,
-    Repeated,
-    Conflict,
-    /// The handle is bound, and another handle, opened through a symlink to
-    /// the root, is supplied.
-    ConflictThroughASymlink,
-    /// The handle is bound, generation into the root started, and the same
-    /// handle is supplied.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    Nothing,
+    /// The handle of the root that the fixture opens first.
+    TheHandle,
+}
+/// Whether the runtime started generating into the site root before the
+/// call: under the handle that it holds, or without a policy.
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, Debug)]
+enum Generation {
+    NotStarted,
     Started,
-    /// The handle is bound, generation into the root started, and another
-    /// handle is supplied.
-    StartedWithAnotherHandle,
-    /// Generation into the root started without a policy.
-    StartedWithoutAPolicy,
-    /// The runtime generates into another root under a policy of that root.
-    OtherRoot,
-    /// The runtime generates into another root without a policy.
-    OtherRootWithoutAPolicy,
+}
+/// The handle of the site root that the call supplies.
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, Debug)]
+enum Supplied {
+    /// The handle that the fixture opens first.
+    TheFirstHandle,
+    /// A handle that the fixture opens after it, at the same path.
+    AnotherHandle,
+    /// A handle that the fixture opens after it, through a symlink to the
+    /// root.
+    AnotherHandleThroughASymlink,
+}
+/// What the runtime does with another site root before the call.
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, Debug)]
+enum Elsewhere {
+    NoOtherRoot,
+    /// It generates into it under a policy of that root.
+    UnderItsPolicy,
+    /// It generates into it without a policy.
+    WithoutAPolicy,
 }
 /// The side of a route list call that a binding goes through.
 #[cfg(all(test, unix))]
@@ -294,14 +309,24 @@ enum Held {
     This,
     /// A handle of the root that the fixture opens after it.
     Another,
-    /// No handle.
+    /// No entry for the root.
     Nothing,
+    /// No handle: the runtime generates into the root without a policy.
+    AGenerationWithoutAPolicy,
 }
-/// The outcome of a binding in `mode` through `through`, what the runtime
-/// then holds for the root, and what it holds for the other root of `mode`,
-/// where `mode` has one.
+/// The outcome of a binding of the handle that `supplied` names through
+/// `through`, on a runtime that holds what `before` says for the root, has
+/// started generating into it as `generation` says and does what
+/// `elsewhere` says with another root; what the runtime then holds for the
+/// root, and what it holds for the other root, where there is one.
 #[cfg(all(test, unix))]
-fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, Held, Option<Held>) {
+fn binding(
+    before: Before,
+    generation: Generation,
+    supplied: Supplied,
+    elsewhere: Elsewhere,
+    through: Through,
+) -> (Result<(), StaticPolicyError>, Held, Option<Held>) {
     crate::tests::support::runtime::run(move || async move {
         let root = crate::tests::support::root::TempRoot::new("static_policy_binding");
         let policy =
@@ -309,11 +334,12 @@ fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, H
                 .await
                 .unwrap();
         let links = crate::tests::support::root::TempRoot::new("static_policy_binding_links");
-        let other_path = if matches!(mode, Binding::ConflictThroughASymlink) {
-            std::os::unix::fs::symlink(&*root, links.join("alias")).unwrap();
-            links.join("alias")
-        } else {
-            root.to_path_buf()
+        let other_path = match supplied {
+            Supplied::AnotherHandleThroughASymlink => {
+                std::os::unix::fs::symlink(&*root, links.join("alias")).unwrap();
+                links.join("alias")
+            }
+            Supplied::TheFirstHandle | Supplied::AnotherHandle => root.to_path_buf(),
         };
         let other = StaticRoutePolicy::open(
             &other_path,
@@ -331,13 +357,17 @@ fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, H
             RootKey::of_root(&crate::fs_boundary::SiteRoot::existing(root).unwrap())
         };
         // The same runtime already generates into a different root.
-        let elsewhere = matches!(mode, Binding::OtherRoot | Binding::OtherRootWithoutAPolicy)
-            .then(|| crate::tests::support::root::TempRoot::new("static_policy_binding_other"));
+        let other_root = match elsewhere {
+            Elsewhere::NoOtherRoot => None,
+            Elsewhere::UnderItsPolicy | Elsewhere::WithoutAPolicy => Some(
+                crate::tests::support::root::TempRoot::new("static_policy_binding_other"),
+            ),
+        };
         let mut foreign = None;
-        if let Some(elsewhere) = &elsewhere {
-            if matches!(mode, Binding::OtherRoot) {
+        if let Some(other_root) = &other_root {
+            if let Elsewhere::UnderItsPolicy = elsewhere {
                 let policy = StaticRoutePolicy::open(
-                    &**elsewhere,
+                    &**other_root,
                     StaticStorageLimits::new(),
                     StaticWorkLimits::new(),
                 )
@@ -353,17 +383,15 @@ fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, H
                 .policy
                 .lock()
                 .unwrap()
-                .start(&key(elsewhere))
+                .start(&key(other_root))
                 .unwrap();
-        } else if !matches!(mode, Binding::Initial | Binding::StartedWithoutAPolicy) {
+        }
+        if let Before::TheHandle = before {
             policy
                 .configure_routes(std::slice::from_ref(&listing))
                 .unwrap();
         }
-        if matches!(
-            mode,
-            Binding::Started | Binding::StartedWithAnotherHandle | Binding::StartedWithoutAPolicy
-        ) {
+        if let Generation::Started = generation {
             listing
                 .runtime
                 .policy
@@ -372,15 +400,9 @@ fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, H
                 .start(&key(&root))
                 .unwrap();
         }
-        let supplied = if matches!(
-            mode,
-            Binding::Conflict
-                | Binding::ConflictThroughASymlink
-                | Binding::StartedWithAnotherHandle
-        ) {
-            &other
-        } else {
-            &policy
+        let supplied = match supplied {
+            Supplied::TheFirstHandle => &policy,
+            Supplied::AnotherHandle | Supplied::AnotherHandleThroughASymlink => &other,
         };
         let result = match through {
             Through::Listing => supplied.configure_routes(std::slice::from_ref(&listing)),
@@ -394,19 +416,22 @@ fn binding(mode: Binding, through: Through) -> (Result<(), StaticPolicyError>, H
             }
         };
         let held = |root: &std::path::Path, first: Option<&StaticRoutePolicy>| {
-            let bound = listing.runtime.policy.lock().unwrap().bound(&key(root));
-            match bound {
+            let state = listing.runtime.policy.lock().unwrap();
+            match state.roots.get(&key(root)) {
                 None => Held::Nothing,
-                Some(bound) if first.is_some_and(|first| Arc::ptr_eq(&bound.0, &first.0)) => {
+                Some(RootState::Unmanaged(_)) => Held::AGenerationWithoutAPolicy,
+                Some(RootState::Bound(bound))
+                    if first.is_some_and(|first| Arc::ptr_eq(&bound.0, &first.0)) =>
+                {
                     Held::This
                 }
-                Some(_) => Held::Another,
+                Some(RootState::Bound(_)) => Held::Another,
             }
         };
         (
             result,
             held(&root, Some(&policy)),
-            elsewhere.map(|elsewhere| held(&elsewhere, foreign.as_ref())),
+            other_root.map(|other_root| held(&other_root, foreign.as_ref())),
         )
     })
 }
@@ -440,8 +465,8 @@ enum Installation {
 enum Opening {
     /// A policy.
     Opened,
-    /// An error, by its message.
-    Refused(String),
+    /// Another error.
+    Refused(PolicyErrorValue),
     /// [`StaticPolicyError::Blocking`] of a step, with its message.
     Incomplete(&'static str, String),
     /// A panic that unwound out of the call that awaits the future.
@@ -498,7 +523,7 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
                     StaticPolicyError::Blocking { step } => {
                         Opening::Incomplete(step, error.to_string())
                     }
-                    error => Opening::Refused(error.to_string()),
+                    error => Opening::Refused(PolicyErrorValue::of(&error)),
                 },
                 |_| Opening::Opened,
             )
@@ -521,9 +546,6 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
     (opening, ran)
 }
 
-/// The message of the error of a policy installed with other limits.
-#[cfg(all(test, unix))]
-const ANOTHER_POLICY: &str = "static storage policy does not match the installed policy";
 /// The message of the error of an installation that panicked.
 #[cfg(all(test, unix))]
 const PANICKED: &str = "static policy installation did not complete: its blocking task panicked or its thread pool stopped";
@@ -624,10 +646,22 @@ lets_expect! {
 // An application binds a policy handle for its site root through a listing
 // or the generator: the outcome of the call, and what the runtime then holds
 // for the root and for another root it serves.
+//
+// What the runtime holds for the root, whether generation into it started
+// and the handle supplied meet in the entry of the root in `PolicyState` and
+// in the branch of `PolicyState::check`, so they are crossed in full; without
+// a bound handle, another handle at the same path meets the state of the
+// first one and is left out. The other root of the runtime and the side of
+// the call are independent of them: the entries are keyed by their root, and
+// both sides bind through one `bind`. Each of their states meets each state
+// of the other levels in at least one leaf.
 #[cfg(all(test, unix))]
 lets_expect! {
-    expect(binding(mode, through)) as static_policy_binding {
-        let mode = Binding::Initial;
+    expect(binding(before, generation, supplied, elsewhere, through)) as static_policy_binding {
+        let before = Before::Nothing;
+        let generation = Generation::NotStarted;
+        let supplied = Supplied::TheFirstHandle;
+        let elsewhere = Elsewhere::NoOtherRoot;
         let through = Through::Listing;
         // Every leaf passes one listing of one runtime.
         to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
@@ -635,8 +669,12 @@ lets_expect! {
             let through = Through::Generator;
             to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
         }
+        when the_handle_was_opened_through_a_symlink_to_the_root {
+            let supplied = Supplied::AnotherHandleThroughASymlink;
+            to binds_it_for_the_root_that_the_symlink_names { match_pattern!((Ok(()), Held::Another, None)) }
+        }
         when the_same_handle_is_repeated {
-            let mode = Binding::Repeated;
+            let before = Before::TheHandle;
             to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
@@ -644,7 +682,8 @@ lets_expect! {
             }
         }
         when another_handle_is_supplied {
-            let mode = Binding::Conflict;
+            let before = Before::TheHandle;
+            let supplied = Supplied::AnotherHandle;
             to refuses_and_preserves_the_original {
                 match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
             }
@@ -654,24 +693,29 @@ lets_expect! {
                     match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
                 }
             }
-            // Through the listing only: this is another handle of the root, a
-            // state that the leaves above meet on both sides.
             when it_was_opened_through_a_symlink_to_the_root {
-                let mode = Binding::ConflictThroughASymlink;
+                let supplied = Supplied::AnotherHandleThroughASymlink;
                 to refuses_and_preserves_the_original {
                     match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
                 }
             }
+            when the_runtime_generates_into_another_root_without_a_policy {
+                let elsewhere = Elsewhere::WithoutAPolicy;
+                to refuses_and_preserves_the_original_and_the_other_root {
+                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                }
+            }
         }
         when the_root_has_started_generating_under_the_handle {
-            let mode = Binding::Started;
+            let before = Before::TheHandle;
+            let generation = Generation::Started;
             to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
                 to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
             }
             when another_handle_is_supplied {
-                let mode = Binding::StartedWithAnotherHandle;
+                let supplied = Supplied::AnotherHandle;
                 to refuses_and_preserves_the_original {
                     match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
                 }
@@ -681,22 +725,58 @@ lets_expect! {
                         match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
                     }
                 }
+                when the_runtime_already_serves_another_managed_root {
+                    let elsewhere = Elsewhere::UnderItsPolicy;
+                    to refuses_and_preserves_the_original_and_the_other_root {
+                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::This)))
+                    }
+                }
+                when it_was_opened_through_a_symlink_to_the_root {
+                    let supplied = Supplied::AnotherHandleThroughASymlink;
+                    to refuses_and_preserves_the_original {
+                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                    }
+                    when the_runtime_generates_into_another_root_without_a_policy {
+                        let elsewhere = Elsewhere::WithoutAPolicy;
+                        to refuses_and_preserves_the_original_and_the_other_root {
+                            match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                        }
+                        when it_goes_through_the_generator {
+                            let through = Through::Generator;
+                            to refuses_and_preserves_the_original_and_the_other_root {
+                                match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                            }
+                        }
+                    }
+                }
             }
         }
         when the_root_has_started_generating_without_a_policy {
-            let mode = Binding::StartedWithoutAPolicy;
+            let generation = Generation::Started;
             to refuses_late_configuration_and_binds_nothing {
-                match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::Nothing, None))
+                match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
             }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
                 to refuses_late_configuration_and_binds_nothing {
-                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::Nothing, None))
+                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
+                }
+            }
+            when the_handle_was_opened_through_a_symlink_to_the_root {
+                let supplied = Supplied::AnotherHandleThroughASymlink;
+                to refuses_late_configuration_and_binds_nothing {
+                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
+                }
+                when the_runtime_already_serves_another_managed_root {
+                    let elsewhere = Elsewhere::UnderItsPolicy;
+                    to refuses_late_configuration_and_binds_nothing_for_this_root {
+                        match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, Some(Held::This)))
+                    }
                 }
             }
         }
         when the_runtime_already_serves_another_managed_root {
-            let mode = Binding::OtherRoot;
+            let elsewhere = Elsewhere::UnderItsPolicy;
             to binds_this_root_independently {
                 match_pattern!((Ok(()), Held::This, Some(Held::This)))
             }
@@ -707,11 +787,10 @@ lets_expect! {
                 }
             }
         }
-        // One side, as for the symlink above.
         when the_runtime_generates_into_another_root_without_a_policy {
-            let mode = Binding::OtherRootWithoutAPolicy;
+            let elsewhere = Elsewhere::WithoutAPolicy;
             to binds_this_root_independently {
-                match_pattern!((Ok(()), Held::This, Some(Held::Nothing)))
+                match_pattern!((Ok(()), Held::This, Some(Held::AGenerationWithoutAPolicy)))
             }
         }
     }
@@ -800,7 +879,7 @@ mod route_list {
         Bound,
         Conflicting,
         Started,
-        Refused(String),
+        Refused(PolicyErrorValue),
     }
 
     fn outcome<T>(result: Result<T, StaticPolicyError>) -> Outcome {
@@ -808,7 +887,7 @@ mod route_list {
             Ok(_) => Outcome::Bound,
             Err(StaticPolicyError::ConflictingPolicy) => Outcome::Conflicting,
             Err(StaticPolicyError::AlreadyStarted) => Outcome::Started,
-            Err(error) => Outcome::Refused(error.to_string()),
+            Err(error) => Outcome::Refused(PolicyErrorValue::of(&error)),
         }
     }
 
@@ -1796,7 +1875,7 @@ lets_expect! {
             when the_root_has_a_policy_with_other_limits {
                 let installation = Installation::FindsAnotherPolicy;
                 to returns_the_error_of_the_storage {
-                    equal((Opening::Refused(ANOTHER_POLICY.to_string()), Ran::OnAnotherThread))
+                    equal((Opening::Refused(PolicyErrorValue::Storage(StaticStorageError::PolicyMismatch)), Ran::OnAnotherThread))
                 }
             }
             when the_installation_panics {
@@ -1814,7 +1893,7 @@ lets_expect! {
             when the_root_has_a_policy_with_other_limits {
                 let installation = Installation::FindsAnotherPolicy;
                 to returns_the_error_of_the_storage {
-                    equal((Opening::Refused(ANOTHER_POLICY.to_string()), Ran::OnThePollingThread))
+                    equal((Opening::Refused(PolicyErrorValue::Storage(StaticStorageError::PolicyMismatch)), Ran::OnThePollingThread))
                 }
             }
             when the_installation_panics {
@@ -2106,6 +2185,26 @@ mod site_root {
     }
 }
 
+/// What a cache miss of `page` gave, as [`Generated`] holds what
+/// `try_generate` returns for that one page.
+#[cfg(all(test, unix))]
+fn missed<T>(page: &str, result: Result<T, crate::static_routes::Failure>) -> Generated {
+    match result {
+        Ok(_) => Generated::reported(1),
+        Err(failure) => Generated::failed(
+            0,
+            vec![(page.to_owned(), PolicyErrorValue::of(&failure.error))],
+        ),
+    }
+}
+
+/// What `try_generate` of the one page `/page`, or a cache miss of it,
+/// gives when `error` refuses the page.
+#[cfg(all(test, unix))]
+fn page_refused(error: PolicyErrorValue) -> Generated {
+    Generated::failed(0, vec![("/page".to_owned(), error)])
+}
+
 #[cfg(all(test, unix))]
 mod start {
     use super::site_root::{Layout, Root};
@@ -2138,11 +2237,10 @@ mod start {
     /// What the start of the generation and the binding gave.
     #[derive(Debug, PartialEq)]
     struct Start {
-        /// The completed renders, or the message of the error of the
-        /// generation.
-        generated: Result<usize, String>,
-        /// The outcome of the binding, by the message of its error.
-        bound: Option<Result<(), String>>,
+        /// What the generation gave.
+        generated: Generated,
+        /// The outcome of the binding.
+        bound: Option<Result<(), PolicyErrorValue>>,
         /// The renders of the page.
         renders: usize,
     }
@@ -2156,7 +2254,10 @@ mod start {
 
     /// Opens the policy of `root`, which allows no render, and binds it for
     /// the runtime of `routes`; the error of the open or of the binding.
-    async fn bind(root: &Path, routes: &[crate::routes::NtexRouteListing]) -> Result<(), String> {
+    async fn bind(
+        root: &Path,
+        routes: &[crate::routes::NtexRouteListing],
+    ) -> Result<(), PolicyErrorValue> {
         StaticRoutePolicy::open(
             root,
             StaticStorageLimits::new(),
@@ -2164,7 +2265,7 @@ mod start {
         )
         .await
         .and_then(|policy| policy.configure_routes(routes))
-        .map_err(|error| error.to_string())
+        .map_err(|error| PolicyErrorValue::of(&error))
     }
 
     /// The app of the static route `/page`, whose renders count in `renders`.
@@ -2215,23 +2316,20 @@ mod start {
         layout.repoint();
         renders.store(0, Ordering::SeqCst);
         let generated = match generator {
-            Some(generator) => generator
-                .try_generate(&options(configured))
-                .await
-                .map(|report| report.completed)
-                .map_err(|error| error.failures()[0].1.to_string()),
-            None => runtime
-                .render(
-                    Demand::Request,
-                    options(configured),
-                    "/page".into(),
-                    app_fn,
-                    crate::environment::AppContext::new(|| {}),
-                    Vec::new(),
-                )
-                .await
-                .map(|_| 1)
-                .map_err(|failure| failure.error.to_string()),
+            Some(generator) => Generated::of(&generator.try_generate(&options(configured)).await),
+            None => missed(
+                "/page",
+                runtime
+                    .render(
+                        Demand::Request,
+                        options(configured),
+                        "/page".into(),
+                        app_fn,
+                        crate::environment::AppContext::new(|| {}),
+                        Vec::new(),
+                    )
+                    .await,
+            ),
         };
         let renders = renders.load(Ordering::SeqCst);
         if let Binding::AfterTheStart = binding {
@@ -2268,14 +2366,10 @@ mod start {
             Through::Listing => other.configure_routes(&routes),
         };
         renders.store(0, Ordering::SeqCst);
-        let generated = generator
-            .try_generate(&options(&root))
-            .await
-            .map(|report| report.completed)
-            .map_err(|error| error.failures()[0].1.to_string());
+        let generated = Generated::of(&generator.try_generate(&options(&root)).await);
         Start {
             generated,
-            bound: Some(refused.map_err(|error| error.to_string())),
+            bound: Some(refused.map_err(|error| PolicyErrorValue::of(&error))),
             renders: renders.load(Ordering::SeqCst),
         }
     }
@@ -2314,11 +2408,7 @@ mod start {
             routes[0].runtime.clone(),
         );
         renders.store(0, Ordering::SeqCst);
-        let generated = generator
-            .try_generate(&options(&root))
-            .await
-            .map(|report| report.completed)
-            .map_err(|error| error.failures()[0].1.to_string());
+        let generated = Generated::of(&generator.try_generate(&options(&root)).await);
         let supplied = match handle {
             Rebound::TheSameHandle => &first,
             Rebound::AnotherHandle => &other,
@@ -2329,18 +2419,20 @@ mod start {
         };
         Start {
             generated,
-            bound: Some(bound.map_err(|error| error.to_string())),
+            bound: Some(bound.map_err(|error| PolicyErrorValue::of(&error))),
             renders: renders.load(Ordering::SeqCst),
         }
     }
 
-    const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
-    const STARTED: &str = "static runtime has already started";
-    const CONFLICTING: &str = "static runtime already has a different policy";
+    /// The refusal of a render by a policy that allows none.
+    const NO_RENDER: PolicyErrorValue = PolicyErrorValue::WorkCapacity {
+        resource: "renders",
+        limit: 0,
+    };
 
     fn governed() -> Start {
         Start {
-            generated: Err(NO_RENDER.to_owned()),
+            generated: page_refused(NO_RENDER),
             bound: Some(Ok(())),
             renders: 0,
         }
@@ -2350,17 +2442,17 @@ mod start {
     /// another handle.
     fn governed_after_the_refusal() -> Start {
         Start {
-            generated: Err(NO_RENDER.to_owned()),
-            bound: Some(Err(CONFLICTING.to_owned())),
+            generated: page_refused(NO_RENDER),
+            bound: Some(Err(PolicyErrorValue::ConflictingPolicy)),
             renders: 0,
         }
     }
 
     /// The generation under the handle bound first, and the outcome of the
     /// binding after it.
-    fn generated_then_bound(bound: Result<(), String>) -> Start {
+    fn generated_then_bound(bound: Result<(), PolicyErrorValue>) -> Start {
         Start {
-            generated: Ok(1),
+            generated: Generated::reported(1),
             bound: Some(bound),
             renders: 1,
         }
@@ -2368,18 +2460,18 @@ mod start {
 
     fn refused_late() -> Start {
         Start {
-            generated: Ok(1),
-            bound: Some(Err(STARTED.to_owned())),
+            generated: Generated::reported(1),
+            bound: Some(Err(PolicyErrorValue::AlreadyStarted)),
             renders: 1,
         }
     }
 
-    /// The generation and the open of the policy after it fail with
-    /// `message`.
-    fn unresolved(message: &str) -> Start {
+    /// The generation and the open of the policy after it fail with an
+    /// `io::Error` of `kind`.
+    fn unresolved(kind: io::ErrorKind) -> Start {
         Start {
-            generated: Err(message.to_owned()),
-            bound: Some(Err(message.to_owned())),
+            generated: page_refused(PolicyErrorValue::Io(kind)),
+            bound: Some(Err(PolicyErrorValue::Io(kind))),
             renders: 0,
         }
     }
@@ -2419,11 +2511,11 @@ mod start {
                 }
                 when the_site_root_is_below_a_file {
                     let root = Root::BelowAFile;
-                    to fails_before_rendering { equal(unresolved("Not a directory (os error 20)")) }
+                    to fails_before_rendering { equal(unresolved(io::ErrorKind::NotADirectory)) }
                 }
                 when the_site_root_is_below_an_unsearchable_directory {
                     let root = Root::BelowAnUnsearchableDirectory;
-                    to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
+                    to fails_before_rendering { equal(unresolved(io::ErrorKind::PermissionDenied)) }
                 }
             }
             when a_cache_miss_starts_it {
@@ -2454,11 +2546,11 @@ mod start {
                 }
                 when the_site_root_is_below_a_file {
                     let root = Root::BelowAFile;
-                    to fails_before_rendering { equal(unresolved("Not a directory (os error 20)")) }
+                    to fails_before_rendering { equal(unresolved(io::ErrorKind::NotADirectory)) }
                 }
                 when the_site_root_is_below_an_unsearchable_directory {
                     let root = Root::BelowAnUnsearchableDirectory;
-                    to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
+                    to fails_before_rendering { equal(unresolved(io::ErrorKind::PermissionDenied)) }
                 }
             }
         }
@@ -2488,10 +2580,10 @@ mod start {
             }
             when another_handle_is_bound {
                 let handle = Rebound::AnotherHandle;
-                to is_refused_as_conflicting { equal(generated_then_bound(Err(CONFLICTING.to_owned()))) }
+                to is_refused_as_conflicting { equal(generated_then_bound(Err(PolicyErrorValue::ConflictingPolicy))) }
                 when it_goes_through_the_generator {
                     let through = Through::Generator;
-                    to is_refused_as_conflicting { equal(generated_then_bound(Err(CONFLICTING.to_owned()))) }
+                    to is_refused_as_conflicting { equal(generated_then_bound(Err(PolicyErrorValue::ConflictingPolicy))) }
                 }
             }
         }
@@ -2556,24 +2648,24 @@ mod installation {
     /// What the open, the generation and what follows them gave.
     #[derive(Debug, PartialEq)]
     struct Outcome {
-        /// The outcome of the open, by the message of its error.
-        opened: Result<(), String>,
+        /// The outcome of the open.
+        opened: Result<(), PolicyErrorValue>,
         /// Whether the control file of the directory into which the open
         /// installs the policy holds a policy record after the open and the
         /// generation.
         installed: bool,
-        /// The completed pages of the generation, or the message of its
-        /// error.
-        generated: Result<usize, String>,
+        /// What the generation gave.
+        generated: Generated,
         /// The renders of the page in the generation.
         renders: usize,
         /// The binding of the opened policy, which allows no render, for the
         /// runtime of the generation; `None` when the open failed or the
         /// routes of the runtime were dropped.
-        bound: Option<Result<(), String>>,
+        bound: Option<Result<(), PolicyErrorValue>>,
         /// A cache miss of the page on the runtime of the generation after
-        /// the binding; `None` when its routes were dropped.
-        again: Option<Result<usize, String>>,
+        /// the binding, as [`missed`] gives it; `None` when its routes were
+        /// dropped.
+        again: Option<Generated>,
     }
 
     fn options(root: &Path) -> leptos::config::LeptosOptions {
@@ -2669,46 +2761,40 @@ mod installation {
         }
 
         /// The generation that `Starter` names.
-        async fn generate(
-            &mut self,
-            options: &leptos::config::LeptosOptions,
-        ) -> Result<usize, String> {
+        async fn generate(&mut self, options: &leptos::config::LeptosOptions) -> Generated {
             match self.generator.take() {
-                Some(generator) => generator
-                    .try_generate(options)
-                    .await
-                    .map(|report| report.completed)
-                    .map_err(|error| error.failures()[0].1.to_string()),
+                Some(generator) => Generated::of(&generator.try_generate(options).await),
                 None => self.miss(options).await,
             }
         }
 
         /// A cache miss of `/page` on the runtime of the routes.
-        async fn miss(&self, options: &leptos::config::LeptosOptions) -> Result<usize, String> {
-            self.routes[0]
-                .runtime
-                .render(
-                    Demand::Request,
-                    options.clone(),
-                    "/page".into(),
-                    app(self.renders.clone(), self.params.clone()),
-                    crate::environment::AppContext::new(|| {}),
-                    Vec::new(),
-                )
-                .await
-                .map(|_| 1)
-                .map_err(|failure| failure.error.to_string())
+        async fn miss(&self, options: &leptos::config::LeptosOptions) -> Generated {
+            missed(
+                "/page",
+                self.routes[0]
+                    .runtime
+                    .render(
+                        Demand::Request,
+                        options.clone(),
+                        "/page".into(),
+                        app(self.renders.clone(), self.params.clone()),
+                        crate::environment::AppContext::new(|| {}),
+                        Vec::new(),
+                    )
+                    .await,
+            )
         }
     }
 
-    async fn open(root: &Path) -> Result<StaticRoutePolicy, String> {
+    async fn open(root: &Path) -> Result<StaticRoutePolicy, PolicyErrorValue> {
         StaticRoutePolicy::open(
             root,
             StaticStorageLimits::new(),
             StaticWorkLimits::new().with_renders(0),
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| PolicyErrorValue::of(&error))
     }
 
     /// The directory into which the open at the path of the policy of
@@ -2831,8 +2917,8 @@ mod installation {
     /// `generated` with `renders` of its page, where the open installs into
     /// `installs_into` and `unbound` holds the routes of the generation.
     async fn outcome(
-        opened: Result<StaticRoutePolicy, String>,
-        generated: Result<usize, String>,
+        opened: Result<StaticRoutePolicy, PolicyErrorValue>,
+        generated: Generated,
         renders: &AtomicUsize,
         installs_into: &Path,
         unbound: Option<&Unbound>,
@@ -2845,7 +2931,7 @@ mod installation {
             (Ok(policy), Some(unbound)) => Some(
                 policy
                     .configure_routes(&unbound.routes)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| PolicyErrorValue::of(&error)),
             ),
             _ => None,
         };
@@ -3110,11 +3196,18 @@ mod installation {
         (outcome, present)
     }
 
+    /// What [`after_a_panicking_installation`] gave.
+    #[derive(Debug, PartialEq)]
+    struct AfterAPanic {
+        /// The outcome of the open.
+        opened: Result<(), PolicyErrorValue>,
+        /// What the generation gave.
+        generated: Generated,
+    }
+
     /// An open whose installation panics as it starts, then a generation
     /// without a policy into the same site root: the outcome of each.
-    async fn after_a_panicking_installation(
-        starter: Starter,
-    ) -> (Result<(), String>, Result<usize, String>) {
+    async fn after_a_panicking_installation(starter: Starter) -> AfterAPanic {
         let parent = crate::tests::support::root::TempRoot::new("static_policy_installation_panic");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
@@ -3129,23 +3222,32 @@ mod installation {
         );
         let opened = open(&site).await.map(drop);
         let mut unbound = Unbound::new(starter, Arc::default());
-        (opened, unbound.generate(&options(&site)).await)
+        AfterAPanic {
+            opened,
+            generated: unbound.generate(&options(&site)).await,
+        }
     }
 
-    const STARTED: &str = "static runtime has already started";
-    const UNBOUND: &str = "static publication requires the installed storage policy";
-    const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
+    /// The refusal of a generation without a policy into a root whose
+    /// policy is installed.
+    const UNBOUND: PolicyErrorValue =
+        PolicyErrorValue::Storage(StaticStorageError::BindingRequired);
+    /// The refusal of a render by a policy that allows none.
+    const NO_RENDER: PolicyErrorValue = PolicyErrorValue::WorkCapacity {
+        resource: "renders",
+        limit: 0,
+    };
 
     /// The open fails and the generation publishes without a policy, then
     /// and on the next cache miss.
     fn open_refused() -> Outcome {
         Outcome {
-            opened: Err(STARTED.to_owned()),
+            opened: Err(PolicyErrorValue::AlreadyStarted),
             installed: false,
-            generated: Ok(1),
+            generated: Generated::reported(1),
             renders: 1,
             bound: None,
-            again: Some(Ok(1)),
+            again: Some(Generated::reported(1)),
         }
     }
 
@@ -3155,7 +3257,7 @@ mod installation {
         Outcome {
             opened: Ok(()),
             installed: true,
-            generated: Ok(1),
+            generated: Generated::reported(1),
             renders: 1,
             bound: None,
             again: None,
@@ -3168,10 +3270,10 @@ mod installation {
         Outcome {
             opened: Ok(()),
             installed: true,
-            generated: Err(UNBOUND.to_owned()),
+            generated: page_refused(UNBOUND),
             renders: 0,
             bound: Some(Ok(())),
-            again: Some(Err(NO_RENDER.to_owned())),
+            again: Some(page_refused(NO_RENDER)),
         }
     }
 
@@ -3181,10 +3283,10 @@ mod installation {
         Outcome {
             opened: Ok(()),
             installed: true,
-            generated: Err(UNBOUND.to_owned()),
+            generated: page_refused(UNBOUND),
             renders: 1,
-            bound: Some(Err(STARTED.to_owned())),
-            again: Some(Err(UNBOUND.to_owned())),
+            bound: Some(Err(PolicyErrorValue::AlreadyStarted)),
+            again: Some(page_refused(UNBOUND)),
         }
     }
 
@@ -3364,15 +3466,20 @@ mod installation {
         }
     }
 
+    /// The refusal of an open whose installation did not complete.
+    const INSTALLATION_INCOMPLETE: PolicyErrorValue = PolicyErrorValue::Blocking {
+        step: "static policy installation",
+    };
+
     lets_expect! {
         expect(crate::tests::support::runtime::run(move || after_a_panicking_installation(starter))) as an_unbound_generation_after_a_panicking_installation {
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
-                to publishes_its_page { equal((Err(PANICKED.to_owned()), Ok(1))) }
+                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1) }) }
             }
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
-                to publishes_its_page { equal((Err(PANICKED.to_owned()), Ok(1))) }
+                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1) }) }
             }
         }
     }
@@ -3399,6 +3506,19 @@ mod installation {
         }
     }
 
+    /// What [`repointed_before_its_publication`] gave.
+    #[derive(Debug, PartialEq)]
+    struct Repointed {
+        /// What the generation gave.
+        generated: Generated,
+        /// The directory that holds the page after the generation.
+        holds: Holder,
+        /// The outcome of the open after the generation.
+        opened: Result<(), PolicyErrorValue>,
+        /// The cache miss after the open, as [`missed`] gives it.
+        again: Generated,
+    }
+
     /// A generation by `starter` without a policy into the site root at the
     /// symlink `site` to the directory `first`, which nothing holds before
     /// the generation starts, where `site` is re-pointed to the directory
@@ -3407,14 +3527,7 @@ mod installation {
     /// the page then, the outcome of an open of a policy at `site` after the
     /// generation, and of a cache miss of the page on the runtime of the
     /// generation after the open.
-    async fn repointed_before_its_publication(
-        starter: Starter,
-    ) -> (
-        Result<usize, String>,
-        Holder,
-        Result<(), String>,
-        Result<usize, String>,
-    ) {
+    async fn repointed_before_its_publication(starter: Starter) -> Repointed {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_repointed");
         let (first, second, site) = (
             parent.join("first"),
@@ -3442,7 +3555,12 @@ mod installation {
         let holds = holder(&first, &second);
         let opened = open(&site).await.map(drop);
         let again = unbound.miss(&options).await;
-        (generated, holds, opened, again)
+        Repointed {
+            generated,
+            holds,
+            opened,
+            again,
+        }
     }
 
     /// Which of the cache misses of [`two_site_roots`] starts first.
@@ -3454,6 +3572,19 @@ mod installation {
         TheNewTargetFirst,
     }
 
+    /// What [`two_site_roots`] gave.
+    #[derive(Debug, PartialEq)]
+    struct TwoRoots {
+        /// The miss by the root of the symlink, as [`missed`] gives it.
+        through_the_link: Generated,
+        /// The miss at the directory that the symlink points to now.
+        at_the_target: Generated,
+        /// The works that the runtime registered.
+        started: usize,
+        /// The directory that holds the page.
+        holds: Holder,
+    }
+
     /// Two cache misses of `/page` on one runtime: one with the site root
     /// at the symlink `site`, whose root a live
     /// [`SiteRoot`](crate::fs_boundary::SiteRoot) of `site` holds at the
@@ -3463,9 +3594,7 @@ mod installation {
     /// returns or waits for its work: the outcome of each, by the root of
     /// `site` and then by `second`, the works that the runtime registered,
     /// and the directory that holds the page.
-    async fn two_site_roots(
-        arrival: Arrival,
-    ) -> (Result<usize, String>, Result<usize, String>, usize, Holder) {
+    async fn two_site_roots(arrival: Arrival) -> TwoRoots {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_two_listings");
         let (first, second, site) = (
             parent.join("first"),
@@ -3513,12 +3642,12 @@ mod installation {
             Arrival::TheHeldRootFirst => (early, late),
             Arrival::TheNewTargetFirst => (late, early),
         };
-        (
+        TwoRoots {
             through_the_link,
             at_the_target,
             started,
-            holder(&first, &second),
-        )
+            holds: holder(&first, &second),
+        }
     }
 
     /// Whether a policy is bound for the site root of a generation.
@@ -3526,6 +3655,17 @@ mod installation {
     enum Bound {
         WithAPolicy,
         WithoutAPolicy,
+    }
+
+    /// What [`through_a_missing_directory`] gave.
+    #[derive(Debug, PartialEq)]
+    struct ThroughAMissingDirectory {
+        /// What the generation gave.
+        generated: Generated,
+        /// `site` holds the page.
+        published: bool,
+        /// `site/missing` exists.
+        missing_made: bool,
     }
 
     /// A generation by `starter` into the directory `site`, its site root
@@ -3536,7 +3676,7 @@ mod installation {
     async fn through_a_missing_directory(
         starter: Starter,
         bound: Bound,
-    ) -> (Result<usize, String>, bool, bool) {
+    ) -> ThroughAMissingDirectory {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_parent_dir");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
@@ -3558,31 +3698,61 @@ mod installation {
         let generated = unbound
             .generate(&options(&site.join("missing").join("..")))
             .await;
-        (
+        ThroughAMissingDirectory {
             generated,
-            site.join("page.html").is_file(),
-            site.join("missing").exists(),
-        )
+            published: site.join("page.html").is_file(),
+            missing_made: site.join("missing").exists(),
+        }
+    }
+
+    /// What [`opened_through_a_missing_directory`] gave.
+    #[derive(Debug, PartialEq)]
+    struct OpenedThroughAMissingDirectory {
+        /// The outcome of the open.
+        opened: Result<(), PolicyErrorValue>,
+        /// `site/missing` exists.
+        missing_made: bool,
     }
 
     /// A generation by `starter` without a policy into the directory
     /// `site`, then an open of a policy at `site/missing/..`: the outcome of
     /// the open and whether `site/missing` exists.
-    async fn opened_through_a_missing_directory(starter: Starter) -> (Result<(), String>, bool) {
+    async fn opened_through_a_missing_directory(
+        starter: Starter,
+    ) -> OpenedThroughAMissingDirectory {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_parent_dir_open");
         let site = parent.join("site");
         std::fs::create_dir(&site).unwrap();
         let mut unbound = Unbound::new(starter, Arc::default());
-        unbound.generate(&options(&site)).await.unwrap();
+        let generated = unbound.generate(&options(&site)).await;
+        assert_eq!(
+            generated,
+            Generated::reported(1),
+            "the generation publishes its page"
+        );
         let opened = open(&site.join("missing").join("..")).await.map(drop);
-        (opened, site.join("missing").exists())
+        OpenedThroughAMissingDirectory {
+            opened,
+            missing_made: site.join("missing").exists(),
+        }
+    }
+
+    /// What [`below_a_managed_directory`] gave.
+    #[derive(Debug, PartialEq)]
+    struct BelowAManagedDirectory {
+        /// What the generation gave.
+        generated: Generated,
+        /// The renders of its page.
+        renders: usize,
+        /// `parent/new` exists.
+        made: bool,
     }
 
     /// A generation by `starter` without a policy into the site root
     /// `parent/new/site`, which does not exist, where a policy is installed
     /// in `parent`: the outcome of the generation, the renders of its page,
     /// and whether `parent/new` exists.
-    async fn below_a_managed_directory(starter: Starter) -> (Result<usize, String>, usize, bool) {
+    async fn below_a_managed_directory(starter: Starter) -> BelowAManagedDirectory {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_managed_above");
         let _policy = open(&parent).await.unwrap();
         let renders = Arc::new(AtomicUsize::new(0));
@@ -3590,15 +3760,15 @@ mod installation {
         let generated = unbound
             .generate(&options(&parent.join("new").join("site")))
             .await;
-        (
+        BelowAManagedDirectory {
             generated,
-            renders.load(Ordering::SeqCst),
-            parent.join("new").exists(),
-        )
+            renders: renders.load(Ordering::SeqCst),
+            made: parent.join("new").exists(),
+        }
     }
 
     /// An open of a policy at a path below a regular file: its outcome.
-    async fn opened_below_a_file() -> Result<(), String> {
+    async fn opened_below_a_file() -> Result<(), PolicyErrorValue> {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_below_a_file");
         std::fs::write(parent.join("file"), "").unwrap();
         open(&parent.join("file").join("site")).await.map(drop)
@@ -3668,15 +3838,25 @@ mod installation {
         }
     }
 
+    /// What [`started_into`] gave.
+    #[derive(Debug, PartialEq)]
+    struct StartedInto {
+        /// What `try_generate` gave.
+        generated: Generated,
+        /// The site root exists after it.
+        exists: bool,
+        /// The site root holds no entry after it.
+        empty: bool,
+        /// The outcome of the open.
+        opened: Result<(), PolicyErrorValue>,
+    }
+
     /// `try_generate` of the application of `pages` into the site root
     /// `parent/site`, which exists when `before` says so, then an open of a
     /// policy at the site root while the routes of the generation live: the
     /// outcome of the generation, whether the site root exists after it and
     /// holds no entry, and the outcome of the open.
-    async fn started_into(
-        before: Before,
-        pages: Pages,
-    ) -> (Result<usize, String>, bool, bool, Result<(), String>) {
+    async fn started_into(before: Before, pages: Pages) -> StartedInto {
         let parent = crate::tests::support::root::TempRoot::new("static_site_root_start");
         let site = parent.join("site");
         if let Before::Present = before {
@@ -3684,15 +3864,16 @@ mod installation {
         }
         crate::entry::process();
         let (_routes, generator) = crate::generate_route_list_with_ssg(self::pages(pages));
-        let generated = generator
-            .try_generate(&options(&site))
-            .await
-            .map(|report| report.completed)
-            .map_err(|error| error.failures()[0].1.to_string());
+        let generated = Generated::of(&generator.try_generate(&options(&site)).await);
         let empty = std::fs::read_dir(&site).is_ok_and(|mut entries| entries.next().is_none());
         let exists = site.is_dir();
         let opened = open(&site).await.map(drop);
-        (generated, exists, empty, opened)
+        StartedInto {
+            generated,
+            exists,
+            empty,
+            opened,
+        }
     }
 
     lets_expect! {
@@ -3700,13 +3881,13 @@ mod installation {
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
                 to publishes_into_the_directory_that_it_started_into_and_keeps_the_open_out {
-                    equal((Ok(1), Holder::First, Err(STARTED.to_owned()), Ok(1)))
+                    equal(Repointed { generated: Generated::reported(1), holds: Holder::First, opened: Err(PolicyErrorValue::AlreadyStarted), again: Generated::reported(1) })
                 }
             }
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
                 to publishes_into_the_directory_that_it_started_into_and_keeps_the_open_out {
-                    equal((Ok(1), Holder::First, Err(STARTED.to_owned()), Ok(1)))
+                    equal(Repointed { generated: Generated::reported(1), holds: Holder::First, opened: Err(PolicyErrorValue::AlreadyStarted), again: Generated::reported(1) })
                 }
             }
         }
@@ -3714,11 +3895,11 @@ mod installation {
         expect(crate::tests::support::runtime::run(move || two_site_roots(arrival))) as two_cache_misses_on_one_runtime_through_a_held_root_and_the_new_target_of_its_symlink {
             when the_miss_through_the_held_root_comes_first {
                 let arrival = Arrival::TheHeldRootFirst;
-                to each_publish_into_their_own_directory { equal((Ok(1), Ok(1), 2, Holder::Both)) }
+                to each_publish_into_their_own_directory { equal(TwoRoots { through_the_link: Generated::reported(1), at_the_target: Generated::reported(1), started: 2, holds: Holder::Both }) }
             }
             when the_miss_at_the_new_target_comes_first {
                 let arrival = Arrival::TheNewTargetFirst;
-                to each_publish_into_their_own_directory { equal((Ok(1), Ok(1), 2, Holder::Both)) }
+                to each_publish_into_their_own_directory { equal(TwoRoots { through_the_link: Generated::reported(1), at_the_target: Generated::reported(1), started: 2, holds: Holder::Both }) }
             }
         }
 
@@ -3726,18 +3907,18 @@ mod installation {
             let bound = Bound::WithoutAPolicy;
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
-                to publishes_into_the_directory_above_without_making_the_missing_one { equal((Ok(1), true, false)) }
+                to publishes_into_the_directory_above_without_making_the_missing_one { equal(ThroughAMissingDirectory { generated: Generated::reported(1), published: true, missing_made: false }) }
                 when a_policy_of_that_directory_is_bound {
                     let bound = Bound::WithAPolicy;
-                    to publishes_into_the_directory_above_without_making_the_missing_one { equal((Ok(1), true, false)) }
+                    to publishes_into_the_directory_above_without_making_the_missing_one { equal(ThroughAMissingDirectory { generated: Generated::reported(1), published: true, missing_made: false }) }
                 }
             }
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
-                to publishes_into_the_directory_above_without_making_the_missing_one { equal((Ok(1), true, false)) }
+                to publishes_into_the_directory_above_without_making_the_missing_one { equal(ThroughAMissingDirectory { generated: Generated::reported(1), published: true, missing_made: false }) }
                 when a_policy_of_that_directory_is_bound {
                     let bound = Bound::WithAPolicy;
-                    to publishes_into_the_directory_above_without_making_the_missing_one { equal((Ok(1), true, false)) }
+                    to publishes_into_the_directory_above_without_making_the_missing_one { equal(ThroughAMissingDirectory { generated: Generated::reported(1), published: true, missing_made: false }) }
                 }
             }
         }
@@ -3745,49 +3926,49 @@ mod installation {
         expect(crate::tests::support::runtime::run(move || opened_through_a_missing_directory(starter))) as an_open_of_a_policy_through_a_missing_directory_and_its_parent_after_a_generation {
             when try_generate_started_the_generation {
                 let starter = Starter::TryGenerate;
-                to is_refused_without_making_the_missing_directory { equal((Err(STARTED.to_owned()), false)) }
+                to is_refused_without_making_the_missing_directory { equal(OpenedThroughAMissingDirectory { opened: Err(PolicyErrorValue::AlreadyStarted), missing_made: false }) }
             }
             when a_cache_miss_started_the_generation {
                 let starter = Starter::CacheMiss;
-                to is_refused_without_making_the_missing_directory { equal((Err(STARTED.to_owned()), false)) }
+                to is_refused_without_making_the_missing_directory { equal(OpenedThroughAMissingDirectory { opened: Err(PolicyErrorValue::AlreadyStarted), missing_made: false }) }
             }
         }
 
         expect(crate::tests::support::runtime::run(move || below_a_managed_directory(starter))) as a_generation_into_a_missing_site_root_below_a_managed_directory {
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
-                to is_refused_before_its_render_without_making_a_directory { equal((Err(UNBOUND.to_owned()), 0, false)) }
+                to is_refused_before_its_render_without_making_a_directory { equal(BelowAManagedDirectory { generated: page_refused(UNBOUND), renders: 0, made: false }) }
             }
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
-                to is_refused_before_its_render_without_making_a_directory { equal((Err(UNBOUND.to_owned()), 0, false)) }
+                to is_refused_before_its_render_without_making_a_directory { equal(BelowAManagedDirectory { generated: page_refused(UNBOUND), renders: 0, made: false }) }
             }
         }
 
         expect(crate::tests::support::runtime::run(opened_below_a_file)) as an_open_of_a_policy_below_a_regular_file {
-            to fails_with_the_error_of_the_path { equal(Err("Not a directory (os error 20)".to_owned())) }
+            to fails_with_the_error_of_the_path { equal(Err(PolicyErrorValue::Io(io::ErrorKind::NotADirectory))) }
         }
 
         expect(crate::tests::support::runtime::run(move || started_into(before, pages))) as try_generate_into_a_site_root {
             let before = Before::Missing;
             let pages = Pages::APage;
-            to makes_the_site_root_and_keeps_the_open_out { equal((Ok(1), true, false, Err(STARTED.to_owned()))) }
+            to makes_the_site_root_and_keeps_the_open_out { equal(StartedInto { generated: Generated::reported(1), exists: true, empty: false, opened: Err(PolicyErrorValue::AlreadyStarted) }) }
             when the_page_renders_the_status_404 {
                 let pages = Pages::ANotFoundPage;
-                to leaves_the_site_root_that_it_made_empty_and_keeps_the_open_out { equal((Ok(1), true, true, Err(STARTED.to_owned()))) }
+                to leaves_the_site_root_that_it_made_empty_and_keeps_the_open_out { equal(StartedInto { generated: Generated::reported(1), exists: true, empty: true, opened: Err(PolicyErrorValue::AlreadyStarted) }) }
             }
             when the_application_has_no_static_route {
                 let pages = Pages::NoStaticRoute;
-                to makes_no_site_root_and_lets_the_open_make_it { equal((Ok(0), false, false, Ok(()))) }
+                to makes_no_site_root_and_lets_the_open_make_it { equal(StartedInto { generated: Generated::reported(0), exists: false, empty: false, opened: Ok(()) }) }
                 when the_site_root_exists {
                     let before = Before::Present;
-                    to keeps_the_open_out { equal((Ok(0), true, true, Err(STARTED.to_owned()))) }
+                    to keeps_the_open_out { equal(StartedInto { generated: Generated::reported(0), exists: true, empty: true, opened: Err(PolicyErrorValue::AlreadyStarted) }) }
                 }
             }
             when an_invalid_path_comes_before_the_page {
                 let pages = Pages::AnInvalidPathThenAPage;
                 to lists_the_invalid_path_and_makes_the_site_root_for_the_page {
-                    equal((Err("invalid static route path".to_owned()), true, false, Err(STARTED.to_owned())))
+                    equal(StartedInto { generated: Generated::failed(1, vec![("/docs/index".to_owned(), PolicyErrorValue::InvalidPath)]), exists: true, empty: false, opened: Err(PolicyErrorValue::AlreadyStarted) })
                 }
             }
         }

@@ -1,0 +1,32 @@
+about = "the callers of a static work that capacity refuses or whose owner scope closed receive Render with the message of that refusal"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_a_refresh::when_a_request_arrives::to_is_refused_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_a_refresh::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_startup::when_a_request_arrives::to_is_refused_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_startup::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+    "static_routes::work::specs::expect_a_static_work::when_closed::when_a_request_arrives_without_stream_capacity::to_is_refused_for_stream_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_closed::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_closed::when_a_request_arrives_without_waiting_or_stream_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_refuses_its_creator_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_refuses_its_creator_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_refuses_its_creator_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup_with_a_request::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_refuses_the_request_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup_with_a_request::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_refuses_both_callers_for_the_render_slot",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_rendering::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "    pub(super) fn error(&self) -> StaticPolicyError {\n        StaticPolicyError::WorkCapacity {\n            resource: self.resource,\n            limit: self.limit,\n        }\n    }"
+replace = "    pub(super) fn error(&self) -> StaticPolicyError {\n        StaticPolicyError::Render(format!(\n            \"static {} capacity exhausted (limit {})\",\n            self.resource, self.limit\n        ))\n    }"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Self::OwnerStopped => StaticPolicyError::Request(RequestAccessError::Closed),"
+replace = "            Self::OwnerStopped => StaticPolicyError::Render(\"request scope is closed\".to_owned()),"

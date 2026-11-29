@@ -489,6 +489,7 @@ mod unit {
 mod page {
     use super::*;
     use crate::LeptosRoutes;
+    use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
     use leptos::prelude::*;
     use leptos_router::{
         SsrMode,
@@ -705,11 +706,9 @@ mod page {
 
     /// What `try_generate` returned and left.
     #[derive(Debug, PartialEq, Eq)]
-    struct Generated {
-        completed: usize,
-        /// Each failed path with the [`StaticStorageError`] of its failure,
-        /// or the text of a failure of another kind.
-        failures: Vec<(String, Result<StaticStorageError, String>)>,
+    struct Startup {
+        /// What `try_generate` returned.
+        generated: Generated,
         /// The length of the metadata record of the page.
         record: Option<u64>,
         /// The entries that the site root holds after `try_generate` and did
@@ -719,32 +718,15 @@ mod page {
 
     /// `try_generate` without a policy over the route whose render sets
     /// `pad`.
-    async fn generated(pad: Pad) -> Generated {
+    async fn generated(pad: Pad) -> Startup {
         let root = crate::tests::support::root::TempRoot::new("metadata_record_limit_startup");
         let renders = Arc::new(AtomicUsize::new(0));
         let app_fn = move || view(renders.clone(), Status::Unset, pad);
         let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);
         let before = entries(&root);
-        let (completed, failures) = match generator.try_generate(&options(&root)).await {
-            Ok(report) => (report.completed, Vec::new()),
-            Err(error) => (
-                error.completed(),
-                error
-                    .failures()
-                    .iter()
-                    .map(|(path, error)| {
-                        let error = match error {
-                            StaticPolicyError::Storage(error) => Ok(error.clone()),
-                            other => Err(other.to_string()),
-                        };
-                        (path.clone(), error)
-                    })
-                    .collect(),
-            ),
-        };
-        Generated {
-            completed,
-            failures,
+        let generated = Generated::of(&generator.try_generate(&options(&root)).await);
+        Startup {
+            generated,
             record: record_length(&root),
             new_entries: entries(&root)
                 .into_iter()
@@ -828,19 +810,20 @@ mod page {
             when the_record_is_1_mib_long {
                 let pad = Pad::To1Mib;
                 to publishes_the_page {
-                    have(completed) equal(1),
-                    have(failures) equal(Vec::new()),
+                    have(generated) equal(Generated::reported(1)),
                     have(record) equal(Some(1_048_576)),
                 }
             }
             when the_record_is_1_mib_and_1_byte_long {
                 let pad = Pad::To1MibAnd1Byte;
                 to lists_the_path_among_its_failures {
-                    have(completed) equal(0),
-                    have(failures) equal(vec![(
-                        "/pages/live".to_owned(),
-                        Ok(too_large(1_048_577)),
-                    )]),
+                    have(generated) equal(Generated::failed(
+                        0,
+                        vec![(
+                            "/pages/live".to_owned(),
+                            PolicyErrorValue::Storage(too_large(1_048_577)),
+                        )],
+                    )),
                 }
                 to leaves_the_site_root_as_it_was {
                     have(record) equal(None),

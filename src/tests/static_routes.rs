@@ -1,5 +1,6 @@
 use super::*;
 use crate::register_leptos_routes;
+use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
 use leptos::config::LeptosOptions;
 use leptos_meta::provide_meta_context;
 use leptos_router::{
@@ -194,6 +195,10 @@ struct StaticObservation {
     unknown_content: Option<String>,
     location: Option<String>,
     vary: Option<String>,
+    /// Each field of the response with each of its values, as
+    /// `(name, value)` with the name in lower case, in the order of the
+    /// names and, for one name, in the order of the response.
+    fields: Vec<(String, String)>,
     /// The bytes of the file of the page before the request, when it is there.
     stored: Option<String>,
     /// The bytes of the file of the page after the request, when it is there.
@@ -202,26 +207,52 @@ struct StaticObservation {
     disk_exists: bool,
 }
 
-/// What a [`StaticObservation`] tells of the answer, with the presence of
-/// `ETag` and `Last-Modified` for their values, because those come from the
-/// metadata of the file and each request goes to a site root of its own, and
-/// with the bytes of the page [`without_nonces`].
+/// What an [`Answer`] keeps of `ETag` or `Last-Modified`: how its values
+/// relate to those of the request without the field `Islands-Router` that
+/// goes to the same site after it.
+#[derive(Debug, PartialEq)]
+enum Validator {
+    /// The answer has no such field.
+    Absent,
+    /// The answer has the values of the field in the answer after it.
+    OfTheReadAfter,
+    /// Any other values of the field.
+    Other(Vec<String>),
+}
+
+impl Validator {
+    /// The relation of the values of the field `name` in `fields` to those
+    /// in `after`.
+    fn between(name: &str, fields: &[(String, String)], after: &[(String, String)]) -> Self {
+        let values = |fields: &[(String, String)]| -> Vec<String> {
+            fields
+                .iter()
+                .filter(|(field, _)| field == name)
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let (values, later) = (values(fields), values(after));
+        if values.is_empty() {
+            Self::Absent
+        } else if values == later {
+            Self::OfTheReadAfter
+        } else {
+            Self::Other(values)
+        }
+    }
+}
+
+/// What a [`StaticObservation`] tells of the answer: each field of the
+/// response with each of its values, with `ETag` and `Last-Modified` as
+/// [`Validator`] says, and the bytes of the page [`without_nonces`].
 #[derive(Debug, PartialEq)]
 struct Answer {
     status: StatusCode,
     body: String,
-    content_type: Option<String>,
-    content_length: Option<String>,
-    encoding: Option<String>,
-    transfer: Option<String>,
-    content_range: Option<String>,
-    ranges: Option<String>,
-    etag: bool,
-    modified: bool,
-    marker: Option<String>,
-    unknown_content: Option<String>,
-    location: Option<String>,
-    vary: Option<String>,
+    /// The fields of the response but `ETag` and `Last-Modified`.
+    fields: Vec<(String, String)>,
+    etag: Validator,
+    modified: Validator,
     stored: Option<String>,
     published: Option<String>,
     rendered_on_request: usize,
@@ -248,22 +279,21 @@ fn without_nonces(text: &str) -> String {
 }
 
 impl StaticObservation {
-    fn answer(self) -> Answer {
+    /// The answer of this observation, whose validators relate to those of
+    /// `after`.
+    fn answer(self, after: &StaticObservation) -> Answer {
+        let validator = |name| Validator::between(name, &self.fields, &after.fields);
         Answer {
             status: self.status,
             body: without_nonces(&self.body),
-            content_type: self.content_type,
-            content_length: self.content_length,
-            encoding: self.encoding,
-            transfer: self.transfer,
-            content_range: self.content_range,
-            ranges: self.ranges,
-            etag: self.etag.is_some(),
-            modified: self.modified.is_some(),
-            marker: self.marker,
-            unknown_content: self.unknown_content,
-            location: self.location,
-            vary: self.vary,
+            etag: validator("etag"),
+            modified: validator("last-modified"),
+            fields: self
+                .fields
+                .iter()
+                .filter(|(name, _)| name != "etag" && name != "last-modified")
+                .cloned()
+                .collect(),
             stored: self.stored.as_deref().map(without_nonces),
             published: self.published.as_deref().map(without_nonces),
             rendered_on_request: self.rendered_on_request,
@@ -273,6 +303,17 @@ impl StaticObservation {
 }
 
 async fn static_request(request: StaticRequest) -> StaticObservation {
+    let mut observed = static_requests(&request, &[request.islands_router]).await;
+    observed.pop().expect("one request is made")
+}
+
+/// Prepares one site as `request` says and makes `request` to it once for
+/// each value of `islands_router`, in their order, each with that value of
+/// the field `Islands-Router`.
+async fn static_requests(
+    request: &StaticRequest,
+    islands_router: &[Option<&'static str>],
+) -> Vec<StaticObservation> {
     let root = crate::tests::support::root::TempRoot::new("static_http_contract");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app_fn = {
@@ -328,113 +369,130 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
-    let mut req = test::TestRequest::with_uri(request.uri).method(request.method);
-    match request.constraint {
-        Constraint::None => {}
-        Constraint::MatchCurrent => {
-            let full =
-                test::call_service(&app, test::TestRequest::with_uri(request.uri).to_request())
-                    .await;
-            req = req.header(
-                header::IF_NONE_MATCH,
-                full.headers()
-                    .get(header::ETAG)
-                    .expect("full representation has validator")
-                    .clone(),
-            );
+    let mut observed = Vec::new();
+    for &islands_router in islands_router {
+        let mut req = test::TestRequest::with_uri(request.uri).method(request.method.clone());
+        match request.constraint {
+            Constraint::None => {}
+            Constraint::MatchCurrent => {
+                let full =
+                    test::call_service(&app, test::TestRequest::with_uri(request.uri).to_request())
+                        .await;
+                req = req.header(
+                    header::IF_NONE_MATCH,
+                    full.headers()
+                        .get(header::ETAG)
+                        .expect("full representation has validator")
+                        .clone(),
+                );
+            }
+            Constraint::FailedMatch => {
+                req = req.header(header::IF_MATCH, "\"not-current\"");
+            }
+            Constraint::Range(range) => {
+                req = req.header(header::RANGE, range);
+            }
+            Constraint::MalformedRange => {
+                req = req.header(
+                    header::RANGE,
+                    header::HeaderValue::from_bytes(b"bytes=\xff").unwrap(),
+                );
+            }
         }
-        Constraint::FailedMatch => {
-            req = req.header(header::IF_MATCH, "\"not-current\"");
+        if let Some(value) = islands_router {
+            req = req.header("Islands-Router", value);
         }
-        Constraint::Range(range) => {
-            req = req.header(header::RANGE, range);
-        }
-        Constraint::MalformedRange => {
-            req = req.header(
-                header::RANGE,
-                header::HeaderValue::from_bytes(b"bytes=\xff").unwrap(),
-            );
-        }
-    }
-    if let Some(value) = request.islands_router {
-        req = req.header("Islands-Router", value);
-    }
-    let before = count.load(std::sync::atomic::Ordering::Relaxed);
-    let response = test::call_service(&app, req.to_request()).await;
-    let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
-    let value = |name| {
-        response
+        let before = count.load(std::sync::atomic::Ordering::Relaxed);
+        let response = test::call_service(&app, req.to_request()).await;
+        let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
+        let value = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let status = response.status();
+        let content_type = value(header::CONTENT_TYPE);
+        let content_length = value(header::CONTENT_LENGTH);
+        let encoding = value(header::CONTENT_ENCODING);
+        let transfer = value(header::TRANSFER_ENCODING);
+        let content_range = value(header::CONTENT_RANGE);
+        let ranges = value(header::ACCEPT_RANGES);
+        let etag = value(header::ETAG);
+        let modified = value(header::LAST_MODIFIED);
+        let marker = value(header::HeaderName::from_static(
+            if matches!(request.kind, StaticAppKind::Framing) {
+                "x-custom-marker"
+            } else {
+                "x-static-cache"
+            },
+        ));
+        let location = value(header::LOCATION);
+        let vary = value(header::VARY);
+        let unknown_content = value(header::HeaderName::from_static("content-x-unknown"));
+        let mut fields: Vec<(String, String)> = response
             .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-    };
-    let status = response.status();
-    let content_type = value(header::CONTENT_TYPE);
-    let content_length = value(header::CONTENT_LENGTH);
-    let encoding = value(header::CONTENT_ENCODING);
-    let transfer = value(header::TRANSFER_ENCODING);
-    let content_range = value(header::CONTENT_RANGE);
-    let ranges = value(header::ACCEPT_RANGES);
-    let etag = value(header::ETAG);
-    let modified = value(header::LAST_MODIFIED);
-    let marker = value(header::HeaderName::from_static(
-        if matches!(request.kind, StaticAppKind::Framing) {
-            "x-custom-marker"
-        } else {
-            "x-static-cache"
-        },
-    ));
-    let location = value(header::LOCATION);
-    let vary = value(header::VARY);
-    let unknown_content = value(header::HeaderName::from_static("content-x-unknown"));
-    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-    StaticObservation {
-        status,
-        body,
-        content_type,
-        content_length,
-        encoding,
-        transfer,
-        content_range,
-        ranges,
-        etag,
-        modified,
-        marker,
-        unknown_content,
-        location,
-        vary,
-        stored,
-        published: std::fs::read_to_string(&file).ok(),
-        rendered_on_request,
-        disk_exists: file.exists(),
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        fields.sort_by(|(left, _), (right, _)| left.cmp(right));
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        observed.push(StaticObservation {
+            status,
+            body,
+            content_type,
+            content_length,
+            encoding,
+            transfer,
+            content_range,
+            ranges,
+            etag,
+            modified,
+            marker,
+            unknown_content,
+            location,
+            vary,
+            fields,
+            stored: stored.clone(),
+            published: std::fs::read_to_string(&file).ok(),
+            rendered_on_request,
+            disk_exists: file.exists(),
+        });
     }
+    observed
 }
 
 /// The values of the field `Islands-Router` with which the answer to
-/// `request` is not the answer to it without the field.
+/// `request` is not the answer to it without the field. Each answer is the
+/// answer to the first request to a site prepared as `request` says, and its
+/// `ETag` and `Last-Modified` are compared with those of the request without
+/// the field that goes to that site next.
 async fn values_of_islands_router_that_change_the_answer(
     request: StaticRequest,
 ) -> Vec<&'static str> {
-    let without = static_request(StaticRequest {
-        islands_router: None,
-        ..request.clone()
-    })
-    .await
-    .answer();
-    let mut changing = Vec::new();
-    for value in ["true", "1"] {
-        let with = static_request(StaticRequest {
-            islands_router: Some(value),
-            ..request.clone()
-        })
-        .await
-        .answer();
-        if with != without {
-            changing.push(value);
-        }
+    let values = [None, Some("true"), Some("1")];
+    let mut answers = Vec::new();
+    for value in values {
+        let [first, after] =
+            <[StaticObservation; 2]>::try_from(static_requests(&request, &[value, None]).await)
+                .expect("two requests are made");
+        answers.push(first.answer(&after));
     }
-    changing
+    let (without, with) = answers
+        .split_first()
+        .expect("a request is made without the field");
+    values[1..]
+        .iter()
+        .zip(with)
+        .filter(|(_, with)| *with != without)
+        .filter_map(|(value, _)| *value)
+        .collect()
 }
 
 fn contains_html(text: &'static str) -> impl Fn(&String) -> lets_expect::AssertionResult {
@@ -1618,90 +1676,106 @@ fn StaticSlugApp(slug: &'static str) -> impl IntoView {
 
 #[derive(Debug)]
 struct SlugGeneration {
-    failed: Vec<String>,
+    /// What `try_generate` returned.
+    generated: Generated,
     published: bool,
 }
 
-/// Runs `try_generate` over [`StaticSlugApp`] with `slug` and reports the
-/// paths it returned as failed and whether the page was published as `file`
-/// under the site root.
+/// Runs `try_generate` over [`StaticSlugApp`] with `slug` and reports what
+/// it returned and whether the page was published as `file` under the site
+/// root.
 async fn slug_generation(slug: &'static str, file: &'static str) -> SlugGeneration {
     let root = crate::tests::support::root::TempRoot::new("static_slug_generation");
     let (_routes, generator) =
         crate::generate_route_list_with_ssg(move || view! { <StaticSlugApp slug /> });
-    let failed = match generator.try_generate(&static_options(&root)).await {
-        Ok(_) => Vec::new(),
-        Err(error) => error
-            .failures()
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect(),
-    };
     SlugGeneration {
-        failed,
+        generated: Generated::of(&generator.try_generate(&static_options(&root)).await),
         published: root.join(file).exists(),
     }
+}
+
+/// What `try_generate` returns with `completed` pages when the file system
+/// refuses the name of the page file of `path` as longer than it holds.
+fn name_too_long(completed: usize, path: &str) -> Generated {
+    Generated::failed(
+        completed,
+        vec![(
+            path.to_owned(),
+            PolicyErrorValue::Io(std::io::ErrorKind::InvalidFilename),
+        )],
+    )
+}
+
+/// What `try_generate` returns with `completed` pages when it refuses the
+/// path `path` as [`StaticPolicyError::InvalidPath`].
+///
+/// [`StaticPolicyError::InvalidPath`]: crate::StaticPolicyError::InvalidPath
+fn invalid_path(completed: usize, path: &str) -> Generated {
+    Generated::failed(
+        completed,
+        vec![(path.to_owned(), PolicyErrorValue::InvalidPath)],
+    )
 }
 
 lets_expect::lets_expect! {
     expect(support::runtime::run(move || slug_generation(slug, file))) as the_generated_static_page_name {
         let slug = "plain";
         let file = "docs/plain.html";
-        to publishes_the_page { have(failed) equal(Vec::<String>::new()), have(published) be_true }
+        to publishes_the_page { have(generated) equal(Generated::reported(1)), have(published) be_true }
         when the_well_known_directory_is_below_the_first_segment {
             let slug = ".well-known/x";
             let file = "docs/.well-known/x.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/.well-known/x".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/.well-known/x")), have(published) be_false }
         }
         when the_name_holds_a_c0_control_character {
             let slug = "a\u{1b}b";
             let file = "docs/a\u{1b}b.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a\u{1b}b".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/a\u{1b}b")), have(published) be_false }
         }
         when the_name_holds_a_c1_control_character {
             let slug = "a\u{85}b";
             let file = "docs/a\u{85}b.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a\u{85}b".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/a\u{85}b")), have(published) be_false }
         }
         when the_value_holds_an_empty_segment {
             let slug = "a//b";
             let file = "docs/a/b.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a//b".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/a//b")), have(published) be_false }
         }
         when the_value_is_index {
             let slug = "index";
             let file = "docs/index.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/index".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/index")), have(published) be_false }
             when it_differs_in_case {
                 let slug = "INDEX";
                 let file = "docs/INDEX.html";
-                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/INDEX".to_owned()]), have(published) be_false }
+                to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/INDEX")), have(published) be_false }
             }
         }
         when the_value_has_a_directory_segment_that_ends_with_html {
             let slug = "guide.html/x";
             let file = "docs/guide.html/x.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.html/x".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/guide.html/x")), have(published) be_false }
             when the_suffix_differs_in_case {
                 let slug = "guide.Html/x";
                 let file = "docs/guide.Html/x.html";
-                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.Html/x".to_owned()]), have(published) be_false }
+                to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/guide.Html/x")), have(published) be_false }
             }
             when a_code_point_that_hfs_plus_ignores_follows_it {
                 let slug = "guide.html\u{FEFF}/x";
                 let file = "docs/guide.html\u{FEFF}/x.html";
-                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.html\u{FEFF}/x".to_owned()]), have(published) be_false }
+                to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/guide.html\u{FEFF}/x")), have(published) be_false }
             }
         }
         when the_value_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores {
             let slug = "\u{FEFF}.x";
             let file = "docs/\u{FEFF}.x.html";
-            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/\u{FEFF}.x".to_owned()]), have(published) be_false }
+            to fails_the_path_without_publishing { have(generated) equal(invalid_path(0, "/docs/\u{FEFF}.x")), have(published) be_false }
         }
         when the_value_holds_a_code_point_that_hfs_plus_ignores {
             let slug = "a\u{FEFF}b";
             let file = "docs/a\u{FEFF}b.html";
-            to publishes_the_page { have(failed) equal(Vec::<String>::new()), have(published) be_true }
+            to publishes_the_page { have(generated) equal(Generated::reported(1)), have(published) be_true }
         }
     }
 }
@@ -2441,8 +2515,8 @@ fn StaticSlugsApp(slugs: Vec<String>) -> impl IntoView {
     reason = "a child prints the fields as the `Debug` text of its outcome"
 )]
 struct LongRouteGeneration {
-    /// The paths that `try_generate` returned as failed.
-    failed: Vec<String>,
+    /// What `try_generate` returned.
+    generated: Generated,
     /// How many times the app rendered during `try_generate`.
     rendered: usize,
     /// The pages under `docs/` of the site root after generation.
@@ -2466,16 +2540,9 @@ fn long_route_generation(slug: String) -> Result<String, String> {
             };
             let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);
             let before = count.load(std::sync::atomic::Ordering::Relaxed);
-            let failed = match generator.try_generate(&static_options(&root)).await {
-                Ok(_) => Vec::new(),
-                Err(error) => error
-                    .failures()
-                    .iter()
-                    .map(|(path, _)| path.clone())
-                    .collect(),
-            };
+            let generated = Generated::of(&generator.try_generate(&static_options(&root)).await);
             LongRouteGeneration {
-                failed,
+                generated,
                 rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
                 published: pages_under(&root.join("docs")),
             }
@@ -2491,7 +2558,7 @@ lets_expect::lets_expect! {
 
         to fails_without_rendering_and_publishes_the_others {
             equal(outcome(LongRouteGeneration {
-                failed: vec![format!("/docs/xxx{}", "%".repeat(21_842))],
+                generated: name_too_long(1, &format!("/docs/xxx{}", "%".repeat(21_842))),
                 rendered: 1,
                 published: vec!["plain.html".to_owned()],
             }))
@@ -2501,7 +2568,7 @@ lets_expect::lets_expect! {
             let slug = format!("xxxx{}", "%".repeat(21_842));
             to fails_without_rendering_and_publishes_the_others {
                 equal(outcome(LongRouteGeneration {
-                    failed: vec![format!("/docs/xxxx{}", "%".repeat(21_842))],
+                    generated: name_too_long(1, &format!("/docs/xxxx{}", "%".repeat(21_842))),
                     rendered: 1,
                     published: vec!["plain.html".to_owned()],
                 }))
@@ -2514,11 +2581,14 @@ lets_expect::lets_expect! {
             let slug = format!("{}{}", format!("{}/", "x".repeat(200)).repeat(325), "x".repeat(205));
             to fails_without_rendering_and_publishes_the_others {
                 equal(outcome(LongRouteGeneration {
-                    failed: vec![format!(
-                        "/docs/{}{}",
-                        format!("{}/", "x".repeat(200)).repeat(325),
-                        "x".repeat(205)
-                    )],
+                    generated: invalid_path(
+                        1,
+                        &format!(
+                            "/docs/{}{}",
+                            format!("{}/", "x".repeat(200)).repeat(325),
+                            "x".repeat(205)
+                        ),
+                    ),
                     rendered: 1,
                     published: vec!["plain.html".to_owned()],
                 }))

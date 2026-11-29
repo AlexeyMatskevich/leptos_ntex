@@ -625,13 +625,6 @@ impl PolicyState {
             RootState::Unmanaged(_) => None,
         })
     }
-    #[cfg(test)]
-    pub(super) fn bound(&self, root: &RootKey) -> Option<StaticRoutePolicy> {
-        match self.roots.get(root)? {
-            RootState::Bound(policy) => Some(policy.clone()),
-            RootState::Unmanaged(_) => None,
-        }
-    }
 }
 
 /// The units of a pool in use and the tickets that wait for one, in the

@@ -1,0 +1,12 @@
+about = "an initial generation in which no path failed returns an error with no failures instead of its report, for a page whose name it stores"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_generated_static_page_name::to_publishes_the_page",
+    "tests::static_routes::expect_the_generated_static_page_name::when_the_value_holds_a_code_point_that_hfs_plus_ignores::to_publishes_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        if failures.is_empty() {\n                            Ok(report)\n                        } else {\n                            Err(StaticGenerationError {\n                                completed: report.completed,\n                                failures,\n                            })\n                        }\n"
+replace = "                        Err(StaticGenerationError {\n                            completed: report.completed,\n                            failures,\n                        })\n"

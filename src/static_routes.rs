@@ -15,6 +15,8 @@ mod storage;
 mod work;
 
 #[cfg(test)]
+pub(crate) mod outcome_fixture;
+#[cfg(test)]
 pub(crate) mod publication_fixture;
 #[cfg(test)]
 mod publication_specs;

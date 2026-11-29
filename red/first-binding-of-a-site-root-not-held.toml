@@ -1,0 +1,12 @@
+about = "PolicyState::bind records a handle only for a site root that the runtime already holds something for, so the first binding of a root leaves it unbound"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::to_binds_the_shared_runtime",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_handle_was_opened_through_a_symlink_to_the_root::to_binds_it_for_the_root_that_the_symlink_names",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "    fn bind(&mut self, policy: &StaticRoutePolicy) {\n        self.roots\n            .insert(policy.key(), RootState::Bound(policy.clone()));\n    }\n"
+replace = "    fn bind(&mut self, policy: &StaticRoutePolicy) {\n        if self.roots.contains_key(&policy.key()) {\n            self.roots\n                .insert(policy.key(), RootState::Bound(policy.clone()));\n        }\n    }\n"

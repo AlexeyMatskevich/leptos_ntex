@@ -1,0 +1,11 @@
+about = "a caller that leaves a static work keeps its waiting unit taken, so a request whose render was destroyed does not return it"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_request_whose_render_is_destroyed_at_its_suspension::to_holds_a_render_slot_and_a_waiting_unit_and_returns_both",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            let waiting = self.waiting.len();\n            self.waiting.retain(|caller| caller.id != id);\n            self.waiting.len() != waiting\n"
+replace = "            let waiting = self.waiting.len();\n            for caller in self.waiting.iter_mut().filter(|caller| caller.id == id) {\n                std::mem::forget(caller._waiting.take());\n            }\n            self.waiting.retain(|caller| caller.id != id);\n            self.waiting.len() != waiting\n"

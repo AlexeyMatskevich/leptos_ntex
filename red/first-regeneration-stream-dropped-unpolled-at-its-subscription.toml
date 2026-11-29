@@ -1,0 +1,20 @@
+about = "the stream of the first regeneration function of a page is dropped at its first poll without being polled"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_for_a_static_page_with_regeneration::when_the_call_of_the_first_regeneration_function_spawned_it::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_for_a_static_page_with_regeneration::when_the_call_of_the_first_regeneration_function_spawned_it::when_a_cache_miss_rendered_the_page::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_for_a_static_page_with_regeneration::when_the_call_of_the_first_regeneration_function_spawned_it::when_a_cache_miss_rendered_the_page::when_the_task_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_for_a_static_page_with_regeneration::when_the_call_of_the_first_regeneration_function_spawned_it::when_the_task_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_it_was_spawned_through_leptos_task_spawn::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_it_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::when_it_was_spawned_through_leptos_task_spawn::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::when_it_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "        streams.extend(regenerate.iter().zip(ends).filter_map(|(regenerate, end)| {\n            let life = life.branch();\n            let stream = life.enter(|| regenerate(params)).ok()?;\n"
+replace = "        streams.extend(regenerate.iter().zip(ends).enumerate().filter_map(|(index, (regenerate, end))| {\n            let life = life.branch();\n            let mut stream = Some(life.enter(|| regenerate(params)).ok()?);\n            let stream = futures::stream::poll_fn(move |cx| {\n                if index == 0 {\n                    stream = None;\n                    return std::task::Poll::Pending;\n                }\n                match stream.as_mut() {\n                    Some(stream) => futures::StreamExt::poll_next_unpin(stream, cx),\n                    None => std::task::Poll::Ready(None),\n                }\n            });\n"

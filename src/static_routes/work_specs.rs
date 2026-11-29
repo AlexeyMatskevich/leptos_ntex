@@ -898,7 +898,26 @@ lets_expect! {
     }
 }
 
-async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
+/// What a request whose render is destroyed at its suspension holds and
+/// returns, under a policy of one render slot and one waiting unit.
+#[derive(Debug, PartialEq, Eq)]
+struct Abandoned {
+    /// While the render stands at its suspension: the pool of render slots
+    /// refuses another slot.
+    render_slot_held: bool,
+    /// At that moment: the pool of waiting units refuses another unit.
+    waiting_unit_held: bool,
+    /// Right after the request is dropped, before the task of its work is
+    /// polled: a waiting unit is free.
+    waiting_unit_returned: bool,
+    /// Once the cleanup of the destroyed render has run: a render slot is
+    /// free.
+    render_slot_returned: bool,
+}
+
+/// Drops a request whose render stands at its suspension, and reads what it
+/// held and returned as [`Abandoned`] says.
+async fn abandoned_render() -> Abandoned {
     crate::entry::process();
     let root = crate::tests::support::root::TempRoot::new("static_policy_cancellation");
     let policy = StaticRoutePolicy::open(
@@ -943,22 +962,19 @@ async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
         futures::future::Either::Right((Ok(()), _)) => {}
         _ => panic!("render must reach its controlled suspension"),
     }
-    let occupied = if waiter_only {
-        policy.waiter().is_err()
-    } else {
-        policy.render().is_err()
-    };
+    let render_slot_held = policy.render().is_err();
+    let waiting_unit_held = policy.waiter().is_err();
     drop(pending);
-    let waiter_reusable = policy.waiter().is_ok();
+    let waiting_unit_returned = policy.waiter().is_ok();
     cleaned_rx.await.unwrap();
-    policy.wait_for_render().await;
-    let reusable = if waiter_only {
-        waiter_reusable
-    } else {
-        policy.render().is_ok()
-    };
+    let render_slot_returned = policy.render().is_ok();
     drop(release_tx);
-    (occupied, reusable)
+    Abandoned {
+        render_slot_held,
+        waiting_unit_held,
+        waiting_unit_returned,
+        render_slot_returned,
+    }
 }
 
 struct ResumeOnDrop(Option<std::sync::mpsc::Sender<()>>);
@@ -1179,12 +1195,14 @@ async fn pending_regeneration() -> (bool, usize, bool) {
 }
 
 lets_expect! {
-    expect(run(move || cancelled_render(waiter_only))) as canceled_static_caller {
-        let waiter_only = true;
-        to returns_its_waiter_capacity { equal((true, true)) }
-        when its_abandoned_render_is_cleaned_up {
-            let waiter_only = false;
-            to returns_its_render_capacity { equal((true, true)) }
+    expect(run(abandoned_render)) as a_request_whose_render_is_destroyed_at_its_suspension {
+        to holds_a_render_slot_and_a_waiting_unit_and_returns_both {
+            equal(Abandoned {
+                render_slot_held: true,
+                waiting_unit_held: true,
+                waiting_unit_returned: true,
+                render_slot_returned: true,
+            })
         }
     }
     expect(run(canceled_publication)) as canceled_static_publication {

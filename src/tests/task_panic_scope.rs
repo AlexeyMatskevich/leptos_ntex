@@ -93,6 +93,7 @@
 use super::*;
 use crate::owner::{Boundary, journal::reports_of};
 use crate::register_leptos_routes;
+use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
 use leptos_router::static_routes::StaticParamsMap;
 use lets_expect::*;
 use ntex::web::{App as NtexApp, test};
@@ -147,12 +148,8 @@ enum Origin {
 enum Ended {
     /// The request was answered with this status.
     Answered(u16),
-    /// `try_generate` returned this count of completed pages and these
-    /// failures with their text, sorted.
-    Generated {
-        completed: usize,
-        failures: Vec<(String, String)>,
-    },
+    /// `try_generate` returned this, with its failures sorted.
+    Generated(Generated),
     /// The entry did not end within the wait of the leaf.
     NotWithinTheWait,
     /// The run ended with a panic with this text.
@@ -552,36 +549,35 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
 
 /// What `try_generate` of `generator` returned for `options`.
 async fn generation_of(generator: crate::StaticRouteGenerator, options: &LeptosOptions) -> Ended {
-    match generator.try_generate(options).await {
-        Ok(report) => Ended::Generated {
-            completed: report.completed,
-            failures: Vec::new(),
-        },
-        Err(error) => {
-            let mut failures: Vec<_> = error
-                .failures()
-                .iter()
-                .map(|(path, error)| (path.clone(), error.to_string()))
-                .collect();
-            failures.sort();
-            Ended::Generated {
-                completed: error.completed(),
-                failures,
-            }
-        }
+    let mut generated = Generated::of(&generator.try_generate(options).await);
+    if let Generated::Error { failures, .. } = &mut generated {
+        failures.sort_by_key(|(path, error)| (path.clone(), format!("{error:?}")));
     }
+    Ended::Generated(generated)
+}
+
+/// What `try_generate` returns with the report of `completed` paths.
+fn reported(completed: usize) -> Ended {
+    Ended::Generated(Generated::Report { completed })
 }
 
 /// What `try_generate` returns with `completed` paths and the failures
-/// `rows`, sorted.
-fn generated(completed: usize, rows: &[(&str, &str)]) -> Ended {
-    Ended::Generated {
+/// `rows`, sorted, each a path and the text of its [`StaticPolicyError::Render`].
+///
+/// [`StaticPolicyError::Render`]: crate::StaticPolicyError::Render
+fn failed(completed: usize, rows: &[(&str, &str)]) -> Ended {
+    Ended::Generated(Generated::Error {
         completed,
         failures: rows
             .iter()
-            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .map(|(path, text)| {
+                (
+                    (*path).to_owned(),
+                    PolicyErrorValue::Render((*text).to_owned()),
+                )
+            })
             .collect(),
-    }
+    })
 }
 
 /// The failure of the page `/s` whose render application code stopped.
@@ -633,12 +629,12 @@ lets_expect! {
         when the_scope_is_the_render_of_a_static_page_for_try_generate {
             let scope = Scope::StaticPageOfTryGenerate;
             to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_task {
-                equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Task] })
+                equal(Outcome { ended: failed(1, &[RENDER_OF_S]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
                 to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render {
-                    equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
+                    equal(Outcome { ended: failed(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
                 }
             }
         }
@@ -646,12 +642,12 @@ lets_expect! {
         when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route {
             let scope = Scope::CallsOfTryGenerate;
             to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_task {
-                equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Task] })
+                equal(Outcome { ended: failed(2, &[PATHS_OF_G]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
                 to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_life_of_the_calls {
-                    equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
+                    equal(Outcome { ended: failed(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
                 }
             }
         }
@@ -659,12 +655,12 @@ lets_expect! {
         when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route_whose_page_renders {
             let scope = Scope::RouteOfTryGenerateWhileItsPageRenders;
             to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_task {
-                equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
+                equal(Outcome { ended: failed(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
                 to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_life_of_the_calls {
-                    equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
+                    equal(Outcome { ended: failed(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
                 }
             }
         }
@@ -672,12 +668,12 @@ lets_expect! {
         when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route_whose_page_renders_under_a_policy {
             let scope = Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders;
             to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_task {
-                equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
+                equal(Outcome { ended: failed(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
                 to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_life_of_the_calls {
-                    equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
+                    equal(Outcome { ended: failed(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
                 }
             }
         }
@@ -685,12 +681,12 @@ lets_expect! {
         when the_scope_is_the_call_of_the_context_callback_of_try_generate {
             let scope = Scope::ContextOfTryGenerate;
             to generates_each_path_and_is_reported_once_by_the_task {
-                equal(Outcome { ended: generated(1, &[]), reports: vec![Boundary::Task] })
+                equal(Outcome { ended: reported(1), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
                 to generates_each_path_and_is_reported_once_by_the_life_of_the_call {
-                    equal(Outcome { ended: generated(1, &[]), reports: vec![Boundary::Life] })
+                    equal(Outcome { ended: reported(1), reports: vec![Boundary::Life] })
                 }
             }
         }
@@ -708,20 +704,20 @@ lets_expect! {
         when it_is_the_view_of_a_static_page_rendered_for_try_generate {
             let scope = Scope::StaticPageOfTryGenerate;
             to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render {
-                equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
+                equal(Outcome { ended: failed(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
             }
         }
         when it_is_the_prerender_params_of_a_route_for_try_generate {
             let scope = Scope::CallsOfTryGenerate;
             to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_life_of_the_calls {
-                equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
+                equal(Outcome { ended: failed(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
             }
         }
         when it_is_the_context_callback_of_try_generate {
             let scope = Scope::ContextOfTryGenerate;
             to lists_each_path_of_the_listing_of_each_route_among_the_failures_and_is_reported_once_by_the_life_of_the_call {
                 equal(Outcome {
-                    ended: generated(0, &[("/c", NOT_RESOLVED), ("/o", NOT_RESOLVED), ("/o/{slug}", NOT_RESOLVED)]),
+                    ended: failed(0, &[("/c", NOT_RESOLVED), ("/o", NOT_RESOLVED), ("/o/{slug}", NOT_RESOLVED)]),
                     reports: vec![Boundary::Life],
                 })
             }
@@ -769,9 +765,12 @@ enum NextEvent {
     /// A render of the page that the event started began within the wait of
     /// the leaf.
     RendersThePage,
-    /// The stream was dropped before the event.
+    /// The stream was first polled, then dropped before the event.
     StreamDropped,
-    /// The stream was not polled within the wait of the leaf.
+    /// The stream was dropped without its first poll.
+    StreamDroppedUnpolled,
+    /// The stream was neither polled nor dropped within the wait of the
+    /// leaf.
     StreamNotInstalled,
     /// No render of the page that the event started began within the wait
     /// of the leaf.
@@ -1084,6 +1083,62 @@ async fn happens_within(event: impl std::future::Future) -> bool {
     ntex::time::timeout(wait(), event).await.is_ok()
 }
 
+/// What became of the first poll of a regeneration stream, as the receiver
+/// of the sender `polled` of its [`EventStream`] tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstPoll {
+    /// The stream was polled.
+    Polled,
+    /// The stream was dropped before its first poll.
+    DroppedUnpolled,
+    /// Neither, within the wait of the leaf or so far.
+    Neither,
+}
+
+/// What became of the first poll of the stream of `polled` within the wait
+/// of the leaf.
+async fn first_poll_within(polled: futures::channel::oneshot::Receiver<()>) -> FirstPoll {
+    match ntex::time::timeout(wait(), polled).await {
+        Ok(Ok(())) => FirstPoll::Polled,
+        Ok(Err(futures::channel::oneshot::Canceled)) => FirstPoll::DroppedUnpolled,
+        Err(()) => FirstPoll::Neither,
+    }
+}
+
+/// What became of the first poll of the stream of `polled` so far.
+fn first_poll_so_far(polled: &mut futures::channel::oneshot::Receiver<()>) -> FirstPoll {
+    match polled.try_recv() {
+        Ok(Some(())) => FirstPoll::Polled,
+        Err(futures::channel::oneshot::Canceled) => FirstPoll::DroppedUnpolled,
+        Ok(None) => FirstPoll::Neither,
+    }
+}
+
+/// What `event`, sent through `events` to a stream whose first poll became
+/// `first` and whose drop `dropped` tells, does: the render that it started
+/// among `renders`, or why it starts none.
+async fn next_event(
+    first: FirstPoll,
+    mut dropped: futures::channel::oneshot::Receiver<()>,
+    events: &futures::channel::mpsc::UnboundedSender<Event>,
+    renders: &mut futures::channel::mpsc::UnboundedReceiver<Vec<Event>>,
+    event: Event,
+) -> NextEvent {
+    match first {
+        FirstPoll::Neither => NextEvent::StreamNotInstalled,
+        FirstPoll::DroppedUnpolled => NextEvent::StreamDroppedUnpolled,
+        FirstPoll::Polled => {
+            if dropped.try_recv().is_err() || events.unbounded_send(event).is_err() {
+                NextEvent::StreamDropped
+            } else if rendered_by(renders, event).await {
+                NextEvent::RendersThePage
+            } else {
+                NextEvent::NoRenderWithinTheWait
+            }
+        }
+    }
+}
+
 /// Whether a render of the page that `event` started begins within the
 /// wait of the leaf; the renders with other causes are skipped.
 async fn rendered_by(
@@ -1203,13 +1258,12 @@ fn regenerated_after(
         .await;
         let published = root.join("regen/1.html").is_file();
         // The streams that the page installs are first polled together, so
-        // the first stream was polled, or dropped unpolled, by the time the
-        // second one was polled, unless it was not installed.
+        // what became of the first poll of the first stream is told by the
+        // time the second one was polled, unless it was not installed.
         let [mut first_polled, second_polled] = <[_; 2]>::try_from(polled)
             .unwrap_or_else(|_| unreachable!("the probe makes two streams"));
-        let second_running = happens_within(second_polled).await;
-        let first_running = !matches!(first_polled.try_recv(), Ok(None));
-        let running = vec![first_running, second_running];
+        let second_poll = first_poll_within(second_polled).await;
+        let first_polls = [first_poll_so_far(&mut first_polled), second_poll];
         let boundary = if spawner == Spawner::ARenderOfTheRegeneration {
             let _ = events[0].unbounded_send(Event::TheBoundary);
             Some(if rendered_by(&mut renders, Event::TheBoundary).await {
@@ -1248,18 +1302,13 @@ fn regenerated_after(
         };
         let mut next = Vec::new();
         let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
-        for (((events, mut dropped), running), event) in
-            events.iter().zip(dropped).zip(running).zip(after_the_panic)
+        for (((events, dropped), first), event) in events
+            .iter()
+            .zip(dropped)
+            .zip(first_polls)
+            .zip(after_the_panic)
         {
-            next.push(if !running {
-                NextEvent::StreamNotInstalled
-            } else if dropped.try_recv().is_err() || events.unbounded_send(event).is_err() {
-                NextEvent::StreamDropped
-            } else if rendered_by(&mut renders, event).await {
-                NextEvent::RendersThePage
-            } else {
-                NextEvent::NoRenderWithinTheWait
-            });
+            next.push(next_event(first, dropped, events, &mut renders, event).await);
         }
         drop(routes);
         let mut next = next.into_iter();
@@ -1284,7 +1333,7 @@ lets_expect! {
         let moment = Moment::OnceTheStreamsRun;
         let origin = Origin::Executor;
         let installer = Installer::Startup;
-        let installed = generated(1, &[]);
+        let installed = reported(1);
         let reports = vec![Boundary::Task];
         let both_streams_render_the_page = Ok::<_, String>(Regenerated {
             installed: installed.clone(),
@@ -1418,7 +1467,7 @@ lets_expect! {
         let moment = Moment::OnceTheStreamsRun;
         let origin = Origin::ThePlaceItself;
         let installer = Installer::Startup;
-        let installed = generated(1, &[]);
+        let installed = reported(1);
         let only_the_second_stream_renders_the_page = Ok::<_, String>(Regenerated {
             installed: installed.clone(),
             published: true,
@@ -1701,9 +1750,9 @@ fn after_a_nested_panic(
             .renders_so_far
             .store(0, std::sync::atomic::Ordering::SeqCst);
         let installed = ended_within(generation_of(generator, &options)).await;
-        let mut running = Vec::new();
+        let mut first_polls = Vec::new();
         for polled in polled {
-            running.push(happens_within(polled).await);
+            first_polls.push(first_poll_within(polled).await);
         }
         happens_within(built).await;
         match first_scope {
@@ -1729,18 +1778,13 @@ fn after_a_nested_panic(
         };
         let mut next = Vec::new();
         let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
-        for (((events, mut dropped), running), event) in
-            events.iter().zip(dropped).zip(running).zip(after_the_panic)
+        for (((events, dropped), first), event) in events
+            .iter()
+            .zip(dropped)
+            .zip(first_polls)
+            .zip(after_the_panic)
         {
-            next.push(if !running {
-                NextEvent::StreamNotInstalled
-            } else if dropped.try_recv().is_err() || events.unbounded_send(event).is_err() {
-                NextEvent::StreamDropped
-            } else if rendered_by(&mut renders, event).await {
-                NextEvent::RendersThePage
-            } else {
-                NextEvent::NoRenderWithinTheWait
-            });
+            next.push(next_event(first, dropped, events, &mut renders, event).await);
         }
         drop(routes);
         let mut next = next.into_iter();
@@ -1767,7 +1811,7 @@ lets_expect! {
         let first_task = FirstTask::TheCall;
         let reports = vec![Boundary::Task];
         let ends_only_the_scope_of_the_first_function = Ok::<_, String>(AfterTheNestedPanic {
-            installed: generated(1, &[]),
+            installed: reported(1),
             waiting: WaitingTaskFate::RanToItsEnd,
             first: NextEvent::StreamDropped,
             second: NextEvent::RendersThePage,
@@ -2057,12 +2101,12 @@ fn kept_by(keeper: Keeper, trigger: Trigger) -> Kept {
 lets_expect! {
     expect(kept_by(keeper, trigger)) as a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics {
         let trigger = Trigger::TryGenerate;
-        let ended = generated(1, &[]);
+        let ended = reported(1);
         let cancelled_without_being_polled = Kept { ended: ended.clone(), polled: false, ran_to_its_end: false, reports: vec![Boundary::Life] };
 
         when the_view_of_a_page_started_it {
             let keeper = Keeper::TheViewOfAPage;
-            let ended = generated(0, &[("/k/x", "application code panicked while rendering /k/x")]);
+            let ended = failed(0, &[("/k/x", "application code panicked while rendering /k/x")]);
             to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
             when a_cache_miss_rendered_the_page {
                 let trigger = Trigger::CacheMiss;
@@ -2071,18 +2115,18 @@ lets_expect! {
             }
             when an_event_of_the_regeneration_stream_rendered_the_page_again {
                 let trigger = Trigger::ARegenerationEvent;
-                let ended = generated(1, &[]);
+                let ended = reported(1);
                 to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
             }
         }
         when the_prerender_params_of_a_route_started_it {
             let keeper = Keeper::ThePrerenderParamsOfARoute;
-            let ended = generated(0, &[("/k/{slug}", NOT_RESOLVED)]);
+            let ended = failed(0, &[("/k/{slug}", NOT_RESOLVED)]);
             to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
         }
         when the_context_callback_started_it {
             let keeper = Keeper::TheContextCallback;
-            let ended = generated(0, &[("/k/{slug}", NOT_RESOLVED)]);
+            let ended = failed(0, &[("/k/{slug}", NOT_RESOLVED)]);
             to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
         }
         when a_regeneration_function_started_it {
