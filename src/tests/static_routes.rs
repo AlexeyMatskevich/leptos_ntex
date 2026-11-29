@@ -160,6 +160,9 @@ struct StaticRequest {
     method: ntex::http::Method,
     constraint: Constraint,
     artifact: ArtifactState,
+    /// The value of the field `Islands-Router` of the request, when it has
+    /// one.
+    islands_router: Option<&'static str>,
 }
 impl Default for StaticRequest {
     fn default() -> Self {
@@ -170,6 +173,7 @@ impl Default for StaticRequest {
             method: ntex::http::Method::GET,
             constraint: Constraint::None,
             artifact: ArtifactState::Paired,
+            islands_router: None,
         }
     }
 }
@@ -189,8 +193,83 @@ struct StaticObservation {
     marker: Option<String>,
     unknown_content: Option<String>,
     location: Option<String>,
+    vary: Option<String>,
+    /// The bytes of the file of the page before the request, when it is there.
+    stored: Option<String>,
+    /// The bytes of the file of the page after the request, when it is there.
+    published: Option<String>,
     rendered_on_request: usize,
     disk_exists: bool,
+}
+
+/// What a [`StaticObservation`] tells of the answer, with the presence of
+/// `ETag` and `Last-Modified` for their values, because those come from the
+/// metadata of the file and each request goes to a site root of its own, and
+/// with the bytes of the page [`without_nonces`].
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: StatusCode,
+    body: String,
+    content_type: Option<String>,
+    content_length: Option<String>,
+    encoding: Option<String>,
+    transfer: Option<String>,
+    content_range: Option<String>,
+    ranges: Option<String>,
+    etag: bool,
+    modified: bool,
+    marker: Option<String>,
+    unknown_content: Option<String>,
+    location: Option<String>,
+    vary: Option<String>,
+    stored: Option<String>,
+    published: Option<String>,
+    rendered_on_request: usize,
+    disk_exists: bool,
+}
+
+/// `text` with the value of each attribute `nonce` left out, because the
+/// adapter provides each render with a nonce of its own.
+fn without_nonces(text: &str) -> String {
+    const ATTRIBUTE: &str = "nonce=\"";
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(ATTRIBUTE) {
+        let value = start + ATTRIBUTE.len();
+        kept.push_str(&rest[..value]);
+        rest = &rest[value..];
+        match rest.find('"') {
+            Some(end) => rest = &rest[end..],
+            None => break,
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+impl StaticObservation {
+    fn answer(self) -> Answer {
+        Answer {
+            status: self.status,
+            body: without_nonces(&self.body),
+            content_type: self.content_type,
+            content_length: self.content_length,
+            encoding: self.encoding,
+            transfer: self.transfer,
+            content_range: self.content_range,
+            ranges: self.ranges,
+            etag: self.etag.is_some(),
+            modified: self.modified.is_some(),
+            marker: self.marker,
+            unknown_content: self.unknown_content,
+            location: self.location,
+            vary: self.vary,
+            stored: self.stored.as_deref().map(without_nonces),
+            published: self.published.as_deref().map(without_nonces),
+            rendered_on_request: self.rendered_on_request,
+            disk_exists: self.disk_exists,
+        }
+    }
 }
 
 async fn static_request(request: StaticRequest) -> StaticObservation {
@@ -242,6 +321,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
             ));
         }
     }
+    let stored = std::fs::read_to_string(&file).ok();
     let app = test::init_service(
         NtexApp::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options))
@@ -276,6 +356,9 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
             );
         }
     }
+    if let Some(value) = request.islands_router {
+        req = req.header("Islands-Router", value);
+    }
     let before = count.load(std::sync::atomic::Ordering::Relaxed);
     let response = test::call_service(&app, req.to_request()).await;
     let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
@@ -303,6 +386,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
         },
     ));
     let location = value(header::LOCATION);
+    let vary = value(header::VARY);
     let unknown_content = value(header::HeaderName::from_static("content-x-unknown"));
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     StaticObservation {
@@ -319,9 +403,38 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
         marker,
         unknown_content,
         location,
+        vary,
+        stored,
+        published: std::fs::read_to_string(&file).ok(),
         rendered_on_request,
         disk_exists: file.exists(),
     }
+}
+
+/// The values of the field `Islands-Router` with which the answer to
+/// `request` is not the answer to it without the field.
+async fn values_of_islands_router_that_change_the_answer(
+    request: StaticRequest,
+) -> Vec<&'static str> {
+    let without = static_request(StaticRequest {
+        islands_router: None,
+        ..request.clone()
+    })
+    .await
+    .answer();
+    let mut changing = Vec::new();
+    for value in ["true", "1"] {
+        let with = static_request(StaticRequest {
+            islands_router: Some(value),
+            ..request.clone()
+        })
+        .await
+        .answer();
+        if with != without {
+            changing.push(value);
+        }
+    }
+    changing
 }
 
 fn contains_html(text: &'static str) -> impl Fn(&String) -> lets_expect::AssertionResult {
@@ -335,6 +448,22 @@ fn contains_html(text: &'static str) -> impl Fn(&String) -> lets_expect::Asserti
                 )],
             })
         }
+    }
+}
+
+/// The body of the response is every byte of the file of the page before
+/// the request.
+fn send_the_bytes_of_the_stored_file(
+    observation: &StaticObservation,
+) -> lets_expect::AssertionResult {
+    match &observation.stored {
+        Some(stored) if *stored == observation.body => Ok(()),
+        stored => Err(lets_expect::AssertionError {
+            message: vec![format!(
+                "Expected the bytes of the stored file {stored:?}; received {:?}",
+                observation.body
+            )],
+        }),
     }
 }
 
@@ -458,6 +587,120 @@ lets_expect::lets_expect! {
         when a_range_is_unsatisfiable {
             let request = StaticRequest { constraint: Constraint::Range("bytes=9000-9999"), ..Default::default() };
             to reports_range_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal(String::new()) }
+        }
+        // The paired page is the one with a stored status and field other than
+        // the defaults: a page with the defaults takes the same branch and
+        // tells less apart. These leaves hold the answer itself for a stored
+        // page; the spec after this one crosses the field with the other
+        // states of the page.
+        when the_request_has_the_islands_router_field {
+            let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", islands_router: Some("true"), ..Default::default() };
+            to serves_the_stored_page_with_its_status_and_fields_and_starts_no_render {
+                send_the_bytes_of_the_stored_file,
+                have(status) equal(StatusCode::CREATED),
+                have(marker) equal(Some("preserved".to_owned())),
+                have(content_type) equal(Some("text/html; charset=utf-8".to_owned())),
+                have(vary) be_none,
+                have(rendered_on_request) equal(0_usize)
+            }
+            when the_artifact_is_legacy_html {
+                let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", artifact: ArtifactState::Legacy, islands_router: Some("true"), ..Default::default() };
+                to serves_the_bytes_of_the_file_and_starts_no_render {
+                    have(status) equal(StatusCode::OK),
+                    have(marker) be_none,
+                    have(content_type) equal(Some("text/html".to_owned())),
+                    have(body) equal("external-legacy-html".to_owned()),
+                    have(vary) be_none,
+                    have(rendered_on_request) equal(0_usize)
+                }
+            }
+            when the_value_is_not_the_one_that_the_client_sends {
+                let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", islands_router: Some("1"), ..Default::default() };
+                to serves_the_stored_page_with_its_status_and_fields_and_starts_no_render {
+                    send_the_bytes_of_the_stored_file,
+                    have(status) equal(StatusCode::CREATED),
+                    have(marker) equal(Some("preserved".to_owned())),
+                    have(content_type) equal(Some("text/html; charset=utf-8".to_owned())),
+                    have(vary) be_none,
+                    have(rendered_on_request) equal(0_usize)
+                }
+                when the_artifact_is_legacy_html {
+                    let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", artifact: ArtifactState::Legacy, islands_router: Some("1"), ..Default::default() };
+                    to serves_the_bytes_of_the_file_and_starts_no_render {
+                        have(status) equal(StatusCode::OK),
+                        have(marker) be_none,
+                        have(content_type) equal(Some("text/html".to_owned())),
+                        have(body) equal("external-legacy-html".to_owned()),
+                        have(vary) be_none,
+                        have(rendered_on_request) equal(0_usize)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The state of the page and the value of the field `Islands-Router` share the
+// body of the handler, so they are crossed in full: each state of the page
+// that a spec over `static_request` names, with each value. The method, the
+// validators and the range are read by the file response, which has a spec of
+// its own. What the route answers in each state is held by the leaves of that
+// state without the field.
+lets_expect::lets_expect! {
+    expect(support::runtime::run(move || values_of_islands_router_that_change_the_answer(request))) as the_values_of_islands_router_that_change_the_answer_of_a_static_route {
+        let request = StaticRequest::default();
+        to are_none { equal(Vec::<&'static str>::new()) }
+        when the_page_has_a_stored_status_and_field {
+            let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_has_a_stored_media_type {
+            let request = StaticRequest { kind: StaticAppKind::Framing, uri: "/framing", ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_is_a_stored_redirect {
+            let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_is_legacy_html {
+            let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", artifact: ArtifactState::Legacy, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_is_not_stored {
+            let request = StaticRequest { pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_is_not_stored_and_its_render_sets_a_status_and_a_field {
+            let request = StaticRequest { kind: StaticAppKind::Headers, uri: "/headers", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_page_is_not_stored_and_its_render_redirects {
+            let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_body_no_longer_matches_its_metadata {
+            let request = StaticRequest { artifact: ArtifactState::ChangedBody, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_published_page_disappears_before_it_is_read {
+            let request = StaticRequest { pregenerate: false, artifact: ArtifactState::RemovedBeforeReopen, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_render_has_a_client_error {
+            let request = StaticRequest { kind: StaticAppKind::Status, uri: "/gone", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_render_has_a_server_error {
+            let request = StaticRequest { kind: StaticAppKind::Status, uri: "/server-error", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_path_is_a_traversal {
+            let request = StaticRequest { kind: StaticAppKind::Splat, uri: "/files/../secret", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
+        }
+        when the_path_names_a_dotfile {
+            let request = StaticRequest { kind: StaticAppKind::Splat, uri: "/files/.env", pregenerate: false, ..Default::default() };
+            to are_none { equal(Vec::<&'static str>::new()) }
         }
     }
 }

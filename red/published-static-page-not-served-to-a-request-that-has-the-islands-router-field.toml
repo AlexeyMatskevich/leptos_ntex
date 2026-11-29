@@ -1,0 +1,15 @@
+about = "the handler of a static route refuses a request that has the field Islands-Router after its render published the page, instead of serving the published file"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored_and_its_render_sets_a_status_and_a_field::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored_and_its_render_redirects::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_body_no_longer_matches_its_metadata::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_published_page_disappears_before_it_is_read::to_are_none",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        StaticOutcome::Published => {\n"
+replace = "                        StaticOutcome::Published => {\n                            if req.headers().contains_key(\"Islands-Router\") {\n                                return Reply::refused(Refusal::StaticUnavailable, None);\n                            }\n"

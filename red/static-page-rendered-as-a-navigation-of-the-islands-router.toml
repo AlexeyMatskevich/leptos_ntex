@@ -1,0 +1,14 @@
+about = "render_route renders the page of a static route in an Environment::Page with the navigation of the islands router, so the page that every request is served is rendered with IslandsRouterNavigation"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_static_route_without_a_stored_page::to_give_the_page_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_static_route_without_a_stored_page::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_static_route_without_a_stored_page::when_the_value_is_not_the_one_that_the_client_sends::to_give_the_page_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_static_route_without_a_stored_page::when_the_value_is_not_the_one_that_the_client_sends::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_no_navigation_of_the_islands_router",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            islands_navigation: false,\n"
+replace = "            islands_navigation: true,\n"

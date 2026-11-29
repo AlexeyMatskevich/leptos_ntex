@@ -323,7 +323,11 @@ visitor's request names the page, and its query does not; the render sees no
 query, neither in its request nor in the URL of the Leptos router, and no peer
 address. The page gets the
 context `leptos_router::Method::Get`, also when its route is listed for another
-method. Build absolute URLs for static pages from application configuration
+method. A static route answers a request that has the `Islands-Router` field,
+which a navigation of the islands router sends, as it answers any other
+request, and the adapter provides no `IslandsRouterNavigation` context to the
+render of a static page, also when such a request starts it.
+Build absolute URLs for static pages from application configuration
 supplied through
 `additional_context`, not from the request.
 Values supplied by the app through `additional_context` and `ResponseOptions`

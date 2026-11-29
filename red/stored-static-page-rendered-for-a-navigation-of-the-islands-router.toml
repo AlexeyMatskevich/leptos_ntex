@@ -1,0 +1,19 @@
+about = "the handler of a static route takes the stored page of a request that has the field Islands-Router for a cache miss, so it renders and publishes the page again instead of serving the stored file"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_http_response::when_the_request_has_the_islands_router_field::to_serves_the_stored_page_with_its_status_and_fields_and_starts_no_render",
+    "tests::static_routes::expect_the_static_http_response::when_the_request_has_the_islands_router_field::when_the_artifact_is_legacy_html::to_serves_the_bytes_of_the_file_and_starts_no_render",
+    "tests::static_routes::expect_the_static_http_response::when_the_request_has_the_islands_router_field::when_the_value_is_not_the_one_that_the_client_sends::to_serves_the_stored_page_with_its_status_and_fields_and_starts_no_render",
+    "tests::static_routes::expect_the_static_http_response::when_the_request_has_the_islands_router_field::when_the_value_is_not_the_one_that_the_client_sends::when_the_artifact_is_legacy_html::to_serves_the_bytes_of_the_file_and_starts_no_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(..) => first,\n"
+replace = "                Stored::Page(..) if !req.headers().contains_key(\"Islands-Router\") => first,\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Page(..) | Stored::Absent | Stored::Damaged(_) => {\n"

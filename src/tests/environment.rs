@@ -300,8 +300,8 @@ fn options(root: &TempRoot) -> LeptosOptions {
 }
 
 /// What the probe found for a request to `entry`, with the header
-/// `Islands-Router` when `islands`.
-fn observe(entry: Entry, islands: bool) -> Observations {
+/// `Islands-Router` of the value `islands` when it is there.
+fn observe(entry: Entry, islands: Option<&'static str>) -> Observations {
     support::runtime::run(move || async move {
         ntex::time::timeout(step_deadline(), observed(entry, islands))
             .await
@@ -309,7 +309,7 @@ fn observe(entry: Entry, islands: bool) -> Observations {
     })
 }
 
-async fn observed(entry: Entry, islands: bool) -> Observations {
+async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
     let log = Log::default();
     let callback = {
         let log = log.clone();
@@ -324,8 +324,8 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
     };
     let request = |method: ntex::http::Method, uri: &str| {
         let request = test::TestRequest::default().method(method).uri(uri);
-        if islands {
-            request.header("Islands-Router", "1")
+        if let Some(value) = islands {
+            request.header("Islands-Router", value)
         } else {
             request
         }
@@ -505,7 +505,7 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
 
 lets_expect! {
     expect(observe(entry, islands)) as the_contexts_that_application_code_sees {
-        let islands = false;
+        let islands = None;
 
         when the_entry_renders_a_page {
             when it_is_a_route_of_leptos_routes_for_get {
@@ -713,7 +713,7 @@ lets_expect! {
 #[cfg(all(test, feature = "islands-router"))]
 lets_expect! {
     expect(observe(entry, islands)) as the_contexts_of_a_navigation_of_the_islands_router {
-        let islands = true;
+        let islands = Some("1");
 
         when it_is_a_route_of_leptos_routes_for_get {
             let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Get);
@@ -731,6 +731,29 @@ lets_expect! {
             }
             to give_the_shell_the_navigation_of_the_islands_router {
                 have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Islands, Seen::Prefetch]))
+            }
+        }
+        when it_is_a_static_route_without_a_stored_page {
+            let entry = Entry::StaticMiss(Method::Get);
+            let islands = Some("true");
+            to give_the_page_no_navigation_of_the_islands_router {
+                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+            }
+            when it_regenerates_the_page_that_it_started {
+                to give_the_regenerated_page_no_navigation_of_the_islands_router {
+                    have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                }
+            }
+            when the_value_is_not_the_one_that_the_client_sends {
+                let islands = Some("1");
+                to give_the_page_no_navigation_of_the_islands_router {
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                }
+                when it_regenerates_the_page_that_it_started {
+                    to give_the_regenerated_page_no_navigation_of_the_islands_router {
+                        have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    }
+                }
             }
         }
     }
