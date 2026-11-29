@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "                \"--nocapture\",\n                \"--test-threads=1\",\n                \"--\",\n                role_test_path,\n"
-replace = "                role_test_path,\n                \"--nocapture\",\n                \"--test-threads=1\",\n"
+find = "        .args([\"--exact\", \"--nocapture\", \"--test-threads=1\", \"--\"])\n"
+replace = "        .args([\"--exact\", \"--nocapture\", \"--test-threads=1\"])\n"

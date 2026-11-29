@@ -1,4 +1,4 @@
-about = "the lines of the stdout of a child that has ended are cut as lines of text, which also end at a carriage return before a line break and at the end of the text"
+about = "the lines of the stdout of a child are cut as lines of text, which also end at a carriage return before a line break and at the end of the text"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    let mut unread = stdout.as_bytes().to_vec();\n    std::iter::from_fn(|| line_cut_from(&mut unread)).collect()\n"
-replace = "    stdout.lines().map(str::to_owned).collect()\n"
+find = "            let mut source = BufReader::new(source);\n            let mut line = Vec::new();\n            while source\n                .read_until(b'\\n', &mut line)\n                .expect(\"read the stdout of a child\")\n                > 0\n                && line.pop() == Some(b'\\n')\n                && lines.send(String::from_utf8_lossy(&line).into()).is_ok()\n            {\n                line.clear();\n            }\n"
+replace = "            let source = BufReader::new(source);\n            for line in source.lines() {\n                let _ = lines.send(line.expect(\"read the stdout of a child\"));\n            }\n"

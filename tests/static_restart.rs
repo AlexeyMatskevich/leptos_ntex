@@ -262,9 +262,8 @@ struct Worker {
 }
 impl Worker {
     fn start(role: &str, root: &SiteRoot) -> Self {
-        let case = format!("{role} {}", root.0.path().display());
         Self {
-            holder: process::held(&process::this_test(), &case),
+            holder: process::held_in(root.0.path(), &process::this_test(), role),
             pending: Vec::new(),
         }
     }
@@ -342,15 +341,13 @@ struct RestartObservation {
     reason = "the child observes its System and the end of that System"
 )]
 fn restart_observation(mode: ServingMode) -> RestartObservation {
-    process::play(|case| {
-        let (role, root) = case
-            .split_once(' ')
-            .expect("the case of a worker is `<role> <root>`");
+    process::play(|role| {
+        let root = process::place().to_string_lossy().into_owned();
         ntex::rt::System::new(
             "isr-restart-worker",
             leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
         )
-        .block_on(child_worker(role.to_owned(), root.to_owned()));
+        .block_on(child_worker(role.to_owned(), root));
     });
     let root = SiteRoot::new();
     let mut writer = Worker::start("writer", &root);

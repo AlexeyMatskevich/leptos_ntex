@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            Stderr::Read => self.text(\"stderr\").lines().map(str::to_owned).collect(),\n"
+find = "            Stderr::Read => {\n                let bytes = std::fs::read(self.output.join(\"stderr\")).expect(\"read the stderr\");\n                let text = String::from_utf8_lossy(&bytes);\n                text.lines().map(str::to_owned).collect()\n            }\n"
 replace = "            Stderr::Read => Vec::new(),\n"

@@ -12,8 +12,8 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        let mut process = self.last_wait().expect(HELD);\n        match self.launched.awaited(limit, &mut process) {\n"
-replace = "        let process = self.process.as_mut().expect(HELD);\n        match self.launched.awaited(limit, process) {\n"
+find = "        let mut process = self.last_wait().expect(HELD);\n        match self.launched.ended(limit, &mut process) {\n"
+replace = "        let process = self.process.as_mut().expect(HELD);\n        match self.launched.ended(limit, process) {\n"
 
 [[edit]]
 file = "tests/support/process.rs"

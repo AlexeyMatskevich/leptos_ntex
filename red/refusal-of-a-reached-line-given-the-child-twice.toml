@@ -1,0 +1,11 @@
+about = "reach refuses the error of a read with the child and its stderr once more"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_line_reached_as_a_step_of_preparation::when_the_child_ends_without_a_line::to_fails_the_leaf_with_the_step_and_the_end_of_the_child",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            Ok(sent) => self.refuse(format!(\"{step}: it sent {sent:?}\")),\n            Err(why) => fail(why),\n"
+replace = "            Ok(sent) => self.refuse(format!(\"{step}: it sent {sent:?}\")),\n            Err(why) => self.refuse(why),\n"

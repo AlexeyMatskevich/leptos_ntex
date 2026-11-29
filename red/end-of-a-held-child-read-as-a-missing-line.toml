@@ -1,13 +1,12 @@
-about = "a read of a holder waits for the step deadline after its child ended without the line"
+about = "a read of a holder whose child ended without the line reports no line within the step deadline instead of the end of the child"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_the_first_line_of_a_held_child::when_it_ends_without_a_line::to_is_an_error_with_the_step_and_the_end_of_the_child",
-    "expect_a_line_received_within_a_deadline::when_no_line_comes::when_the_child_has_ended::to_is_an_error_with_the_end_of_the_child_after_one_read",
-    "expect_a_line_received_within_a_deadline::when_no_line_comes::when_the_child_ends_during_the_first_read::to_is_an_error_with_the_end_of_the_child_after_the_read_that_follows_its_end",
+    "expect_the_first_line_of_a_held_stand_in::when_its_stdout_ends_without_a_line::to_is_an_error_with_the_step_and_the_end_of_the_child",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        match (portion, ended) {\n"
-replace = "        match (portion, ended.filter(|_| false)) {\n"
+find = "                    break seen_by(clock, limit, || process.ended().map(end));\n"
+replace = "                    break seen_by(clock, limit, || process.ended().map(end)).filter(|_| false);\n"

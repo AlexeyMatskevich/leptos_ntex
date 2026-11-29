@@ -1,0 +1,11 @@
+about = "each line that a read of a holder waits for gets the whole step deadline again, so lines other than the awaited one hold the read past that deadline"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_child::when_it_writes_other_lines_past_the_deadline::to_is_an_error_with_the_step_once_the_deadline_passed",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let left = limit.saturating_sub(clock.now());\n        seen_by(clock, limit, || Some(self.next.recv_timeout(left)))\n            .unwrap_or(Err(RecvTimeoutError::Timeout))\n"
+replace = "        let _ = clock;\n        self.next.recv_timeout(limit)\n"

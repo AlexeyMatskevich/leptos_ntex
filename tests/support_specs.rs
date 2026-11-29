@@ -31,7 +31,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -430,15 +430,52 @@ fn process_role() {
         "Sends nothing until it is told" => {
             let _ = process::told();
         }
+        WRITES_PAST_A_PIPE => {
+            let other = format!("{}\n", "o".repeat(63)).repeat(100_000);
+            std::io::stdout()
+                .write_all(other.as_bytes())
+                .expect("write the other lines");
+            process::sent("a");
+        }
+        WRITES_PAST_THE_DEADLINE => {
+            writes_other_lines_for(Duration::from_secs(3));
+            process::sent("late");
+        }
+        "Sends its place" => process::sent(format!("{:?}", process::place())),
         "Drops a holder of a process that does not end while its leaf panics" => {
             let seen: Ended<()> = ended(|| {
-                let _holder = a_held_stand_in(HeldEnd::Never, Rc::default());
+                let _holder = a_held_stand_in(HeldEnd::Never, Rc::default(), std::io::empty());
                 std::panic::resume_unwind(Box::new("the leaf fails"))
             });
             process::observed(seen);
         }
-        _ => play_with_a_path(case),
+        _ => match case.strip_prefix(WRITES) {
+            Some(stdout) => print!("{stdout}"),
+            None => play_with_a_path(case),
+        },
     });
+}
+
+/// The prefix of a case of [`process_role`] that writes the rest of the
+/// case to its stdout as it is.
+const WRITES: &str = "Writes to its stdout: ";
+/// The case of [`process_role`] that writes 100 000 other lines of 64 bytes,
+/// more than a pipe holds, and then sends `a`.
+const WRITES_PAST_A_PIPE: &str = "Writes 100000 other lines and then sends a";
+/// The case of [`process_role`] that writes other lines for 3 s and then
+/// sends `late`.
+const WRITES_PAST_THE_DEADLINE: &str = "Writes other lines for 3s and then sends late";
+
+/// Writes the line `other` to the stdout again and again for `duration`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a child that writes for a time; the duration is a value of the leaf whose subject is the deadline of the support"
+)]
+fn writes_other_lines_for(duration: Duration) {
+    let started = Instant::now();
+    while started.elapsed() < duration {
+        println!("other");
+    }
 }
 
 /// The scenarios of [`process_role`] whose case names a path.
@@ -617,9 +654,10 @@ fn an_answer_to(lines: Vec<String>) -> Ended<Result<String, String>> {
     })
 }
 
-/// How a leaf goes on once it reached `line` of the child of [`ANSWERING`].
-fn reached(line: &str) -> Ended<()> {
-    ended(|| a_holder(None, ANSWERING).reach(line))
+/// How a leaf goes on once it reached `line` of a held child that plays
+/// `case`.
+fn reached(case: &str, line: &str) -> Ended<()> {
+    ended(|| a_holder(None, case).reach(line))
 }
 
 /// The exit code of a held child that plays `case`, which the leaf awaits
@@ -698,8 +736,12 @@ impl process::Awaited for HeldStandIn {
 }
 
 /// A holder of a [`HeldStandIn`] that ends as `end` says, with a step
-/// deadline of 50 ms.
-fn a_held_stand_in(end: HeldEnd, kills: Rc<Cell<usize>>) -> process::Holder<HeldStandIn> {
+/// deadline of 50 ms and `stdout` as its stdout.
+fn a_held_stand_in(
+    end: HeldEnd,
+    kills: Rc<Cell<usize>>,
+    stdout: impl Read + Send + 'static,
+) -> process::Holder<HeldStandIn> {
     let case = match end {
         HeldEnd::Never => ENDLESS,
         HeldEnd::ByItself | HeldEnd::AfterItsKill => ENDING,
@@ -707,6 +749,7 @@ fn a_held_stand_in(end: HeldEnd, kills: Rc<Cell<usize>>) -> process::Holder<Held
     process::holder_of(
         HeldStandIn { end, kills },
         Duration::from_millis(50),
+        stdout,
         "process_role",
         case,
     )
@@ -732,7 +775,7 @@ struct Outlived {
 /// How a leaf ends that does `last` with [`a_held_stand_in`] of `end`.
 fn a_stand_in_held(last: LastUse, end: HeldEnd) -> Outlived {
     let kills = Rc::new(Cell::new(0));
-    let holder = a_held_stand_in(end, kills.clone());
+    let holder = a_held_stand_in(end, kills.clone(), std::io::empty());
     let ended = ended(|| match last {
         LastUse::Drop => {
             drop(holder);
@@ -745,6 +788,65 @@ fn a_stand_in_held(last: LastUse, end: HeldEnd) -> Outlived {
         ended,
         kills: kills.get(),
     }
+}
+
+/// How a leaf ends that ends a holder of a [`HeldStandIn`] that ends by
+/// itself while the leaf keeps the stdout of the stand-in open.
+fn a_stand_in_ended_with_its_stdout_open() -> Outlived {
+    let kills = Rc::new(Cell::new(0));
+    let (reading, writing) = std::io::pipe().expect("create the pipe of a stdout");
+    let holder = a_held_stand_in(HeldEnd::ByItself, kills.clone(), reading);
+    let ended = ended(|| holder.end());
+    drop(writing);
+    Outlived {
+        ended,
+        kills: kills.get(),
+    }
+}
+
+/// When the step deadline of 50 ms of a read passes on its clock.
+#[derive(Clone, Copy, Debug)]
+enum Deadline {
+    /// Each read of the time gives zero.
+    NotPassed,
+    /// Each read of the time comes 50 ms after the one before, from zero.
+    PassesBetweenTwoReadsOfTheTime,
+}
+
+/// A clock whose time grows by `by` at each read of it, from zero, and by
+/// 1 ms at each pause.
+struct Advancing {
+    now: Duration,
+    by: Duration,
+}
+
+impl process::Clock for Advancing {
+    fn now(&mut self) -> Duration {
+        let now = self.now;
+        self.now += self.by;
+        now
+    }
+
+    fn pause(&mut self) {
+        self.now += Duration::from_millis(1);
+    }
+}
+
+/// The first line that a holder of a [`HeldStandIn`] that ends by itself
+/// receives from `stdout` on a clock on which `deadline` passes as it says.
+fn the_first_line_on(deadline: Deadline, stdout: &'static [u8]) -> Ended<Result<String, String>> {
+    let by = match deadline {
+        Deadline::NotPassed => Duration::ZERO,
+        Deadline::PassesBetweenTwoReadsOfTheTime => Duration::from_millis(50),
+    };
+    let mut clock = Advancing {
+        now: Duration::ZERO,
+        by,
+    };
+    ended(|| {
+        a_held_stand_in(HeldEnd::ByItself, Rc::default(), stdout)
+            .received_on(&mut clock, "the first line")
+    })
 }
 
 /// The thread that calls `support::process::this_test`.
@@ -918,181 +1020,30 @@ fn killed(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
     }
 }
 
-/// When the looks for a line see that a stand-in for a child has ended,
-/// with status 0.
-#[derive(Clone, Copy, Debug)]
-enum Writer {
-    /// No look sees its end.
-    Running,
-    /// Each look sees its end.
-    Ended,
-    /// No look before the first read of its stdout sees its end; each look
-    /// after that read does.
-    EndsDuringTheFirstRead,
-}
+/// The limit of each wait of [`the_sent_lines_of`].
+const LINES_LIMIT: Duration = Duration::from_secs(10);
 
-/// A stand-in for a child that ends as `ends` says, after the reads of its
-/// stdout counted in `reads`.
-struct WritingStandIn {
-    ends: Writer,
-    reads: Rc<Cell<usize>>,
-}
-
-impl process::Awaited for WritingStandIn {
-    type End = std::process::ExitStatus;
-
-    fn ended(&mut self) -> Option<std::process::ExitStatus> {
-        let ended = match self.ends {
-            Writer::Running => false,
-            Writer::Ended => true,
-            Writer::EndsDuringTheFirstRead => self.reads.get() >= 1,
-        };
-        ended.then(std::process::ExitStatus::default)
-    }
-
-    fn kill(&mut self) {}
-}
-
-/// What a child wrote to its stdout, as the reads of a [`ScriptedStdout`]
-/// give it.
-#[derive(Clone, Copy, Debug)]
-enum Output {
-    /// `SENT a` and its line break in the first read, and nothing after it.
-    ALineThenNothing,
-    /// `SENT a` and its line break in the first read, and then 100 reads of
-    /// 16 bytes without a line break.
-    ALineThenBytesPastTheDeadline,
-    /// Two reads of 16 bytes without a line break, and then `SENT a` and
-    /// its line break.
-    ALineAfterTwoReads,
-    /// A read that is interrupted, and then `SENT a` and its line break.
-    ALineAfterAnInterruptedRead,
-    /// A read that finds the end of what is written, and then `SENT a` and
-    /// its line break.
-    ALineAfterTheEndOfWhatIsWritten,
-    /// Nothing.
-    Nothing,
-    /// 100 reads of 16 bytes without a line break.
-    BytesPastTheDeadline,
-}
-
-/// Sixteen bytes without a line break.
-const NO_LINE: &[u8] = b"0123456789abcdef";
-/// A sent line `a` that begins a line of the stdout.
-const SENT_A: &[u8] = b"\nSENT a\n";
-
-/// One read of a [`ScriptedStdout`].
-#[derive(Clone, Copy, Debug)]
-enum ScriptedRead {
-    /// A read that gives these bytes.
-    Bytes(&'static [u8]),
-    /// A read that is interrupted.
-    Interrupted,
-    /// A read that finds the end of what is written.
-    TheEndOfWhatIsWritten,
-}
-
-impl Output {
-    /// The reads of the stdout, in their order.
-    fn reads(self) -> Vec<ScriptedRead> {
-        use ScriptedRead::{Bytes, Interrupted, TheEndOfWhatIsWritten};
-        let past_the_deadline = std::iter::repeat_n(Bytes(NO_LINE), 100);
-        match self {
-            Self::ALineThenNothing => vec![Bytes(SENT_A)],
-            Self::ALineThenBytesPastTheDeadline => std::iter::once(Bytes(SENT_A))
-                .chain(past_the_deadline)
-                .collect(),
-            Self::ALineAfterTwoReads => vec![Bytes(NO_LINE), Bytes(NO_LINE), Bytes(SENT_A)],
-            Self::ALineAfterAnInterruptedRead => vec![Interrupted, Bytes(SENT_A)],
-            Self::ALineAfterTheEndOfWhatIsWritten => vec![TheEndOfWhatIsWritten, Bytes(SENT_A)],
-            Self::Nothing => Vec::new(),
-            Self::BytesPastTheDeadline => past_the_deadline.collect(),
-        }
-    }
-}
-
-/// A stdout whose reads give, one after another, what its script says,
-/// and nothing once it is read; each read takes 10 ms of a scheduled clock
-/// and is counted in `reads`.
-struct ScriptedStdout {
-    clock: Scheduled,
-    script: std::collections::VecDeque<ScriptedRead>,
-    reads: Rc<Cell<usize>>,
-}
-
-impl Read for ScriptedStdout {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.reads.set(self.reads.get() + 1);
-        self.clock.take(10);
-        match self.script.pop_front() {
-            None | Some(ScriptedRead::TheEndOfWhatIsWritten) => Ok(0),
-            Some(ScriptedRead::Interrupted) => Err(ErrorKind::Interrupted.into()),
-            Some(ScriptedRead::Bytes(bytes)) => {
-                buffer[..bytes.len()].copy_from_slice(bytes);
-                Ok(bytes.len())
-            }
-        }
-    }
-}
-
-/// What `support::process::received_within` gave, and how many reads of
-/// the stdout it took.
-#[derive(Debug, PartialEq)]
-struct Received {
-    gave: Result<String, String>,
-    reads: usize,
-}
-
-/// What `support::process::received_within` gives for the step `the
-/// answer`, within 50 ms of a scheduled clock, from a stdout that the reads
-/// of `output` give and a child that `writer` says.
-fn received(output: Output, writer: Writer) -> Received {
-    let clock = Scheduled::default();
-    let reads = Rc::new(Cell::new(0));
-    let mut stdout = process::Stdout::of(ScriptedStdout {
-        clock: clock.clone(),
-        script: output.reads().into(),
-        reads: reads.clone(),
-    });
-    let gave = process::received_within(
-        &mut clock.clone(),
-        Duration::from_millis(50),
-        &mut stdout,
-        &mut WritingStandIn {
-            ends: writer,
-            reads: reads.clone(),
-        },
-        "the answer",
-    );
-    Received {
-        gave,
-        reads: reads.get(),
-    }
-}
-
-/// The sent lines of `stdout` as `support::process::ending` gives them, and
-/// as reads of `support::process::received_within`, one line each, give
-/// them from that stdout of a child that has ended.
-fn the_sent_lines_of(stdout: &str) -> (Vec<String>, Vec<String>) {
-    let ending = process::ending(std::process::ExitStatus::default(), stdout, Vec::new())
-        .expect("an ending of at most one observation");
-    let mut read = process::Stdout::of(stdout.as_bytes());
-    let mut writer = WritingStandIn {
-        ends: Writer::Ended,
-        reads: Rc::default(),
-    };
-    let one_at_a_time = std::iter::from_fn(|| {
-        process::received_within(
-            &mut Scheduled::default(),
-            Duration::from_millis(50),
-            &mut read,
-            &mut writer,
-            "a line",
-        )
-        .ok()
+/// The sent lines of a child that plays `case` in [`process_role`], as
+/// `support::process::fresh_to_its_end` gives them, and as the reads of a
+/// holder of that child, one line each until the first error, give them.
+fn the_sent_lines_of(case: &str) -> Ended<(Vec<String>, Vec<String>)> {
+    ended(|| {
+        let ending = process::fresh_to_its_end_within(
+            LINES_LIMIT,
+            "process_role",
+            case,
+            process::Stderr::Read,
+        );
+        let mut holder = process::held_within(LINES_LIMIT, "process_role", case);
+        let one_at_a_time = std::iter::from_fn(|| holder.received("a line").ok()).collect();
+        (ending.sent, one_at_a_time)
     })
-    .collect();
-    (ending.sent, one_at_a_time)
+}
+
+/// The path that a child held in `place` sends as the `Debug` form of what
+/// `support::process::place` gave it.
+fn the_place_sent_by_a_child_held_in(place: &Path) -> Ended<Result<String, String>> {
+    ended(|| process::held_in(place, "process_role", "Sends its place").received("its place"))
 }
 
 /// How the answer of a child that plays `case` in [`process_role`] ends
@@ -1884,8 +1835,7 @@ lets_expect! {
                 make(outlived.exists()) be_false
             }
             // The observations of a killed child are not opened: its stdout
-            // is not complete. Whether its output is still open is not
-            // opened either: the stand reads that output from files.
+            // is not complete.
         }
         when the_child_cannot_be_started {
             let case = "a\0b".to_owned();
@@ -2009,14 +1959,21 @@ lets_expect! {
             let step = Some(Duration::from_secs(2));
             let case = "Sends nothing until it is told".to_owned();
             to is_an_error_with_the_step_once_the_deadline_passed {
-                equal(Ended::Returned(Err("the first line: no line within 2s".to_owned())))
+                equal(Ended::Returned(Err("the child that plays \"Sends nothing until it is told\" in process_role the first line: no line within 2s; its stderr: []".to_owned())))
+            }
+        }
+        when it_writes_other_lines_past_the_deadline {
+            let step = Some(Duration::from_millis(200));
+            let case = WRITES_PAST_THE_DEADLINE.to_owned();
+            to is_an_error_with_the_step_once_the_deadline_passed {
+                equal(Ended::Returned(Err(format!("the child that plays {WRITES_PAST_THE_DEADLINE:?} in process_role the first line: no line within 200ms; its stderr: []"))))
             }
         }
         when it_ends_without_a_line {
             let step = Some(Duration::from_secs(2));
             let case = "Ends without an observation".to_owned();
             to is_an_error_with_the_step_and_the_end_of_the_child {
-                equal(Ended::Returned(Err("the first line: the child ended with status 0 without that line".to_owned())))
+                equal(Ended::Returned(Err("the child that plays \"Ends without an observation\" in process_role the first line: the child ended with status 0 without that line; its stderr: []".to_owned())))
             }
         }
         when it_is_held_inside_a_run {
@@ -2027,6 +1984,41 @@ lets_expect! {
             to is_refused_by_the_stand_without_starting_a_child {
                 equal(Ended::Failed("held is called on a thread of a run, a worker or a bounded step of support::runtime; a child is started from the thread of the leaf".to_owned())),
                 make(marker.exists()) be_false
+            }
+        }
+    }
+
+    // A stdout that stays open without a line is it_sends_nothing above.
+    expect(the_first_line_on(deadline, stdout)) as the_first_line_of_a_held_stand_in {
+        let deadline = Deadline::NotPassed;
+        let stdout: &'static [u8] = b"SENT a\n";
+        to is_what_it_sent { equal(Ended::Returned(Ok("a".to_owned()))) }
+        when another_line_comes_first {
+            let stdout: &'static [u8] = b"other\nSENT a\n";
+            to is_the_sent_line_after_it { equal(Ended::Returned(Ok("a".to_owned()))) }
+        }
+        when its_stdout_ends_without_a_line {
+            let stdout: &'static [u8] = b"";
+            to is_an_error_with_the_step_and_the_end_of_the_child {
+                equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: the child ended with status 0 without that line; its stderr: []"))))
+            }
+        }
+        when the_deadline_passes_between_two_reads_of_the_time {
+            let deadline = Deadline::PassesBetweenTwoReadsOfTheTime;
+            to is_an_error_with_the_step_although_the_line_came {
+                equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+            }
+            when another_line_comes_first {
+                let stdout: &'static [u8] = b"other\nSENT a\n";
+                to is_an_error_with_the_step {
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+                }
+            }
+            when its_stdout_ends_without_a_line {
+                let stdout: &'static [u8] = b"";
+                to is_an_error_with_the_step_without_the_end_of_the_child {
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+                }
             }
         }
     }
@@ -2075,13 +2067,20 @@ lets_expect! {
         }
     }
 
-    expect(reached(line)) as a_line_reached_as_a_step_of_preparation {
+    expect(reached(case, line)) as a_line_reached_as_a_step_of_preparation {
+        let case = ANSWERING;
         let line = "ready";
         to lets_the_leaf_go_on { equal(Ended::Returned(())) }
         when the_child_sent_another_line {
             let line = "done";
             to fails_the_leaf_with_both_lines_and_the_stderr {
                 equal(Ended::Failed(format!("the child that plays {ANSWERING:?} in process_role sends \"done\": it sent \"ready\"; its stderr: []")))
+            }
+        }
+        when the_child_ends_without_a_line {
+            let case = "Ends without an observation";
+            to fails_the_leaf_with_the_step_and_the_end_of_the_child {
+                equal(Ended::Failed("the child that plays \"Ends without an observation\" in process_role sends \"ready\": the child ended with status 0 without that line; its stderr: []".to_owned()))
             }
         }
     }
@@ -2193,6 +2192,13 @@ lets_expect! {
         }
     }
 
+    // A stdout that ends with its process is a_held_process_that_ends.
+    expect(a_stand_in_ended_with_its_stdout_open()) as a_held_process_whose_stdout_stays_open_after_its_end {
+        to fails_the_leaf_as_the_leaf_ends_it_without_a_kill {
+            equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role closes its stdout: no progress within 50ms; its stderr: []")), kills: 0 })
+        }
+    }
+
     expect(an_ending(CalledOn::TheThreadOfTheLeaf, None, "Drops a holder of a process that does not end while its leaf panics", process::Stderr::Read)) as a_holder_of_a_process_that_does_not_end_dropped_while_the_leaf_panics {
         to lets_the_panic_of_the_leaf_go_on {
             equal(Ended::Returned(Ending { exit_code: Some(0), observation: Some("Failed(\"the leaf fails\")".to_owned()), sent: vec![], stderr_lines: vec![] }))
@@ -2278,143 +2284,56 @@ lets_expect! {
         }
     }
 
-    // What the stdout holds and whether the child has ended share the
-    // branch of a look that reads the end of the stdout, so a running child
-    // and one that has ended are crossed in full, save the stdouts with a
-    // read in their middle that gives nothing, where a comment names the
-    // child left out. A child that ends during the first read is opened
-    // only where a read finds the end of what is written: with the other
-    // stdouts no read finds it before the result, so the end of the child
-    // decides nothing there.
-    expect(received(output, writer)) as a_line_received_within_a_deadline {
-        let output = Output::ALineThenNothing;
-        let writer = Writer::Running;
-        to is_the_line_after_one_read {
-            equal(Received { gave: Ok("a".to_owned()), reads: 1 })
-        }
-        when the_child_has_ended {
-            let writer = Writer::Ended;
-            to is_the_line_after_one_read {
-                equal(Received { gave: Ok("a".to_owned()), reads: 1 })
-            }
-        }
-        when bytes_without_a_line_follow_it_past_the_deadline {
-            let output = Output::ALineThenBytesPastTheDeadline;
-            to is_the_line_after_one_read {
-                equal(Received { gave: Ok("a".to_owned()), reads: 1 })
-            }
-            when the_child_has_ended {
-                let writer = Writer::Ended;
-                to is_the_line_after_one_read {
-                    equal(Received { gave: Ok("a".to_owned()), reads: 1 })
-                }
-            }
-        }
-        when it_comes_after_two_reads_of_other_bytes {
-            let output = Output::ALineAfterTwoReads;
-            to is_the_line_after_the_read_that_brings_it {
-                equal(Received { gave: Ok("a".to_owned()), reads: 3 })
-            }
-            when the_child_has_ended {
-                let writer = Writer::Ended;
-                to is_the_line_after_the_read_that_brings_it {
-                    equal(Received { gave: Ok("a".to_owned()), reads: 3 })
-                }
-            }
-        }
-        when it_comes_after_an_interrupted_read {
-            let output = Output::ALineAfterAnInterruptedRead;
-            // For a running child an interrupted read is a read of nothing.
-            when the_child_has_ended {
-                let writer = Writer::Ended;
-                to is_the_line_after_the_read_that_brings_it {
-                    equal(Received { gave: Ok("a".to_owned()), reads: 2 })
-                }
-            }
-        }
-        when it_comes_after_the_end_of_what_is_written {
-            let output = Output::ALineAfterTheEndOfWhatIsWritten;
-            // For a running child the end of what is written is a read of
-            // nothing, and a child that has ended writes nothing more.
-            when the_child_ends_during_the_first_read {
-                let writer = Writer::EndsDuringTheFirstRead;
-                to is_the_line_after_the_read_that_brings_it {
-                    equal(Received { gave: Ok("a".to_owned()), reads: 2 })
-                }
-            }
-        }
-        when no_line_comes {
-            let output = Output::Nothing;
-            to is_an_error_with_the_step_once_the_deadline_passed {
-                equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
-            }
-            when the_child_has_ended {
-                let writer = Writer::Ended;
-                to is_an_error_with_the_end_of_the_child_after_one_read {
-                    equal(Received { gave: Err("the answer: the child ended with status 0 without that line".to_owned()), reads: 1 })
-                }
-            }
-            when the_child_ends_during_the_first_read {
-                let writer = Writer::EndsDuringTheFirstRead;
-                to is_an_error_with_the_end_of_the_child_after_the_read_that_follows_its_end {
-                    equal(Received { gave: Err("the answer: the child ended with status 0 without that line".to_owned()), reads: 2 })
-                }
-            }
-            when bytes_without_a_line_come_past_the_deadline {
-                let output = Output::BytesPastTheDeadline;
-                to is_an_error_with_the_step_once_the_deadline_passed {
-                    equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
-                }
-                when the_child_has_ended {
-                    let writer = Writer::Ended;
-                    to is_an_error_with_the_step_once_the_deadline_passed {
-                        equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
-                    }
-                }
-            }
-        }
-    }
-
-    expect(the_sent_lines_of(stdout)) as the_sent_lines_of_a_stdout {
+    expect(the_sent_lines_of(&format!("{}{}", WRITES, stdout))) as the_sent_lines_of_a_stdout {
         let stdout = "\nSENT a\n";
-        to are_the_same_for_an_ending_and_for_reads_of_one_line { equal((vec!["a".to_owned()], vec!["a".to_owned()])) }
+        to are_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()]))) }
         when a_carriage_return_ends_a_line {
             let stdout = "\nSENT a\r\n";
             to keep_it_in_the_line_for_both {
-                equal((vec!["a\r".to_owned()], vec!["a\r".to_owned()]))
+                equal(Ended::Returned((vec!["a\r".to_owned()], vec!["a\r".to_owned()])))
             }
         }
         when a_carriage_return_is_inside_a_line {
             let stdout = "\nSENT a\rb\n";
             to keep_it_in_the_line_for_both {
-                equal((vec!["a\rb".to_owned()], vec!["a\rb".to_owned()]))
+                equal(Ended::Returned((vec!["a\rb".to_owned()], vec!["a\rb".to_owned()])))
             }
         }
         when the_last_line_has_no_line_break {
             let stdout = "\nSENT a\nSENT b";
             to take_no_line_from_its_bytes_for_both {
-                equal((vec!["a".to_owned()], vec!["a".to_owned()]))
+                equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()])))
             }
         }
     }
 
-    expect(process::reported(std::process::ExitStatus::default(), stdout, Vec::new())) as the_observation_in_the_stdout_of_a_child_that_exited_with_status_0 {
+    expect(the_sent_lines_of(WRITES_PAST_A_PIPE)) as a_line_sent_after_more_lines_than_a_pipe_holds {
+        to is_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()]))) }
+    }
+
+    expect(an_answer(None, &format!("{}{}", WRITES, stdout))) as the_observation_in_the_stdout_of_a_child_that_exited_with_status_0 {
         let stdout = "\nOBSERVED 7\n";
         to is_the_rest_of_its_line {
-            equal(Ok::<Report, String>(Report { observation: "7".to_owned(), stderr_lines: vec![] }))
+            equal(Ended::Returned(Ok(Report { observation: "7".to_owned(), stderr_lines: vec![] })))
         }
         when a_carriage_return_ends_its_line {
             let stdout = "\nOBSERVED 7\r\n";
             to keeps_the_carriage_return {
-                equal(Ok::<Report, String>(Report { observation: "7\r".to_owned(), stderr_lines: vec![] }))
+                equal(Ended::Returned(Ok(Report { observation: "7\r".to_owned(), stderr_lines: vec![] })))
             }
         }
         when its_line_has_no_line_break {
             let stdout = "\nOBSERVED 7";
             to is_missing {
-                equal(Err::<Report, String>("exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+                equal(Ended::Returned(Err(format!("the child that plays {:?} in process_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []", format!("{}{}", WRITES, stdout)))))
             }
         }
+    }
+
+    expect(the_place_sent_by_a_child_held_in(&place)) as the_place_of_a_held_child {
+        let place = PathBuf::from("/a place/of the child");
+        to is_the_path_it_was_given { equal(Ended::Returned(Ok(format!("{:?}", place)))) }
+        // A path that is not UTF-8 is opened in on_unix.
     }
 
     expect(an_answer(limit, &case)) as the_answer_of_a_fresh_process {
@@ -2653,10 +2572,10 @@ lets_expect! {
 #[cfg(unix)]
 mod on_unix {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
 
     lets_expect! {
-        expect(process::reported(std::process::ExitStatus::from_raw(6), "\nOBSERVED 7\n", vec!["a line".to_owned()])) as the_report_of_a_child {
+        expect(process::reported(std::process::ExitStatus::from_raw(6), &["".to_owned(), "OBSERVED 7".to_owned()], vec!["a line".to_owned()])) as the_report_of_a_child {
             when a_signal_ended_it_after_it_observed {
                 to is_a_failure_with_the_signal_its_observations_and_its_stderr {
                     equal(Err::<Report, String>("failed with signal: 6 (SIGABRT); it reported the observations [\"7\"]; its stderr: [\"a line\"]".to_owned()))
@@ -2664,7 +2583,7 @@ mod on_unix {
             }
         }
 
-        expect(process::ending(std::process::ExitStatus::from_raw(6), "\nOBSERVED 7\n\nSENT x\n", vec!["a line".to_owned()])) as the_ending_of_a_child {
+        expect(process::ending(std::process::ExitStatus::from_raw(6), &["".to_owned(), "OBSERVED 7".to_owned(), "".to_owned(), "SENT x".to_owned()], vec!["a line".to_owned()])) as the_ending_of_a_child {
             when a_signal_ended_it_after_it_observed_and_sent {
                 to has_no_exit_code_and_what_it_reported {
                     equal(Ok::<Ending, String>(Ending { exit_code: None, observation: Some("7".to_owned()), sent: vec!["x".to_owned()], stderr_lines: vec!["a line".to_owned()] }))
@@ -2680,6 +2599,13 @@ mod on_unix {
 
         expect(ended(|| { let mut holder = process::held("process_role", ANSWERING); holder.reach("ready"); holder.kill() })) as a_held_child_killed_by_its_leaf {
             to gives_no_exit_code { equal(Ended::Returned(None)) }
+        }
+
+        expect(the_place_sent_by_a_child_held_in(&place)) as the_place_of_a_held_child {
+            when it_is_not_utf_8 {
+                let place = PathBuf::from(OsStr::from_bytes(b"/caf\xff"));
+                to is_the_path_it_was_given { equal(Ended::Returned(Ok(format!("{:?}", place)))) }
+            }
         }
     }
 }
@@ -2792,45 +2718,6 @@ lets_expect! {
         when its_path_is_longer_than_a_socket_address_holds {
             let name = "d".repeat(120);
             to is_a_socket_at_its_path { equal(Ok(true)) }
-        }
-    }
-}
-
-/// A name of a directory that is UTF-8.
-#[cfg(target_os = "linux")]
-const UTF_8_NAME: &[u8] = b"named_";
-/// A name of a directory that is not UTF-8.
-#[cfg(target_os = "linux")]
-const NOT_UTF_8_NAME: &[u8] = b"caf\xff_";
-
-/// How `support::root::TempRoot::of` ends for a new directory below a root
-/// whose name begins with `prefix`, with its path in `Debug` form replaced
-/// by `<path>`.
-#[cfg(target_os = "linux")]
-fn a_root_of_a_directory_named(prefix: &[u8]) -> Ended<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let parent = TempRoot::new("support_root");
-    let directory = tempfile::Builder::new()
-        .prefix(OsStr::from_bytes(prefix))
-        .tempdir_in(parent.path())
-        .expect("a directory with that name");
-    let path = format!("{:?}", directory.path());
-    match ended(move || drop(TempRoot::of(directory))) {
-        Ended::Failed(message) => Ended::Failed(message.replace(&path, "<path>")),
-        returned => returned,
-    }
-}
-
-#[cfg(target_os = "linux")]
-lets_expect! {
-    expect(a_root_of_a_directory_named(prefix)) as a_root_of_a_temporary_directory {
-        let prefix = UTF_8_NAME;
-        to is_made { equal(Ended::Returned(())) }
-        when its_path_is_not_utf_8 {
-            let prefix = NOT_UTF_8_NAME;
-            to fails_with_its_path {
-                equal(Ended::Failed("the temporary directory <path> has a path that is not UTF-8; a specification writes the path of its root as text".to_owned()))
-            }
         }
     }
 }

@@ -1,0 +1,11 @@
+about = "a read of a holder takes a line that was in its channel once the step deadline passed"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_between_two_reads_of_the_time::to_is_an_error_with_the_step_although_the_line_came",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        seen_by(clock, limit, || Some(self.next.recv_timeout(left)))\n            .unwrap_or(Err(RecvTimeoutError::Timeout))\n"
+replace = "        self.next.recv_timeout(left)\n"

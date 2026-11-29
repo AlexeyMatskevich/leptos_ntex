@@ -1474,11 +1474,8 @@ mod filesystem {
         use crate::tests::support::process::{self, Holder};
         let limits =
             StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 64 + 16);
-        process::play(|case| {
-            let (mode, root) = case
-                .split_once(' ')
-                .expect("the case of the other process is `<mode> <root>`");
-            let root = PathBuf::from(root);
+        process::play(|mode| {
+            let root = process::place();
             let storage = install(&root, limits).unwrap();
             let guard = coordinate(Publisher::Bound(&storage)).unwrap();
             if mode == "crashing" {
@@ -1494,8 +1491,7 @@ mod filesystem {
         let root = TempRoot::new("static_storage_process");
         let storage = install(&root, limits).unwrap();
         let mode = if crash { "crashing" } else { "releasing" };
-        let mut holder =
-            process::held(&process::this_test(), &format!("{mode} {}", root.display()));
+        let mut holder = process::held_in(&root, &process::this_test(), mode);
         let held = holder.received("the other process holds the lease")?;
         if held != "STORAGE_HELD" {
             return Err(format!("the other process sent {held:?}"));

@@ -3127,21 +3127,20 @@ mod publication_process_specs {
     use std::io::Read;
 
     /// The case of a publisher process of the leaf: whether it pauses once
-    /// its metadata is committed, the segment of its page and its site root.
-    fn publisher(root: &Path, segment: &str, paused: bool) -> String {
+    /// its metadata is committed and the segment of its page.
+    fn publisher(segment: &str, paused: bool) -> String {
         let mode = if paused { "paused" } else { "running" };
-        format!("{mode} {segment} {}", root.display())
+        format!("{mode} {segment}")
     }
 
-    /// Plays the publisher process of `case`, as [`publisher`] writes it.
+    /// Plays the publisher process of `case`, as [`publisher`] writes it, in
+    /// the site root that its parent gave it.
     fn child(case: &str) -> io::Result<()> {
-        let mut words = case.splitn(3, ' ');
-        let (Some(mode), Some(segment), Some(root)) = (words.next(), words.next(), words.next())
-        else {
-            panic!("the case of a publisher is `<mode> <segment> <root>`, not {case:?}");
+        let Some((mode, segment)) = case.split_once(' ') else {
+            panic!("the case of a publisher is `<mode> <segment>`, not {case:?}");
         };
         let paused = mode == "paused";
-        let root = root.to_owned();
+        let root = process::place().to_string_lossy().into_owned();
         let path = Path::new(&root).join(format!("{segment}.html"));
         let _registration = paused.then(|| {
             crate::checkpoint::arm_blocking(
@@ -3207,7 +3206,7 @@ mod publication_process_specs {
 
     /// The publisher process of `segment` under `root`, a child of the leaf.
     fn held_publisher(root: &Path, segment: &str, paused: bool) -> Holder {
-        process::held(&process::this_test(), &publisher(root, segment, paused))
+        process::held_in(root, &process::this_test(), &publisher(segment, paused))
     }
 
     /// Whether `worker` reports `done` and then exits with status 0.

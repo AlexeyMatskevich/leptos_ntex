@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        .filter_map(|line| line.strip_prefix(OBSERVED))\n"
-replace = "        .filter_map(|line| line.strip_prefix(OBSERVED))\n        .filter(|observation| !observation.is_empty())\n"
+find = "    let observations = after(lines, OBSERVED);\n"
+replace = "    let mut observations = after(lines, OBSERVED);\n    observations.retain(|observation| !observation.is_empty());\n"

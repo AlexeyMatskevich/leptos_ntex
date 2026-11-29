@@ -9,8 +9,8 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    let status = launched.awaited(limit, &mut process)?;\n"
-replace = "    let status = launched\n        .awaited(limit, &mut process)\n        .unwrap_or_else(|why| fail(why));\n"
+find = "    let (status, lines) = launched.ended(limit, &mut process)?;\n"
+replace = "    let (status, lines) = launched\n        .ended(limit, &mut process)\n        .unwrap_or_else(|why| fail(why));\n"
 
 [[edit]]
 file = "tests/support/process.rs"

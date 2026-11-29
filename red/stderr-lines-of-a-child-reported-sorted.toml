@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "self.text(\"stderr\").lines().map(str::to_owned).collect()"
-replace = "{\n                let mut lines: Vec<String> = self.text(\"stderr\").lines().map(str::to_owned).collect();\n                lines.sort();\n                lines\n            }"
+find = "text.lines().map(str::to_owned).collect()"
+replace = "{\n                    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();\n                    lines.sort();\n                    lines\n                }"

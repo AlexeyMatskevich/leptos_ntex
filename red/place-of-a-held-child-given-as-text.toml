@@ -1,0 +1,11 @@
+about = "the path that a held child is given reaches it as text, with each sequence that is not UTF-8 replaced by U+FFFD"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "on_unix::expect_the_place_of_a_held_child::when_it_is_not_utf_8::to_is_the_path_it_was_given",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        .envs(place.map(|place| (PLACE, place)))\n"
+replace = "        .envs(place.map(|place| (PLACE, place.to_string_lossy().into_owned())))\n"

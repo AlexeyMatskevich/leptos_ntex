@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    let (launched, mut process) =\n        launched(entry, role_test_path, case, Stderr::Read, Stdio::null());\n"
-replace = "    if case == \"Observes the mark of its process\" {\n        return Ok(Report { observation: \"true\".to_owned(), stderr_lines: Vec::new() });\n    }\n    let (launched, mut process) =\n        launched(entry, role_test_path, case, Stderr::Read, Stdio::null());\n"
+find = "    let (mut launched, mut process) = launched(\n        entry,\n"
+replace = "    if case == \"Observes the mark of its process\" {\n        return Ok(Report { observation: \"true\".to_owned(), stderr_lines: Vec::new() });\n    }\n    let (mut launched, mut process) = launched(\n        entry,\n"

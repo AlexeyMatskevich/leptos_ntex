@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        sent: after(stdout, SENT),\n"
+find = "        sent: after(lines, SENT),\n"
 replace = "        sent: Vec::new(),\n"

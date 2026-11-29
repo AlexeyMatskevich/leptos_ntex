@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "self.text(\"stderr\").lines().map(str::to_owned).collect()"
-replace = "self.text(\"stderr\").lines().rev().map(str::to_owned).collect()"
+find = "text.lines().map(str::to_owned).collect()"
+replace = "text.lines().rev().map(str::to_owned).collect()"

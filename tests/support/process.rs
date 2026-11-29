@@ -11,11 +11,12 @@
 //! [`fresh`] gives the report of a child that exits with status 0,
 //! [`answered`] that report or why there is none, [`fresh_to_its_end`] how
 //! a child ended, and [`held`] a [`Holder`], a child that the leaf tells
-//! lines and whose sent lines it reads one at a time. The stdout of a child
-//! is a file, and so is its stderr unless the leaf refuses its writes; the
-//! parent reads them on the thread that waits, and this module starts no
-//! thread. A line of that stdout ends at `\n`: a carriage return is a
-//! character of its line, and the bytes after the last `\n` are no line.
+//! lines and whose sent lines it reads one at a time; [`held_in`] also gives
+//! the child a path, which it reads with [`place`]. The stdout of a child is
+//! a pipe, which a thread of this module reads from the start of the child
+//! to its end; its stderr is a file unless the leaf refuses its writes. A
+//! line of that stdout ends at `\n`: a carriage return is a character of its
+//! line, and the bytes after the last `\n` are no line.
 //!
 //! A leaf calls these from its own thread. They refuse a thread whose
 //! limits a run, a worker or a bounded step of `support::runtime` set, which
@@ -28,8 +29,10 @@
 use std::{
     fmt::{Debug, Display},
     fs::File,
-    io::{ErrorKind, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -41,6 +44,8 @@ use super::{
 
 /// The environment variable that carries the case to the child.
 const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
+/// The environment variable that carries the path of [`held_in`].
+const PLACE: &str = "LEPTOS_NTEX_PROCESS_PLACE";
 /// The prefix of the line that carries the observation of the child.
 const OBSERVED: &str = "OBSERVED ";
 /// The prefix of a line that the child sends.
@@ -49,9 +54,6 @@ const SENT: &str = "SENT ";
 /// write to it waits for a read, on the platforms of the tests, so no write
 /// to the stdin of a child blocks.
 const TOLD_BYTES: usize = 4096;
-/// The bytes of the stdout of a child that one look of [`received_within`]
-/// reads at most.
-const PORTION: usize = 8192;
 /// Why a holder still has its process: only its last wait takes it.
 const HELD: &str = "a holder keeps its process until its last wait";
 
@@ -94,10 +96,9 @@ pub enum Stderr {
 /// Re-executes this test binary as a child that plays `case` in the test
 /// `role_test_path`, waits until it exits, and returns its report, within
 /// the run limit that the environment gives `support::runtime`, which the
-/// child inherits. The child writes its stdout and stderr to files, which
-/// [`fresh`] reads once it has seen the child end; it neither waits for nor
-/// ends a process that the child started, and reads what such a process
-/// wrote to those files by then as written by the child.
+/// child inherits. Once it has seen the child end, [`fresh`] waits within
+/// the limit for the end of its stdout; it does not end a process that the
+/// child started.
 ///
 /// # Panics
 ///
@@ -119,6 +120,9 @@ pub enum Stderr {
 ///   of that attempt, and with `{child} exits: no progress within
 ///   {limit:?}, and its end is not seen within {limit:?} of the attempt to
 ///   kill it; its stderr: {lines:?}` otherwise;
+/// - when the stdout of the child that exited does not end within the
+///   limit, with `{child} closes its stdout: no progress within {limit:?};
+///   its stderr: {lines:?}`;
 /// - when the child exited with another status than 0, with `{child} failed
 ///   with {end}; it reported the observations {observations:?}; its stderr:
 ///   {lines:?}`, where `end` is `status {code}` for a status with a code and
@@ -180,35 +184,38 @@ fn answer(
     role_test_path: &str,
     case: &str,
 ) -> Result<Report, String> {
-    let (launched, mut process) =
-        launched(entry, role_test_path, case, Stderr::Read, Stdio::null());
-    let status = launched.awaited(limit, &mut process)?;
-    reported(status, &launched.text("stdout"), launched.stderr_lines())
+    let (mut launched, mut process) = launched(
+        entry,
+        None,
+        role_test_path,
+        case,
+        Stderr::Read,
+        Stdio::null(),
+    );
+    let (status, lines) = launched.ended(limit, &mut process)?;
+    reported(status, &lines, launched.stderr_lines())
         .map_err(|why| format!("{} {why}", launched.child))
 }
 
-/// The report of a child that ended with `status` and wrote `stdout` and
-/// `stderr_lines`, or the part of the refusal of [`fresh`] after `{child} `.
+/// The report of a child that ended with `status` and wrote the lines
+/// `lines` to its stdout and `stderr_lines`, or the part of the refusal of
+/// [`fresh`] after `{child} `.
 #[doc(hidden)]
 pub fn reported(
     status: ExitStatus,
-    stdout: &str,
+    lines: &[String],
     stderr_lines: Vec<String>,
 ) -> Result<Report, String> {
-    let lines = lines_of(stdout);
-    let observations: Vec<&str> = lines
-        .iter()
-        .filter_map(|line| line.strip_prefix(OBSERVED))
-        .collect();
+    let observations = after(lines, OBSERVED);
     if !status.success() {
         return Err(format!(
             "failed with {}; it reported the observations {observations:?}; its stderr: {stderr_lines:?}",
             end(status)
         ));
     }
-    match observations[..] {
+    match &observations[..] {
         [observation] => Ok(Report {
-            observation: observation.to_owned(),
+            observation: observation.clone(),
             stderr_lines,
         }),
         [] => Err(format!(
@@ -251,32 +258,33 @@ pub fn fresh_to_its_end_within(
     case: &str,
     stderr: Stderr,
 ) -> Ending {
-    let (launched, mut process) = launched(
+    let (mut launched, mut process) = launched(
         "fresh_to_its_end",
+        None,
         role_test_path,
         case,
         stderr,
         Stdio::null(),
     );
-    let status = launched
-        .awaited(limit, &mut process)
+    let (status, lines) = launched
+        .ended(limit, &mut process)
         .unwrap_or_else(|why| fail(why));
-    match ending(status, &launched.text("stdout"), launched.stderr_lines()) {
+    match ending(status, &lines, launched.stderr_lines()) {
         Ok(ending) => ending,
         Err(why) => fail(format!("{} {why}", launched.child)),
     }
 }
 
-/// How a child that ended with `status` and wrote `stdout` and
-/// `stderr_lines` ended, or the part of the refusal of
+/// How a child that ended with `status` and wrote the lines `lines` to its
+/// stdout and `stderr_lines` ended, or the part of the refusal of
 /// [`fresh_to_its_end`] after `{child} `.
 #[doc(hidden)]
 pub fn ending(
     status: ExitStatus,
-    stdout: &str,
+    lines: &[String],
     stderr_lines: Vec<String>,
 ) -> Result<Ending, String> {
-    let mut observations = after(stdout, OBSERVED);
+    let mut observations = after(lines, OBSERVED);
     if observations.len() > 1 {
         return Err(format!(
             "reported {} observations; a case reports one",
@@ -286,32 +294,17 @@ pub fn ending(
     Ok(Ending {
         exit_code: status.code(),
         observation: observations.pop(),
-        sent: after(stdout, SENT),
+        sent: after(lines, SENT),
         stderr_lines,
     })
 }
 
-/// The rest of each line of `text` that begins with `prefix`.
-fn after(text: &str, prefix: &str) -> Vec<String> {
-    lines_of(text)
-        .into_iter()
+/// The rest of each of `lines` that begins with `prefix`.
+fn after(lines: &[String], prefix: &str) -> Vec<String> {
+    lines
+        .iter()
         .filter_map(|line| Some(line.strip_prefix(prefix)?.to_owned()))
         .collect()
-}
-
-/// The lines of `stdout`, each as [`line_cut_from`] cuts it.
-fn lines_of(stdout: &str) -> Vec<String> {
-    let mut unread = stdout.as_bytes().to_vec();
-    std::iter::from_fn(|| line_cut_from(&mut unread)).collect()
-}
-
-/// Cuts the first line off `unread`: the bytes before its first `\n`, with
-/// each sequence that is not UTF-8 replaced by U+FFFD; they leave `unread`
-/// with that `\n`. `None` when `unread` holds no `\n`.
-fn line_cut_from(unread: &mut Vec<u8>) -> Option<String> {
-    let at = unread.iter().position(|&byte| byte == b'\n')?;
-    let line: Vec<u8> = unread.drain(..=at).collect();
-    Some(String::from_utf8_lossy(&line[..at]).into_owned())
 }
 
 /// `status {code}` for a status with a code, and the `Display` form of
@@ -323,20 +316,74 @@ fn end(status: ExitStatus) -> String {
     }
 }
 
-/// The files of the output of a started child.
+/// The output of a started child.
 struct Launched {
     /// `the child that plays {case:?} in {role_test_path}`.
     child: String,
     stderr: Stderr,
+    /// The directory of the stderr file.
     output: TempRoot,
+    stdout: Lines,
 }
 
-/// Starts a child that plays `case` in the test `role_test_path` for the
-/// function `entry` of this module, with `stderr` and `stdin`, after the
-/// checks of the thread that calls it; the files of its output and its
-/// process.
+/// The lines of the stdout of a child, which a thread reads to its end.
+struct Lines {
+    next: mpsc::Receiver<String>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl Lines {
+    fn of(source: impl Read + Send + 'static) -> Self {
+        let (lines, next) = mpsc::channel();
+        let reader = Some(thread::spawn(move || {
+            let mut source = BufReader::new(source);
+            let mut line = Vec::new();
+            while source
+                .read_until(b'\n', &mut line)
+                .expect("read the stdout of a child")
+                > 0
+                && line.pop() == Some(b'\n')
+                && lines.send(String::from_utf8_lossy(&line).into()).is_ok()
+            {
+                line.clear();
+            }
+        }));
+        Self { next, reader }
+    }
+
+    /// The next line, when it came within what is left of `limit` on
+    /// `clock`, as [`seen_by`] counts it.
+    fn next(&self, clock: &mut impl Clock, limit: Duration) -> Result<String, RecvTimeoutError> {
+        let left = limit.saturating_sub(clock.now());
+        seen_by(clock, limit, || Some(self.next.recv_timeout(left)))
+            .unwrap_or(Err(RecvTimeoutError::Timeout))
+    }
+
+    /// The lines that no read took, once the stdout ended within `limit`.
+    fn rest(&mut self, limit: Duration) -> Option<Vec<String>> {
+        let mut clock = Elapsed::started();
+        let mut rest = Vec::new();
+        loop {
+            match self.next(&mut clock, limit) {
+                Ok(line) => rest.push(line),
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if let Some(Err(panic)) = self.reader.take().map(thread::JoinHandle::join) {
+            std::panic::resume_unwind(panic);
+        }
+        Some(rest)
+    }
+}
+
+/// Starts a child that plays `case` in the test `role_test_path`, given
+/// `place` when it is named, for the function `entry` of this module, with
+/// `stderr` and `stdin`, after the checks of the thread that calls it; its
+/// output and its process.
 fn launched(
     entry: &str,
+    place: Option<&Path>,
     role_test_path: &str,
     case: &str,
     stderr: Stderr,
@@ -363,15 +410,17 @@ fn launched(
             Stdio::from(writing)
         }
     };
-    let process = match started(role_test_path, case, stdin, file("stdout"), errors) {
+    let mut process = match started(place, role_test_path, case, stdin, errors) {
         Ok(process) => process,
         Err(error) => fail(format!("{child} did not start: {error}")),
     };
+    let stdout = Lines::of(process.stdout.take().expect("a piped stdout"));
     (
         Launched {
             child,
             stderr,
             output,
+            stdout,
         },
         process,
     )
@@ -382,47 +431,40 @@ fn child(role_test_path: &str, case: &str) -> String {
     format!("the child that plays {case:?} in {role_test_path}")
 }
 
-/// Starts the test `role_test_path` of this binary with `case`.
+/// Starts the test `role_test_path` of this binary with `case` and, when it
+/// is named, `place`.
 #[allow(
     clippy::disallowed_methods,
     reason = "the one place where a test binary starts itself again"
 )]
 fn started(
+    place: Option<&Path>,
     role_test_path: &str,
     case: &str,
     stdin: Stdio,
-    stdout: File,
     stderr: Stdio,
 ) -> std::io::Result<Child> {
-    std::env::current_exe().and_then(|binary| {
-        Command::new(binary)
-            .args([
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-                "--",
-                role_test_path,
-            ])
-            .env(CASE, case)
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-    })
+    Command::new(std::env::current_exe()?)
+        .args(["--exact", "--nocapture", "--test-threads=1", "--"])
+        .arg(role_test_path)
+        .env(CASE, case)
+        .envs(place.map(|place| (PLACE, place)))
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
 }
 
 impl Launched {
-    /// The output file `name`, with each sequence of bytes that is not
-    /// UTF-8 replaced by U+FFFD.
-    fn text(&self, name: &str) -> String {
-        let bytes = std::fs::read(self.output.join(name)).expect("read an output file");
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
-    /// The lines of the stderr of the child; none under [`Stderr::Refused`].
+    /// The lines of the stderr of the child, with each sequence of bytes
+    /// that is not UTF-8 replaced by U+FFFD; none under [`Stderr::Refused`].
     fn stderr_lines(&self) -> Vec<String> {
         match self.stderr {
-            Stderr::Read => self.text("stderr").lines().map(str::to_owned).collect(),
+            Stderr::Read => {
+                let bytes = std::fs::read(self.output.join("stderr")).expect("read the stderr");
+                let text = String::from_utf8_lossy(&bytes);
+                text.lines().map(str::to_owned).collect()
+            }
             Stderr::Refused => Vec::new(),
         }
     }
@@ -436,20 +478,21 @@ impl Launched {
         )
     }
 
-    /// Fails the leaf with [`Launched::refusal`] of `why`.
-    fn refuse(&self, why: &str) -> ! {
-        fail(self.refusal(why))
-    }
-
     /// The end of `process`, the child, within `limit`, as
-    /// [`awaited_within`] waits; `Err` with [`Launched::refusal`] of the
-    /// step of its error.
-    fn awaited<P: Awaited<End = ExitStatus>>(
-        &self,
+    /// [`awaited_within`] waits, and then the lines of its stdout that no
+    /// read took, once that stdout ended within `limit`; `Err` with
+    /// [`Launched::refusal`] of the step that did not end.
+    fn ended<P: Awaited<End = ExitStatus>>(
+        &mut self,
         limit: Duration,
         process: &mut P,
-    ) -> Result<ExitStatus, String> {
-        awaited_within(&mut Elapsed::started(), limit, process).map_err(|step| self.refusal(&step))
+    ) -> Result<(ExitStatus, Vec<String>), String> {
+        let status = awaited_within(&mut Elapsed::started(), limit, process)
+            .map_err(|step| self.refusal(&step))?;
+        let lines = self.stdout.rest(limit).ok_or_else(|| {
+            self.refusal(&format!("closes its stdout: no progress within {limit:?}"))
+        })?;
+        Ok((status, lines))
     }
 }
 
@@ -464,40 +507,57 @@ impl Launched {
 /// It fails the leaf as [`fresh`] does, with `held` in place of `fresh`,
 /// on a thread that [`fresh`] refuses and when the child cannot be started.
 pub fn held(role_test_path: &str, case: &str) -> Holder {
-    holder(None, role_test_path, case)
+    holder(None, None, role_test_path, case)
+}
+
+/// [`held`] of a child to which [`place`] gives `place`.
+pub fn held_in(place: &Path, role_test_path: &str, case: &str) -> Holder {
+    holder(Some(place), None, role_test_path, case)
 }
 
 /// [`held`] with `step` instead of the step deadline, for a specification
 /// that names the deadline itself.
 #[doc(hidden)]
 pub fn held_within(step: Duration, role_test_path: &str, case: &str) -> Holder {
-    holder(Some(step), role_test_path, case)
+    holder(None, Some(step), role_test_path, case)
 }
 
-fn holder(step: Option<Duration>, role_test_path: &str, case: &str) -> Holder {
-    let (launched, mut process) =
-        launched("held", role_test_path, case, Stderr::Read, Stdio::piped());
+fn holder(
+    place: Option<&Path>,
+    step: Option<Duration>,
+    role_test_path: &str,
+    case: &str,
+) -> Holder {
+    let (launched, mut process) = launched(
+        "held",
+        place,
+        role_test_path,
+        case,
+        Stderr::Read,
+        Stdio::piped(),
+    );
     let stdin = process.stdin.take();
     holding(launched, process, stdin, step)
 }
 
 /// A [`Holder`] of `process` in place of a started child, with `step` as its
-/// step deadline and empty output files, for a specification of the holder.
+/// step deadline, `stdout` as its stdout and an empty stderr, for a
+/// specification of the holder.
 #[doc(hidden)]
 pub fn holder_of<P: Awaited<End = ExitStatus>>(
     process: P,
     step: Duration,
+    stdout: impl Read + Send + 'static,
     role_test_path: &str,
     case: &str,
 ) -> Holder<P> {
     let output = TempRoot::new("child");
-    for name in ["stdout", "stderr"] {
-        File::create(output.join(name)).expect("create an output file");
-    }
+    File::create(output.join("stderr")).expect("create an output file");
     let launched = Launched {
         child: child(role_test_path, case),
         stderr: Stderr::Read,
         output,
+        stdout: Lines::of(stdout),
     };
     holding(launched, process, None, Some(step))
 }
@@ -510,12 +570,10 @@ fn holding<P: Awaited<End = ExitStatus>>(
     stdin: Option<ChildStdin>,
     step: Option<Duration>,
 ) -> Holder<P> {
-    let stdout = File::open(launched.output.join("stdout")).expect("open an output file");
     Holder {
         launched,
         process: Some(process),
         stdin,
-        stdout: Stdout::of(stdout),
         told: 0,
         step,
     }
@@ -531,7 +589,6 @@ pub struct Holder<P: Awaited<End = ExitStatus> = Child> {
     /// The child, until the last wait of the holder takes it.
     process: Option<P>,
     stdin: Option<ChildStdin>,
-    stdout: Stdout<File>,
     /// The bytes that the child was told.
     told: usize,
     /// The step deadline that the leaf named, if it named one.
@@ -577,55 +634,77 @@ impl<P: Awaited<End = ExitStatus>> Holder<P> {
         }
     }
 
-    /// The next line that the child sent, read as the step `step` as
-    /// [`received_within`] reads it, within the step deadline.
+    /// The next line that the child sent, read as the step `step` within the
+    /// step deadline. `Err` with `{child} {step}: the child ended with {end}
+    /// without that line; its stderr: {lines:?}`, `{child}` and `end` as in
+    /// [`fresh`], when its stdout ended without it and the end of the child
+    /// is seen by then, and with `{child} {step}: no line within {limit:?};
+    /// its stderr: {lines:?}` otherwise.
     pub fn received(&mut self, step: &str) -> Result<String, String> {
+        self.received_on(&mut Elapsed::started(), step)
+    }
+
+    /// [`Holder::received`] on `clock`, for a specification that names the
+    /// clock itself.
+    #[doc(hidden)]
+    pub fn received_on(&mut self, clock: &mut impl Clock, step: &str) -> Result<String, String> {
         let limit = self.step();
         let process = self.process.as_mut().expect(HELD);
-        received_within(
-            &mut Elapsed::started(),
-            limit,
-            &mut self.stdout,
-            process,
-            step,
-        )
+        let ended = loop {
+            match self.launched.stdout.next(clock, limit) {
+                Ok(line) => {
+                    if let Some(sent) = line.strip_prefix(SENT) {
+                        return Ok(sent.to_owned());
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => break None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    break seen_by(clock, limit, || process.ended().map(end));
+                }
+            }
+        };
+        Err(self.launched.refusal(&match ended {
+            Some(end) => format!("{step}: the child ended with {end} without that line"),
+            None => format!("{step}: no line within {limit:?}"),
+        }))
     }
 
     /// A step of preparation: the next line that the child sent is `line`.
     ///
     /// # Panics
     ///
-    /// It fails the leaf as [`Holder::refuse`] does, with the error of
-    /// [`Holder::received`] for the step `sends {line:?}`, or with `sends
-    /// {line:?}: it sent {other:?}` when the line is another one.
+    /// It fails the leaf with the error of [`Holder::received`] for the step
+    /// `sends {line:?}`, or as [`Holder::refuse`] does with `sends {line:?}:
+    /// it sent {other:?}` when the line is another one.
     pub fn reach(&mut self, line: &str) {
         let step = format!("sends {line:?}");
         match self.received(&step) {
             Ok(sent) if sent == line => {}
             Ok(sent) => self.refuse(format!("{step}: it sent {sent:?}")),
-            Err(why) => self.refuse(why),
+            Err(why) => fail(why),
         }
     }
 
     /// Fails the leaf through `support::runtime::fail` with `{child} {why};
     /// its stderr: {lines:?}`, where `{child}` is as in [`fresh`].
     pub fn refuse(&self, why: String) -> ! {
-        self.launched.refuse(&why)
+        fail(self.launched.refusal(&why))
     }
 
-    /// Closes the stdin of the child and waits for its end within the step
-    /// deadline; its exit code, `None` when a signal ended it.
+    /// Closes the stdin of the child and waits for its end and for the end
+    /// of its stdout, each within the step deadline; its exit code, `None`
+    /// when a signal ended it.
     ///
     /// # Panics
     ///
-    /// When it has not seen the end by then, it fails the leaf as [`fresh`]
-    /// does for its limit, with the step deadline as the limit.
+    /// When it has not seen either end by then, it fails the leaf as
+    /// [`fresh`] does for its limit, with the step deadline as the limit.
     pub fn end(mut self) -> Option<i32> {
         drop(self.stdin.take());
         let limit = self.step();
         let mut process = self.last_wait().expect(HELD);
-        match self.launched.awaited(limit, &mut process) {
-            Ok(status) => status.code(),
+        match self.launched.ended(limit, &mut process) {
+            Ok((status, _)) => status.code(),
             Err(why) => fail(why),
         }
     }
@@ -660,104 +739,6 @@ impl<P: Awaited<End = ExitStatus>> Drop for Holder<P> {
             self.refuse(step);
         }
     }
-}
-
-/// The stdout of a child, as [`received_within`] reads it.
-#[doc(hidden)]
-pub struct Stdout<R> {
-    source: R,
-    /// The bytes read after the last line that a look cut.
-    unread: Vec<u8>,
-}
-
-/// What one read of a portion of a [`Stdout`] found.
-enum Portion {
-    /// Bytes, now with those read before.
-    Read,
-    /// The end of the source: no bytes are there by now.
-    AtTheEnd,
-    /// Nothing, as the read was interrupted.
-    Interrupted,
-}
-
-impl<R: Read> Stdout<R> {
-    /// The stdout read from `source`, of which nothing is read yet.
-    pub fn of(source: R) -> Self {
-        Self {
-            source,
-            unread: Vec::new(),
-        }
-    }
-
-    /// One look of [`received_within`] for a line that `process` sent as
-    /// the step `step`.
-    fn look<P: Awaited<End = ExitStatus>>(
-        &mut self,
-        process: &mut P,
-        step: &str,
-    ) -> Option<Result<String, String>> {
-        if let Some(line) = self.next_sent() {
-            return Some(Ok(line));
-        }
-        let ended = process.ended();
-        let portion = self.portion();
-        if let Some(line) = self.next_sent() {
-            return Some(Ok(line));
-        }
-        match (portion, ended) {
-            (Portion::AtTheEnd, Some(status)) => Some(Err(format!(
-                "{step}: the child ended with {} without that line",
-                end(status)
-            ))),
-            _ => None,
-        }
-    }
-
-    /// The rest of the next line among those read that begins with
-    /// `SENT `; the lines before it are dropped.
-    fn next_sent(&mut self) -> Option<String> {
-        while let Some(line) = line_cut_from(&mut self.unread) {
-            if let Some(text) = line.strip_prefix(SENT) {
-                return Some(text.to_owned());
-            }
-        }
-        None
-    }
-
-    /// Reads at most [`PORTION`] bytes with one read of the source.
-    fn portion(&mut self) -> Portion {
-        let mut portion = [0; PORTION];
-        match self.source.read(&mut portion) {
-            Ok(0) => Portion::AtTheEnd,
-            Ok(read) => {
-                self.unread.extend_from_slice(&portion[..read]);
-                Portion::Read
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => Portion::Interrupted,
-            Err(error) => panic!("read an output file: {error}"),
-        }
-    }
-}
-
-/// The next line that `process` sent to `stdout`, read as the step `step`
-/// within `limit` on `clock`, as [`seen_by`] looks: each look takes the
-/// lines read before it, then sees whether `process` has ended, then reads
-/// at most 8192 bytes with one read and takes the lines they complete.
-/// `Err` with `{step}: no line within {limit:?}` when none is seen by then,
-/// and with `{step}: the child ended with {end} without that line`, `end`
-/// as in [`fresh`], when a look that saw `process` ended reads the end of
-/// `stdout` without that line.
-#[doc(hidden)]
-pub fn received_within<R: Read, P: Awaited<End = ExitStatus>>(
-    clock: &mut impl Clock,
-    limit: Duration,
-    stdout: &mut Stdout<R>,
-    process: &mut P,
-    step: &str,
-) -> Result<String, String> {
-    let deadline = clock.now().saturating_add(limit);
-    seen_by(clock, deadline, || stdout.look(process, step))
-        .unwrap_or_else(|| Err(format!("{step}: no line within {limit:?}")))
 }
 
 /// The clock on which [`seen_by`] and [`awaited_within`] wait.
@@ -901,6 +882,19 @@ pub fn this_test() -> String {
 /// the parent.
 pub fn case() -> Option<String> {
     std::env::var(CASE).ok()
+}
+
+/// In a child of [`held_in`]: the path that its parent gave it.
+///
+/// # Panics
+///
+/// In another process, it fails the leaf with `place is called in a process
+/// that was given no place`.
+pub fn place() -> PathBuf {
+    std::env::var_os(PLACE).map_or_else(
+        || fail("place is called in a process that was given no place".to_owned()),
+        PathBuf::from,
+    )
 }
 
 /// In a child: runs `scenario` for its case and ends the child with

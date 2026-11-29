@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        sent: after(stdout, SENT),\n"
-replace = "        sent: after(stdout, SENT).into_iter().rev().collect(),\n"
+find = "        sent: after(lines, SENT),\n"
+replace = "        sent: after(lines, SENT).into_iter().rev().collect(),\n"

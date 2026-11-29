@@ -1,0 +1,11 @@
+about = "the end of a child goes on when its stdout stays open past the limit"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_held_process_whose_stdout_stays_open_after_its_end::to_fails_the_leaf_as_the_leaf_ends_it_without_a_kill",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "                Err(RecvTimeoutError::Timeout) => return None,\n"
+replace = "                Err(RecvTimeoutError::Timeout) => return Some(rest),\n"

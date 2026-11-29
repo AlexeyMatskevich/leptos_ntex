@@ -1,0 +1,11 @@
+about = "the lines of the stdout of a child wait in a channel of one line, so a child that writes more than a pipe holds before its parent reads is not seen to end"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_line_sent_after_more_lines_than_a_pipe_holds::to_is_the_same_for_an_ending_and_for_reads_of_one_line",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let (lines, next) = mpsc::channel();\n"
+replace = "        let (lines, next) = mpsc::sync_channel(1);\n"

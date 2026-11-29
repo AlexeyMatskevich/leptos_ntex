@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "                return Some(text.to_owned());\n"
-replace = "                return Some(text.split(' ').next().unwrap_or_default().to_owned());\n"
+find = "                        return Ok(sent.to_owned());\n"
+replace = "                        return Ok(sent.split(' ').next().unwrap_or_default().to_owned());\n"

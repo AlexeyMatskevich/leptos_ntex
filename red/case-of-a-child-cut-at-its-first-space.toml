@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            .env(CASE, case)\n"
-replace = "            .env(CASE, case.split(' ').next().unwrap_or_default())\n"
+find = "        .env(CASE, case)\n"
+replace = "        .env(CASE, case.split(' ').next().unwrap_or_default())\n"

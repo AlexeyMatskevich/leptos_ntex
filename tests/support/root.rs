@@ -15,32 +15,15 @@ impl TempRoot {
     ///
     /// # Panics
     ///
-    /// When the directory cannot be created, and as [`TempRoot::of`] does.
+    /// When the directory cannot be created.
     pub fn new(name: &str) -> Self {
         let prefix = format!("leptos_ntex_{name}_");
-        match tempfile::Builder::new().prefix(&prefix).tempdir() {
-            Ok(directory) => Self::of(directory),
+        let root = match tempfile::Builder::new().prefix(&prefix).tempdir() {
+            Ok(directory) => Self(Arc::new(directory)),
             Err(error) => {
                 panic!("cannot create a temporary directory with the prefix {prefix}: {error}")
             }
-        }
-    }
-
-    /// The root of `directory`.
-    ///
-    /// # Panics
-    ///
-    /// When the path of `directory` is not UTF-8, with `the temporary
-    /// directory {path:?} has a path that is not UTF-8; a specification
-    /// writes the path of its root as text`.
-    #[doc(hidden)]
-    pub fn of(directory: tempfile::TempDir) -> Self {
-        assert!(
-            directory.path().to_str().is_some(),
-            "the temporary directory {:?} has a path that is not UTF-8; a specification writes the path of its root as text",
-            directory.path()
-        );
-        let root = Self(Arc::new(directory));
+        };
         super::runtime::keep(&root);
         root
     }
