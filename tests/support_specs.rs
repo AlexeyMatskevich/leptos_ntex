@@ -3,7 +3,8 @@
 //! snapshots of `support::http`, the assertion over unordered collections of
 //! `support::collection`, the peers of `support::wire`, the WebSocket
 //! frames of `support::ws`, the bounded blocking work and attempts of
-//! `support::blocking`, and the child processes of `support::process`.
+//! `support::blocking`, the child processes of `support::process`, and the
+//! FIFOs of `support::fifo`.
 
 mod support;
 
@@ -39,7 +40,9 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{
-    blocking::{Attempt, Contention, attempt_while_held, bounded},
+    blocking::{
+        Attempt, Contention, answered, attempt_while_each_held, attempt_while_held, bounded,
+    },
     gate::gate,
     http::{self, Call, Head, Snapshot},
     process::{self, Ending, Report},
@@ -315,6 +318,38 @@ fn blocking_work(work: BlockingWork) -> Ended<u8> {
         bounded("the work", move || match work {
             BlockingWork::Returns => 7,
             BlockingWork::Panics => std::panic::resume_unwind(Box::new("the work fails")),
+        })
+    })
+}
+
+/// What work whose answer a leaf reads does.
+#[derive(Clone, Copy, Debug)]
+enum AnsweredWork {
+    /// Returns 7.
+    Returns,
+    /// Does not return.
+    DoesNotReturn,
+    /// Panics with the message `the work fails`.
+    Panics,
+}
+
+/// How [`answered`] ends for `work`, in a run whose steps have a step
+/// deadline of `STEP_MS`. Work that does not return keeps its pass until
+/// the run ends.
+fn an_answer_of(work: AnsweredWork) -> Ended<Result<u8, String>> {
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || {
+            with_step_deadline_ms(STEP_MS, async move {
+                let (_gate, pass) = gate();
+                answered("the answered work", move || match work {
+                    AnsweredWork::Returns => 7,
+                    AnsweredWork::DoesNotReturn => {
+                        pass.through_blocking();
+                        7
+                    }
+                    AnsweredWork::Panics => std::panic::resume_unwind(Box::new("the work fails")),
+                })
+            })
         })
     })
 }
@@ -960,6 +995,55 @@ fn an_attempt(while_held: WhileHeld, after_the_release: AfterTheRelease) -> Ende
     })
 }
 
+/// The holders, of two, whose locks an attempt finds held, in its order.
+#[derive(Clone, Copy, Debug)]
+enum Announces {
+    TheFirstThenTheSecond,
+    TheSecondThenTheFirst,
+    OnlyTheSecond,
+    Neither,
+}
+
+/// What a leaf sees of an attempt over two holders: the positions that
+/// [`attempt_while_each_held`] returns, and which holders were alive when
+/// the attempt started and each time it went on after an announcement.
+#[derive(Debug, PartialEq)]
+struct OverTwoHolders {
+    announced: Vec<usize>,
+    alive: Vec<[bool; 2]>,
+}
+
+/// How [`attempt_while_each_held`] ends for an attempt over two holders
+/// that announces the holders that `announces` names.
+fn an_attempt_over_two_holders(announces: Announces) -> OverTwoHolders {
+    let first = Arc::new(AtomicBool::new(true));
+    let second = Arc::new(AtomicBool::new(true));
+    let seen = [Arc::clone(&first), Arc::clone(&second)];
+    let order: &'static [usize] = match announces {
+        Announces::TheFirstThenTheSecond => &[0, 1],
+        Announces::TheSecondThenTheFirst => &[1, 0],
+        Announces::OnlyTheSecond => &[1],
+        Announces::Neither => &[],
+    };
+    let (announced, alive) = attempt_while_each_held(
+        [Holder(first), Holder(second)],
+        move |contentions: [Contention; 2]| {
+            let now = || seen.each_ref().map(|holder| holder.load(Ordering::SeqCst));
+            let mut contentions = contentions.map(Some);
+            let mut alive = vec![now()];
+            for &holder in order {
+                contentions[holder]
+                    .take()
+                    .expect("one announcement per holder")
+                    .found();
+                alive.push(now());
+            }
+            alive
+        },
+    );
+    OverTwoHolders { announced, alive }
+}
+
 /// The step deadline of the runs whose root future sets a deadline of its
 /// own for its steps with `with_step_deadline_ms`, in milliseconds; their
 /// run limit is twice that.
@@ -1462,6 +1546,21 @@ lets_expect! {
         }
     }
 
+    expect(an_answer_of(work)) as the_answer_of_blocking_work {
+        let work = AnsweredWork::Returns;
+        to is_its_value { equal(Ended::Returned(Ok(7))) }
+        when it_does_not_return_within_the_step_deadline {
+            let work = AnsweredWork::DoesNotReturn;
+            to is_an_error_with_the_name_of_the_step {
+                equal(Ended::Returned(Err("the answered work: no progress within 2s".to_owned())))
+            }
+        }
+        when it_panics {
+            let work = AnsweredWork::Panics;
+            to fails_with_its_own_message { equal(Ended::Failed("the work fails".to_owned())) }
+        }
+    }
+
     expect(a_case(called_on, limit, role, &case)) as a_case_played_in_a_fresh_process {
         let called_on = CalledOn::TheThreadOfTheLeaf;
         let limit: Option<Duration> = None;
@@ -1958,6 +2057,31 @@ lets_expect! {
         when it_panics {
             let while_held = WhileHeld::Panics;
             to fails_with_its_own_message { equal(Ended::Failed("the attempt fails".to_owned())) }
+        }
+    }
+
+    expect(an_attempt_over_two_holders(announces)) as an_attempt_made_while_two_holders_are_alive {
+        let announces = Announces::TheFirstThenTheSecond;
+        to releases_each_holder_it_announces_and_keeps_the_other_alive {
+            equal(OverTwoHolders { announced: vec![0, 1], alive: vec![[true, true], [false, true], [false, false]] })
+        }
+        when it_announces_the_second_holder_first {
+            let announces = Announces::TheSecondThenTheFirst;
+            to releases_each_holder_it_announces_and_keeps_the_other_alive {
+                equal(OverTwoHolders { announced: vec![1, 0], alive: vec![[true, true], [true, false], [false, false]] })
+            }
+        }
+        when it_announces_only_the_second_holder {
+            let announces = Announces::OnlyTheSecond;
+            to releases_the_second_holder_alone {
+                equal(OverTwoHolders { announced: vec![1], alive: vec![[true, true], [true, false]] })
+            }
+        }
+        when it_announces_neither_holder {
+            let announces = Announces::Neither;
+            to returns_with_both_holders_alive {
+                equal(OverTwoHolders { announced: vec![], alive: vec![[true, true]] })
+            }
         }
     }
 
@@ -4340,6 +4464,105 @@ lets_expect! {
                     then: AfterTheBytes::Fails(ErrorKind::ConnectionReset),
                     read_after: 200,
                 }))
+            }
+        }
+    }
+}
+
+/// What makes the FIFO of [`a_fifo_made`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Maker {
+    /// `support::fifo::fifo`, in the process of the leaf.
+    TheProcess,
+    /// `mkfifo` run by `sh` under this umask.
+    MkfifoUnderTheUmask(&'static str),
+    /// A program that does not exist.
+    AMissingProgram,
+    /// `sh` that exits with status 3.
+    AFailingProgram,
+    /// `true`, which makes nothing.
+    AProgramThatMakesNothing,
+}
+
+/// Whether the entry that `maker` and `support::fifo` make with the mode
+/// `mode` is a FIFO, and its permission bits; or the message of the
+/// failure, with the path of the FIFO written as `<path>`.
+#[cfg(unix)]
+fn a_fifo_made(maker: Maker, mode: u32) -> Ended<(bool, u32)> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::process::Command;
+    use support::fifo::{fifo, fifo_made_by};
+    let root = TempRoot::new("support_fifo");
+    let path = root.join("pipe");
+    let sh = |script: String| {
+        let mut sh = Command::new("sh");
+        sh.arg("-c").arg(script).arg("sh").arg(&path);
+        sh
+    };
+    let made = ended(|| {
+        match maker {
+            Maker::TheProcess => fifo(&path, mode),
+            Maker::MkfifoUnderTheUmask(umask) => fifo_made_by(
+                sh(format!("umask {umask}; exec mkfifo \"$1\"")),
+                &path,
+                mode,
+            ),
+            Maker::AMissingProgram => {
+                fifo_made_by(Command::new("leptos-ntex-no-such-program"), &path, mode)
+            }
+            Maker::AFailingProgram => fifo_made_by(sh("exit 3".to_owned()), &path, mode),
+            Maker::AProgramThatMakesNothing => fifo_made_by(Command::new("true"), &path, mode),
+        }
+        let status = std::fs::symlink_metadata(&path).expect("the status of the FIFO");
+        (
+            status.file_type().is_fifo(),
+            status.permissions().mode() & 0o7777,
+        )
+    });
+    match made {
+        Ended::Failed(message) => {
+            Ended::Failed(message.replace(&path.display().to_string(), "<path>"))
+        }
+        returned => returned,
+    }
+}
+
+#[cfg(unix)]
+lets_expect! {
+    expect(a_fifo_made(maker, mode)) as a_fifo_of_a_fixture {
+        let maker = Maker::TheProcess;
+        let mode = 0o600;
+        to has_the_mode_it_was_given { equal(Ended::Returned((true, 0o600))) }
+        when it_is_made_under_a_umask_that_takes_every_permission {
+            let maker = Maker::MkfifoUnderTheUmask("0777");
+            to has_the_mode_it_was_given { equal(Ended::Returned((true, 0o600))) }
+            when the_mode_lets_the_group_read {
+                let mode = 0o640;
+                to has_the_mode_it_was_given { equal(Ended::Returned((true, 0o640))) }
+            }
+        }
+        when it_is_made_under_a_umask_that_takes_no_permission {
+            let maker = Maker::MkfifoUnderTheUmask("0000");
+            let mode = 0o400;
+            to has_the_mode_it_was_given { equal(Ended::Returned((true, 0o400))) }
+        }
+        when the_program_does_not_exist {
+            let maker = Maker::AMissingProgram;
+            to fails_with_the_path_and_the_error_of_the_start {
+                equal(Ended::Failed("the FIFO fixture at <path>: cannot start \"leptos-ntex-no-such-program\": No such file or directory (os error 2)".to_owned()))
+            }
+        }
+        when the_program_exits_with_a_failure {
+            let maker = Maker::AFailingProgram;
+            to fails_with_the_path_and_the_status {
+                equal(Ended::Failed("the FIFO fixture at <path>: \"sh\" exited with exit status: 3".to_owned()))
+            }
+        }
+        when the_program_makes_nothing {
+            let maker = Maker::AProgramThatMakesNothing;
+            to fails_with_the_path_and_the_error_of_the_mode {
+                equal(Ended::Failed("the FIFO fixture at <path>: cannot set its mode to 600: No such file or directory (os error 2)".to_owned()))
             }
         }
     }

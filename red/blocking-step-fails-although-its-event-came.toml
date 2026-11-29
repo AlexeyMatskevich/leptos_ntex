@@ -1,13 +1,14 @@
-about = "a blocking step of the stand fails by its deadline even when its event came"
+about = "a blocking step of the stand reaches its deadline even when its event came"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_blocking_work_of_a_leaf::to_returns_its_value",
     "expect_an_attempt_made_while_a_holder_is_alive::to_reports_that_it_completed_under_the_hold",
     "expect_an_attempt_made_while_a_holder_is_alive::when_it_finds_its_lock_held::to_reports_that_it_waited_and_went_on_after_the_release",
+    "expect_the_answer_of_blocking_work::to_is_its_value",
 ]
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "        Ok(event) => event,\n        Err(RecvTimeoutError::Timeout) => no_progress(step, deadline),\n"
-replace = "        Ok(_) => no_progress(step, deadline),\n        Err(RecvTimeoutError::Timeout) => no_progress(step, deadline),\n"
+find = "        Ok(event) => Ok(event),\n        Err(RecvTimeoutError::Timeout) => Err(stalled(step, deadline)),\n"
+replace = "        Ok(_) => Err(stalled(step, deadline)),\n        Err(RecvTimeoutError::Timeout) => Err(stalled(step, deadline)),\n"

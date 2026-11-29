@@ -165,8 +165,10 @@ header names or the end of a connection, takes a peer of
 `tests/support/wire.rs`: `MemoryPeer` without a port or a kernel, `TcpPeer`
 when the property is how a real connection ends. `tests/support/h2.rs` is the
 peer of HTTP/2 and `tests/support/ws.rs` reads WebSocket frames over the peers
-of HTTP/1. `tests/support/blocking.rs` bounds blocking work and observes an
-attempt made while a holder is alive, and `tests/support/process.rs` gives a
+of HTTP/1. `tests/support/blocking.rs` bounds blocking work, gives its
+answer as a `Result` with `answered`, and observes an attempt made while
+holders are alive; `tests/support/fifo.rs` makes each FIFO of a fixture with
+the mode that the fixture names; and `tests/support/process.rs` gives a
 case a fresh process, as a report, as its end or as a child that the leaf
 holds; it is the one way a test binary starts itself again.
 

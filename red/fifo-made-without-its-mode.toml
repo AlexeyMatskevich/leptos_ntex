@@ -1,0 +1,13 @@
+about = "a FIFO of a fixture keeps the permissions that the umask of its maker gives"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_fifo_of_a_fixture::when_it_is_made_under_a_umask_that_takes_every_permission::to_has_the_mode_it_was_given",
+    "expect_a_fifo_of_a_fixture::when_it_is_made_under_a_umask_that_takes_every_permission::when_the_mode_lets_the_group_read::to_has_the_mode_it_was_given",
+    "expect_a_fifo_of_a_fixture::when_it_is_made_under_a_umask_that_takes_no_permission::to_has_the_mode_it_was_given",
+]
+
+[[edit]]
+file = "tests/support/fifo.rs"
+find = "    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap_or_else(|error| {\n        panic!(\n            \"the FIFO fixture at {}: cannot set its mode to {mode:o}: {error}\",\n            path.display()\n        )\n    });\n"
+replace = "    let _ = (mode, fs::Permissions::from_mode);\n"

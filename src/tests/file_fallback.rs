@@ -3320,18 +3320,6 @@ mod lookup {
         }
     }
 
-    /// Makes a FIFO at `path`.
-    fn make_fifo(path: &Path) {
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(path)
-                .status()
-                .unwrap()
-                .success(),
-            "FIFO fixture must be created"
-        );
-    }
-
     /// Takes every permission from `path`; the guard gives them back.
     fn without_permissions(path: &Path) -> RestoreMode {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
@@ -3391,7 +3379,7 @@ mod lookup {
             Storage::OverlongName => &overlong,
             Storage::Directory => "folder",
             Storage::LinkToAFifo => {
-                make_fifo(&served.join("pipe"));
+                crate::tests::support::fifo::fifo(&served.join("pipe"), 0o600);
                 std::os::unix::fs::symlink("pipe", served.join("link.js")).unwrap();
                 "link.js"
             }
@@ -3437,7 +3425,7 @@ mod lookup {
                         std::os::unix::fs::symlink("go.html", served.join("app.js.br")).unwrap();
                     }
                     Sibling::LinkToAFifo => {
-                        make_fifo(&served.join("pipe"));
+                        crate::tests::support::fifo::fifo(&served.join("pipe"), 0o600);
                         std::os::unix::fs::symlink("pipe", served.join("app.js.br")).unwrap();
                     }
                 }

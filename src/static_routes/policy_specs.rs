@@ -1029,11 +1029,10 @@ mod route_list {
                 }
             };
             // A binding that locks a runtime twice waits without end.
-            let bound =
-                crate::tests::returned_in_time(move || outcome(first.configure_routes(&listings)))
-                    .ok_or_else(|| {
-                        "the binding through the listings has not returned".to_owned()
-                    })?;
+            let bound = crate::tests::support::blocking::answered(
+                "the binding through the listings returns",
+                move || outcome(first.configure_routes(&listings)),
+            )?;
             let later = generators
                 .iter()
                 .map(|generator| outcome(other.configure_generator(generator)))

@@ -1,8 +1,9 @@
-about = "a panic of bounded blocking work is reported as a step that did not happen"
+about = "a panic of blocking work of a leaf is reported as a step that did not happen"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_blocking_work_of_a_leaf::when_it_panics::to_fails_with_its_own_message",
+    "expect_the_answer_of_blocking_work::when_it_panics::to_fails_with_its_own_message",
 ]
 
 [[edit]]

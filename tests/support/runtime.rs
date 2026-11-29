@@ -2,9 +2,10 @@
 //! scenario inside them.
 //!
 //! A named step ([`within`], [`Worker::finished`], `Gate::reached` and
-//! `Gate::reached_blocking` of `super::gate`, and `bounded` and
-//! `attempt_while_held` of `super::blocking`) waits with the step deadline
-//! and fails the leaf with a message that names the step. [`within`],
+//! `Gate::reached_blocking` of `super::gate`, and `answered`, `bounded`
+//! and `attempt_while_each_held` of `super::blocking`) waits with the step
+//! deadline and, when it reaches it, fails the leaf with a message that
+//! names the step; `answered` returns that message as `Err`. [`within`],
 //! through which the other async steps await, checks its deadline when its
 //! runtime polls it; the blocking steps wait on the thread that calls them.
 //! A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
@@ -13,7 +14,8 @@
 //! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states, and for the
 //! steps of one future by [`with_step_deadline_ms`].
 //!
-//! A step or a run that reaches its limit fails the leaf through [`fail`].
+//! A step other than `answered`, or a run, that reaches its limit fails the
+//! leaf through [`fail`].
 //!
 //! [`returned`] tells the one panic that a scenario expects of one of its
 //! threads from any other panic of that thread, and [`caught`] runs a
@@ -139,26 +141,33 @@ pub fn step_deadline() -> Duration {
 }
 
 /// Waits for the next message of `events` as the named step `step`, with
-/// the step deadline of the calling thread, and returns it.
-///
-/// # Panics
-///
-/// When no message comes within that deadline, it fails the leaf with
-/// [`no_progress`].
-pub(super) fn received<T>(step: &str, events: &mpsc::Receiver<T>) -> T {
+/// the step deadline of the calling thread: the message, or, when none
+/// comes within that deadline, `Err` with the message of [`no_progress`].
+pub(super) fn awaited<T>(step: &str, events: &mpsc::Receiver<T>) -> Result<T, String> {
     let deadline = step_deadline();
     match events.recv_timeout(deadline) {
-        Ok(event) => event,
-        Err(RecvTimeoutError::Timeout) => no_progress(step, deadline),
+        Ok(event) => Ok(event),
+        Err(RecvTimeoutError::Timeout) => Err(stalled(step, deadline)),
         Err(RecvTimeoutError::Disconnected) => {
             unreachable!("the thread of a step sends its event before it ends")
         }
     }
 }
 
+/// [`awaited`] that fails the leaf through [`fail`] instead of returning
+/// `Err`.
+pub(super) fn received<T>(step: &str, events: &mpsc::Receiver<T>) -> T {
+    awaited(step, events).unwrap_or_else(|message| fail(message))
+}
+
 /// Fails the leaf: `step` did not happen within `deadline`.
 pub(super) fn no_progress(step: &str, deadline: Duration) -> ! {
-    fail(format!("{step}: no progress within {deadline:?}"))
+    fail(stalled(step, deadline))
+}
+
+/// The message of a step `step` that did not happen within `deadline`.
+fn stalled(step: &str, deadline: Duration) -> String {
+    format!("{step}: no progress within {deadline:?}")
 }
 
 /// Fails the leaf with `message`: writes it to standard error and unwinds

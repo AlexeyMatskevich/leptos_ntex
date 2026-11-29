@@ -134,7 +134,9 @@ mod filesystem {
     use crate::checkpoint::{
         Armed, BlockingAction, BlockingStep, InventoryStep, Key, arm_blocking,
     };
-    use crate::tests::support::blocking::{Attempt, attempt_while_held, bounded};
+    use crate::tests::support::blocking::{
+        Attempt, answered, attempt_while_each_held, attempt_while_held, bounded,
+    };
     use cap_std::ambient_authority;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::PathBuf;
@@ -345,14 +347,7 @@ mod filesystem {
                 fs::create_dir(root.join("empty")).unwrap();
             }
             Contents::Fifo => {
-                assert!(
-                    std::process::Command::new("mkfifo")
-                        .arg(root.join("pipe"))
-                        .status()
-                        .unwrap()
-                        .success(),
-                    "FIFO fixture must be created"
-                );
+                crate::tests::support::fifo::fifo(&root.join("pipe"), 0o600);
             }
             Contents::Unreadable => {
                 let path = root.join("private");
@@ -432,14 +427,7 @@ mod filesystem {
         match holding {
             Holding::File => fs::write(&entry, b"FIVE!").unwrap(),
             Holding::Symlink => symlink(outside.join("absent"), &entry).unwrap(),
-            Holding::Fifo => assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(&entry)
-                    .status()
-                    .unwrap()
-                    .success(),
-                "FIFO fixture must be created"
-            ),
+            Holding::Fifo => crate::tests::support::fifo::fifo(&entry, 0o600),
             Holding::EmptyDirectory => fs::create_dir(&entry).unwrap(),
             Holding::FileInADirectory => {
                 fs::create_dir(&entry).unwrap();
@@ -1063,13 +1051,7 @@ mod filesystem {
                 fs::write(outside.join("record"), record).unwrap();
                 symlink(outside.join("record"), &control).unwrap();
             }
-            ControlName::Fifo => assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(&control)
-                    .status()
-                    .unwrap()
-                    .success()
-            ),
+            ControlName::Fifo => crate::tests::support::fifo::fifo(&control, 0o600),
             ControlName::Directory => fs::create_dir(&control).unwrap(),
             ControlName::SecondName => {
                 fs::write(&control, record).unwrap();
@@ -1327,7 +1309,8 @@ mod filesystem {
         BoundAfterAForeignPublication,
     }
     /// What `operation` returns for a site root whose lock files `linked`
-    /// names are one file, or `None` when it has not returned.
+    /// names are one file, or `None` when it waited for a lock of a file
+    /// that it holds, or has not returned within the step deadline.
     fn on_linked(operation: OnLinked, linked: Linked) -> Option<Result<(), StaticStorageError>> {
         let root = TempRoot::new("static_storage_linked");
         let outside = TempRoot::new("static_storage_linked_outside");
@@ -1362,32 +1345,86 @@ mod filesystem {
                 .unwrap();
             write_generation(&mut control, 1).unwrap();
         }
+        // No other holder takes the shared file, so a lock of the operation
+        // that waits for it waits for a lock of its own.
+        let waited = Arc::new(AtomicBool::new(false));
+        let _waits = crate::tests::lock_contention_at(
+            &first,
+            BlockingAction::Run(Box::new({
+                let waited = Arc::clone(&waited);
+                move || {
+                    waited.store(true, Ordering::SeqCst);
+                    Err(io::Error::other(
+                        "the operation waits for a lock of its own",
+                    ))
+                }
+            })),
+        );
         let site = root.clone();
-        crate::tests::returned_in_time(move || {
-            let artifact = crate::path::ArtifactPath::parse("/d/page").unwrap();
-            let page = site.join("d/page.html");
-            let parts = crate::response::ResponseParts::default();
-            match (operation, &bound) {
-                (OnLinked::Installation, _) => install(&site, limits).map(|_| ()),
-                (OnLinked::Unbound, _) => crate::static_routes::publication::publish(
-                    Publisher::Unbound(&unbound(&site)?),
-                    &artifact,
-                    &page,
-                    "PAGE",
-                    &parts,
-                ),
-                (OnLinked::BoundAfterAForeignPublication, Some(storage)) => {
-                    crate::static_routes::publication::publish(
-                        Publisher::Bound(storage),
+        let returned = answered(
+            "the operation on the linked lock files returns",
+            move || {
+                let artifact = crate::path::ArtifactPath::parse("/d/page").unwrap();
+                let page = site.join("d/page.html");
+                let parts = crate::response::ResponseParts::default();
+                match (operation, &bound) {
+                    (OnLinked::Installation, _) => install(&site, limits).map(|_| ()),
+                    (OnLinked::Unbound, _) => crate::static_routes::publication::publish(
+                        Publisher::Unbound(&unbound(&site)?),
                         &artifact,
                         &page,
                         "PAGE",
                         &parts,
-                    )
+                    ),
+                    (OnLinked::BoundAfterAForeignPublication, Some(storage)) => {
+                        crate::static_routes::publication::publish(
+                            Publisher::Bound(storage),
+                            &artifact,
+                            &page,
+                            "PAGE",
+                            &parts,
+                        )
+                    }
+                    (OnLinked::BoundAfterAForeignPublication, None) => unreachable!(),
                 }
-                (OnLinked::BoundAfterAForeignPublication, None) => unreachable!(),
-            }
-        })
+            },
+        );
+        returned.ok().filter(|_| !waited.load(Ordering::SeqCst))
+    }
+    /// What a publication of `d/page.html` without a policy does while one
+    /// holder holds the scratch lock of the page and another the
+    /// publication lock of its directory: the holders it waited for, in its
+    /// order (0 for the scratch lock, 1 for the publication lock), its
+    /// outcome, and the page that the file then holds.
+    fn behind_both_locks_of_a_page() -> (Vec<usize>, Result<(), StaticStorageError>, String) {
+        let root = TempRoot::new("static_storage_both_locks");
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join(CONTROL), b"").unwrap();
+        let scratch = root
+            .join("d")
+            .join(crate::static_routes::lock_name(Path::new("page.html")));
+        let publication = root.join("d").join(crate::static_routes::PUBLICATION_LOCK);
+        fs::write(&scratch, b"").unwrap();
+        fs::write(&publication, b"").unwrap();
+        let held = [
+            hold(&scratch, LockMode::Exclusive),
+            hold(&publication, LockMode::Exclusive),
+        ];
+        let site = root.clone();
+        let (announced, published) =
+            attempt_while_each_held(held, move |[at_scratch, at_publication]| {
+                let _scratch = crate::tests::contention_at(&scratch, at_scratch);
+                let _publication = crate::tests::contention_at(&publication, at_publication);
+                crate::static_routes::publication::publish(
+                    Publisher::Unbound(&unbound(&site)?),
+                    &crate::path::ArtifactPath::parse("/d/page").unwrap(),
+                    &site.join("d/page.html"),
+                    "PAGE",
+                    &crate::response::ResponseParts::default(),
+                )
+            });
+        let page = fs::read_to_string(root.join("d/page.html")).unwrap_or_default();
+        (announced, published, page)
     }
     /// The error of a lock of a file that the locking thread holds.
     fn held_by_this_thread() -> StaticStorageError {
@@ -1410,13 +1447,7 @@ mod filesystem {
         match entry {
             ControlEntry::Symlink => symlink(outside.join("marker"), root.join(CONTROL)).unwrap(),
             ControlEntry::Directory => fs::create_dir(root.join(CONTROL)).unwrap(),
-            ControlEntry::Fifo => assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(root.join(CONTROL))
-                    .status()
-                    .unwrap()
-                    .success()
-            ),
+            ControlEntry::Fifo => crate::tests::support::fifo::fifo(&root.join(CONTROL), 0o600),
         }
         (
             install(&root, StaticStorageLimits::new()).map(|_| ()),
@@ -1556,6 +1587,9 @@ mod filesystem {
                 to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) }
                 when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
             }
+        }
+        expect(behind_both_locks_of_a_page()) as a_publication_whose_scratch_lock_and_publication_lock_are_held {
+            to waits_for_the_scratch_lock_then_the_publication_lock_and_publishes_the_page { equal((vec![0, 1], Ok(()), "PAGE".to_owned())) }
         }
         expect(bounded("the installation over a control entry", move || unsafe_control(entry))) as nonregular_policy_control {
             let entry = ControlEntry::Symlink;

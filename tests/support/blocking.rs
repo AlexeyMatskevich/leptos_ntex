@@ -1,34 +1,47 @@
 //! Blocking work of a leaf, bounded by the step deadline, and an attempt
-//! made while a holder is alive, observed through the events of the attempt
+//! made while holders are alive, observed through the events of the attempt
 //! rather than through a clock.
 
 use std::{panic, sync::mpsc, thread};
 
 use super::{
-    gate::{Pass, gate},
-    runtime::{bound, received, start},
+    gate::{Gate, Pass, gate},
+    runtime::{awaited, bound, fail, received, start},
 };
 
-/// Runs `work` on a new thread of `runtime::start` and returns its value.
+/// Runs `work` on a new thread of `runtime::start` and returns its value,
+/// or `Err` with `{step}: no progress within {deadline:?}` when it has not
+/// returned within the step deadline of the calling thread; its thread is
+/// then left behind.
 ///
 /// # Panics
 ///
-/// A panic of `work` resumes here with its payload. Work that has not
-/// returned within the step deadline of the calling thread fails the leaf
-/// with `{step}: no progress within {deadline:?}`, and its thread is left
-/// behind.
-pub fn bounded<T: Send + 'static>(
+/// A panic of `work` resumes here with its payload.
+pub fn answered<T: Send + 'static>(
     step: &'static str,
     work: impl FnOnce() -> T + Send + 'static,
-) -> T {
+) -> Result<T, String> {
     let (sender, outcome) = mpsc::channel();
     start(bound(), work, move |outcome| {
         let _ = sender.send(outcome);
     });
-    match received(step, &outcome) {
-        Ok(value) => value,
+    match awaited(step, &outcome)? {
+        Ok(value) => Ok(value),
         Err(payload) => panic::resume_unwind(payload),
     }
+}
+
+/// [`answered`] that fails the leaf with the message of its `Err`.
+///
+/// # Panics
+///
+/// As [`answered`], and when `work` has not returned within the step
+/// deadline.
+pub fn bounded<T: Send + 'static>(
+    step: &'static str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    answered(step, work).unwrap_or_else(|message| fail(message))
 }
 
 /// How an attempt made while a holder was alive ended.
@@ -41,75 +54,109 @@ pub enum Attempt {
     WaitedForRelease,
 }
 
-/// What the thread of an attempt tells the leaf, in this order.
+/// What the thread of an attempt tells the leaf.
 enum Event<T> {
-    /// The attempt found its lock held.
-    Found,
+    /// The attempt found the lock of the holder at this position held.
+    Found(usize),
     /// The attempt returned, or panicked with this payload.
     Returned(thread::Result<T>),
 }
 
-/// The side of the attempt, consumed by its one announcement.
+/// The side of the attempt for one holder, consumed by its one
+/// announcement.
 pub struct Contention {
     announce: Box<dyn FnOnce() + Send>,
     pass: Pass,
 }
 
 impl Contention {
-    /// Announces that the attempt found its lock held, and returns once the
-    /// holder is dropped.
+    /// Announces that the attempt found the lock of its holder held, and
+    /// returns once that holder is dropped.
     pub fn found(self) {
         (self.announce)();
         self.pass.through_blocking();
     }
 }
 
-/// Runs `attempt` on a new thread of `runtime::start` while `held` is alive.
-/// When the attempt returns first, `held` is dropped after it. When the
-/// attempt calls [`Contention::found`] first, `held` is dropped, then the
-/// attempt goes on.
-///
-/// `held` is dropped on the calling thread, because the holder of a lock
-/// releases it on the thread that took it, and that drop is not bounded: a
-/// holder whose release can block bounds it itself.
+/// [`attempt_while_each_held`] with the one holder `held`:
+/// [`Attempt::Completed`] when the attempt returns without calling
+/// [`Contention::found`], and [`Attempt::WaitedForRelease`] when it calls it.
 ///
 /// # Panics
 ///
-/// A panic of the attempt, before or after the release, resumes here with
-/// its payload. An attempt that neither returns nor announces within the
-/// step deadline of the calling thread fails the leaf with
-/// `the attempt returns or finds its lock held: no progress within
-/// {deadline:?}`; one that does not return after the release, with
-/// `the attempt returns after the release: no progress within
-/// {deadline:?}`.
+/// As [`attempt_while_each_held`].
 pub fn attempt_while_held<H, T: Send + 'static>(
     held: H,
     attempt: impl FnOnce(Contention) -> T + Send + 'static,
 ) -> (Attempt, T) {
-    let (events, event) = mpsc::channel();
-    let (release, pass) = gate();
-    let found = events.clone();
-    let contention = Contention {
-        announce: Box::new(move || {
-            let _ = found.send(Event::Found);
-        }),
-        pass,
+    let (announced, value) =
+        attempt_while_each_held([held], move |[contention]| attempt(contention));
+    let attempt = if announced.is_empty() {
+        Attempt::Completed
+    } else {
+        Attempt::WaitedForRelease
     };
+    (attempt, value)
+}
+
+/// Runs `attempt` on a new thread of `runtime::start` while each holder of
+/// `held` is alive, and gives it one [`Contention`] per holder, at the
+/// position of its holder. When the attempt calls [`Contention::found`],
+/// the holder at that position is dropped, then the attempt goes on; the
+/// other holders stay alive. Returns the positions that the attempt
+/// announced, in the order of its announcements, and its value; the holders
+/// still alive are dropped after it returns.
+///
+/// The holders are dropped on the calling thread, because the holder of a
+/// lock releases it on the thread that took it, and that drop is not
+/// bounded: a holder whose release can block bounds it itself.
+///
+/// # Panics
+///
+/// A panic of the attempt, before or after a release, resumes here with
+/// its payload. An attempt that neither returns nor announces within the
+/// step deadline of the calling thread fails the leaf with
+/// `the attempt returns or finds its lock held: no progress within
+/// {deadline:?}`; after a release, with `the attempt returns after the
+/// release: no progress within {deadline:?}`.
+pub fn attempt_while_each_held<const N: usize, H, T: Send + 'static>(
+    held: [H; N],
+    attempt: impl FnOnce([Contention; N]) -> T + Send + 'static,
+) -> (Vec<usize>, T) {
+    let mut held = held.map(Some);
+    let (events, event) = mpsc::channel();
+    let mut releases: [Option<Gate>; N] = std::array::from_fn(|_| None);
+    let contentions = std::array::from_fn(|holder| {
+        let (release, pass) = gate();
+        releases[holder] = Some(release);
+        let found = events.clone();
+        Contention {
+            announce: Box::new(move || {
+                let _ = found.send(Event::Found(holder));
+            }),
+            pass,
+        }
+    });
     start(
         bound(),
-        move || attempt(contention),
+        move || attempt(contentions),
         move |outcome| {
             let _ = events.send(Event::Returned(outcome));
         },
     );
-    match received("the attempt returns or finds its lock held", &event) {
-        Event::Returned(outcome) => (Attempt::Completed, value(outcome)),
-        Event::Found => {
-            drop(held);
-            release.open();
-            match received("the attempt returns after the release", &event) {
-                Event::Returned(outcome) => (Attempt::WaitedForRelease, value(outcome)),
-                Event::Found => unreachable!("an attempt announces once"),
+    let mut announced = Vec::new();
+    loop {
+        let step = if announced.is_empty() {
+            "the attempt returns or finds its lock held"
+        } else {
+            "the attempt returns after the release"
+        };
+        match received(step, &event) {
+            Event::Returned(outcome) => return (announced, value(outcome)),
+            Event::Found(holder) => {
+                drop(held[holder].take());
+                releases[holder] = None;
+                announced.push(holder);
             }
         }
     }

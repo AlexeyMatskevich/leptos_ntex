@@ -1,0 +1,13 @@
+about = "the stand drops every holder when the attempt announces the first of them"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_attempt_made_while_two_holders_are_alive::to_releases_each_holder_it_announces_and_keeps_the_other_alive",
+    "expect_an_attempt_made_while_two_holders_are_alive::when_it_announces_the_second_holder_first::to_releases_each_holder_it_announces_and_keeps_the_other_alive",
+    "expect_an_attempt_made_while_two_holders_are_alive::when_it_announces_only_the_second_holder::to_releases_the_second_holder_alone",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "                drop(held[holder].take());\n"
+replace = "                held.iter_mut().for_each(|each| drop(each.take()));\n"

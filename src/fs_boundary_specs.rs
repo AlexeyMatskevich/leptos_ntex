@@ -128,17 +128,23 @@ fn class(fault: OpenFault) -> Fault {
     }
 }
 
-/// The content of the file that [`Located::open`] opens for `located`,
-/// or the class of the fault of the open or of the read.
-fn content_of(located: &Located) -> Result<String, Fault> {
+/// What the file that [`Located::open`] opens for `located` is, or the
+/// class of the fault of the open or of the read.
+fn entry_of(located: &Located) -> Result<OpenedEntry, Fault> {
     use std::io::Read;
     let mut opened = located.open().map_err(class)?;
-    let mut content = String::new();
+    let nonblocking = is_nonblocking(&opened.file);
+    let mut text = String::new();
     opened
         .file
-        .read_to_string(&mut content)
-        .map(|_| content)
-        .map_err(|error| class(OpenFault::of(error)))
+        .read_to_string(&mut text)
+        .map_err(|error| class(OpenFault::of(error)))?;
+    Ok(OpenedEntry { text, nonblocking })
+}
+
+/// The content of the file of [`entry_of`].
+fn content_of(located: &Located) -> Result<String, Fault> {
+    entry_of(located).map(|entry| entry.text)
 }
 
 /// The content `content` that an operation reads.
@@ -168,14 +174,7 @@ fn located(entry: Entry) -> Result<String, Fault> {
         Entry::OverlongName => &overlong,
         Entry::Directory => "folder",
         Entry::Fifo => {
-            assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(site.join("pipe"))
-                    .status()
-                    .unwrap()
-                    .success(),
-                "FIFO fixture must be created"
-            );
+            support::fifo::fifo(&site.join("pipe"), 0o600);
             "pipe"
         }
         Entry::RelativeSymlink => {
@@ -419,7 +418,7 @@ fn becomes(
         }
         Since::ReplacedByAFifo => {
             fs::remove_file(&entry).unwrap();
-            make_fifo(&entry);
+            support::fifo::fifo(&entry, 0o600);
         }
         Since::ReplacedByASocket => listener = Some(make_socket(parent, &entry)),
         Since::ReplacedByASymlinkOutOfTheRoot => {
@@ -450,12 +449,16 @@ fn becomes(
 }
 
 /// What [`Directory::read`] of the entry `folder/file` gives with
-/// [`content_of`] as its read, when `since` says what becomes of the entry
+/// [`entry_of`] as its read, when `since` says what becomes of the entry
 /// after the first locate of the read, `again`, when set, what becomes of
 /// it after the second locate, and `after` what becomes of its name when
-/// the open after the last of these locates failed: the content of the
-/// file, or the class of the fault.
-fn opened(since: Since, again: Option<Since>, after: AfterTheFailedOpen) -> Result<String, Fault> {
+/// the open after the last of these locates failed: what the file is, or
+/// the class of the fault.
+fn opened(
+    since: Since,
+    again: Option<Since>,
+    after: AfterTheFailedOpen,
+) -> Result<OpenedEntry, Fault> {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     use std::os::unix::fs::{PermissionsExt, symlink};
     let parent = TempRoot::new("opened_entry");
@@ -509,7 +512,9 @@ fn opened(since: Since, again: Option<Since>, after: AfterTheFailedOpen) -> Resu
                         match after {
                             AfterTheFailedOpen::Nothing | AfterTheFailedOpen::Removed => {}
                             AfterTheFailedOpen::ReplacedByADirectory => fs::create_dir(&entry)?,
-                            AfterTheFailedOpen::ReplacedByAFifo => make_fifo(&entry),
+                            AfterTheFailedOpen::ReplacedByAFifo => {
+                                support::fifo::fifo(&entry, 0o600)
+                            }
                             AfterTheFailedOpen::ReplacedByASymlinkToADirectory => {
                                 fs::create_dir(entry.with_file_name("inner"))?;
                                 symlink("inner", &entry)?
@@ -526,7 +531,7 @@ fn opened(since: Since, again: Option<Since>, after: AfterTheFailedOpen) -> Resu
                 })),
             )
         });
-        content_of(located)
+        entry_of(located)
     });
     let kept: Vec<_> = keeps.try_iter().collect();
     assert_eq!(
@@ -1092,7 +1097,7 @@ fn through_a_written_target(lookup: Lookup, form: Form, writing: Writing) -> Res
         Form::UpFromARegularFile => "file/../folder",
         Form::UpFromASymlinkToARegularFile => "tofile/../folder",
         Form::UpFromAFifo => {
-            make_fifo(&site.join("pipe"));
+            support::fifo::fifo(&site.join("pipe"), 0o600);
             "pipe/../folder"
         }
         Form::UpFromADirectoryWithoutSearchPermission => {
@@ -1285,7 +1290,7 @@ fn through_a_symlink_to(
     fs::write(site.join("folder/x"), "X").expect("a file of the site");
     let _listener = match target {
         NotAFile::Fifo => {
-            make_fifo(&site.join("target"));
+            support::fifo::fifo(&site.join("target"), 0o600);
             None
         }
         NotAFile::Socket => Some(make_socket(&parent, &site.join("target"))),
@@ -3051,8 +3056,8 @@ lets_expect! {
         let since = Since::Nothing;
         let again = None;
         let after = AfterTheFailedOpen::Nothing;
-        to opens_the_file { equal(found("INSIDE")) }
-        when another_regular_file_replaced_the_file { let since = Since::ReplacedByAnotherRegularFile; to opens_the_file_that_the_name_holds { equal(found("REPLACED")) } }
+        to opens_the_file { equal(nonblocking("INSIDE")) }
+        when another_regular_file_replaced_the_file { let since = Since::ReplacedByAnotherRegularFile; to opens_the_file_that_the_name_holds { equal(nonblocking("REPLACED")) } }
         when the_file_can_no_longer_be_read {
             let since = Since::MadeUnreadable;
             // The open after the second locate fails as the first did, and
@@ -3079,8 +3084,8 @@ lets_expect! {
                 when the_socket_is_removed_after_the_open_failed { let after = AfterTheFailedOpen::Removed; to is_refused { equal(Err(Fault::Refused)) } }
             }
         }
-        when its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedWithinTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
-        when its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedOutOfTheRoot; to opens_the_located_file { equal(found("INSIDE")) } }
+        when its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedWithinTheRoot; to opens_the_located_file { equal(nonblocking("INSIDE")) } }
+        when its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryMovedOutOfTheRoot; to opens_the_located_file { equal(nonblocking("INSIDE")) } }
         when its_directory_was_removed_and_a_symlink_out_of_the_root_took_its_path { let since = Since::DirectoryRemoved; to is_refused { equal(Err(Fault::Refused)) } }
         when its_directory_can_no_longer_be_searched { let since = Since::DirectoryMadeUnsearchable; to fails { equal(Err(Fault::Failed)) } }
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
@@ -3094,14 +3099,14 @@ lets_expect! {
         }
         when a_symlink_out_of_the_root_replaced_the_file { let since = Since::ReplacedByASymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
         when a_symlink_to_a_socket_replaced_the_file { let since = Since::ReplacedByASymlinkToASocket; to is_refused { equal(Err(Fault::Refused)) } }
-        when a_relative_symlink_to_a_file_of_its_directory_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfItsDirectory; to reads_the_target { equal(found("TARGET")) } }
-        when a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfAnotherDirectory; to reads_the_target { equal(found("OTHER")) } }
-        when an_absolute_symlink_to_a_file_of_the_root_replaced_the_file { let since = Since::ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot; to reads_the_target { equal(found("TARGET")) } }
+        when a_relative_symlink_to_a_file_of_its_directory_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfItsDirectory; to reads_the_target { equal(nonblocking("TARGET")) } }
+        when a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file { let since = Since::ReplacedByARelativeSymlinkToAFileOfAnotherDirectory; to reads_the_target { equal(nonblocking("OTHER")) } }
+        when an_absolute_symlink_to_a_file_of_the_root_replaced_the_file { let since = Since::ReplacedByAnAbsoluteSymlinkToAFileOfTheRoot; to reads_the_target { equal(nonblocking("TARGET")) } }
         when the_file_was_removed {
             let since = Since::Removed;
             to is_absent { equal(Err(Fault::Absent)) }
             when a_directory_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
-            when a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByASymlinkToARegularFile; to reads_the_target { equal(found("TARGET")) } }
+            when a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed { let after = AfterTheFailedOpen::ReplacedByASymlinkToARegularFile; to reads_the_target { equal(nonblocking("TARGET")) } }
             when its_directory_can_no_longer_be_searched_after_the_open_failed { let after = AfterTheFailedOpen::DirectoryMadeUnsearchable; to fails { equal(Err(Fault::Failed)) } }
         }
     }
@@ -3169,8 +3174,8 @@ enum Replaced {
     Removed,
 }
 
-/// What a file returned by [`open_lock_entry`] is: the text it reads and
-/// whether its descriptor carries `O_NONBLOCK`.
+/// What an opened file is: the text it reads and whether its descriptor
+/// carries `O_NONBLOCK`.
 #[derive(Debug, PartialEq)]
 struct OpenedEntry {
     text: String,
@@ -3180,8 +3185,7 @@ struct OpenedEntry {
 impl OpenedEntry {
     /// What `file` is.
     fn of(file: fs::File) -> Result<Self, String> {
-        let flags = rustix::fs::fcntl_getfl(&file).expect("the status flags of the opened file");
-        let nonblocking = flags.contains(rustix::fs::OFlags::NONBLOCK);
+        let nonblocking = is_nonblocking(&file);
         Ok(Self {
             text: text_of(file)?,
             nonblocking,
@@ -3189,8 +3193,15 @@ impl OpenedEntry {
     }
 }
 
+/// Whether the descriptor of `file` carries `O_NONBLOCK`.
+fn is_nonblocking(file: &fs::File) -> bool {
+    rustix::fs::fcntl_getfl(file)
+        .expect("the status flags of the opened file")
+        .contains(rustix::fs::OFlags::NONBLOCK)
+}
+
 /// A file with a nonblocking descriptor that reads `text`.
-fn nonblocking(text: &str) -> Result<OpenedEntry, String> {
+fn nonblocking<E>(text: &str) -> Result<OpenedEntry, E> {
     Ok(OpenedEntry {
         text: text.to_owned(),
         nonblocking: true,
@@ -3224,7 +3235,7 @@ fn lock_entry_outcome(
             fs::write(&path, "ENTRY").unwrap();
             fs::hard_link(&path, site.join("alias")).unwrap();
         }
-        Planted::Fifo => make_fifo(&path),
+        Planted::Fifo => support::fifo::fifo(&path, 0o600),
         Planted::NoDirectory => {}
     }
     let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
@@ -3255,7 +3266,7 @@ fn lock_entry_outcome(
                     }
                     Replaced::ByFifo => {
                         fs::remove_file(&path)?;
-                        make_fifo(&path);
+                        support::fifo::fifo(&path, 0o600);
                     }
                     Replaced::ByDirectory => {
                         fs::remove_file(&path)?;
@@ -3285,22 +3296,6 @@ fn text_of(mut file: fs::File) -> Result<String, String> {
     Ok(text)
 }
 
-/// Makes a FIFO at `path` that its owner can open for reading and writing
-/// whatever the umask of the process.
-fn make_fifo(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .unwrap()
-            .success(),
-        "FIFO fixture must be created"
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .expect("the permissions of the FIFO fixture");
-}
-
 /// A listening socket at `at`, bound to `s` right under `root` and renamed
 /// to `at`, so that the bound path fits in `sun_path` however deep `at` is.
 #[allow(
@@ -3323,7 +3318,23 @@ fn lock_entry_fault(error: LockEntryError) -> String {
     }
 }
 
+/// What [`open_regular`], the file of [`Opened::regular`], opens for the
+/// regular file `file` of a directory, or the kind of the error.
+fn regular_outcome() -> Result<OpenedEntry, String> {
+    let site = TempRoot::new("regular_open");
+    fs::write(site.join("file"), "REGULAR").unwrap();
+    let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
+    open_regular(&dir, Path::new("file"))
+        .map_err(|error| format!("{:?}", error.kind()))
+        .and_then(OpenedEntry::of)
+}
+
 lets_expect! {
+    // A FIFO at the name is not opened here: without `O_NONBLOCK`, its open
+    // would wait for a writer rather than fail an expectation.
+    expect(regular_outcome()) as the_regular_file_opened_by_its_name {
+        to opens_it_with_a_nonblocking_descriptor { equal(nonblocking("REGULAR")) }
+    }
     expect(support::blocking::bounded("the open of a lock entry", move || lock_entry_outcome(via, planted, replaced, create))) as the_lock_entry {
         let via = Via::Capability;
         let planted = Planted::Regular;
@@ -3519,7 +3530,7 @@ fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
         }
         After::AFifo => {
             fs::remove_file(&path).unwrap();
-            make_fifo(&path);
+            support::fifo::fifo(&path, 0o600);
         }
         After::Removed => fs::remove_file(&path).unwrap(),
     }

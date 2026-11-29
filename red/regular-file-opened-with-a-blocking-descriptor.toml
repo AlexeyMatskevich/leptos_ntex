@@ -1,0 +1,11 @@
+about = "a regular file that Opened::regular opens has a blocking descriptor"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_regular_file_opened_by_its_name::to_opens_it_with_a_nonblocking_descriptor",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        crate::platform::nonblocking(&mut options);\n"
+replace = "        let _ = crate::platform::nonblocking;\n"

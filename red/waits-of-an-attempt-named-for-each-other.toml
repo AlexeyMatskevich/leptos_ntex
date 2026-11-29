@@ -8,10 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/blocking.rs"
-find = "    match received(\"the attempt returns or finds its lock held\", &event) {\n"
-replace = "    match received(\"the attempt returns after the release\", &event) {\n"
-
-[[edit]]
-file = "tests/support/blocking.rs"
-find = "            match received(\"the attempt returns after the release\", &event) {\n"
-replace = "            match received(\"the attempt returns or finds its lock held\", &event) {\n"
+find = "        let step = if announced.is_empty() {\n            \"the attempt returns or finds its lock held\"\n        } else {\n            \"the attempt returns after the release\"\n        };\n"
+replace = "        let step = if announced.is_empty() {\n            \"the attempt returns after the release\"\n        } else {\n            \"the attempt returns or finds its lock held\"\n        };\n"

@@ -1,0 +1,12 @@
+about = "the stand drops a holder only at the first announcement of an attempt and lets the attempt go on after a later one with its holder alive"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_attempt_made_while_two_holders_are_alive::to_releases_each_holder_it_announces_and_keeps_the_other_alive",
+    "expect_an_attempt_made_while_two_holders_are_alive::when_it_announces_the_second_holder_first::to_releases_each_holder_it_announces_and_keeps_the_other_alive",
+]
+
+[[edit]]
+file = "tests/support/blocking.rs"
+find = "                drop(held[holder].take());\n"
+replace = "                if announced.is_empty() {\n                    drop(held[holder].take());\n                }\n"

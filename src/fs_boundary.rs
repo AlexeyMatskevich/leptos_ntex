@@ -1113,7 +1113,8 @@ impl Opened {
     /// [`crate::platform::names_no_regular_file`] holds or the status of the
     /// entry, read through `dir` after that with symlinks followed, is read
     /// and is not the one of a regular file; any other error of the open as
-    /// it is.
+    /// it is. On Unix, the descriptor of the file carries `O_NONBLOCK`,
+    /// which [`crate::platform::nonblocking`] sets.
     pub(crate) fn regular(dir: &Dir, path: &Path) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true);

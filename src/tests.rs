@@ -631,31 +631,6 @@ pub(crate) fn contention_at(
     )
 }
 
-/// What `call` returns on a thread of its own, or `None` when it has not
-/// returned within ten seconds, for a call that waits without end; that
-/// thread is then left behind. A panic of `call` resumes here.
-pub(crate) fn returned_in_time<T: Send + 'static>(
-    call: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    use std::sync::mpsc::RecvTimeoutError;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let _ = sender.send(call());
-    });
-    // TECHNICAL DEADLINE: a call that waits for a lock that nothing releases.
-    match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
-        Ok(returned) => {
-            let _ = worker.join();
-            Some(returned)
-        }
-        Err(RecvTimeoutError::Timeout) => None,
-        Err(RecvTimeoutError::Disconnected) => match worker.join() {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(()) => unreachable!("a call that returned sent what it returned"),
-        },
-    }
-}
-
 mod answer_destruction;
 mod connection_lifetime;
 mod diagnostic_sites;

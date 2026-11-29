@@ -86,13 +86,7 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
         }
         Occupant::RemnantOfAnEarlierVersion => fs::write(&other, "STALE").unwrap(),
         Occupant::Directory => fs::create_dir(&staging).unwrap(),
-        Occupant::Fifo => assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&staging)
-                .status()
-                .unwrap()
-                .success()
-        ),
+        Occupant::Fifo => crate::tests::support::fifo::fifo(&staging, 0o600),
     }
     let dir =
         cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();

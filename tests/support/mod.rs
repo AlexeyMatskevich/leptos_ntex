@@ -12,6 +12,8 @@ use super::adapter;
 pub mod blocking;
 pub mod characters;
 pub mod collection;
+#[cfg(unix)]
+pub mod fifo;
 pub mod gate;
 pub mod h2;
 pub mod http;

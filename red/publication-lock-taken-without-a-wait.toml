@@ -1,0 +1,11 @@
+about = "a publication goes on without the publication lock of its directory when another holder has it"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_publication_whose_scratch_lock_and_publication_lock_are_held::to_waits_for_the_scratch_lock_then_the_publication_lock_and_publishes_the_page",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "            at.lock(Path::new(PUBLICATION_LOCK))?,\n"
+replace = "            crate::fs_boundary::FileLock::try_acquire(\n                at.lock_entry(Path::new(PUBLICATION_LOCK))?,\n                crate::fs_boundary::LockMode::Exclusive,\n            )?,\n"
