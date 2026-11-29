@@ -1,6 +1,9 @@
 //! What [`Directory::locate`] finds, by what the path names, and what
 //! [`Directory::read`] reads, by what becomes of the entry and its directory
-//! after a locate; what the operations of a site root reach through a
+//! after a locate, and what [`Located::beside`] gives, by what its open
+//! gives and whether the directory of the entry is kept, renamed or removed
+//! after it; what
+//! the operations of a site root reach through a
 //! symlink below it, by what becomes of the path of the root after it is
 //! opened, by the path of the root that an absolute target names it by,
 //! by what a target names after the path of the site root and how the
@@ -497,7 +500,7 @@ fn opened(
         let _armed = (after != AfterTheFailedOpen::Nothing && calls.get() == at_open).then(|| {
             arm_blocking(
                 BlockingStep::OpenFailed,
-                Key::address(located.dir()),
+                Key::address(&located.dir),
                 BlockingAction::Run(Box::new({
                     let entry = entry.clone();
                     let folder = folder.clone();
@@ -676,6 +679,97 @@ fn counted_read(counted: Counted) -> (Result<String, Fault>, usize) {
     let read = root
         .directory()
         .read(file.relative(), content_of)
+        .unwrap_or_else(|fault| Err(class(fault)));
+    (read, locates.try_iter().count())
+}
+
+/// What the open that the first read of [`beside_read`] gives to
+/// [`Located::beside`] gives.
+#[derive(Clone, Copy)]
+enum Opens {
+    /// The content of the entry, read through the directory and the name
+    /// that it is given.
+    TheEntry,
+    /// `Ok(None)`.
+    Nothing,
+    /// [`Fault::Failed`].
+    AFailure,
+}
+
+impl From<OpenFault> for Fault {
+    fn from(fault: OpenFault) -> Self {
+        class(fault)
+    }
+}
+
+/// What becomes of `folder` after the open of the first read of
+/// [`beside_read`].
+#[derive(Clone, Copy)]
+enum Afterwards {
+    /// Nothing.
+    Kept,
+    /// `folder` is renamed to `aside`, and `other` to `folder`.
+    RenamedForADirectoryWithTheEntry,
+    /// [`Taken::ItsDirectoryRemovedForADirectoryWithTheEntry`].
+    RemovedForADirectoryWithTheEntry,
+}
+
+/// What [`Directory::read`] of `folder/file` in the site of [`taken_site`]
+/// gives when its read gives what [`Located::beside`] gives with an open
+/// that gives what `opens` says and then makes the change of `afterwards`
+/// in its first read, and the number of the locates of `folder/file` that
+/// the read made. The open of a later read gives the content of the entry.
+fn beside_read(opens: Opens, afterwards: Afterwards) -> (Result<Option<String>, Fault>, usize) {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    let parent = TempRoot::new("beside_entry");
+    let (root, file) = taken_site(&parent);
+    let (site, outside) = (parent.join("site"), parent.join("outside"));
+    let key = Key::path(&root.directory().canonical().join("folder/file"));
+    let (located, locates) = std::sync::mpsc::channel();
+    let _armed: Vec<_> = (0..3)
+        .map(|_| {
+            let located = located.clone();
+            arm_blocking(
+                BlockingStep::EntryLocated,
+                key.clone(),
+                BlockingAction::Run(Box::new(move || located.send(()).map_err(io::Error::other))),
+            )
+        })
+        .collect();
+    let reads = std::cell::Cell::new(0);
+    let read = root
+        .directory()
+        .read(file.relative(), |located| {
+            reads.set(reads.get() + 1);
+            let first = reads.get() == 1;
+            located.beside(|dir, name| {
+                let entry = || {
+                    dir.read_to_string(name)
+                        .map(Some)
+                        .map_err(|error| class(OpenFault::of(error)))
+                };
+                let opened = match opens {
+                    _ if !first => entry(),
+                    Opens::TheEntry => entry(),
+                    Opens::Nothing => Ok(None),
+                    Opens::AFailure => Err(Fault::Failed),
+                };
+                let changed = match afterwards {
+                    _ if !first => Ok(()),
+                    Afterwards::Kept => Ok(()),
+                    Afterwards::RenamedForADirectoryWithTheEntry => {
+                        fs::rename(site.join("folder"), site.join("aside"))
+                            .and_then(|()| fs::rename(site.join("other"), site.join("folder")))
+                    }
+                    Afterwards::RemovedForADirectoryWithTheEntry => {
+                        Taken::ItsDirectoryRemovedForADirectoryWithTheEntry
+                            .take(&site, &outside, "file", "target")
+                    }
+                };
+                changed.expect("the directory changes");
+                opened
+            })
+        })
         .unwrap_or_else(|fault| Err(class(fault)));
     (read, locates.try_iter().count())
 }
@@ -3118,6 +3212,27 @@ lets_expect! {
         to are_one_for_a_file_that_opens { equal((found("FOLDER-FILE"), 1)) }
         when the_file_cannot_be_read { let counted = Counted::Unreadable; to are_two_before_the_failure { equal((Err(Fault::Failed), 2)) } }
         when a_symlink_takes_the_name_of_the_file_after_each_locate { let counted = Counted::RelinkedAfterEachLocate; to are_two_before_the_refusal { equal((Err(Fault::Refused), 2)) } }
+    }
+    // The error of the lookup of the link count of an opened directory is
+    // left out: no change of the site makes `fstat` of a descriptor fail.
+    expect(support::blocking::bounded("the read beside an entry", move || beside_read(opens, afterwards))) as an_open_beside_a_located_entry {
+        let opens = Opens::TheEntry;
+        let afterwards = Afterwards::Kept;
+        to gives_the_entry_after_one_locate { equal((Ok(Some("FOLDER-FILE".to_owned())), 1)) }
+        when its_directory_is_renamed_after_the_open { let afterwards = Afterwards::RenamedForADirectoryWithTheEntry; to gives_the_entry_after_one_locate { equal((Ok(Some("FOLDER-FILE".to_owned())), 1)) } }
+        when its_directory_is_removed_after_the_open { let afterwards = Afterwards::RemovedForADirectoryWithTheEntry; to gives_the_entry_after_one_locate { equal((Ok(Some("FOLDER-FILE".to_owned())), 1)) } }
+        when it_finds_nothing {
+            let opens = Opens::Nothing;
+            to gives_nothing_after_one_locate { equal((Ok(None), 1)) }
+            when its_directory_is_renamed_after_the_open { let afterwards = Afterwards::RenamedForADirectoryWithTheEntry; to gives_nothing_after_one_locate { equal((Ok(None), 1)) } }
+            when its_directory_is_removed_after_the_open { let afterwards = Afterwards::RemovedForADirectoryWithTheEntry; to gives_what_the_open_after_a_second_locate_gives { equal((Ok(Some("OTHER-FILE".to_owned())), 2)) } }
+        }
+        when it_fails {
+            let opens = Opens::AFailure;
+            to gives_the_failure_after_one_locate { equal((Err(Fault::Failed), 1)) }
+            when its_directory_is_renamed_after_the_open { let afterwards = Afterwards::RenamedForADirectoryWithTheEntry; to gives_the_failure_after_one_locate { equal((Err(Fault::Failed), 1)) } }
+            when its_directory_is_removed_after_the_open { let afterwards = Afterwards::RemovedForADirectoryWithTheEntry; to gives_what_the_open_after_a_second_locate_gives { equal((Ok(Some("OTHER-FILE".to_owned())), 2)) } }
+        }
     }
     expect(support::blocking::bounded("the lookups through a symlink", move || unrefused_lookups(target))) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
         when it_leads_to_a_fifo { let target = NotAFile::Fifo; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }

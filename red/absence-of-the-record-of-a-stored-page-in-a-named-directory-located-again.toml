@@ -1,0 +1,14 @@
+about = "a read of a stored page without its metadata record, or without the publication lock of its directory, looks its path up again and ends as an absent page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::lookups_of_a_page_without_its_record::expect_the_read_of_a_stored_page_without_its_metadata_record::to_reads_the_html_without_parts_after_one_lookup",
+    "static_routes::stored_specs::lookups_of_a_page_without_its_record::expect_the_read_of_a_stored_page_without_its_metadata_record::when_its_directory_has_no_publication_lock::to_reads_the_html_without_parts_after_one_lookup",
+    "static_routes::stored_specs::lookups_of_a_page_without_its_record::expect_the_read_of_a_stored_page_without_its_metadata_record::when_no_metadata_directory_is_left::to_reads_the_html_without_parts_after_one_lookup",
+    "static_routes::stored_specs::lookups_of_a_page_without_its_record::expect_the_read_of_a_stored_page_without_its_metadata_record::when_no_metadata_directory_is_left::when_its_directory_has_no_publication_lock::to_reads_the_html_without_parts_after_one_lookup",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let fault = match named(&self.dir) {\n"
+replace = "        let fault = match named(&self.dir).map(|named| !named) {\n"

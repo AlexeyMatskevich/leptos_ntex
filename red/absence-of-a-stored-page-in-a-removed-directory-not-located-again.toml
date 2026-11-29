@@ -1,0 +1,11 @@
+about = "a read of a stored page takes a metadata record or a publication lock that it does not find in the removed directory of its HTML for one that the page has not, so it answers with the HTML of that directory"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_without_the_lock_whose_html_or_its_directory_is_taken_after_a_step_of_its_read::to_reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let fault = match named(&self.dir) {\n"
+replace = "        let fault = match Ok::<bool, io::Error>(true) {\n"

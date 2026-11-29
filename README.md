@@ -347,10 +347,14 @@ files and stored pages through the directory taken then; while no directory
 could be opened, each read tries to open it again. When one of these reads
 cannot open the file that its lookup found, or a read of a stored page cannot
 open the metadata record of the page, the read looks the path up once more and
-answers by that lookup and the open after it. On Unix targets, the open of the
-file does not follow a symlink at its name, and takes a symlink there for an
-entry that is not a regular file. A read of a file by
-`file_and_error_handler`, `file_and_error_handler_with_context` or
+answers by that lookup and the open after it. On Unix targets, so does a read
+that does not open the metadata record of the file, or a read of a stored page
+that does not open the publication lock, in the directory where its lookup
+found the file after that directory was removed and the file system reports it
+with a link count of 0; the open of the file does not follow a symlink at its
+name, and takes a symlink there for an entry that is not a regular file. A
+read of a file by `file_and_error_handler`,
+`file_and_error_handler_with_context` or
 `site_pkg_dir_service` that fails with an error other than one that says that
 no regular file is at the path that it reads in the served directory, or
 whose blocking task panics, is answered with `500` and an empty body, and the

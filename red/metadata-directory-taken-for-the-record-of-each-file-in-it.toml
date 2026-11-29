@@ -9,4 +9,4 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = "        Ok(None) => Pairing::Plain,\n"
-replace = "        Ok(None) if located.dir().symlink_metadata(METADATA_DIRECTORY).is_err() => Pairing::Plain,\n        Ok(None) => Pairing::Page,\n"
+replace = "        Ok(None)\n            if located\n                .beside(|dir, _| Ok::<_, Unread>(dir.symlink_metadata(METADATA_DIRECTORY).ok()))\n                .is_ok_and(|found| found.is_none()) =>\n        {\n            Pairing::Plain\n        }\n        Ok(None) => Pairing::Page,\n"

@@ -486,7 +486,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Look the path up once more when a read of `file_and_error_handler`,
   `file_and_error_handler_with_context` or `site_pkg_dir_service` cannot
   open the file that its lookup found, or a read of a stored page cannot
-  open its HTML or its metadata record, and answer by that second lookup;
+  open its HTML or its metadata record, or, on Unix targets, does not open
+  the metadata record, or a read of a stored page the publication lock, in
+  the directory of the file after that directory was removed, and answer by
+  that second lookup;
   the section "Static routes and deployment" of the README gives the rule.
 - Return an error from the futures and the stream that `Req` builds from an
   `NtexRequest`, and from the future of `extract`, when polled on another

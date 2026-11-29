@@ -1,0 +1,11 @@
+about = "a read of a stored page opens the metadata record of its HTML without asking whether the directory still has a name, so a page whose directory is removed after the open of its HTML is answered without its parts"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_without_the_lock_whose_html_or_its_directory_is_taken_after_a_step_of_its_read::to_reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Ok(located\n                .beside(open_static_metadata)\n"
+replace = "            Ok(located\n                .beside(|dir, name| open_static_metadata(dir, name).map(Some))\n                .map(Option::flatten)\n"

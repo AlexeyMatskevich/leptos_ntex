@@ -1,0 +1,11 @@
+about = "an open beside a located entry that finds nothing in a directory that has a name has the read look the path up again"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_an_open_beside_a_located_entry::when_it_finds_nothing::to_gives_nothing_after_one_locate",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let fault = match named(&self.dir) {\n"
+replace = "        let fault = match named(&self.dir).map(|named| !named) {\n"

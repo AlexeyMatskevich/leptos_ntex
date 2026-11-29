@@ -1,0 +1,16 @@
+about = "a read of a stored page looks for the publication lock of its directory without asking whether the directory still has a name, so a recheck in a removed directory keeps the pair it read there"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_without_the_lock_whose_html_or_its_directory_is_taken_after_a_step_of_its_read::to_reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Ok(lock) => Ok(Some(lock)),\n"
+replace = "                Ok(lock) => Ok(Some(Some(lock))),\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),\n                Err(error) => Err(Unread::Failed(error)),\n            })\n"
+replace = "                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(None)),\n                Err(error) => Err(Unread::Failed(error)),\n            })\n            .map(Option::flatten)\n"

@@ -555,8 +555,9 @@ impl Directory {
     /// What `read` gives for the file that [`Directory::locate`] finds for
     /// `relative`. When `read` called [`Located::look_again`] of that file
     /// or of a [`Directory::sibling`] of it, as [`Located::open`] does when
-    /// it fails, what `read` gave is dropped, and this is what `read` gives
-    /// for the file of a second locate.
+    /// it fails and [`Located::beside`] when it gets no entry in a
+    /// directory without a name, what `read` gave is dropped, and this is
+    /// what `read` gives for the file of a second locate.
     pub(crate) fn read<T>(
         &self,
         relative: &crate::path::Relative,
@@ -964,14 +965,30 @@ impl Located {
         self.again.set(true);
     }
 
-    /// The directory that holds the entry.
-    pub(crate) fn dir(&self) -> &Dir {
-        &self.dir
-    }
-
-    /// The name of the entry in [`Located::dir`].
-    pub(crate) fn name(&self) -> &Path {
-        Path::new(&self.name)
+    /// What `open` gives for the directory that holds the entry and the
+    /// name of the entry in it, but for anything other than `Ok(Some)` in a
+    /// directory that [`named`] does not find named: nothing can be found
+    /// in that directory, so this calls [`Located::look_again`] and gives
+    /// the error of [`OpenFault::Absent`], or of [`OpenFault::of`] of an
+    /// error of [`named`].
+    pub(crate) fn beside<T, E: From<OpenFault>>(
+        &self,
+        open: impl FnOnce(&Dir, &Path) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let opened = open(&self.dir, Path::new(&self.name));
+        if let Ok(Some(_)) = opened {
+            return opened;
+        }
+        let fault = match named(&self.dir) {
+            Ok(true) => return opened,
+            Ok(false) => OpenFault::of(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the directory of the entry has been removed",
+            )),
+            Err(error) => OpenFault::of(error),
+        };
+        self.look_again();
+        Err(fault.into())
     }
 
     /// The path of the entry below the root, under the canonical path of
@@ -1278,6 +1295,12 @@ struct NamedEntry {
     object: Option<crate::platform::Object>,
 }
 
+/// Whether `dir` still has a name: `false` when its link count
+/// ([`crate::platform::capability_link_count`]) is 0.
+fn named(dir: &Dir) -> io::Result<bool> {
+    Ok(crate::platform::capability_link_count(&dir.dir_metadata()?) != Some(0))
+}
+
 impl Anchor<'_> {
     #[cfg(test)]
     fn key(self) -> crate::checkpoint::Key {
@@ -1287,15 +1310,13 @@ impl Anchor<'_> {
         }
     }
 
-    /// Whether the directory still has a name: `false` for a capability
-    /// whose link count ([`crate::platform::capability_link_count`]) is 0.
+    /// Whether the directory still has a name: [`named`] of a capability,
+    /// and `true` for a path.
     fn named(self) -> io::Result<bool> {
-        Ok(match self {
-            Self::Capability(dir) => {
-                crate::platform::capability_link_count(&dir.dir_metadata()?) != Some(0)
-            }
-            Self::Ambient(_) => true,
-        })
+        match self {
+            Self::Capability(dir) => named(dir),
+            Self::Ambient(_) => Ok(true),
+        }
     }
 
     fn entry(self, name: &Path) -> io::Result<NamedEntry> {

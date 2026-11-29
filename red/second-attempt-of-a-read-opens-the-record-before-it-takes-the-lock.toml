@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            match publication_lock(dir, false) {\n                Ok(lock) => {\n                    let pinned = pin_snapshot(false)??;\n                    drop(lock);\n                    snapshot = parse(pinned);\n                }\n"
-replace = "            let early = open_static_metadata(dir, name);\n            match publication_lock(dir, false) {\n                Ok(lock) => {\n                    let opened = located.open().map_err(Unread::of_fault)?;\n                    drop(lock);\n                    snapshot = parse((opened, early?));\n                }\n"
+find = "            if let Some(lock) = shared_lock()? {\n                let pinned = pin_snapshot(false)??;\n                drop(lock);\n                snapshot = parse(pinned);\n            }\n"
+replace = "            let early = located.beside(open_static_metadata);\n            if let Some(lock) = shared_lock()? {\n                let opened = located.open().map_err(Unread::of_fault)?;\n                drop(lock);\n                snapshot = parse((opened, early?));\n            }\n"

@@ -1,0 +1,12 @@
+about = "an open beside a located entry that finds nothing gives nothing only while the directory at the path of the entry is the one that it opened, so a read whose directory was renamed looks the path up again"
+spec = "src/fs_boundary_specs.rs"
+os = "linux"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_an_open_beside_a_located_entry::when_it_finds_nothing::when_its_directory_is_renamed_after_the_open::to_gives_nothing_after_one_locate",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Ok(true) => return opened,\n"
+replace = "            Ok(true)\n                if opened.is_err()\n                    || self\n                        .path\n                        .parent()\n                        .and_then(|at| std::fs::metadata(at).ok())\n                        .is_some_and(|at| {\n                            use std::os::unix::fs::MetadataExt;\n                            self.dir.dir_metadata().is_ok_and(|dir| {\n                                crate::platform::capability_identity(&dir) == (at.dev(), at.ino())\n                            })\n                        }) =>\n            {\n                return opened;\n            }\n            Ok(true) => OpenFault::of(io::Error::new(\n                io::ErrorKind::NotFound,\n                \"the directory of the entry has been renamed\",\n            )),\n"

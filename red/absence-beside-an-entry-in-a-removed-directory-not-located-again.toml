@@ -1,0 +1,11 @@
+about = "an open beside a located entry that finds nothing in a directory that has been removed gives nothing, and the read does not look the path up again"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_an_open_beside_a_located_entry::when_it_finds_nothing::when_its_directory_is_removed_after_the_open::to_gives_what_the_open_after_a_second_locate_gives",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let fault = match named(&self.dir) {\n"
+replace = "        let fault = match Ok::<bool, io::Error>(true) {\n"

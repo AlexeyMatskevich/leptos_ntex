@@ -95,6 +95,21 @@ impl Taken {
         Self::ItsDirectoryBehindASymlinkRemovedForADirectoryWithTheEntry,
     ];
 
+    /// Whether [`Taken::take`] of the value removes the directory of the
+    /// entry.
+    pub fn removes_its_directory(self) -> bool {
+        matches!(
+            self,
+            Self::ItsDirectoryRemovedForASymlinkOutOfTheSite
+                | Self::ItsDirectoryRemovedForASymlinkToADirectoryWithTheEntry
+                | Self::ItsDirectoryRemovedForASymlinkToADirectoryWithoutTheEntry
+                | Self::ItsDirectoryRemovedForADirectoryWithTheEntry
+                | Self::ItsDirectoryRemovedForADirectoryWithoutTheEntry
+                | Self::ItsDirectoryBehindASymlinkRemovedForASymlinkToADirectoryWithTheEntry
+                | Self::ItsDirectoryBehindASymlinkRemovedForADirectoryWithTheEntry
+        )
+    }
+
     /// Lays `site` out for the value before a read: for a value whose
     /// directory is behind a symlink, renames `folder` to `real` and puts a
     /// symlink to `real` at `folder`; for the others, does nothing.

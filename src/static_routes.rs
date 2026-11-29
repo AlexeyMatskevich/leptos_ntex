@@ -1467,13 +1467,15 @@ pub(crate) enum Pairing {
     Failed(io::Error),
 }
 
-/// What [`open_static_metadata`] gives for the name of the file of
-/// `located` in its directory, as a [`Pairing`].
+/// What [`Located::beside`] of `located` gives with
+/// [`open_static_metadata`], as a [`Pairing`].
 ///
 /// Ask after the file to be served is open: a publisher renames the
 /// metadata record of a page into place before its HTML.
+///
+/// [`Located::beside`]: crate::fs_boundary::Located::beside
 pub(crate) fn pairing(located: &crate::fs_boundary::Located) -> Pairing {
-    match open_static_metadata(located.dir(), located.name()) {
+    match located.beside(open_static_metadata) {
         Ok(None) => Pairing::Plain,
         Err(Unread::Failed(error)) => Pairing::Failed(error),
         Ok(Some(_)) | Err(_) => Pairing::Page,
@@ -1717,6 +1719,12 @@ impl From<io::Error> for Unread {
     }
 }
 
+impl From<crate::fs_boundary::OpenFault> for Unread {
+    fn from(fault: crate::fs_boundary::OpenFault) -> Self {
+        Self::of_fault(fault)
+    }
+}
+
 impl Unread {
     /// The read that `fault` ends: [`OpenFault::Absent`] is
     /// [`Unread::Absent`], [`OpenFault::Refused`] [`Unread::Damaged`] and
@@ -1771,14 +1779,17 @@ impl Unread {
 /// Each step of the read that fails ends it with an [`Unread`]:
 /// - [`Unread::of_fault`] of the fault of [`Directory::read`] of `file`,
 ///   and of the open of the HTML;
-/// - the error of [`open_static_metadata`] and of [`parse_static_snapshot`];
+/// - the error of [`Located::beside`] with [`open_static_metadata`], and
+///   of [`parse_static_snapshot`];
 /// - [`Unread::Failed`] with an error of the lock of the directory of the
-///   page other than one of the kind `NotFound`.
+///   page other than one of the kind `NotFound`, and the error of
+///   [`Located::beside`].
 ///
 /// A failed open of the HTML or of the metadata record calls
 /// [`Located::look_again`] and ends the read before the recheck of the lock.
 ///
 /// [`Directory::read`]: crate::fs_boundary::Directory::read
+/// [`Located::beside`]: crate::fs_boundary::Located::beside
 /// [`Located::look_again`]: crate::fs_boundary::Located::look_again
 fn read_paired_static_file(
     root: &crate::fs_boundary::Directory,
@@ -1790,12 +1801,15 @@ fn read_paired_static_file(
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
     let attempt = |located: &crate::fs_boundary::Located| -> Result<_, Unread> {
-        let (path, dir, name) = (located.path(), located.dir(), located.name());
-        let lock = match publication_lock(dir, false) {
-            Ok(lock) => Some(lock),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(Unread::Failed(error)),
+        let path = located.path();
+        let shared_lock = || {
+            located.beside(|dir, _| match publication_lock(dir, false) {
+                Ok(lock) => Ok(Some(lock)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(Unread::Failed(error)),
+            })
         };
+        let lock = shared_lock()?;
         let lockless = lock.is_none();
         #[cfg(test)]
         crate::checkpoint::blocking_when(
@@ -1830,7 +1844,8 @@ fn read_paired_static_file(
                 BlockingStep::LockedHtmlPinned,
                 Key::path(file_path),
             )?;
-            Ok(open_static_metadata(dir, name)
+            Ok(located
+                .beside(open_static_metadata)
                 .inspect_err(|_| located.look_again())
                 .map(|metadata| (opened, metadata)))
         };
@@ -1855,14 +1870,10 @@ fn read_paired_static_file(
             )?;
             // Even a failed snapshot can overlap the first publisher. Recheck and
             // reopen both formats under its lock before returning that failure.
-            match publication_lock(dir, false) {
-                Ok(lock) => {
-                    let pinned = pin_snapshot(false)??;
-                    drop(lock);
-                    snapshot = parse(pinned);
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(Unread::Failed(error)),
+            if let Some(lock) = shared_lock()? {
+                let pinned = pin_snapshot(false)??;
+                drop(lock);
+                snapshot = parse(pinned);
             }
         }
         let (opened, page) = snapshot?;

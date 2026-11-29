@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            Ok(open_static_metadata(dir, name)\n                .inspect_err(|_| located.look_again())\n"
-replace = "            Ok(open_static_metadata(dir, name)\n"
+find = "            Ok(located\n                .beside(open_static_metadata)\n                .inspect_err(|_| located.look_again())\n"
+replace = "            Ok(located\n                .beside(open_static_metadata)\n"

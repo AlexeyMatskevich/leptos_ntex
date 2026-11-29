@@ -1,0 +1,11 @@
+about = "an open beside a located entry that fails in a directory that has been removed gives its failure, and the read does not look the path up again"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_an_open_beside_a_located_entry::when_it_fails::when_its_directory_is_removed_after_the_open::to_gives_what_the_open_after_a_second_locate_gives",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let opened = open(&self.dir, Path::new(&self.name));\n"
+replace = "        let opened = Ok::<_, E>(open(&self.dir, Path::new(&self.name))?);\n"

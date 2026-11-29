@@ -925,8 +925,9 @@ mod outcome {
 
 /// What the read of a stored page gives when its HTML, its metadata record
 /// or its directory change after a step of the read: a value of `Taken`
-/// after the lookup of the HTML, and a change of a page whose directory has
-/// no publication lock after the open of its HTML, or before it.
+/// after the lookup of the HTML, a value of `Taken` after a step of the
+/// read of a page whose directory has no publication lock, and a change of
+/// such a page after the open of its HTML, or before it.
 #[cfg(all(test, unix))]
 mod taken_after_the_lookup {
     use super::*;
@@ -938,6 +939,35 @@ mod taken_after_the_lookup {
     /// or the [`Unread`] that it ends with, by its name.
     type Page = Result<(String, Option<u16>), &'static str>;
 
+    /// A step of the read of a page whose directory has no publication
+    /// lock.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Lockless {
+        /// [`BlockingStep::LocklessReadStarted`]: the lock is not found.
+        LockNotFound,
+        /// [`BlockingStep::LocklessHtmlPinned`]: the HTML is open.
+        HtmlOpen,
+        /// [`BlockingStep::LocklessSnapshotValidated`]: the HTML and its
+        /// metadata record are read.
+        PairRead,
+    }
+
+    impl Lockless {
+        /// Each value.
+        const ALL: [Self; 3] = [Self::LockNotFound, Self::HtmlOpen, Self::PairRead];
+    }
+
+    /// What `/folder/page` is before the change of
+    /// [`Change::TakenWithoutTheLockAfter`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Pair {
+        /// The page as it is published.
+        Sound,
+        /// The page whose `folder/page.html` holds an HTML that its
+        /// metadata record does not describe.
+        ItsHtmlUnlikeItsRecord,
+    }
+
     /// What changes in the site root `site` of [`changed_read`], and after
     /// which steps of the read.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -945,6 +975,9 @@ mod taken_after_the_lookup {
         /// The value takes `folder/page.html` or `folder` after the lookup
         /// of `folder/page.html`.
         Taken(Taken),
+        /// The value takes `folder/page.html` or `folder` of the pair after
+        /// the step of a read without the publication lock.
+        TakenWithoutTheLockAfter(Pair, Lockless, Taken),
         /// After the open of the HTML of a read without the publication
         /// lock: a symlink to `target.html` takes `folder/page.html`, and a
         /// directory takes the name of its metadata record.
@@ -1014,6 +1047,11 @@ mod taken_after_the_lookup {
         fn steps(self) -> &'static [(BlockingStep, &'static [Made])] {
             match self {
                 Self::Taken(_) => &[(BlockingStep::EntryLocated, &[])],
+                Self::TakenWithoutTheLockAfter(_, step, _) => match step {
+                    Lockless::LockNotFound => &[(BlockingStep::LocklessReadStarted, &[])],
+                    Lockless::HtmlOpen => &[(BlockingStep::LocklessHtmlPinned, &[])],
+                    Lockless::PairRead => &[(BlockingStep::LocklessSnapshotValidated, &[])],
+                },
                 Self::TheHtmlRelinkedAndItsRecordADirectoryAfterItsOpen => &[(
                     BlockingStep::LocklessHtmlPinned,
                     &[
@@ -1048,20 +1086,28 @@ mod taken_after_the_lookup {
             }
         }
 
-        /// Lays `site` out before the read: [`Taken::prepare`] for a value
-        /// of `Taken`, and the removal of the publication lock of `folder`
-        /// for the other changes.
+        /// Lays `site` out before the read: the HTML of the pair, then
+        /// [`Taken::prepare`] for a value of `Taken`, and then, but for
+        /// [`Change::Taken`], the removal of the publication lock of
+        /// `folder`.
         fn prepare(self, site: &Path) -> io::Result<()> {
             match self {
-                Self::Taken(taken) => taken.prepare(site),
-                _ => fs::remove_file(site.join("folder").join(PUBLICATION_LOCK)),
+                Self::Taken(taken) => return taken.prepare(site),
+                Self::TakenWithoutTheLockAfter(pair, _, taken) => {
+                    if pair == Pair::ItsHtmlUnlikeItsRecord {
+                        fs::write(site.join("folder/page.html"), "unrecorded-html")?;
+                    }
+                    taken.prepare(site)?;
+                }
+                _ => {}
             }
+            fs::remove_file(site.join("folder").join(PUBLICATION_LOCK))
         }
 
         /// Makes the part `part` of the change in `site`, next to the
         /// directory `outside`.
         fn make(self, part: usize, site: &Path, outside: &Path) -> io::Result<()> {
-            if let Self::Taken(taken) = self {
+            if let Self::Taken(taken) | Self::TakenWithoutTheLockAfter(_, _, taken) = self {
                 return taken.take(site, outside, "page.html", "target.html");
             }
             let folder = site.join("folder");
@@ -1075,23 +1121,35 @@ mod taken_after_the_lookup {
         /// for a value of `Taken`.
         fn restore(self, site: &Path) -> io::Result<()> {
             match self {
-                Self::Taken(taken) => taken.restore(site),
+                Self::Taken(taken) | Self::TakenWithoutTheLockAfter(_, _, taken) => {
+                    taken.restore(site)
+                }
                 _ => Ok(()),
             }
         }
     }
 
+    /// When [`changed_read`] makes its change.
+    #[derive(Clone, Copy)]
+    enum Timing {
+        /// After its steps of the read.
+        DuringTheRead,
+        /// Before the read.
+        BeforeTheRead,
+        /// Not at all.
+        Never,
+    }
+
     /// What [`read_paired_static_file`] of `folder/page.html` gives in a site
     /// root `site` below a new temporary root `parent`, when `change` is
-    /// made after its steps of the read, or, without `during_the_read`,
-    /// before the read, and the number of the parts of `change` that were
-    /// made. [`Change::prepare`] lays `site` out before that.
+    /// made as `timing` says, and the number of the parts of `change` that
+    /// were made. [`Change::prepare`] lays `site` out before that.
     ///
     /// The pages `/folder/page`, `/folder/target`, `/other/page` and
     /// `/other/target` are published in `site` with the HTML `<path>-html`
     /// and the statuses 201, 202, 203 and 204; `outside`, next to `site`,
     /// holds `page.html` ("outside-html").
-    async fn changed_read(change: Change, during_the_read: bool) -> (Page, usize) {
+    async fn changed_read(change: Change, timing: Timing) -> (Page, usize) {
         let parent = TempRoot::new("taken_page");
         let site = parent.join("site");
         let options = LeptosOptions::builder()
@@ -1125,14 +1183,14 @@ mod taken_after_the_lookup {
         let key = Key::path(&site.canonicalize().unwrap().join("folder/page.html"));
         let mut armed = Vec::new();
         for (part, &(step, _)) in change.steps().iter().enumerate() {
-            if during_the_read {
-                armed.push(arm_blocking(
+            match timing {
+                Timing::DuringTheRead => armed.push(arm_blocking(
                     step,
                     key.clone(),
                     BlockingAction::Run(Box::new(make(part))),
-                ));
-            } else {
-                make(part)().expect("the site changes before the read");
+                )),
+                Timing::BeforeTheRead => make(part)().expect("the site changes before the read"),
+                Timing::Never => {}
             }
         }
         let crate::fs_boundary::Resolution::Open(root, ()) =
@@ -1178,8 +1236,32 @@ mod taken_after_the_lookup {
         ]);
         let mut unlike = Vec::new();
         for change in changes {
-            if changed_read(change, true).await != changed_read(change, false).await {
+            if changed_read(change, Timing::DuringTheRead).await
+                != changed_read(change, Timing::BeforeTheRead).await
+            {
                 unlike.push(change);
+            }
+        }
+        unlike
+    }
+
+    /// The steps of a read without the publication lock and the values of
+    /// `Taken` for which [`changed_read`] of the value after the step, with
+    /// `pair`, makes the change once and gives what it does not give before
+    /// the read, nor, for a value that does not remove the directory of the
+    /// page, without the change.
+    async fn unlike_a_read_before_or_after(pair: Pair) -> Vec<(Lockless, Taken)> {
+        let mut unlike = Vec::new();
+        for step in Lockless::ALL {
+            for taken in Taken::ALL {
+                let change = Change::TakenWithoutTheLockAfter(pair, step, taken);
+                let (during, made) = changed_read(change, Timing::DuringTheRead).await;
+                let (later, _) = changed_read(change, Timing::BeforeTheRead).await;
+                let earlier = !taken.removes_its_directory()
+                    && during == changed_read(change, Timing::Never).await.0;
+                if made != 1 || (during != later && !earlier) {
+                    unlike.push((step, taken));
+                }
             }
         }
         unlike
@@ -1188,6 +1270,128 @@ mod taken_after_the_lookup {
     lets_expect! {
         expect(support::runtime::run(unlike_a_later_read)) as a_stored_page_whose_html_or_its_directory_is_taken_after_its_lookup {
             to reads_what_a_read_after_the_change_reads { equal(Vec::<Change>::new()) }
+        }
+        expect(support::runtime::run(move || unlike_a_read_before_or_after(pair))) as a_stored_page_without_the_lock_whose_html_or_its_directory_is_taken_after_a_step_of_its_read {
+            let pair = Pair::Sound;
+            to reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads { equal(Vec::<(Lockless, Taken)>::new()) }
+            when its_html_is_not_the_one_that_its_record_describes {
+                let pair = Pair::ItsHtmlUnlikeItsRecord;
+                to reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads { equal(Vec::<(Lockless, Taken)>::new()) }
+            }
+        }
+    }
+}
+
+/// What the read of a stored page without its metadata record gives, and
+/// how many lookups of its HTML it makes, by what is left of the metadata
+/// of its directory and whether its directory has the publication lock.
+#[cfg(all(test, unix))]
+mod lookups_of_a_page_without_its_record {
+    use super::*;
+    use crate::checkpoint::{BlockingAction, arm_blocking};
+    use std::io::Read;
+
+    /// What is left of the metadata of `folder` in [`unpaired_read`].
+    #[derive(Clone, Copy)]
+    enum Left {
+        /// The metadata directory, with the record of `/folder/other`.
+        TheMetadataDirectory,
+        /// Nothing: the metadata directory is removed.
+        Nothing,
+    }
+
+    /// What [`read_paired_static_file`] of `folder/page.html` gives, the
+    /// HTML and the status of the parts of the page or the debug text of
+    /// the [`Unread`] that it ends with, and the number of the lookups of
+    /// `folder/page.html` that it makes. The pages `/folder/page` and
+    /// `/folder/other` are published below a new temporary root with the
+    /// HTML `<path>-html` and the statuses 201 and 202, the metadata record
+    /// of `/folder/page` is removed, `left` says what is left of the
+    /// metadata of `folder`, and without `locked` the publication lock of
+    /// `folder` is removed.
+    async fn unpaired_read(
+        left: Left,
+        locked: bool,
+    ) -> (Result<(String, Option<u16>), String>, usize) {
+        let site = TempRoot::new("unpaired_page");
+        let options = LeptosOptions::builder()
+            .output_name("unpaired_page")
+            .site_root(site.to_string_lossy().into_owned())
+            .build();
+        for (page, status) in [
+            ("/folder/page", StatusCode::CREATED),
+            ("/folder/other", StatusCode::ACCEPTED),
+        ] {
+            let response = ResponseOptions::default();
+            response.set_status(status);
+            publish(&options, Some(response), page, format!("{page}-html"))
+                .await
+                .expect("the page is published");
+        }
+        let folder = site.join("folder");
+        fs::remove_file(folder.join(metadata_name(Path::new("page.html")))).unwrap();
+        if let Left::Nothing = left {
+            fs::remove_dir_all(folder.join(METADATA_DIRECTORY)).unwrap();
+        }
+        if !locked {
+            fs::remove_file(folder.join(PUBLICATION_LOCK)).unwrap();
+        }
+        let key = Key::path(&site.canonicalize().unwrap().join("folder/page.html"));
+        let (located, lookups) = std::sync::mpsc::channel();
+        let _armed: Vec<_> = (0..3)
+            .map(|_| {
+                let located = located.clone();
+                arm_blocking(
+                    BlockingStep::EntryLocated,
+                    key.clone(),
+                    BlockingAction::Run(Box::new(move || {
+                        located.send(()).map_err(io::Error::other)
+                    })),
+                )
+            })
+            .collect();
+        let crate::fs_boundary::Resolution::Open(root, ()) =
+            crate::fs_boundary::SiteRoot::of(&site).expect("the site root resolves")
+        else {
+            panic!("the site root exists");
+        };
+        let asset = crate::path::AssetPath::parse("folder/page.html", 0).expect("an accepted path");
+        let read = read_paired_static_file(
+            root.directory(),
+            asset.relative(),
+            publication_fixture::settled_read_moment(),
+        );
+        let page = read
+            .map(|(mut html, parts)| {
+                let mut body = String::new();
+                html.read_to_string(&mut body).expect("the HTML reads");
+                (
+                    body,
+                    parts
+                        .and_then(|parts| parts.status)
+                        .map(|status| status.as_u16()),
+                )
+            })
+            .map_err(|unread| format!("{unread:?}"));
+        (page, lookups.try_iter().count())
+    }
+
+    /// The HTML of `/folder/page` without parts, after one lookup.
+    fn the_html_after_one_lookup() -> (Result<(String, Option<u16>), String>, usize) {
+        (Ok(("/folder/page-html".to_owned(), None)), 1)
+    }
+
+    lets_expect! {
+        expect(support::runtime::run(move || unpaired_read(left, locked))) as the_read_of_a_stored_page_without_its_metadata_record {
+            let left = Left::TheMetadataDirectory;
+            let locked = true;
+            to reads_the_html_without_parts_after_one_lookup { equal(the_html_after_one_lookup()) }
+            when its_directory_has_no_publication_lock { let locked = false; to reads_the_html_without_parts_after_one_lookup { equal(the_html_after_one_lookup()) } }
+            when no_metadata_directory_is_left {
+                let left = Left::Nothing;
+                to reads_the_html_without_parts_after_one_lookup { equal(the_html_after_one_lookup()) }
+                when its_directory_has_no_publication_lock { let locked = false; to reads_the_html_without_parts_after_one_lookup { equal(the_html_after_one_lookup()) } }
+            }
         }
     }
 }

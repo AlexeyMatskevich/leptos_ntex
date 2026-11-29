@@ -1,0 +1,11 @@
+about = "the recheck of the publication lock after a failed snapshot without the lock looks for the lock without asking whether the directory still has a name, so a page whose directory was replaced ends with the failure of the removed directory"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::taken_after_the_lookup::expect_a_stored_page_without_the_lock_whose_html_or_its_directory_is_taken_after_a_step_of_its_read::when_its_html_is_not_the_one_that_its_record_describes::to_reads_what_a_read_after_the_change_reads_or_with_its_directory_kept_what_a_read_before_it_reads",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            if let Some(lock) = shared_lock()? {\n"
+replace = "            let lock = if snapshot.is_ok() {\n                shared_lock()?\n            } else {\n                located\n                    .beside(|dir, _| match publication_lock(dir, false) {\n                        Ok(lock) => Ok(Some(Some(lock))),\n                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(None)),\n                        Err(error) => Err(Unread::Failed(error)),\n                    })\n                    .map(Option::flatten)?\n            };\n            if let Some(lock) = lock {\n"

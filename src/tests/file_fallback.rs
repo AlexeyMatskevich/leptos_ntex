@@ -4078,7 +4078,7 @@ mod lookup {
 
 /// What `file_and_error_handler` and `site_pkg_dir_service` answer for a
 /// file whose entry, or the directory of the entry, a value of `Taken` takes
-/// after a lookup.
+/// after a lookup or after the open of the file.
 #[cfg(all(test, unix))]
 mod taken_after_the_lookup {
     use super::*;
@@ -4108,22 +4108,54 @@ mod taken_after_the_lookup {
         TheFile,
         /// `file.txt.br`, of a request with `Accept-Encoding: br`.
         ItsBrSibling,
+        /// `file.txt`, of a request with `Accept-Encoding: br`, after the
+        /// step of `folder/file.txt.br`, a symlink to `../kept/file.txt.br`
+        /// ("KEPT-FILE-BR") in a directory `kept` that no value takes.
+        TheFileOfABrSiblingLinkedIntoAKeptDirectory,
+    }
+
+    /// After which step of the lookup of the name that [`Named`] says a value
+    /// of `Taken` takes it in [`answer`].
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        /// The locate of the name.
+        TheLocate,
+        /// The open of the file at the name.
+        TheOpen,
+    }
+
+    /// When [`answer`] makes its change.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Timing {
+        /// After the step of the request.
+        DuringTheRequest(Step),
+        /// Before the request.
+        BeforeTheRequest,
+        /// Not at all.
+        Never,
     }
 
     /// The answer of `route` to a `GET` of `file.txt` below the directory
     /// that it serves, the site root `site` or `site/pkg` below a new
     /// temporary root `parent`, when `taken` takes the name that `named`
-    /// says after the locate of that name, or, without `after_the_lookup`,
-    /// before the request. [`Taken::prepare`] lays the served directory out
-    /// before the request.
+    /// says as `timing` says. [`Taken::prepare`] lays the served directory
+    /// out before the request.
     ///
     /// The served directory holds the directories `folder` and `other`, each
     /// with `file.txt`, `target.css`, `file.txt.br` and `target.css.br`, which
     /// hold `<DIR>-FILE`, `<DIR>-TARGET`, `<DIR>-FILE-BR` and
-    /// `<DIR>-TARGET-BR` with `<DIR>` `FOLDER` or `OTHER`; `outside`, next to
-    /// `site`, holds `file.txt` ("OUTSIDE") and `file.txt.br`
+    /// `<DIR>-TARGET-BR` with `<DIR>` `FOLDER` or `OTHER`, but for the
+    /// `folder/file.txt.br` that `named` names a symlink, and, with
+    /// `recorded`, `folder` holds a metadata record of `file.txt`; `outside`,
+    /// next to `site`, holds `file.txt` ("OUTSIDE") and `file.txt.br`
     /// ("OUTSIDE-BR").
-    async fn answer(route: Route, taken: Taken, named: Named, after_the_lookup: bool) -> Answer {
+    async fn answer(
+        route: Route,
+        taken: Taken,
+        named: Named,
+        recorded: bool,
+        timing: Timing,
+    ) -> Answer {
         let parent = crate::tests::support::root::TempRoot::new("taken_file");
         let site = parent.join("site");
         let (served, uri) = match route {
@@ -4133,6 +4165,9 @@ mod taken_after_the_lookup {
         let (entry, target, accept) = match named {
             Named::TheFile => ("file.txt", "target.css", None),
             Named::ItsBrSibling => ("file.txt.br", "target.css.br", Some("br")),
+            Named::TheFileOfABrSiblingLinkedIntoAKeptDirectory => {
+                ("file.txt", "target.css", Some("br"))
+            }
         };
         for (dir, name) in [("folder", "FOLDER"), ("other", "OTHER")] {
             let dir = served.join(dir);
@@ -4141,6 +4176,23 @@ mod taken_after_the_lookup {
             std::fs::write(dir.join("target.css"), format!("{name}-TARGET")).unwrap();
             std::fs::write(dir.join("file.txt.br"), format!("{name}-FILE-BR")).unwrap();
             std::fs::write(dir.join("target.css.br"), format!("{name}-TARGET-BR")).unwrap();
+        }
+        // The step of the sibling is keyed by the path of its target.
+        let stepped = if let Named::TheFileOfABrSiblingLinkedIntoAKeptDirectory = named {
+            let kept = served.join("kept");
+            std::fs::create_dir(&kept).unwrap();
+            std::fs::write(kept.join("file.txt.br"), "KEPT-FILE-BR").unwrap();
+            let sibling = served.join("folder/file.txt.br");
+            std::fs::remove_file(&sibling).unwrap();
+            std::os::unix::fs::symlink("../kept/file.txt.br", sibling).unwrap();
+            "kept/file.txt.br".to_owned()
+        } else {
+            format!("folder/{entry}")
+        };
+        if recorded {
+            let metadata = served.join("folder/.leptos-static-metadata");
+            std::fs::create_dir(&metadata).unwrap();
+            std::fs::write(metadata.join("file.txt"), "{}").unwrap();
         }
         let outside = parent.join("outside");
         std::fs::create_dir(&outside).unwrap();
@@ -4157,15 +4209,21 @@ mod taken_after_the_lookup {
                 changed.send(()).map_err(io::Error::other)
             }
         };
-        let _armed = if after_the_lookup {
-            Some(arm_blocking(
-                BlockingStep::EntryLocated,
-                Key::path(&served.canonicalize().unwrap().join("folder").join(entry)),
+        let key = Key::path(&served.canonicalize().unwrap().join(stepped));
+        let _armed = match timing {
+            Timing::DuringTheRequest(step) => Some(arm_blocking(
+                match step {
+                    Step::TheLocate => BlockingStep::EntryLocated,
+                    Step::TheOpen => BlockingStep::AssetChosen,
+                },
+                key,
                 BlockingAction::Run(Box::new(change)),
-            ))
-        } else {
-            change().expect("the site changes before the request");
-            None
+            )),
+            Timing::BeforeTheRequest => {
+                change().expect("the site changes before the request");
+                None
+            }
+            Timing::Never => None,
         };
         let options = LeptosOptions::builder()
             .output_name("taken_file")
@@ -4195,7 +4253,9 @@ mod taken_after_the_lookup {
         let content_type = field(response.headers(), header::CONTENT_TYPE);
         let encoding = field(response.headers(), header::CONTENT_ENCODING);
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-        changes.try_recv().expect("the site changes");
+        if timing != Timing::Never {
+            changes.try_recv().expect("the site changes");
+        }
         taken
             .restore(&served)
             .expect("the served directory is restored");
@@ -4207,12 +4267,25 @@ mod taken_after_the_lookup {
         )
     }
 
-    /// The values of `Taken` for which [`answer`] of `route` after the locate
-    /// of the name that `named` says is not [`answer`] before the request.
-    async fn unlike_a_later_request(route: Route, named: Named) -> Vec<Taken> {
+    /// The values of `Taken` for which [`answer`] of `route` after `step` of
+    /// the name that `named` says, with `recorded`, is not [`answer`]
+    /// before the request, nor, after [`Step::TheOpen`] of a value that
+    /// does not remove the directory of the name, [`answer`] without the
+    /// change.
+    async fn unlike_a_later_request(
+        route: Route,
+        named: Named,
+        step: Step,
+        recorded: bool,
+    ) -> Vec<Taken> {
         let mut unlike = Vec::new();
         for taken in Taken::ALL {
-            if answer(route, taken, named, true).await != answer(route, taken, named, false).await {
+            let answered = |timing| answer(route, taken, named, recorded, timing);
+            let during = answered(Timing::DuringTheRequest(step)).await;
+            let earlier = step == Step::TheOpen
+                && !taken.removes_its_directory()
+                && during == answered(Timing::Never).await;
+            if during != answered(Timing::BeforeTheRequest).await && !earlier {
                 unlike.push(taken);
             }
         }
@@ -4220,7 +4293,7 @@ mod taken_after_the_lookup {
     }
 
     lets_expect! {
-        expect(support::runtime::run(move || unlike_a_later_request(route, named))) as a_file_whose_entry_or_its_directory_is_taken_after_its_lookup {
+        expect(support::runtime::run(move || unlike_a_later_request(route, named, Step::TheLocate, false))) as a_file_whose_entry_or_its_directory_is_taken_after_its_lookup {
             let route = Route::TheFileFallback;
             let named = Named::TheFile;
             to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
@@ -4231,6 +4304,27 @@ mod taken_after_the_lookup {
             when the_package_directory_serves_it {
                 let route = Route::ThePackageDirectory;
                 to is_answered_as_a_request_after_the_change { equal(Vec::<Taken>::new()) }
+            }
+        }
+        // A file without a metadata record is left out after its open: there
+        // a read that ends with the file opened before the change answers as
+        // a request before the change, so no answer tells a pairing that
+        // takes a removed directory for one without the record.
+        expect(support::runtime::run(move || unlike_a_later_request(route, named, Step::TheOpen, true))) as a_file_with_a_metadata_record_whose_entry_or_its_directory_is_taken_after_its_open {
+            let route = Route::TheFileFallback;
+            let named = Named::TheFile;
+            to is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it { equal(Vec::<Taken>::new()) }
+            when it_is_the_br_sibling_that_the_request_accepts {
+                let named = Named::ItsBrSibling;
+                to is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it { equal(Vec::<Taken>::new()) }
+            }
+            when it_is_the_file_whose_br_sibling_the_request_accepts_from_another_directory {
+                let named = Named::TheFileOfABrSiblingLinkedIntoAKeptDirectory;
+                to is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it { equal(Vec::<Taken>::new()) }
+            }
+            when the_package_directory_serves_it {
+                let route = Route::ThePackageDirectory;
+                to is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it { equal(Vec::<Taken>::new()) }
             }
         }
     }

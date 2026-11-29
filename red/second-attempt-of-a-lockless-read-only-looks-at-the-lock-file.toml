@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        match publication_lock(dir, false) {\n"
-replace = "        match dir.symlink_metadata(PUBLICATION_LOCK).map(|_| None::<crate::fs_boundary::FileLock>) {\n"
+find = "            if let Some(lock) = shared_lock()? {\n"
+replace = "            if let Some(lock) = located.beside(|dir, _| match dir.symlink_metadata(PUBLICATION_LOCK) {\n                Ok(_) => Ok(Some(None::<crate::fs_boundary::FileLock>)),\n                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),\n                Err(error) => Err(Unread::Failed(error)),\n            })? {\n"

@@ -1,0 +1,13 @@
+about = "pairing opens the metadata record of a file without asking whether the directory still has a name, so a file whose directory is removed after its open is served as a plain file"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_with_a_metadata_record_whose_entry_or_its_directory_is_taken_after_its_open::to_is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_with_a_metadata_record_whose_entry_or_its_directory_is_taken_after_its_open::when_it_is_the_br_sibling_that_the_request_accepts::to_is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it",
+    "tests::file_fallback::taken_after_the_lookup::expect_a_file_with_a_metadata_record_whose_entry_or_its_directory_is_taken_after_its_open::when_the_package_directory_serves_it::to_is_answered_as_a_request_after_the_change_or_with_its_directory_kept_as_one_without_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    match located.beside(open_static_metadata) {\n"
+replace = "    match located\n        .beside(|dir, name| open_static_metadata(dir, name).map(Some))\n        .map(Option::flatten)\n    {\n"
