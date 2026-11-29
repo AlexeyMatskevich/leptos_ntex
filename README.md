@@ -776,12 +776,10 @@ documentation of `PanicResponse` says. A panic of an `on_cleanup` hook that the
 `additional_context` callback of a route built by
 `render_app_async_with_context` registers leaves the answer as it is and is
 reported once. Another request in progress on the same worker is still answered.
-The destructors of work that a page registered with
-`SharedContext::defer_stream` and that its render had not begun to await are
-outside this boundary: Leptos destroys such work with the shared context of the
-page, as the documentation of `NtexExecutor` says. It destroys that work as one
-value, so a panic of a second of those destructors while the first unwinds ends
-the process.
+The adapter leaves the work that a page registered with
+`SharedContext::defer_stream` to Leptos. This boundary does not extend to a
+panic of a destructor of that work while another panic unwinds: such a panic
+can end the process.
 A panic in a poll or in the destructor of the body of the request to such a route
 or to that future, such as a stream that a middleware of the application puts in
 place of that body, does not unwind into the ntex runtime when that route or that
