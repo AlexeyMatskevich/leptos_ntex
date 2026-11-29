@@ -1,0 +1,21 @@
+about = "the end and the kill of a holder leave it its child, which its drop kills and waits for again"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_held_process_that_ends::when_the_leaf_kills_it::to_is_killed_once_and_gives_its_exit_code",
+    "expect_a_held_process_that_ends::when_the_leaf_ends_it::to_gives_its_exit_code_without_a_kill",
+    "expect_a_held_process_that_ends::when_it_ends_only_after_its_kill::when_the_leaf_kills_it::to_is_killed_once_and_gives_its_exit_code",
+    "expect_a_held_process_that_ends::when_it_ends_only_after_its_kill::when_the_leaf_ends_it::to_is_killed_once_and_fails_the_leaf",
+    "expect_a_held_process_that_does_not_end_after_its_kill::when_the_leaf_kills_it::to_fails_the_leaf",
+    "expect_a_held_process_that_does_not_end_after_its_kill::when_the_leaf_ends_it::to_fails_the_leaf",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let mut process = self.last_wait().expect(HELD);\n        match self.launched.awaited(limit, &mut process) {\n"
+replace = "        let process = self.process.as_mut().expect(HELD);\n        match self.launched.awaited(limit, process) {\n"
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let mut process = self.last_wait().expect(HELD);\n        match killed_within(&mut Elapsed::started(), limit, &mut process) {\n"
+replace = "        let process = self.process.as_mut().expect(HELD);\n        match killed_within(&mut Elapsed::started(), limit, process) {\n"

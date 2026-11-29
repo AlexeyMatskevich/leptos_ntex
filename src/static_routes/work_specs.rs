@@ -1648,28 +1648,28 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         .unwrap();
 }
 
-/// The answer the joining caller observed and the exit code of the child
-/// process that ran the scenario.
-fn unresolved_root(joiner: RootSpelling) -> (Option<String>, Option<i32>) {
+/// The answer that the joining caller observed in a child process that ran
+/// the scenario, or why that child did not exit with status 0 and that
+/// answer.
+fn unresolved_root(joiner: RootSpelling) -> Result<String, String> {
     support::process::play(|_| run(move || unresolved_root_child(joiner)));
-    let ending = support::process::fresh_to_its_end(
+    support::process::answered(
         &support::process::this_test(),
         "a caller joins a refresh that waits for a slot",
-        support::process::Stderr::Read,
-    );
-    (ending.observation, ending.exit_code)
+    )
+    .map(|report| report.observation)
 }
 lets_expect! {
     expect(unresolved_root(joiner)) as a_caller_joining_a_refresh_that_waits_for_a_slot {
         let joiner = RootSpelling::Bound;
-        to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+        to is_refused_for_capacity_and_the_process_survives { equal(Ok("renders capacity".to_owned())) }
         when its_site_root_has_no_policy {
             let joiner = RootSpelling::TheDirectoryAbove;
-            to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+            to is_refused_for_capacity_and_the_process_survives { equal(Ok("renders capacity".to_owned())) }
         }
         when its_site_root_is_spelled_through_a_missing_directory {
             let joiner = RootSpelling::ThroughMissingDirectory;
-            to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+            to is_refused_for_capacity_and_the_process_survives { equal(Ok("renders capacity".to_owned())) }
         }
     }
 }

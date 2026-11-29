@@ -1510,9 +1510,9 @@ impl Drop for PanicsOnDrop {
 /// The task of a work, whose destructor panics, is destroyed while its
 /// thread unwinds from another panic. A panic that leaves a destructor during
 /// an unwind aborts the process, so the task is destroyed in a child process
-/// of the leaf; returns the exit code of the child, `None` when a signal
-/// ended it.
-fn task_destroyed_while_unwinding() -> Option<i32> {
+/// of the leaf, which observes `survived` after it; `Err` with why the child
+/// did not exit with status 0 and that observation.
+fn task_destroyed_while_unwinding() -> Result<String, String> {
     use crate::tests::support::process;
     process::play(|_| {
         let mut bench = Bench::reach(Pool::Free, Standing::Fresh);
@@ -1527,13 +1527,13 @@ fn task_destroyed_while_unwinding() -> Option<i32> {
             let _task = task;
             std::panic::resume_unwind(Box::new("the thread unwinds"));
         }));
+        process::observed(format_args!("survived"));
     });
-    process::fresh_to_its_end(
+    process::answered(
         &process::this_test(),
         "a task destroyed while its thread unwinds",
-        process::Stderr::Read,
     )
-    .exit_code
+    .map(|report| report.observation)
 }
 
 /// What a render of a page produced.
@@ -2136,7 +2136,7 @@ lets_expect! {
         to reports_nothing_whatever_the_task_waited_for { equal(None) }
     }
     expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
-        to keeps_the_process_running { equal(Some(0)) }
+        to keeps_the_process_running { equal(Ok("survived".to_owned())) }
     }
     expect(closing_reports(destructor)) as a_scope_that_closes_while_callers_wait {
         let destructor = Destructor::Returns;

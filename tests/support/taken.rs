@@ -1,10 +1,16 @@
 //! What takes the name of an entry of a site, or the name of the directory
 //! of the entry, after a lookup of the entry: the values that a
 //! specification of a read of the entry passes through, each laid out in the
-//! site by [`Taken::prepare`], applied to it by [`Taken::take`] and undone
-//! by [`Taken::restore`] where the site could not be removed otherwise.
+//! site by [`Taken::prepare`] and applied to it by [`Taken::take`].
 
-use std::{fs, io, os::unix::fs::symlink, path::Path};
+use std::{
+    fs, io,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    thread,
+};
+
+use super::{runtime::fail, socket::socket};
 
 /// What takes the name `folder/<entry>` of the directory `site`, or the
 /// name `folder`, in [`Taken::take`]. `site` holds the directories `folder`
@@ -113,34 +119,25 @@ impl Taken {
     /// Lays `site` out for the value before a read: for a value whose
     /// directory is behind a symlink, renames `folder` to `real` and puts a
     /// symlink to `real` at `folder`; for the others, does nothing.
-    pub fn prepare(self, site: &Path) -> io::Result<()> {
+    pub fn prepare(self, site: &Path) -> io::Result<Laid> {
         match self {
             Self::ItsDirectoryBehindASymlinkRemovedForASymlinkToADirectoryWithTheEntry
             | Self::ItsDirectoryBehindASymlinkRemovedForADirectoryWithTheEntry => {
                 fs::rename(site.join("folder"), site.join("real"))?;
-                symlink("real", site.join("folder"))
+                symlink("real", site.join("folder"))?;
             }
-            _ => Ok(()),
+            _ => {}
         }
-    }
-
-    /// Gives `folder` of `site` back the permissions that
-    /// [`Taken::TheEntryRemovedInADirectoryThatCannotBeSearched`] takes
-    /// from it; for the other values, does nothing.
-    pub fn restore(self, site: &Path) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        match self {
-            Self::TheEntryRemovedInADirectoryThatCannotBeSearched => {
-                fs::set_permissions(site.join("folder"), fs::Permissions::from_mode(0o700))
-            }
-            _ => Ok(()),
-        }
+        Ok(Laid {
+            site: site.to_owned(),
+        })
     }
 
     /// Puts what the value says at the name `folder/<entry>` of `site`, or
-    /// at `folder` or `real`, next to the directory `outside`.
+    /// at `folder` or `real`, next to the directory `outside`; it makes a
+    /// socket with [`socket`], under the directory that holds `outside`.
     pub fn take(self, site: &Path, outside: &Path, entry: &str, target: &str) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        let root = outside.parent().unwrap_or(outside);
         let folder = site.join("folder");
         let at = folder.join(entry);
         let relink = |to: &Path| {
@@ -167,7 +164,7 @@ impl Taken {
             Self::ASymlinkToADirectory => relink(Path::new("../other")),
             Self::ADanglingSymlink => relink(Path::new("missing")),
             Self::ASymlinkToASocket => {
-                socket_at(&folder.join("socket"))?;
+                socket(root, &folder.join("socket"))?;
                 relink(Path::new("socket"))
             }
             Self::Nothing => fs::remove_file(&at),
@@ -180,7 +177,7 @@ impl Taken {
             }
             Self::ASocket => {
                 fs::remove_file(&at)?;
-                socket_at(&at)
+                socket(root, &at).map(drop)
             }
             Self::TheEntryRemovedInADirectoryThatCannotBeSearched => {
                 fs::remove_file(&at)?;
@@ -189,7 +186,7 @@ impl Taken {
             Self::ItsDirectoryRenamedWith(left) => {
                 let aside = site.join("aside");
                 fs::rename(&folder, &aside)?;
-                left.take(&aside.join(entry), target)?;
+                left.take(root, &aside.join(entry), target)?;
                 fs::rename(site.join("other"), &folder)
             }
             Self::ItsDirectoryRemovedForASymlinkOutOfTheSite => removed_for(outside),
@@ -234,9 +231,9 @@ pub enum Left {
 }
 
 impl Left {
-    /// Puts what the value says at `at`, the entry next to `<target>`.
-    fn take(self, at: &Path, target: &str) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    /// Puts what the value says at `at`, the entry next to `<target>`; it
+    /// makes a socket with [`socket`], under `root`.
+    fn take(self, root: &Path, at: &Path, target: &str) -> io::Result<()> {
         match self {
             Self::ADirectory => {
                 fs::remove_file(at)?;
@@ -244,7 +241,7 @@ impl Left {
             }
             Self::ASocket => {
                 fs::remove_file(at)?;
-                socket_at(at)
+                socket(root, at).map(drop)
             }
             Self::ASymlink => {
                 fs::remove_file(at)?;
@@ -257,12 +254,38 @@ impl Left {
     }
 }
 
-/// Makes a socket at `at`, which nothing listens to afterwards.
-fn socket_at(at: &Path) -> io::Result<()> {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the path of a socket below a temporary root fits in sun_path"
-    )]
-    drop(std::os::unix::net::UnixListener::bind(at)?);
+/// A site that [`Taken::prepare`] laid out. Dropping it gives each directory
+/// of the site, but one behind a symlink, the permissions of its owner, so
+/// that the site can be removed, also while the leaf unwinds; when it
+/// cannot, it fails the leaf, unless the thread is already panicking. A
+/// leaf declares it after the root of the site, so that it drops first.
+#[must_use = "dropping the site at once gives its directories their permissions before the take"]
+pub struct Laid {
+    site: PathBuf,
+}
+
+impl Drop for Laid {
+    fn drop(&mut self) {
+        if let Err(error) = opened(&self.site)
+            && !thread::panicking()
+        {
+            fail(format!(
+                "the directories of the site {} cannot be given the permissions of their owner: {error}",
+                self.site.display()
+            ));
+        }
+    }
+}
+
+/// Gives `directory` and each directory below it, but one behind a symlink,
+/// the permissions of its owner, each before it is read.
+fn opened(directory: &Path) -> io::Result<()> {
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            opened(&entry.path())?;
+        }
+    }
     Ok(())
 }

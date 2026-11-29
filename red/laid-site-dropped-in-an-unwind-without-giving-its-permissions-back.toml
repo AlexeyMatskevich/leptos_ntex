@@ -1,0 +1,11 @@
+about = "a laid site that drops while the leaf unwinds leaves its directories with the permissions that a take took from them"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_site_laid_out_for_a_taken_name::when_the_leaf_unwinds::to_gives_each_directory_the_permissions_of_its_owner_as_the_leaf_unwinds",
+]
+
+[[edit]]
+file = "tests/support/taken.rs"
+find = "    fn drop(&mut self) {\n        if let Err(error) = opened(&self.site)\n"
+replace = "    fn drop(&mut self) {\n        if thread::panicking() {\n            return;\n        }\n        if let Err(error) = opened(&self.site)\n"

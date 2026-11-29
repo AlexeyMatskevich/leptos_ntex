@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        self.launched.awaited(limit).code()\n"
-replace = "        let _ = limit;\n        loop {\n            if let Some(status) = self.launched.process.ended() {\n                break status.code();\n            }\n            thread::sleep(Duration::from_millis(1));\n        }\n"
+find = "        match self.launched.awaited(limit, &mut process) {\n            Ok(status) => status.code(),\n            Err(why) => fail(why),\n        }\n"
+replace = "        let _ = limit;\n        loop {\n            if let Some(status) = process.ended() {\n                break status.code();\n            }\n            thread::sleep(Duration::from_millis(1));\n        }\n"

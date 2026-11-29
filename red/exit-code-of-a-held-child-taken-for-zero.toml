@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        self.launched.awaited(limit).code()\n"
-replace = "        self.launched.awaited(limit).code().map(|_| 0)\n"
+find = "            Ok(status) => status.code(),\n            Err(why) => fail(why),\n"
+replace = "            Ok(status) => status.code().map(|_| 0),\n            Err(why) => fail(why),\n"

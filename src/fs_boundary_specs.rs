@@ -423,13 +423,19 @@ fn becomes(
             fs::remove_file(&entry).unwrap();
             support::fifo::fifo(&entry, 0o600);
         }
-        Since::ReplacedByASocket => listener = Some(make_socket(parent, &entry)),
+        Since::ReplacedByASocket => {
+            listener =
+                Some(support::socket::socket(parent, &entry).expect("the socket of the fixture"));
+        }
         Since::ReplacedByASymlinkOutOfTheRoot => {
             fs::remove_file(&entry).unwrap();
             symlink(parent.join("outside/file"), &entry).unwrap();
         }
         Since::ReplacedByASymlinkToASocket => {
-            listener = Some(make_socket(parent, &folder.join("socket")));
+            listener = Some(
+                support::socket::socket(parent, &folder.join("socket"))
+                    .expect("the socket of the fixture"),
+            );
             fs::remove_file(&entry).unwrap();
             symlink("socket", &entry).unwrap();
         }
@@ -589,7 +595,7 @@ fn taken_read(taken: Taken, after_the_locate: bool) -> Result<String, Fault> {
     let parent = TempRoot::new("taken_entry");
     let (root, file) = taken_site(&parent);
     let (site, outside) = (parent.join("site"), parent.join("outside"));
-    taken.prepare(&site).expect("the site is laid out");
+    let _laid = taken.prepare(&site).expect("the site is laid out");
     let take = {
         let site = site.clone();
         move || taken.take(&site, &outside, "file", "target")
@@ -611,7 +617,6 @@ fn taken_read(taken: Taken, after_the_locate: bool) -> Result<String, Fault> {
     };
     let read = root.directory().read(file.relative(), content_of);
     takes.try_recv().expect("the name is taken");
-    taken.restore(&site).expect("the site is restored");
     read.unwrap_or_else(|fault| Err(class(fault)))
 }
 
@@ -1387,7 +1392,10 @@ fn through_a_symlink_to(
             support::fifo::fifo(&site.join("target"), 0o600);
             None
         }
-        NotAFile::Socket => Some(make_socket(&parent, &site.join("target"))),
+        NotAFile::Socket => Some(
+            support::socket::socket(&parent, &site.join("target"))
+                .expect("the socket of the fixture"),
+        ),
         NotAFile::Directory => {
             fs::create_dir(site.join("target")).expect("the directory of the site");
             None
@@ -3409,20 +3417,6 @@ fn text_of(mut file: fs::File) -> Result<String, String> {
     file.read_to_string(&mut text)
         .map_err(|error| format!("unreadable {:?}", error.kind()))?;
     Ok(text)
-}
-
-/// A listening socket at `at`, bound to `s` right under `root` and renamed
-/// to `at`, so that the bound path fits in `sun_path` however deep `at` is.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the socket fixture binds its socket to a short path under its root"
-)]
-fn make_socket(root: &Path, at: &Path) -> std::os::unix::net::UnixListener {
-    let bound = root.join("s");
-    let listener =
-        std::os::unix::net::UnixListener::bind(&bound).expect("the socket of the fixture");
-    fs::rename(&bound, at).expect("the socket of the fixture takes its name");
-    listener
 }
 
 /// `not-regular`, or the kind of the error of `error`.

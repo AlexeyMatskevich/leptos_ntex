@@ -1,0 +1,12 @@
+about = "a laid site that drops leaves its directories with the permissions that a take took from them"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_site_laid_out_for_a_taken_name::to_gives_each_directory_the_permissions_of_its_owner_as_the_leaf_returns",
+    "expect_a_site_laid_out_for_a_taken_name::when_the_leaf_unwinds::to_gives_each_directory_the_permissions_of_its_owner_as_the_leaf_unwinds",
+]
+
+[[edit]]
+file = "tests/support/taken.rs"
+find = "        if let Err(error) = opened(&self.site)\n"
+replace = "        if let Err(error) = Ok::<(), io::Error>(())\n"

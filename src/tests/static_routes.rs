@@ -2041,12 +2041,13 @@ fn pages_under(dir: &std::path::Path) -> Vec<String> {
 }
 
 /// What `run` gives, as `Debug` text, or `escaped <payload>` when a panic
-/// leaves it; `None` when the child observes neither.
+/// leaves it; `Err` with why the child did not exit with status 0 and one
+/// of them.
 ///
 /// A panic in `run` prints a panic message, which would make the report of
 /// a failed leaf read as a crash rather than as a failed expectation, so
 /// `run` takes a child process of the leaf, which observes the outcome.
-fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Option<String> {
+fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Result<String, String> {
     use support::process;
     process::play(|_| {
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
@@ -2062,17 +2063,13 @@ fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Option<St
         };
         process::observed(format_args!("{outcome}"));
     });
-    process::fresh_to_its_end(
-        &process::this_test(),
-        "a run observed in a child",
-        process::Stderr::Read,
-    )
-    .observation
+    process::answered(&process::this_test(), "a run observed in a child")
+        .map(|report| report.observation)
 }
 
 /// What a child observes about a run that gives `value`.
-fn outcome(value: impl std::fmt::Debug) -> Option<String> {
-    Some(format!("{value:?}"))
+fn outcome(value: impl std::fmt::Debug) -> Result<String, String> {
+    Ok(format!("{value:?}"))
 }
 
 #[derive(Debug)]
@@ -2089,7 +2086,7 @@ struct LongRouteRequest {
 
 /// Requests `uri` from the wildcard static route of [`StaticSplatApp`] on an
 /// empty site root, in a child process ([`observed_in_a_child`]).
-fn long_route_request(uri: String) -> Option<String> {
+fn long_route_request(uri: String) -> Result<String, String> {
     observed_in_a_child(move || {
         support::runtime::run(move || async move {
             let root = crate::tests::support::root::TempRoot::new("static_long_route");
@@ -2211,7 +2208,7 @@ struct LongRouteGeneration {
 
 /// Runs `try_generate` over [`StaticSlugsApp`] with the values `plain` and
 /// `slug`, in a child process ([`observed_in_a_child`]).
-fn long_route_generation(slug: String) -> Option<String> {
+fn long_route_generation(slug: String) -> Result<String, String> {
     observed_in_a_child(move || {
         support::runtime::run(move || async move {
             let root = crate::tests::support::root::TempRoot::new("static_long_route_generation");

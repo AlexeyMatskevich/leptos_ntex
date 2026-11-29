@@ -932,7 +932,7 @@ mod outcome {
 mod taken_after_the_lookup {
     use super::*;
     use crate::checkpoint::{BlockingAction, arm_blocking};
-    use crate::tests::support::taken::Taken;
+    use crate::tests::support::taken::{Laid, Taken};
     use std::io::Read;
 
     /// What a read gives: the HTML and the status of the parts of the page,
@@ -1089,19 +1089,20 @@ mod taken_after_the_lookup {
         /// Lays `site` out before the read: the HTML of the pair, then
         /// [`Taken::prepare`] for a value of `Taken`, and then, but for
         /// [`Change::Taken`], the removal of the publication lock of
-        /// `folder`.
-        fn prepare(self, site: &Path) -> io::Result<()> {
-            match self {
-                Self::Taken(taken) => return taken.prepare(site),
+        /// `folder`; the site that [`Taken::prepare`] laid out.
+        fn prepare(self, site: &Path) -> io::Result<Option<Laid>> {
+            let laid = match self {
+                Self::Taken(taken) => return taken.prepare(site).map(Some),
                 Self::TakenWithoutTheLockAfter(pair, _, taken) => {
                     if pair == Pair::ItsHtmlUnlikeItsRecord {
                         fs::write(site.join("folder/page.html"), "unrecorded-html")?;
                     }
-                    taken.prepare(site)?;
+                    Some(taken.prepare(site)?)
                 }
-                _ => {}
-            }
-            fs::remove_file(site.join("folder").join(PUBLICATION_LOCK))
+                _ => None,
+            };
+            fs::remove_file(site.join("folder").join(PUBLICATION_LOCK))?;
+            Ok(laid)
         }
 
         /// Makes the part `part` of the change in `site`, next to the
@@ -1115,17 +1116,6 @@ mod taken_after_the_lookup {
                 .1
                 .iter()
                 .try_for_each(|made| made.make(&folder))
-        }
-
-        /// Undoes what keeps `site` from being removed: [`Taken::restore`]
-        /// for a value of `Taken`.
-        fn restore(self, site: &Path) -> io::Result<()> {
-            match self {
-                Self::Taken(taken) | Self::TakenWithoutTheLockAfter(_, _, taken) => {
-                    taken.restore(site)
-                }
-                _ => Ok(()),
-            }
         }
     }
 
@@ -1171,7 +1161,7 @@ mod taken_after_the_lookup {
         let outside = parent.join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("page.html"), "outside-html").unwrap();
-        change.prepare(&site).expect("the site is laid out");
+        let _laid = change.prepare(&site).expect("the site is laid out");
         let (made, makes) = std::sync::mpsc::channel();
         let make = |part: usize| {
             let (site, outside, made) = (site.clone(), outside.clone(), made.clone());
@@ -1205,7 +1195,6 @@ mod taken_after_the_lookup {
             publication_fixture::settled_read_moment(),
         );
         let parts_made = makes.try_iter().count();
-        change.restore(&site).expect("the site is restored");
         let page = match read {
             Ok((mut html, parts)) => {
                 let mut body = String::new();

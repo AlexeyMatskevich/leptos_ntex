@@ -12,5 +12,5 @@ replace = ""
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    match reported(status, &launched.text(\"stdout\"), launched.stderr_lines()) {\n"
-replace = "    if let Some(own) = self::case() {\n        fail(format!(\n            \"fresh is called in the child that plays {own:?}; a child starts no children\"\n        ));\n    }\n    match reported(status, &launched.text(\"stdout\"), launched.stderr_lines()) {\n"
+find = "    reported(status, &launched.text(\"stdout\"), launched.stderr_lines())\n"
+replace = "    if let Some(own) = self::case() {\n        fail(format!(\n            \"fresh is called in the child that plays {own:?}; a child starts no children\"\n        ));\n    }\n    reported(status, &launched.text(\"stdout\"), launched.stderr_lines())\n"

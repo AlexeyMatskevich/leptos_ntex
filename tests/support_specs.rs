@@ -3,8 +3,9 @@
 //! snapshots of `support::http`, the assertion over unordered collections of
 //! `support::collection`, the peers of `support::wire`, the WebSocket
 //! frames of `support::ws`, the bounded blocking work and attempts of
-//! `support::blocking`, the child processes of `support::process`, and the
-//! FIFOs of `support::fifo`.
+//! `support::blocking`, the child processes of `support::process`, the
+//! FIFOs of `support::fifo`, the sockets of `support::socket`, the roots of
+//! `support::root` and the sites that `support::taken` lays out.
 
 mod support;
 
@@ -431,7 +432,7 @@ fn process_role() {
         }
         "Drops a holder of a process that does not end while its leaf panics" => {
             let seen: Ended<()> = ended(|| {
-                let _holder = an_endless_holder(Rc::default());
+                let _holder = a_held_stand_in(HeldEnd::Never, Rc::default());
                 std::panic::resume_unwind(Box::new("the leaf fails"))
             });
             process::observed(seen);
@@ -656,33 +657,58 @@ enum Dropped {
     WhileTheLeafPanics,
 }
 
-/// The case that a holder of an [`Endless`] process names.
+/// The case that a holder of a [`HeldStandIn`] that never ends names.
 const ENDLESS: &str = "Does not end after its kill";
+/// The case that a holder of a [`HeldStandIn`] that ends names.
+const ENDING: &str = "Ends as its stand-in says";
 
-/// A process that does not end, even once it is killed.
-struct Endless {
-    killed: Rc<Cell<bool>>,
+/// When a [`HeldStandIn`] ends.
+#[derive(Clone, Copy, Debug)]
+enum HeldEnd {
+    /// Each look sees its end, with status 0.
+    ByItself,
+    /// Each look once it has been killed sees its end, with status 0.
+    AfterItsKill,
+    /// No look sees its end, even once it is killed.
+    Never,
 }
 
-impl process::Awaited for Endless {
+/// A stand-in for a held child that ends as `end` says and counts the
+/// times it is killed in `kills`.
+struct HeldStandIn {
+    end: HeldEnd,
+    kills: Rc<Cell<usize>>,
+}
+
+impl process::Awaited for HeldStandIn {
     type End = std::process::ExitStatus;
 
     fn ended(&mut self) -> Option<std::process::ExitStatus> {
-        None
+        let ended = match self.end {
+            HeldEnd::ByItself => true,
+            HeldEnd::AfterItsKill => self.kills.get() > 0,
+            HeldEnd::Never => false,
+        };
+        ended.then(std::process::ExitStatus::default)
     }
 
     fn kill(&mut self) {
-        self.killed.set(true);
+        self.kills.set(self.kills.get() + 1);
     }
 }
 
-/// A holder of an [`Endless`] process with a step deadline of 50 ms.
-fn an_endless_holder(killed: Rc<Cell<bool>>) -> process::Holder<Endless> {
+/// A holder of a [`HeldStandIn`] that ends as `end` says, with a step
+/// deadline of 50 ms.
+fn a_held_stand_in(end: HeldEnd, kills: Rc<Cell<usize>>) -> process::Holder<HeldStandIn> {
+    let case = match end {
+        HeldEnd::Never => ENDLESS,
+        HeldEnd::ByItself | HeldEnd::AfterItsKill => ENDING,
+    };
     process::holder_of(
-        Endless { killed },
+        HeldStandIn { end, kills },
         Duration::from_millis(50),
         "process_role",
-        ENDLESS,
+        case,
     )
 }
 
@@ -695,18 +721,18 @@ enum LastUse {
     End,
 }
 
-/// How a leaf ends that does `last` with a holder of an [`Endless`]
-/// process, and whether the holder tried to kill the process.
+/// How a leaf ends that does `last` with a holder of a [`HeldStandIn`],
+/// and how many times the holder killed the stand-in.
 #[derive(Debug, PartialEq)]
 struct Outlived {
     ended: Ended<Option<i32>>,
-    killed: bool,
+    kills: usize,
 }
 
-/// How a leaf ends that does `last` with [`an_endless_holder`].
-fn an_endless_process_held(last: LastUse) -> Outlived {
-    let killed = Rc::new(Cell::new(false));
-    let holder = an_endless_holder(killed.clone());
+/// How a leaf ends that does `last` with [`a_held_stand_in`] of `end`.
+fn a_stand_in_held(last: LastUse, end: HeldEnd) -> Outlived {
+    let kills = Rc::new(Cell::new(0));
+    let holder = a_held_stand_in(end, kills.clone());
     let ended = ended(|| match last {
         LastUse::Drop => {
             drop(holder);
@@ -717,7 +743,7 @@ fn an_endless_process_held(last: LastUse) -> Outlived {
     });
     Outlived {
         ended,
-        killed: killed.get(),
+        kills: kills.get(),
     }
 }
 
@@ -892,6 +918,193 @@ fn killed(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
     }
 }
 
+/// When the looks for a line see that a stand-in for a child has ended,
+/// with status 0.
+#[derive(Clone, Copy, Debug)]
+enum Writer {
+    /// No look sees its end.
+    Running,
+    /// Each look sees its end.
+    Ended,
+    /// No look before the first read of its stdout sees its end; each look
+    /// after that read does.
+    EndsDuringTheFirstRead,
+}
+
+/// A stand-in for a child that ends as `ends` says, after the reads of its
+/// stdout counted in `reads`.
+struct WritingStandIn {
+    ends: Writer,
+    reads: Rc<Cell<usize>>,
+}
+
+impl process::Awaited for WritingStandIn {
+    type End = std::process::ExitStatus;
+
+    fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        let ended = match self.ends {
+            Writer::Running => false,
+            Writer::Ended => true,
+            Writer::EndsDuringTheFirstRead => self.reads.get() >= 1,
+        };
+        ended.then(std::process::ExitStatus::default)
+    }
+
+    fn kill(&mut self) {}
+}
+
+/// What a child wrote to its stdout, as the reads of a [`ScriptedStdout`]
+/// give it.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    /// `SENT a` and its line break in the first read, and nothing after it.
+    ALineThenNothing,
+    /// `SENT a` and its line break in the first read, and then 100 reads of
+    /// 16 bytes without a line break.
+    ALineThenBytesPastTheDeadline,
+    /// Two reads of 16 bytes without a line break, and then `SENT a` and
+    /// its line break.
+    ALineAfterTwoReads,
+    /// A read that is interrupted, and then `SENT a` and its line break.
+    ALineAfterAnInterruptedRead,
+    /// A read that finds the end of what is written, and then `SENT a` and
+    /// its line break.
+    ALineAfterTheEndOfWhatIsWritten,
+    /// Nothing.
+    Nothing,
+    /// 100 reads of 16 bytes without a line break.
+    BytesPastTheDeadline,
+}
+
+/// Sixteen bytes without a line break.
+const NO_LINE: &[u8] = b"0123456789abcdef";
+/// A sent line `a` that begins a line of the stdout.
+const SENT_A: &[u8] = b"\nSENT a\n";
+
+/// One read of a [`ScriptedStdout`].
+#[derive(Clone, Copy, Debug)]
+enum ScriptedRead {
+    /// A read that gives these bytes.
+    Bytes(&'static [u8]),
+    /// A read that is interrupted.
+    Interrupted,
+    /// A read that finds the end of what is written.
+    TheEndOfWhatIsWritten,
+}
+
+impl Output {
+    /// The reads of the stdout, in their order.
+    fn reads(self) -> Vec<ScriptedRead> {
+        use ScriptedRead::{Bytes, Interrupted, TheEndOfWhatIsWritten};
+        let past_the_deadline = std::iter::repeat_n(Bytes(NO_LINE), 100);
+        match self {
+            Self::ALineThenNothing => vec![Bytes(SENT_A)],
+            Self::ALineThenBytesPastTheDeadline => std::iter::once(Bytes(SENT_A))
+                .chain(past_the_deadline)
+                .collect(),
+            Self::ALineAfterTwoReads => vec![Bytes(NO_LINE), Bytes(NO_LINE), Bytes(SENT_A)],
+            Self::ALineAfterAnInterruptedRead => vec![Interrupted, Bytes(SENT_A)],
+            Self::ALineAfterTheEndOfWhatIsWritten => vec![TheEndOfWhatIsWritten, Bytes(SENT_A)],
+            Self::Nothing => Vec::new(),
+            Self::BytesPastTheDeadline => past_the_deadline.collect(),
+        }
+    }
+}
+
+/// A stdout whose reads give, one after another, what its script says,
+/// and nothing once it is read; each read takes 10 ms of a scheduled clock
+/// and is counted in `reads`.
+struct ScriptedStdout {
+    clock: Scheduled,
+    script: std::collections::VecDeque<ScriptedRead>,
+    reads: Rc<Cell<usize>>,
+}
+
+impl Read for ScriptedStdout {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.clock.take(10);
+        match self.script.pop_front() {
+            None | Some(ScriptedRead::TheEndOfWhatIsWritten) => Ok(0),
+            Some(ScriptedRead::Interrupted) => Err(ErrorKind::Interrupted.into()),
+            Some(ScriptedRead::Bytes(bytes)) => {
+                buffer[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            }
+        }
+    }
+}
+
+/// What `support::process::received_within` gave, and how many reads of
+/// the stdout it took.
+#[derive(Debug, PartialEq)]
+struct Received {
+    gave: Result<String, String>,
+    reads: usize,
+}
+
+/// What `support::process::received_within` gives for the step `the
+/// answer`, within 50 ms of a scheduled clock, from a stdout that the reads
+/// of `output` give and a child that `writer` says.
+fn received(output: Output, writer: Writer) -> Received {
+    let clock = Scheduled::default();
+    let reads = Rc::new(Cell::new(0));
+    let mut stdout = process::Stdout::of(ScriptedStdout {
+        clock: clock.clone(),
+        script: output.reads().into(),
+        reads: reads.clone(),
+    });
+    let gave = process::received_within(
+        &mut clock.clone(),
+        Duration::from_millis(50),
+        &mut stdout,
+        &mut WritingStandIn {
+            ends: writer,
+            reads: reads.clone(),
+        },
+        "the answer",
+    );
+    Received {
+        gave,
+        reads: reads.get(),
+    }
+}
+
+/// The sent lines of `stdout` as `support::process::ending` gives them, and
+/// as reads of `support::process::received_within`, one line each, give
+/// them from that stdout of a child that has ended.
+fn the_sent_lines_of(stdout: &str) -> (Vec<String>, Vec<String>) {
+    let ending = process::ending(std::process::ExitStatus::default(), stdout, Vec::new())
+        .expect("an ending of at most one observation");
+    let mut read = process::Stdout::of(stdout.as_bytes());
+    let mut writer = WritingStandIn {
+        ends: Writer::Ended,
+        reads: Rc::default(),
+    };
+    let one_at_a_time = std::iter::from_fn(|| {
+        process::received_within(
+            &mut Scheduled::default(),
+            Duration::from_millis(50),
+            &mut read,
+            &mut writer,
+            "a line",
+        )
+        .ok()
+    })
+    .collect();
+    (ending.sent, one_at_a_time)
+}
+
+/// How the answer of a child that plays `case` in [`process_role`] ends
+/// for a leaf that reads it with `support::process::answered`, within
+/// `limit` when it is named and within the run limit otherwise.
+fn an_answer(limit: Option<Duration>, case: &str) -> Ended<Result<Report, String>> {
+    ended(|| match limit {
+        Some(limit) => process::answered_within(limit, "process_role", case),
+        None => process::answered("process_role", case),
+    })
+}
+
 /// Whether this process can lock the file at `path`, that is whether no
 /// other process holds its lock.
 fn lockable(path: &Path) -> bool {
@@ -902,9 +1115,9 @@ fn lockable(path: &Path) -> bool {
 }
 
 /// The call failed with a message that begins with `prefix`.
-fn fail_with_a_message_beginning_with(
+fn fail_with_a_message_beginning_with<T: std::fmt::Debug>(
     prefix: &'static str,
-) -> impl Fn(&Ended<Report>) -> AssertionResult {
+) -> impl Fn(&Ended<T>) -> AssertionResult {
     move |ended| match ended {
         Ended::Failed(message) if message.starts_with(prefix) => Ok(()),
         other => Err(AssertionError::new(vec![format!(
@@ -1920,21 +2133,62 @@ lets_expect! {
         }
     }
 
-    expect(an_endless_process_held(last)) as a_held_process_that_does_not_end_after_its_kill {
+    expect(a_stand_in_held(last, end)) as a_held_process_that_does_not_end_after_its_kill {
+        let end = HeldEnd::Never;
         let last = LastUse::Drop;
         to fails_the_leaf_as_its_holder_drops {
-            equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), killed: true })
+            equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), kills: 1 })
         }
         when the_leaf_kills_it {
             let last = LastUse::Kill;
             to fails_the_leaf {
-                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), killed: true })
+                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), kills: 1 })
             }
         }
         when the_leaf_ends_it {
             let last = LastUse::End;
             to fails_the_leaf {
-                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it; its stderr: []")), killed: true })
+                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role exits: no progress within 50ms, and its end is not seen within 50ms of the attempt to kill it; its stderr: []")), kills: 1 })
+            }
+        }
+    }
+
+    // The end of the process and the last use of its holder share the kill
+    // of the drop, so they are crossed in full.
+    expect(a_stand_in_held(last, end)) as a_held_process_that_ends {
+        let end = HeldEnd::ByItself;
+        let last = LastUse::Drop;
+        to is_killed_once_as_its_holder_drops {
+            equal(Outlived { ended: Ended::Returned(None), kills: 1 })
+        }
+        when the_leaf_kills_it {
+            let last = LastUse::Kill;
+            to is_killed_once_and_gives_its_exit_code {
+                equal(Outlived { ended: Ended::Returned(Some(0)), kills: 1 })
+            }
+        }
+        when the_leaf_ends_it {
+            let last = LastUse::End;
+            to gives_its_exit_code_without_a_kill {
+                equal(Outlived { ended: Ended::Returned(Some(0)), kills: 0 })
+            }
+        }
+        when it_ends_only_after_its_kill {
+            let end = HeldEnd::AfterItsKill;
+            to is_killed_once_as_its_holder_drops {
+                equal(Outlived { ended: Ended::Returned(None), kills: 1 })
+            }
+            when the_leaf_kills_it {
+                let last = LastUse::Kill;
+                to is_killed_once_and_gives_its_exit_code {
+                    equal(Outlived { ended: Ended::Returned(Some(0)), kills: 1 })
+                }
+            }
+            when the_leaf_ends_it {
+                let last = LastUse::End;
+                to is_killed_once_and_fails_the_leaf {
+                    equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role exits: no progress within 50ms; its stderr: []")), kills: 1 })
+                }
             }
         }
     }
@@ -2022,6 +2276,179 @@ lets_expect! {
                 equal(AwaitedStandIn { gave: Err("ends after its kill: no progress within 50ms".to_owned()), kills: 1, looks: 3 })
             }
         }
+    }
+
+    // What the stdout holds and whether the child has ended share the
+    // branch of a look that reads the end of the stdout, so a running child
+    // and one that has ended are crossed in full, save the stdouts with a
+    // read in their middle that gives nothing, where a comment names the
+    // child left out. A child that ends during the first read is opened
+    // only where a read finds the end of what is written: with the other
+    // stdouts no read finds it before the result, so the end of the child
+    // decides nothing there.
+    expect(received(output, writer)) as a_line_received_within_a_deadline {
+        let output = Output::ALineThenNothing;
+        let writer = Writer::Running;
+        to is_the_line_after_one_read {
+            equal(Received { gave: Ok("a".to_owned()), reads: 1 })
+        }
+        when the_child_has_ended {
+            let writer = Writer::Ended;
+            to is_the_line_after_one_read {
+                equal(Received { gave: Ok("a".to_owned()), reads: 1 })
+            }
+        }
+        when bytes_without_a_line_follow_it_past_the_deadline {
+            let output = Output::ALineThenBytesPastTheDeadline;
+            to is_the_line_after_one_read {
+                equal(Received { gave: Ok("a".to_owned()), reads: 1 })
+            }
+            when the_child_has_ended {
+                let writer = Writer::Ended;
+                to is_the_line_after_one_read {
+                    equal(Received { gave: Ok("a".to_owned()), reads: 1 })
+                }
+            }
+        }
+        when it_comes_after_two_reads_of_other_bytes {
+            let output = Output::ALineAfterTwoReads;
+            to is_the_line_after_the_read_that_brings_it {
+                equal(Received { gave: Ok("a".to_owned()), reads: 3 })
+            }
+            when the_child_has_ended {
+                let writer = Writer::Ended;
+                to is_the_line_after_the_read_that_brings_it {
+                    equal(Received { gave: Ok("a".to_owned()), reads: 3 })
+                }
+            }
+        }
+        when it_comes_after_an_interrupted_read {
+            let output = Output::ALineAfterAnInterruptedRead;
+            // For a running child an interrupted read is a read of nothing.
+            when the_child_has_ended {
+                let writer = Writer::Ended;
+                to is_the_line_after_the_read_that_brings_it {
+                    equal(Received { gave: Ok("a".to_owned()), reads: 2 })
+                }
+            }
+        }
+        when it_comes_after_the_end_of_what_is_written {
+            let output = Output::ALineAfterTheEndOfWhatIsWritten;
+            // For a running child the end of what is written is a read of
+            // nothing, and a child that has ended writes nothing more.
+            when the_child_ends_during_the_first_read {
+                let writer = Writer::EndsDuringTheFirstRead;
+                to is_the_line_after_the_read_that_brings_it {
+                    equal(Received { gave: Ok("a".to_owned()), reads: 2 })
+                }
+            }
+        }
+        when no_line_comes {
+            let output = Output::Nothing;
+            to is_an_error_with_the_step_once_the_deadline_passed {
+                equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
+            }
+            when the_child_has_ended {
+                let writer = Writer::Ended;
+                to is_an_error_with_the_end_of_the_child_after_one_read {
+                    equal(Received { gave: Err("the answer: the child ended with status 0 without that line".to_owned()), reads: 1 })
+                }
+            }
+            when the_child_ends_during_the_first_read {
+                let writer = Writer::EndsDuringTheFirstRead;
+                to is_an_error_with_the_end_of_the_child_after_the_read_that_follows_its_end {
+                    equal(Received { gave: Err("the answer: the child ended with status 0 without that line".to_owned()), reads: 2 })
+                }
+            }
+            when bytes_without_a_line_come_past_the_deadline {
+                let output = Output::BytesPastTheDeadline;
+                to is_an_error_with_the_step_once_the_deadline_passed {
+                    equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
+                }
+                when the_child_has_ended {
+                    let writer = Writer::Ended;
+                    to is_an_error_with_the_step_once_the_deadline_passed {
+                        equal(Received { gave: Err("the answer: no line within 50ms".to_owned()), reads: 5 })
+                    }
+                }
+            }
+        }
+    }
+
+    expect(the_sent_lines_of(stdout)) as the_sent_lines_of_a_stdout {
+        let stdout = "\nSENT a\n";
+        to are_the_same_for_an_ending_and_for_reads_of_one_line { equal((vec!["a".to_owned()], vec!["a".to_owned()])) }
+        when a_carriage_return_ends_a_line {
+            let stdout = "\nSENT a\r\n";
+            to keep_it_in_the_line_for_both {
+                equal((vec!["a\r".to_owned()], vec!["a\r".to_owned()]))
+            }
+        }
+        when a_carriage_return_is_inside_a_line {
+            let stdout = "\nSENT a\rb\n";
+            to keep_it_in_the_line_for_both {
+                equal((vec!["a\rb".to_owned()], vec!["a\rb".to_owned()]))
+            }
+        }
+        when the_last_line_has_no_line_break {
+            let stdout = "\nSENT a\nSENT b";
+            to take_no_line_from_its_bytes_for_both {
+                equal((vec!["a".to_owned()], vec!["a".to_owned()]))
+            }
+        }
+    }
+
+    expect(process::reported(std::process::ExitStatus::default(), stdout, Vec::new())) as the_observation_in_the_stdout_of_a_child_that_exited_with_status_0 {
+        let stdout = "\nOBSERVED 7\n";
+        to is_the_rest_of_its_line {
+            equal(Ok::<Report, String>(Report { observation: "7".to_owned(), stderr_lines: vec![] }))
+        }
+        when a_carriage_return_ends_its_line {
+            let stdout = "\nOBSERVED 7\r\n";
+            to keeps_the_carriage_return {
+                equal(Ok::<Report, String>(Report { observation: "7\r".to_owned(), stderr_lines: vec![] }))
+            }
+        }
+        when its_line_has_no_line_break {
+            let stdout = "\nOBSERVED 7";
+            to is_missing {
+                equal(Err::<Report, String>("exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned()))
+            }
+        }
+    }
+
+    expect(an_answer(limit, &case)) as the_answer_of_a_fresh_process {
+        let limit: Option<Duration> = None;
+        let case = "Observes its case".to_owned();
+        to is_the_report_of_the_case {
+            equal(Ended::Returned(Ok(Report { observation: "\"Observes its case\"".to_owned(), stderr_lines: vec![] })))
+        }
+        when it_ends_in_failure {
+            let case = "Fails".to_owned();
+            to is_an_error_with_its_status_and_its_stderr {
+                equal(Ended::Returned(Err("the child that plays \"Fails\" in process_role failed with status 3; it reported the observations []; its stderr: [\"the case fails\"]".to_owned())))
+            }
+        }
+        when it_ends_without_an_observation {
+            let case = "Ends without an observation".to_owned();
+            to is_an_error_with_the_role_the_case_and_its_stderr {
+                equal(Ended::Returned(Err("the child that plays \"Ends without an observation\" in process_role exited with status 0 without an observation: no test of this binary has exactly that name, or its scenario did not call observed; its stderr: []".to_owned())))
+            }
+        }
+        when it_does_not_end_within_the_limit {
+            let limit = Some(Duration::from_secs(2));
+            let root = TempRoot::new("process");
+            let held = root.path().join("held");
+            let outlived = root.path().join("outlived");
+            let case = format!("Holds a lock in {}", root.path().display());
+            to is_killed_and_is_an_error_with_its_stderr {
+                equal(Ended::Returned(Err(format!("the child that plays {:?} in process_role exits: no progress within 2s; its stderr: [\"holding\"]", case)))),
+                make(lockable(&held)) be_true,
+                make(outlived.exists()) be_false
+            }
+        }
+        // The refusals before a child starts are those of fresh, at the same
+        // place, opened in a_case_played_in_a_fresh_process.
     }
 
     expect(an_attempt(while_held, after_the_release)) as an_attempt_made_while_a_holder_is_alive {
@@ -2253,6 +2680,157 @@ mod on_unix {
 
         expect(ended(|| { let mut holder = process::held("process_role", ANSWERING); holder.reach("ready"); holder.kill() })) as a_held_child_killed_by_its_leaf {
             to gives_no_exit_code { equal(Ended::Returned(None)) }
+        }
+    }
+}
+
+/// How a leaf whose site [`support::taken::Taken::prepare`] laid out ends.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum LeafEnd {
+    Returns,
+    Unwinds,
+}
+
+/// Each value of `Taken` whose leaf, which lays a site out with
+/// `Taken::prepare`, takes the name with `Taken::take` and ends as `leaf`
+/// says, ends otherwise or leaves a directory below its root without a
+/// permission of its owner, with how the leaf ended and those directories.
+///
+/// The site holds the directories `folder` and `other`, each with the files
+/// `entry` and `target`, and lies next to `outside`, which holds `entry`.
+#[cfg(unix)]
+fn sites_left_without_the_permissions_of_their_owner(leaf: LeafEnd) -> Vec<String> {
+    use support::taken::Taken;
+    Taken::ALL
+        .into_iter()
+        .filter_map(|taken| {
+            let root = TempRoot::new("support_taken");
+            let (site, outside) = (root.join("site"), root.join("outside"));
+            for directory in [site.join("folder"), site.join("other"), outside.clone()] {
+                std::fs::create_dir_all(&directory).expect("a directory of the site");
+                for name in ["entry", "target"] {
+                    std::fs::write(directory.join(name), name).expect("a file of the site");
+                }
+            }
+            let ended = ended(|| {
+                let _laid = taken.prepare(&site).expect("the site is laid out");
+                taken
+                    .take(&site, &outside, "entry", "target")
+                    .expect("the name is taken");
+                if let LeafEnd::Unwinds = leaf {
+                    std::panic::resume_unwind(Box::new("the leaf fails"));
+                }
+            });
+            let due = match leaf {
+                LeafEnd::Returns => Ended::Returned(()),
+                LeafEnd::Unwinds => Ended::Failed("the leaf fails".to_owned()),
+            };
+            let closed = closed_below(&root, &root);
+            (ended != due || !closed.is_empty())
+                .then(|| format!("{taken:?}: {ended:?}, {closed:?}"))
+        })
+        .collect()
+}
+
+/// The paths, relative to `root`, of `directory` and the directories below
+/// it, but one behind a symlink, that lack a permission of their owner; each
+/// gets them once it is seen, so that the root can be removed.
+#[cfg(unix)]
+fn closed_below(root: &Path, directory: &Path) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(directory)
+        .expect("the mode of a directory")
+        .permissions()
+        .mode();
+    let mut closed = Vec::new();
+    if mode & 0o700 != 0o700 {
+        let path = directory
+            .strip_prefix(root)
+            .expect("a directory below the root");
+        closed.push(path.display().to_string());
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+            .expect("the permissions of the owner");
+    }
+    for entry in std::fs::read_dir(directory).expect("the entries of a directory") {
+        let entry = entry.expect("an entry of a directory");
+        if entry.file_type().expect("the type of an entry").is_dir() {
+            closed.extend(closed_below(root, &entry.path()));
+        }
+    }
+    closed
+}
+
+/// Whether `support::socket::socket` makes a socket at `<name>/socket`
+/// below a new root, or the error it gives.
+#[cfg(unix)]
+fn a_socket_made_in(name: &str) -> Result<bool, String> {
+    use std::os::unix::fs::FileTypeExt;
+    let root = TempRoot::new("support_socket");
+    let directory = root.join(name);
+    std::fs::create_dir(&directory).expect("the directory of the socket");
+    let at = directory.join("socket");
+    drop(support::socket::socket(&root, &at).map_err(|error| error.to_string())?);
+    let status = std::fs::symlink_metadata(&at).map_err(|error| error.to_string())?;
+    Ok(status.file_type().is_socket())
+}
+
+#[cfg(unix)]
+lets_expect! {
+    expect(sites_left_without_the_permissions_of_their_owner(leaf)) as a_site_laid_out_for_a_taken_name {
+        let leaf = LeafEnd::Returns;
+        to gives_each_directory_the_permissions_of_its_owner_as_the_leaf_returns { equal(Vec::<String>::new()) }
+        when the_leaf_unwinds {
+            let leaf = LeafEnd::Unwinds;
+            to gives_each_directory_the_permissions_of_its_owner_as_the_leaf_unwinds { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(a_socket_made_in(&name)) as a_socket_of_a_fixture {
+        let name = "short".to_owned();
+        to is_a_socket_at_its_path { equal(Ok(true)) }
+        when its_path_is_longer_than_a_socket_address_holds {
+            let name = "d".repeat(120);
+            to is_a_socket_at_its_path { equal(Ok(true)) }
+        }
+    }
+}
+
+/// A name of a directory that is UTF-8.
+#[cfg(target_os = "linux")]
+const UTF_8_NAME: &[u8] = b"named_";
+/// A name of a directory that is not UTF-8.
+#[cfg(target_os = "linux")]
+const NOT_UTF_8_NAME: &[u8] = b"caf\xff_";
+
+/// How `support::root::TempRoot::of` ends for a new directory below a root
+/// whose name begins with `prefix`, with its path in `Debug` form replaced
+/// by `<path>`.
+#[cfg(target_os = "linux")]
+fn a_root_of_a_directory_named(prefix: &[u8]) -> Ended<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let parent = TempRoot::new("support_root");
+    let directory = tempfile::Builder::new()
+        .prefix(OsStr::from_bytes(prefix))
+        .tempdir_in(parent.path())
+        .expect("a directory with that name");
+    let path = format!("{:?}", directory.path());
+    match ended(move || drop(TempRoot::of(directory))) {
+        Ended::Failed(message) => Ended::Failed(message.replace(&path, "<path>")),
+        returned => returned,
+    }
+}
+
+#[cfg(target_os = "linux")]
+lets_expect! {
+    expect(a_root_of_a_directory_named(prefix)) as a_root_of_a_temporary_directory {
+        let prefix = UTF_8_NAME;
+        to is_made { equal(Ended::Returned(())) }
+        when its_path_is_not_utf_8 {
+            let prefix = NOT_UTF_8_NAME;
+            to fails_with_its_path {
+                equal(Ended::Failed("the temporary directory <path> has a path that is not UTF-8; a specification writes the path of its root as text".to_owned()))
+            }
         }
     }
 }

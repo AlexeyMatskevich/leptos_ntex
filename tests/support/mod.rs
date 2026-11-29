@@ -24,6 +24,8 @@ pub mod process;
 pub mod root;
 pub mod runtime;
 pub mod server_fns;
+#[cfg(unix)]
+pub mod socket;
 pub mod surface;
 #[cfg(unix)]
 pub mod taken;

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        let limit = self.step();\n        let killed = killed_within(&mut Elapsed::started(), limit, &mut self.launched.process);\n"
-replace = "        let killed: Result<ExitStatus, String> = Ok(ExitStatus::default());\n"
+find = "        let limit = self.step();\n        let killed = killed_within(&mut Elapsed::started(), limit, &mut process);\n"
+replace = "        let _ = (self.step(), &mut process);\n        let killed: Result<ExitStatus, String> = Ok(ExitStatus::default());\n"

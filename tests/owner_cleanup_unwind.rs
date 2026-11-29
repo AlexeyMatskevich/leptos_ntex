@@ -5,8 +5,8 @@
 //! A panic that leaves a destructor while the thread is already unwinding
 //! aborts the process, so every observation runs in a child process of the
 //! leaf: the child serves one page inside `catch_unwind` and observes what
-//! it saw, and the leaf reads that observation and the exit code of the
-//! child.
+//! it saw, and the leaf reads that observation of a child that exits with
+//! status 0.
 
 mod support;
 
@@ -93,28 +93,13 @@ enum Child {
     ScopeClosedOverTwoPanickingRequests,
 }
 
-#[derive(Debug, PartialEq)]
-struct Observation {
-    /// The exit code of the child; `None` when a signal ended it.
-    exit_code: Option<i32>,
-    /// `escaped <payload>` when a panic left what the child served,
-    /// `finished` otherwise, with ` with <status>` when the child read a
-    /// response, followed by `, <n> cleanup hook runs`; `None` when the
-    /// child did not get that far.
-    outcome: Option<String>,
-}
-
-fn observe(child: Child) -> Observation {
+/// What the child observed: `escaped <payload>` when a panic left what it
+/// served, `finished` otherwise, with ` with <status>` when it read a
+/// response, followed by `, <n> cleanup hook runs`; `Err` with why the
+/// child did not exit with status 0 and that observation.
+fn observe(child: Child) -> Result<String, String> {
     process::play(|_| run_child());
-    let ending = process::fresh_to_its_end(
-        &process::this_test(),
-        &format!("{child:?}"),
-        process::Stderr::Read,
-    );
-    Observation {
-        exit_code: ending.exit_code,
-        outcome: ending.observation,
-    }
+    process::answered(&process::this_test(), &format!("{child:?}")).map(|report| report.observation)
 }
 
 static HOOK_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -330,28 +315,19 @@ fn closed_over_two_panicking_requests() {
 lets_expect! {
     expect(observe(Child::ScopeClosedWhileUnwinding)) as a_request_scope_closed_while_a_panic_unwinds {
         to lets_that_panic_go_on_past_a_panicking_native_destructor {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")),
-            })
+            equal(Ok(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")))
         }
     }
 
     expect(observe(Child::LastHandleDroppedWhileUnwinding)) as the_last_handle_of_a_request_dropped_while_a_panic_unwinds {
         to lets_that_panic_go_on_past_a_panicking_native_destructor {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")),
-            })
+            equal(Ok(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")))
         }
     }
 
     expect(observe(Child::ScopeClosedOverTwoPanickingRequests)) as a_request_scope_closed_over_two_native_requests_whose_destructors_panic {
         to resumes_one_destructor_panic_after_the_whole_batch {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some(format!("escaped {BODY_PANIC}, 0 cleanup hook runs")),
-            })
+            equal(Ok(format!("escaped {BODY_PANIC}, 0 cleanup hook runs")))
         }
     }
 
@@ -360,38 +336,26 @@ lets_expect! {
         let hook = Hook::Returns;
 
         to runs_the_hook_once_and_finishes {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some("finished with 200, 1 cleanup hook runs".to_owned()),
-            })
+            equal(Ok("finished with 200, 1 cleanup hook runs".to_owned()))
         }
 
         when the_hook_panics {
             let hook = Hook::Panics;
             to keeps_the_hook_panic_inside_the_adapter {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some("finished with 200, 1 cleanup hook runs".to_owned()),
-                })
+                equal(Ok("finished with 200, 1 cleanup hook runs".to_owned()))
             }
         }
 
         when the_page_panics {
             let page = Page::Panics;
             to answers_with_500_and_runs_the_hook_once {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some("finished with 500, 1 cleanup hook runs".to_owned()),
-                })
+                equal(Ok("finished with 500, 1 cleanup hook runs".to_owned()))
             }
 
             when the_hook_panics_as_well {
                 let hook = Hook::Panics;
                 to answers_with_500_and_runs_the_hook_once {
-                    equal(Observation {
-                        exit_code: Some(0),
-                        outcome: Some("finished with 500, 1 cleanup hook runs".to_owned()),
-                    })
+                    equal(Ok("finished with 500, 1 cleanup hook runs".to_owned()))
                 }
             }
         }
@@ -402,58 +366,40 @@ lets_expect! {
         let drop = Drop::Plainly;
 
         to runs_the_hook_once {
-            equal(Observation {
-                exit_code: Some(0),
-                outcome: Some("finished, 1 cleanup hook runs".to_owned()),
-            })
+            equal(Ok("finished, 1 cleanup hook runs".to_owned()))
         }
 
         when the_body_panics_when_it_is_dropped {
             let step = Step::Body;
             to keeps_the_panic_inside_the_adapter {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some("finished, 1 cleanup hook runs".to_owned()),
-                })
+                equal(Ok("finished, 1 cleanup hook runs".to_owned()))
             }
         }
 
         when the_hook_panics {
             let step = Step::Hook;
             to keeps_the_panic_inside_the_adapter {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some("finished, 1 cleanup hook runs".to_owned()),
-                })
+                equal(Ok("finished, 1 cleanup hook runs".to_owned()))
             }
         }
 
         when it_is_dropped_while_a_panic_of_the_caller_unwinds {
             let drop = Drop::WhileUnwinding;
             to lets_the_panic_of_the_caller_go_on {
-                equal(Observation {
-                    exit_code: Some(0),
-                    outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
-                })
+                equal(Ok(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")))
             }
 
             when the_body_panics_when_it_is_dropped {
                 let step = Step::Body;
                 to lets_the_panic_of_the_caller_go_on {
-                    equal(Observation {
-                        exit_code: Some(0),
-                        outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
-                    })
+                    equal(Ok(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")))
                 }
             }
 
             when the_hook_panics {
                 let step = Step::Hook;
                 to lets_the_panic_of_the_caller_go_on {
-                    equal(Observation {
-                        exit_code: Some(0),
-                        outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
-                    })
+                    equal(Ok(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")))
                 }
             }
         }

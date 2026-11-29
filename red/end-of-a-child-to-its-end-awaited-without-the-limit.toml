@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    let status = launched.awaited(limit);\n    match ending("
-replace = "    let _ = limit;\n    let status = launched.process.wait().expect(\"wait for the child\");\n    match ending("
+find = "    let status = launched\n        .awaited(limit, &mut process)\n        .unwrap_or_else(|why| fail(why));\n    match ending("
+replace = "    let _ = limit;\n    let status = process.wait().expect(\"wait for the child\");\n    match ending("

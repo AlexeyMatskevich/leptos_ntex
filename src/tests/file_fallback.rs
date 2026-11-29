@@ -4198,7 +4198,7 @@ mod taken_after_the_lookup {
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("file.txt"), "OUTSIDE").unwrap();
         std::fs::write(outside.join("file.txt.br"), "OUTSIDE-BR").unwrap();
-        taken
+        let _laid = taken
             .prepare(&served)
             .expect("the served directory is laid out");
         let (changed, changes) = std::sync::mpsc::channel();
@@ -4256,9 +4256,6 @@ mod taken_after_the_lookup {
         if timing != Timing::Never {
             changes.try_recv().expect("the site changes");
         }
-        taken
-            .restore(&served)
-            .expect("the served directory is restored");
         (
             status,
             content_type,

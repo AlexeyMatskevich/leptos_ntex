@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "    match reported(status, &launched.text(\"stdout\"), launched.stderr_lines()) {\n"
-replace = "    match reported(status, &(launched.text(\"stdout\") + \"\\n\" + &launched.text(\"stderr\")), launched.stderr_lines()) {\n"
+find = "    reported(status, &launched.text(\"stdout\"), launched.stderr_lines())\n"
+replace = "    reported(status, &(launched.text(\"stdout\") + \"\\n\" + &launched.text(\"stderr\")), launched.stderr_lines())\n"

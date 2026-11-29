@@ -3,9 +3,15 @@ spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_the_first_line_of_a_held_child::to_is_what_it_sent",
+    "expect_a_line_received_within_a_deadline::to_is_the_line_after_one_read",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            if let Some(line) = self.next_sent() {\n                return Some(Ok(line));\n            }\n"
-replace = ""
+find = "        if let Some(line) = self.next_sent() {\n            return Some(Ok(line));\n        }\n        let ended = process.ended();\n"
+replace = "        let ended = process.ended();\n"
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        if let Some(line) = self.next_sent() {\n            return Some(Ok(line));\n        }\n"
+replace = "        if ended.is_some()\n            && let Some(line) = self.next_sent()\n        {\n            return Some(Ok(line));\n        }\n"

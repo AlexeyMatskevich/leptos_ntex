@@ -168,9 +168,10 @@ peer of HTTP/2 and `tests/support/ws.rs` reads WebSocket frames over the peers
 of HTTP/1. `tests/support/blocking.rs` bounds blocking work, gives its
 answer as a `Result` with `answered`, and observes an attempt made while
 holders are alive; `tests/support/fifo.rs` makes each FIFO of a fixture with
-the mode that the fixture names; and `tests/support/process.rs` gives a
-case a fresh process, as a report, as its end or as a child that the leaf
-holds; it is the one way a test binary starts itself again.
+the mode that the fixture names, and `tests/support/socket.rs` each socket
+of a fixture; and `tests/support/process.rs` gives a case a fresh process,
+as a report, as a `Result` with `answered`, as its end or as a child that
+the leaf holds; it is the one way a test binary starts itself again.
 
 A leaf runs a future on an ntex System through a run of
 `tests/support/runtime.rs`; do not switch the application runtime to satisfy

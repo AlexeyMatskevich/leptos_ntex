@@ -3,9 +3,11 @@ spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = [
     "expect_the_first_line_of_a_held_child::when_it_ends_without_a_line::to_is_an_error_with_the_step_and_the_end_of_the_child",
+    "expect_a_line_received_within_a_deadline::when_no_line_comes::when_the_child_has_ended::to_is_an_error_with_the_end_of_the_child_after_one_read",
+    "expect_a_line_received_within_a_deadline::when_no_line_comes::when_the_child_ends_during_the_first_read::to_is_an_error_with_the_end_of_the_child_after_the_read_that_follows_its_end",
 ]
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "            let status = self.launched.process.ended()?;\n            Some(self.next_sent().ok_or_else(|| {\n                format!(\n                    \"{step}: the child ended with {} without that line\",\n                    end(status)\n                )\n            }))\n"
-replace = "            None\n"
+find = "        match (portion, ended) {\n"
+replace = "        match (portion, ended.filter(|_| false)) {\n"

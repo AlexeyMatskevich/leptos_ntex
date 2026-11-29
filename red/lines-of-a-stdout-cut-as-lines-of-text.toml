@@ -1,0 +1,14 @@
+about = "the lines of the stdout of a child that has ended are cut as lines of text, which also end at a carriage return before a line break and at the end of the text"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_sent_lines_of_a_stdout::when_a_carriage_return_ends_a_line::to_keep_it_in_the_line_for_both",
+    "expect_the_sent_lines_of_a_stdout::when_the_last_line_has_no_line_break::to_take_no_line_from_its_bytes_for_both",
+    "expect_the_observation_in_the_stdout_of_a_child_that_exited_with_status_0::when_a_carriage_return_ends_its_line::to_keeps_the_carriage_return",
+    "expect_the_observation_in_the_stdout_of_a_child_that_exited_with_status_0::when_its_line_has_no_line_break::to_is_missing",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let mut unread = stdout.as_bytes().to_vec();\n    std::iter::from_fn(|| line_cut_from(&mut unread)).collect()\n"
+replace = "    stdout.lines().map(str::to_owned).collect()\n"

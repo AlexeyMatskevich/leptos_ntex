@@ -814,8 +814,9 @@ thread_local! {
 /// child process of the leaf, where a thread whose destruction does not end
 /// goes on panicking without reaching the output of the leaf; the child
 /// waits for each signal within the step deadline, and for the end of the
-/// thread only once the payload is destroyed.
-fn a_payload_dropped_after_the_owner_of_its_thread() -> (bool, bool) {
+/// thread only once the payload is destroyed. `Err` with why the child did
+/// not exit with status 0 and an observation of two words.
+fn a_payload_dropped_after_the_owner_of_its_thread() -> Result<(bool, bool), String> {
     use crate::tests::support::process;
     process::play(|_| {
         let (destroyed, destroyed_rx) = std::sync::mpsc::channel();
@@ -842,17 +843,14 @@ fn a_payload_dropped_after_the_owner_of_its_thread() -> (bool, bool) {
         };
         process::observed(format_args!("{destroyed} {ended}"));
     });
-    let ending = process::fresh_to_its_end(
+    let report = process::answered(
         &process::this_test(),
         "a payload dropped after the Owner of its thread",
-        process::Stderr::Read,
-    );
-    ending
-        .observation
-        .as_deref()
-        .and_then(|answer| answer.split_once(' '))
-        .map(|(destroyed, ended)| (destroyed == "true", ended == "true"))
-        .unwrap_or((false, false))
+    )?;
+    match report.observation.split_once(' ') {
+        Some((destroyed, ended)) => Ok((destroyed == "true", ended == "true")),
+        None => Err(format!("the child observed {:?}", report.observation)),
+    }
 }
 
 /// A body that waits for ever.
@@ -1521,7 +1519,7 @@ lets_expect! {
     }
 
     expect(a_payload_dropped_after_the_owner_of_its_thread()) as the_payload_of_a_caught_panic_as_its_thread_ends {
-        to is_destroyed_and_lets_the_thread_end { equal((true, true)) }
+        to is_destroyed_and_lets_the_thread_end { equal(Ok((true, true))) }
     }
 
     expect(sizes_of_an_attached_body(sizing)) as the_size_of_the_body_of_a_life {

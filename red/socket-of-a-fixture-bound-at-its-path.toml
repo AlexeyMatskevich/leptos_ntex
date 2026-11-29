@@ -1,0 +1,11 @@
+about = "a socket of a fixture is bound at its own path, which a deep path makes longer than a socket address holds"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_socket_of_a_fixture::when_its_path_is_longer_than_a_socket_address_holds::to_is_a_socket_at_its_path",
+]
+
+[[edit]]
+file = "tests/support/socket.rs"
+find = "    let listener = UnixListener::bind(&bound)?;\n    fs::rename(&bound, at)?;\n"
+replace = "    let _ = bound;\n    let listener = UnixListener::bind(at)?;\n"
