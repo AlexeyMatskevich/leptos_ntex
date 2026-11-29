@@ -483,6 +483,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return the error that the error type of the function builds from
+  `ServerFnErrorErr::Response` from the `TryRes` constructors of
+  `NtexServerResponse` for a media type that is not a header value, so that
+  server_fn answers the call as a failed one.
 - Look the path up once more when a read of `file_and_error_handler`,
   `file_and_error_handler_with_context` or `site_pkg_dir_service` cannot
   open the file that its lookup found, or a read of a stored page cannot

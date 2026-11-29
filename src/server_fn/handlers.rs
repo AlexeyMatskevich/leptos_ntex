@@ -525,7 +525,8 @@ where
 /// and no server function is registered at its path and its method, the
 /// handler answers `405 Method Not Allowed` with an `Allow` field that lists
 /// the methods of the functions registered at that path, or, when there is
-/// none, `400 Bad Request` with a diagnostic. The rustdoc of
+/// none, `400 Bad Request` with a diagnostic. A function registered for `GET`
+/// does not run for a `HEAD` request to its path. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
 /// reads, and what it answers when that body fails before its handler

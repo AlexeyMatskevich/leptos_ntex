@@ -4,12 +4,13 @@ use bytes::Bytes as SfBytes;
 use futures::{Stream, StreamExt};
 use ntex::http::{
     StatusCode,
+    body::{Body, BodyStream},
     header::{self, HeaderValue},
 };
 use ntex::util::Bytes as NBytes;
 use ntex::web::HttpResponse;
 use server_fn::{
-    error::FromServerFnError,
+    error::{FromServerFnError, ServerFnErrorErr},
     response::{Res, TryRes},
 };
 use std::io;
@@ -21,6 +22,10 @@ use crate::request::{Affine, RequestAccessError};
 /// It lives in the request scope as [`NtexRequest`](crate::NtexRequest)
 /// says. When `Res::content_type` or `Res::redirect` cannot reach it, this
 /// value becomes unavailable, and [`Self::try_take`] returns the error.
+///
+/// The constructors of `TryRes` return the error that the error type of the
+/// function builds from [`ServerFnErrorErr::Response`] when the media type
+/// that they get is not a header value.
 ///
 /// In the service of a server function, the response of a WebSocket server
 /// function carries its upgrade until the outermost of the services of server
@@ -170,15 +175,11 @@ where
     E: FromServerFnError,
 {
     fn try_from_string(content_type: &str, data: String) -> Result<Self, E> {
-        registered(HttpResponse::Ok().content_type(content_type).body(data))
+        answering(content_type, Body::from(data))
     }
 
     fn try_from_bytes(content_type: &str, data: SfBytes) -> Result<Self, E> {
-        registered(
-            HttpResponse::Ok()
-                .content_type(content_type)
-                .body(NBytes::copy_from_slice(&data)),
-        )
+        answering(content_type, Body::from(NBytes::copy_from_slice(&data)))
     }
 
     fn try_from_stream(
@@ -189,21 +190,27 @@ where
             data.map(|b| NBytes::copy_from_slice(&b))
                 .map_err(|e| io::Error::other(String::from_utf8_lossy(&e).to_string()))
         }));
-        registered(
-            HttpResponse::Ok()
-                .content_type(content_type)
-                .streaming(pinned),
-        )
+        answering(content_type, Body::from_message(BodyStream::new(pinned)))
     }
 }
 
-/// [`NtexServerResponse::try_new`], with the error as one of `E`.
-fn registered<E: FromServerFnError>(response: HttpResponse) -> Result<NtexServerResponse, E> {
-    NtexServerResponse::try_new(response).map_err(|error| {
-        E::from_server_fn_error(server_fn::error::ServerFnErrorErr::Response(
-            error.to_string(),
-        ))
-    })
+/// A `200` response with `body` and the `Content-Type` `content_type`,
+/// registered by [`NtexServerResponse::try_new`]; the error of server_fn for
+/// a response when `content_type` is not a header value or that
+/// registration fails.
+fn answering<E: FromServerFnError>(
+    content_type: &str,
+    body: Body,
+) -> Result<NtexServerResponse, E> {
+    let failed = |error: &dyn std::fmt::Display| {
+        E::from_server_fn_error(ServerFnErrorErr::Response(error.to_string()))
+    };
+    let content_type = HeaderValue::from_str(content_type).map_err(|error| failed(&error))?;
+    let mut response = HttpResponse::with_body(StatusCode::OK, body);
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, content_type);
+    NtexServerResponse::try_new(response).map_err(|error| failed(&error))
 }
 
 impl Res for NtexServerResponse {

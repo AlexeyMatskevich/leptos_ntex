@@ -1,4 +1,4 @@
-about = "TryRes::try_from_bytes of NtexServerResponse answers 500 for a media type that holds a horizontal tab or another control byte"
+about = "TryRes::try_from_bytes of NtexServerResponse fails for a media type that holds a horizontal tab or another control byte"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
@@ -11,6 +11,8 @@ find = "    fn try_from_bytes(content_type: &str, data: SfBytes) -> Result<Self,
 replace = """
     fn try_from_bytes(content_type: &str, data: SfBytes) -> Result<Self, E> {
         if content_type.bytes().any(|byte| byte.is_ascii_control()) {
-            return registered(HttpResponse::InternalServerError().build());
+            return Err(E::from_server_fn_error(ServerFnErrorErr::Response(
+                "a control byte in the media type".into(),
+            )));
         }
 """

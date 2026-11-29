@@ -1,0 +1,18 @@
+about = "a HEAD request to the path of a function of GET runs that function"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_the_path_of_a_function_of_get::when_the_method_is_head::to_is_answered_405_with_get_without_running_the_function_on_every_mount",
+    "tests::server_fn_http::expect_head_and_then_get_of_the_path_of_a_function_of_get_on_one_connection::to_answers_head_405_without_content_and_then_runs_the_function_for_get",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if let Some(server_fn) = lookup_server_fn(path, req.method()) {\n"
+replace = """
+    if let Some(server_fn) = lookup_server_fn(path, req.method()).or_else(|| {
+        (req.method() == ntex::http::Method::HEAD)
+            .then(|| lookup_server_fn(path, &ntex::http::Method::GET))
+            .flatten()
+    }) {
+"""

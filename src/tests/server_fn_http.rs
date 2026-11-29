@@ -4,6 +4,7 @@ use crate::tests::support::http::{
     Call, Snapshot, Taken, contain, have_body, have_header, have_header_lines, have_header_members,
     have_status, omit,
 };
+use crate::tests::support::wire;
 use crate::{handle_server_fns, register_explicit, register_leptos_routes};
 use lets_expect::*;
 use ntex::http::{Method, StatusCode, header};
@@ -109,6 +110,24 @@ fn factory_runs() -> usize {
 #[server(name = Counted, prefix = "/api", endpoint = "counted", server = crate::NtexServerFnBackend)]
 #[middleware(counted_factory())]
 async fn counted() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+thread_local! {
+    /// The runs, on this thread, of [`CountedGet`].
+    static GET_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The runs of [`CountedGet`] on this thread so far.
+fn get_runs() -> usize {
+    GET_RUNS.with(std::cell::Cell::get)
+}
+
+// The only function at its path, of `GET`, which counts its runs in
+// [`GET_RUNS`]. Only the specifications of the methods of its path call it.
+#[server(name = CountedGet, prefix = "/api", endpoint = "counted_get", input = server_fn::codec::GetUrl, server = crate::NtexServerFnBackend)]
+async fn counted_get() -> Result<String, ServerFnError> {
+    GET_RUNS.with(|runs| runs.set(runs.get() + 1));
     Ok("ran".into())
 }
 
@@ -1019,6 +1038,72 @@ async fn factory_runs_for_two_calls() -> Vec<(Mount, usize)> {
     runs
 }
 
+/// The status and the `Allow` lines of the answer to a call of the path of
+/// [`CountedGet`] with `method` on each mount of [`Mount::ALL`], each from an
+/// application of its own, and the runs of [`CountedGet`] during that call.
+async fn runs_of_the_function_of_get(
+    method: &'static str,
+) -> Vec<(Mount, (u16, Vec<String>, usize))> {
+    let mut answers = Vec::new();
+    for mount in Mount::ALL {
+        let spec = RequestSpec {
+            uri: CountedGet::PATH.into(),
+            method,
+            body: String::new(),
+            ..Default::default()
+        };
+        let before = get_runs();
+        let answer = response(spec, mount).await;
+        let allow = answer
+            .head
+            .values("allow")
+            .into_iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        answers.push((mount, (answer.head.status, allow, get_runs() - before)));
+    }
+    answers
+}
+
+/// What one HTTP/1.1 connection to the route of `handle_server_fns` carried
+/// for `HEAD` of the path of [`CountedGet`] and then for `GET` of it: the
+/// status, the `Allow` lines and the body of each response, with the runs of
+/// [`CountedGet`] from the start up to that response.
+#[derive(Debug, PartialEq)]
+struct HeadThenGet {
+    head: (u16, Vec<String>, wire::Body, usize),
+    get: (u16, Vec<String>, wire::Body, usize),
+}
+
+/// [`HeadThenGet`] of a connection that sends `GET` once the response to
+/// `HEAD` arrived.
+async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
+    let mut peer =
+        wire::MemoryPeer::serve(NtexApp::new().route("/api/{tail}*", handle_server_fns())).await;
+    let start = get_runs();
+    let mut read = Vec::new();
+    for call in [
+        Call::head(CountedGet::PATH).header("host", "example.test"),
+        Call::get(CountedGet::PATH).header("host", "example.test"),
+    ] {
+        peer.send(&wire::request(
+            &call,
+            wire::Version::Http11,
+            wire::Framing::ContentLength,
+        ));
+        let answer = peer.response(&call).await;
+        let allow = answer
+            .head
+            .values("allow")
+            .into_iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        read.push((answer.head.status, allow, answer.body, get_runs() - start));
+    }
+    let [head, get] = <[_; 2]>::try_from(read).expect("two calls give two responses");
+    HeadThenGet { head, get }
+}
+
 /// On a thread without an ntex System, the status of the answer of an
 /// application on each mount to a call of [`Counted`] after the
 /// `RequestScope` open while the application was built closed, with the runs
@@ -1388,10 +1473,7 @@ lets_expect! {
             let method = "GET";
             let spec = RequestSpec { uri: format!("{}?name=Carol", EchoNameGet::PATH), method, body: String::new(), ..Default::default() };
             to dispatch_query { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Carol\"")) }
-            // No leaf sends HEAD to the path of a function of GET: RFC 9110,
-            // section 9.3.2, describes HEAD as GET without content, and the
-            // rustdoc of `handle_server_fns_with_context` answers a method
-            // without a function with 405.
+            // HEAD: `a_call_of_the_path_of_a_function_of_get`.
             when method_is_wrong {
                 let method = "POST";
                 to report_allowed_method { on_every_mount(have_status(405)), on_every_mount(have_header("allow", Some("GET"))), on_every_mount(omit("Hello, Carol")) }
@@ -1536,6 +1618,49 @@ lets_expect! {
         when the_method_is_post {
             let method = "POST";
             to is_answered_by_the_function_of_post { on_every_mount(have_status(200)), on_every_mount(have_body("\"post\"")) }
+        }
+    }
+    // A request to the path of a function of GET, for the client of that
+    // path: only GET runs the function, and another method, HEAD included,
+    // learns that the path takes GET alone.
+    expect(support::runtime::run(move || runs_of_the_function_of_get(method))) as a_call_of_the_path_of_a_function_of_get {
+        let method = "GET";
+        to runs_the_function_once_on_every_mount {
+            equal(vec![
+                (Mount::CatchAll, (200, Vec::new(), 1)),
+                (Mount::PerPathConfig, (200, Vec::new(), 1)),
+                (Mount::PerPathApp, (200, Vec::new(), 1)),
+            ])
+        }
+        when the_method_is_head {
+            let method = "HEAD";
+            to is_answered_405_with_get_without_running_the_function_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::PerPathConfig, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::PerPathApp, (405, vec!["GET".to_owned()], 0)),
+                ])
+            }
+        }
+        when the_method_is_post {
+            let method = "POST";
+            to is_answered_405_with_get_without_running_the_function_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::PerPathConfig, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::PerPathApp, (405, vec!["GET".to_owned()], 0)),
+                ])
+            }
+        }
+    }
+    // On the wire, through the catch-all route alone: ntex frames the answer
+    // to HEAD after the handler answered, whichever mount routed the request.
+    expect(support::runtime::run(head_then_get_of_the_function_of_get)) as head_and_then_get_of_the_path_of_a_function_of_get_on_one_connection {
+        to answers_head_405_without_content_and_then_runs_the_function_for_get {
+            equal(HeadThenGet {
+                head: (405, vec!["GET".to_owned()], wire::Body::Forbidden, 0),
+                get: (200, Vec::new(), wire::Body::Complete(b"\"ran\"".to_vec()), 1),
+            })
         }
     }
     expect(support::runtime::run(factory_runs_for_two_calls)) as a_middleware_factory {
@@ -2144,12 +2269,23 @@ fn field_values() -> Vec<String> {
         .collect()
 }
 
-/// `text/csv` with each ASCII byte in its middle that a field value cannot
-/// hold there (RFC 9110, section 5.5).
+/// `text/csv` with each ASCII byte that a field value cannot hold (RFC 9110,
+/// section 5.5) first, in its middle and last.
+// Each such byte goes to each place, since the check of a field value does
+// not depend on the place of a byte. The table of field values places no
+// byte at the ends: a visible character there is the same byte as inside,
+// and a space or a horizontal tab there is still a header value for ntex.
 fn no_field_values() -> Vec<String> {
     (0..=127u8)
         .filter(|byte| !inside_a_field_value(*byte))
-        .map(text_csv_holding)
+        .flat_map(|byte| {
+            let character = char::from(byte);
+            [
+                format!("{character}text/csv"),
+                text_csv_holding(byte),
+                format!("text/csv{character}"),
+            ]
+        })
         .collect()
 }
 
@@ -2284,21 +2420,64 @@ fn named_by_it(name: &str, answer: &Snapshot) -> AssertionResult {
     have_body(CONTENT)(answer)
 }
 
-/// The status 500 and a body without [`CONTENT`].
-fn refused(_: &str, answer: &Snapshot) -> AssertionResult {
-    have_status(500)(answer)?;
-    omit(CONTENT)(answer)
+/// How `ServerFnError` serializes an error of the variant `Response` up to
+/// its message, which ntex words.
+const AN_ERROR_FOR_A_RESPONSE: &[u8] = b"Response|";
+
+/// The answer of `Res::error_response` for an error of the variant
+/// `Response` of [`AnswerInAnEncodingOfTheApplication`]: the status 500, the
+/// path of the function in the field of a server-function error, the media
+/// type of the encoding of `ServerFnError`, a body that is that error without
+/// [`CONTENT`], and no `Location`.
+fn the_error_of_server_fn_for_a_response(_: &str, answer: &Snapshot) -> AssertionResult {
+    let mut failures = [
+        have_status(500)(answer),
+        have_header("location", None)(answer),
+        have_header(
+            server_fn::error::SERVER_FN_ERROR_HEADER,
+            Some(AnswerInAnEncodingOfTheApplication::PATH),
+        )(answer),
+        have_header("content-type", Some("text/plain"))(answer),
+        omit(CONTENT)(answer),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .flat_map(|error| error.message)
+    .collect::<Vec<_>>();
+    if !answer.body.starts_with(AN_ERROR_FOR_A_RESPONSE) {
+        failures.push(format!(
+            "expected a body that begins with {:?}, got {:?}",
+            String::from_utf8_lossy(AN_ERROR_FOR_A_RESPONSE),
+            String::from_utf8_lossy(&answer.body)
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AssertionError::new(failures))
+    }
 }
 
-/// The status 302 and one `Location` line, which leads to the form page; its
-/// query is not read.
-fn sent_back_to_the_form(_: &str, answer: &Snapshot) -> AssertionResult {
+/// The status 302 and one `Location` line to the form page `/form` whose
+/// query carries an error of the variant `Response` of
+/// [`AnswerInAnEncodingOfTheApplication`], as `ServerFnUrlError::to_url` of
+/// server_fn appends it.
+fn the_form_page_with_that_error(_: &str, answer: &Snapshot) -> AssertionResult {
     have_status(302)(answer)?;
     let locations = answer.head.values("location");
     match locations.as_slice() {
-        [only] if *only == b"/form" || only.starts_with(b"/form?") => Ok(()),
+        [only]
+            if read_the_error_of_a_function(only).is_some_and(|(page, function, error)| {
+                page == "/form"
+                    && function == AnswerInAnEncodingOfTheApplication::PATH
+                    && error.starts_with(AN_ERROR_FOR_A_RESPONSE)
+            }) =>
+        {
+            Ok(())
+        }
         _ => Err(AssertionError::new(vec![format!(
-            "expected one Location line to the form page, got {:?}",
+            "expected one Location line to /form with an error for a response of {}, got {:?}",
+            AnswerInAnEncodingOfTheApplication::PATH,
             locations
                 .iter()
                 .map(|line| String::from_utf8_lossy(line))
@@ -2309,7 +2488,9 @@ fn sent_back_to_the_form(_: &str, answer: &Snapshot) -> AssertionResult {
 
 // The answer of a server function that gave its result, for its HTTP client,
 // which reads the type of the content from it: the `Content-Type` of the
-// answer is the media type that the output encoding of the function named.
+// answer is the media type that the output encoding of the function named,
+// and a media type that is no field value fails the call with an error of
+// server_fn.
 lets_expect! {
     expect(support::runtime::run(move || response(RequestSpec { uri: uri.into(), body: body.into(), ..Default::default() }, Mount::CatchAll))) as the_content_type_of_the_answer_of_a_server_function {
         let uri = EchoName::PATH;
@@ -2332,11 +2513,11 @@ lets_expect! {
         to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
         when the_name_is_no_field_value {
             let table = "nofieldvalues";
-            to answers_500_without_the_content { for_each_name(refused) }
+            to answers_with_the_error_of_server_fn_for_a_response { for_each_name(the_error_of_server_fn_for_a_response) }
             when the_call_is_a_form_post {
                 let accept = "text/html";
                 let referer = Some("http://example.test:8080/form");
-                to sends_the_form_back_to_its_page { for_each_name(sent_back_to_the_form) }
+                to returns_to_the_form_page_with_that_error { for_each_name(the_form_page_with_that_error) }
             }
         }
         when it_hands_the_content_as_a_stream {
@@ -2344,7 +2525,12 @@ lets_expect! {
             to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
             when the_name_is_no_field_value {
                 let table = "nofieldvalues";
-                to answers_500_without_the_content { for_each_name(refused) }
+                to answers_with_the_error_of_server_fn_for_a_response { for_each_name(the_error_of_server_fn_for_a_response) }
+                when the_call_is_a_form_post {
+                    let accept = "text/html";
+                    let referer = Some("http://example.test:8080/form");
+                    to returns_to_the_form_page_with_that_error { for_each_name(the_form_page_with_that_error) }
+                }
             }
         }
         when it_hands_the_content_as_a_string {
@@ -2352,7 +2538,12 @@ lets_expect! {
             to is_the_content_type_of_the_answer { for_each_name(named_by_it) }
             when the_name_is_no_field_value {
                 let table = "nofieldvalues";
-                to answers_500_without_the_content { for_each_name(refused) }
+                to answers_with_the_error_of_server_fn_for_a_response { for_each_name(the_error_of_server_fn_for_a_response) }
+                when the_call_is_a_form_post {
+                    let accept = "text/html";
+                    let referer = Some("http://example.test:8080/form");
+                    to returns_to_the_form_page_with_that_error { for_each_name(the_form_page_with_that_error) }
+                }
             }
         }
     }

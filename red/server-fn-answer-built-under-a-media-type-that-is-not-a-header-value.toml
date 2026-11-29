@@ -1,0 +1,21 @@
+about = "the TryRes constructors of NtexServerResponse return Ok with an empty 500 for a media type that is not a header value"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::to_answers_with_the_error_of_server_fn_for_a_response",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::when_the_call_is_a_form_post::to_returns_to_the_form_page_with_that_error",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_it_hands_the_content_as_a_stream::when_the_name_is_no_field_value::to_answers_with_the_error_of_server_fn_for_a_response",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_it_hands_the_content_as_a_stream::when_the_name_is_no_field_value::when_the_call_is_a_form_post::to_returns_to_the_form_page_with_that_error",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_it_hands_the_content_as_a_string::when_the_name_is_no_field_value::to_answers_with_the_error_of_server_fn_for_a_response",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_it_hands_the_content_as_a_string::when_the_name_is_no_field_value::when_the_call_is_a_form_post::to_returns_to_the_form_page_with_that_error",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "    let content_type = HeaderValue::from_str(content_type).map_err(|error| failed(&error))?;\n"
+replace = """
+    let Ok(content_type) = HeaderValue::from_str(content_type) else {
+        return NtexServerResponse::try_new(HttpResponse::InternalServerError().build())
+            .map_err(|error| failed(&error));
+    };
+"""

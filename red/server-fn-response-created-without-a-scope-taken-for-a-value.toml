@@ -1,4 +1,4 @@
-about = "TryRes::try_from_string of NtexServerResponse returns Ok without a request scope"
+about = "the TryRes constructors of NtexServerResponse return Ok without a request scope"
 spec = "tests/managed_request.rs"
 target = "managed_request"
 fails = [
@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/response.rs"
-find = "        registered(HttpResponse::Ok().content_type(content_type).body(data))\n"
-replace = "        Ok(NtexServerResponse::of(HttpResponse::Ok().content_type(content_type).body(data)))\n"
+find = "    NtexServerResponse::try_new(response).map_err(|error| failed(&error))\n"
+replace = "    Ok(NtexServerResponse::of(response))\n"

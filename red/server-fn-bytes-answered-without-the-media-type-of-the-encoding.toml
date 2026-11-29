@@ -4,7 +4,8 @@ target = "lib"
 fails = [
     "tests::server_fn_http::expect_the_content_type_of_the_answer_of_a_server_function::to_names_the_media_type_of_its_output_encoding",
     "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::to_is_the_content_type_of_the_answer",
-    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::to_answers_500_without_the_content",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::to_answers_with_the_error_of_server_fn_for_a_response",
+    "tests::server_fn_http::expect_the_media_type_that_an_output_encoding_of_the_application_names::when_the_name_is_no_field_value::when_the_call_is_a_form_post::to_returns_to_the_form_page_with_that_error",
 ]
 
 [[edit]]
@@ -14,11 +15,5 @@ replace = "    fn try_from_bytes(_content_type: &str, data: SfBytes) -> Result<S
 
 [[edit]]
 file = "src/server_fn/response.rs"
-find = """
-            HttpResponse::Ok()
-                .content_type(content_type)
-                .body(NBytes::copy_from_slice(&data)),
-"""
-replace = """
-            HttpResponse::Ok().body(NBytes::copy_from_slice(&data)),
-"""
+find = "        answering(content_type, Body::from(NBytes::copy_from_slice(&data)))\n"
+replace = "        answering(\"text/plain\", Body::from(NBytes::copy_from_slice(&data)))\n"
