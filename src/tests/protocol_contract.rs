@@ -1009,14 +1009,31 @@ fn exchanged(transport: Transport, exchange: Exchange) -> OnTheWire {
     })
 }
 
-/// How the connection ends when the client closes the exchange with a
-/// normal closure and finishes writing.
-fn the_end_after_a_close() -> End {
+/// How a connection answers the Close frame of its client, what it carries
+/// after that answer, and how it ends.
+#[derive(Debug, PartialEq)]
+struct AfterTheClose {
+    /// The frames that the client read in answer to its Close frame.
+    answer: Vec<Frame>,
+    /// Every byte that the server wrote after those frames, as received.
+    bytes: Vec<u8>,
+    end: End,
+}
+
+/// How the connection answers, what it carries after the answer, and how it
+/// ends, when the client closes the exchange with a normal closure and
+/// finishes writing.
+fn the_end_after_a_close() -> AfterTheClose {
     support::runtime::run(|| async {
-        let (_server, mut peer, _) =
+        let (_server, mut peer, on_the_wire) =
             exchanged_over_tcp(LeptosServerFnConfig::new(), Exchange::ANormalClose).await;
         peer.finish_writing();
-        peer.read_to_end(Ok(())).end
+        let (bytes, end) = peer.read_bytes_to_end();
+        AfterTheClose {
+            answer: on_the_wire.frames,
+            bytes,
+            end,
+        }
     })
 }
 
@@ -1099,7 +1116,13 @@ lets_expect! {
         }
     }
     expect(the_end_after_a_close()) as a_connection_whose_client_closed_the_exchange {
-        to is_ended_in_order_by_the_server { equal(End::Eof) }
+        to carries_nothing_after_the_close_of_the_server_and_is_ended_in_order {
+            equal(AfterTheClose {
+                answer: vec![Frame { fin: true, opcode: ws::OpCode::Close, payload: vec![0x03, 0xe8] }],
+                bytes: Vec::new(),
+                end: End::Eof,
+            })
+        }
     }
     expect(a_message_under_a_channel_buffer(buffer)) as the_echo_function_under_a_configured_channel_buffer {
         let buffer = crate::DEFAULT_WS_CHANNEL_BUFFER;

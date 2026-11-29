@@ -1,0 +1,17 @@
+about = "a connection writes an empty binary frame before its Close frame"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_ordered_delivery::to_deliver_entire_burst",
+    "tests::websocket::expect_ordered_delivery::when_producer_is_paced::to_deliver_entire_sequence",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let _ = io.encode(Message::Close(reason), codec);
+"""
+replace = '''
+    let _ = io.encode_slice(&[0x82, 0x00]);
+    let _ = io.encode(Message::Close(reason), codec);
+'''

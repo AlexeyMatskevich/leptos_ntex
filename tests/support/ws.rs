@@ -5,9 +5,9 @@
 //!
 //! `super::wire::request` writes the handshake, and `response` of the peer
 //! reads the answer to it; the bytes after the head of a `101` answer stay
-//! with the peer for `frames`. On a real connection, the end of an exchange
-//! is the `super::wire::End` that `TcpPeer::read_to_end` returns after the
-//! last frame of the exchange is read, since it reads no frames itself.
+//! with the peer for `frames`. On a real connection,
+//! `TcpPeer::read_bytes_to_end` returns the bytes after the last frame that
+//! `frames` read, as received, and the `super::wire::End` of the connection.
 
 use ntex::{
     util::BytesMut,

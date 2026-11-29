@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    scope_probe::{Destroyed, ScopeProbe},
+    *,
+};
 use crate::{NtexRequest, NtexServerResponse, handle_server_fns};
 use lets_expect::*;
 use ntex::web::{App as NtexApp, test, ws};
@@ -47,6 +50,17 @@ enum Observation {
     Pong(Vec<u8>),
     Close(Option<(u16, Option<String>)>),
     Other(String),
+    /// The connection ended.
+    Ended,
+    /// No frame came within the step deadline.
+    NoFrame,
+}
+
+impl Observation {
+    /// Whether a client reads nothing after this observation.
+    fn ends_the_reading(&self) -> bool {
+        matches!(self, Self::Close(_) | Self::Ended | Self::NoFrame)
+    }
 }
 fn observe(frame: ws::Frame) -> Observation {
     match frame {
@@ -62,14 +76,63 @@ fn observe(frame: ws::Frame) -> Observation {
         other => Observation::Other(format!("{other:?}")),
     }
 }
-async fn receive<E: std::fmt::Debug>(
-    rx: &ntex::channel::mpsc::Receiver<Result<ws::Frame, E>>,
-) -> Observation {
-    let received = support::runtime::within("the next frame of the server", rx.recv()).await;
-    match received {
-        Some(Ok(frame)) => observe(frame),
-        Some(Err(error)) => Observation::Other(format!("{error:?}")),
-        None => Observation::Other("the end of the connection".to_owned()),
+/// The frames of the server as the client of a leaf reads them. After the
+/// first read that found no frame within the step deadline, every later read
+/// answers [`Observation::NoFrame`] at once, so a leaf waits for a missing
+/// frame once and stays inside its run.
+struct Frames<E> {
+    receiver: ntex::channel::mpsc::Receiver<Result<ws::Frame, E>>,
+    silent: bool,
+}
+
+impl<E: std::fmt::Debug> Frames<E> {
+    fn new(receiver: ntex::channel::mpsc::Receiver<Result<ws::Frame, E>>) -> Self {
+        Self {
+            receiver,
+            silent: false,
+        }
+    }
+
+    /// The next frame of the server, the end of the connection, or
+    /// [`Observation::NoFrame`].
+    async fn next(&mut self) -> Observation {
+        if self.silent {
+            return Observation::NoFrame;
+        }
+        match ntex::time::timeout(super::step_deadline(), self.receiver.recv()).await {
+            Ok(Some(Ok(frame))) => observe(frame),
+            Ok(Some(Err(error))) => Observation::Other(format!("{error:?}")),
+            Ok(None) => Observation::Ended,
+            Err(_) => {
+                self.silent = true;
+                Observation::NoFrame
+            }
+        }
+    }
+
+    /// Every later observation up to and including the first after which a
+    /// client reads nothing: a Close of the server, the end of the
+    /// connection or [`Observation::NoFrame`]. One step deadline covers the
+    /// whole rest; once it passes, [`Observation::NoFrame`] is the last.
+    async fn rest(mut self) -> Vec<Observation> {
+        let mut read = Vec::new();
+        let reading = async {
+            loop {
+                let observed = self.next().await;
+                let ended = observed.ends_the_reading();
+                read.push(observed);
+                if ended {
+                    break;
+                }
+            }
+        };
+        if ntex::time::timeout(super::step_deadline(), reading)
+            .await
+            .is_err()
+        {
+            read.push(Observation::NoFrame);
+        }
+        read
     }
 }
 async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
@@ -83,11 +146,11 @@ async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
     });
     let connection = server.ws_at(EchoWebsocket::PATH).await.unwrap();
     let sink = connection.sink();
-    let receiver = connection.receiver();
+    let mut frames_of_the_server = Frames::new(connection.receiver());
     for frame in frames {
         sink.send(frame).await.unwrap();
     }
-    let observed = receive(&receiver).await;
+    let observed = frames_of_the_server.next().await;
     if !matches!(observed, Observation::Close(_)) {
         let _ = sink.send(ws::Message::Close(None)).await;
     }
@@ -295,9 +358,12 @@ async fn finite_echo_websocket(
 }
 // These exercise delivery with a small channel and a paced producer. The client
 // drains network frames internally, so whole-chain bounds belong to flow_specs.
+/// The echoes of `message-0` to `message-{count - 1}` in order, then the
+/// Close without a code with which the server answers that of the client.
 fn expected_sequence(count: usize) -> Vec<Observation> {
     (0..count)
         .map(|i| Observation::Data(Ok(format!("message-{i}"))))
+        .chain([Observation::Close(None)])
         .collect()
 }
 async fn ordered_delivery(paced: bool) -> Vec<Observation> {
@@ -326,7 +392,7 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     };
     let connection = server.ws_at(path).await.unwrap();
     let sink = connection.sink();
-    let receiver = connection.receiver();
+    let mut frames = Frames::new(connection.receiver());
     let count = if paced { 5 } else { 20 };
     for index in 0..count {
         sink.send(binary(&format!("message-{index}")))
@@ -334,15 +400,28 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
             .unwrap();
     }
     // A paced function gives each message only after every message was sent
-    // and the client read the one before it.
+    // and the client read the one before it. After `count` frames the client
+    // closes and reads the rest up to the Close of the server; the reads end
+    // earlier at a Close, the end of the connection or a missing frame.
     let mut received = Vec::new();
+    let mut ended = false;
     for _ in 0..count {
         if paced {
             let _ = permits.unbounded_send(());
         }
-        received.push(receive(&receiver).await);
+        let observed = frames.next().await;
+        ended = observed.ends_the_reading();
+        received.push(observed);
+        if ended {
+            break;
+        }
     }
-    sink.send(ws::Message::Close(None)).await.unwrap();
+    if ended {
+        let _ = sink.send(ws::Message::Close(None)).await;
+    } else {
+        sink.send(ws::Message::Close(None)).await.unwrap();
+        received.extend(frames.rest().await);
+    }
     received
 }
 async fn finite_output() -> Vec<Observation> {
@@ -350,13 +429,13 @@ async fn finite_output() -> Vec<Observation> {
         test::server(async |_: &()| NtexApp::new().route("/api/{tail}*", handle_server_fns()));
     let connection = server.ws_at(FiniteEchoWebsocket::PATH).await.unwrap();
     let sink = connection.sink();
-    let receiver = connection.receiver();
+    let mut frames = Frames::new(connection.receiver());
     let mut received = Vec::new();
     for value in ["one", "two"] {
         sink.send(binary(value)).await.unwrap();
-        received.push(receive(&receiver).await);
+        received.push(frames.next().await);
     }
-    received.push(receive(&receiver).await);
+    received.push(frames.next().await);
     received
 }
 lets_expect! {
@@ -524,23 +603,29 @@ struct Fixture {
     /// Told of each poll in which [`Layer::CallsTheFunctionOnceItsLatchIsRaised`]
     /// finds the latch down.
     latch_polls: futures::channel::mpsc::UnboundedSender<()>,
-    dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<bool>>>>,
+    dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<Destroyed>>>>,
     waits: futures::channel::mpsc::UnboundedSender<()>,
     tells_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
     heard_by_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
 impl Fixture {
-    /// A value that acknowledges its drop, with whether a value of the
-    /// context of the request was still readable then.
-    fn probe(&self) -> ContextProbe {
-        ContextProbe {
-            sender: self.dropped.lock().unwrap().take(),
-            value: StoredValue::new(7),
-        }
+    /// A probe that acknowledges its drop with what its destructor found of
+    /// this fixture in the context and of the scope it was made in.
+    fn probe(&self) -> ScopeProbe {
+        let sender = self.dropped.lock().unwrap().take();
+        let dropped = Arc::clone(&self.dropped);
+        ScopeProbe::of(
+            move |seen: &Fixture| Arc::ptr_eq(&seen.dropped, &dropped),
+            move |destroyed| {
+                if let Some(sender) = sender {
+                    let _ = sender.send(destroyed);
+                }
+            },
+        )
     }
 
-    /// An output that yields nothing and holds a [`ContextProbe`].
+    /// An output that yields nothing and holds a [`ScopeProbe`].
     fn probed_output(&self) -> server_fn::BoxedStream<String, ServerFnError> {
         use futures::StreamExt;
         let probe = self.probe();
@@ -571,20 +656,6 @@ impl Fixture {
             Arc::new(Mutex::new(Some(tells))),
             Arc::new(Mutex::new(Some(heard))),
         )
-    }
-}
-
-struct ContextProbe {
-    sender: Option<futures::channel::oneshot::Sender<bool>>,
-    value: StoredValue<usize>,
-}
-
-impl Drop for ContextProbe {
-    fn drop(&mut self) {
-        let readable = self.value.try_get_value() == Some(7);
-        if let Some(sender) = self.sender.take() {
-            let _ = sender.send(readable);
-        }
     }
 }
 
@@ -981,10 +1052,10 @@ struct Seen {
     /// whose function returned an echo.
     frames: Vec<support::ws::Frame>,
     /// For a function that returned a probed output or holds the probe while
-    /// it waits for its input, and an answer that is not `101`: whether the
-    /// output or the function was dropped while the context of its request
-    /// was readable.
-    output_dropped_in_its_context: Option<bool>,
+    /// it waits for its input, and an answer that is not `101`: what the
+    /// destructor of the probe found as the output or the function was
+    /// dropped.
+    output_dropped_in_its_context: Option<Destroyed>,
 }
 
 /// A message of a client of the echo: the success marker and a JSON string.
@@ -1076,11 +1147,10 @@ fn handshake(case: Case) -> Seen {
 /// leaves behind.
 #[derive(Debug, PartialEq)]
 struct Left {
-    /// Whether the probe was dropped while the context of its request was
-    /// readable, once the runtime settled after the client left; `None`
-    /// when the probe was not dropped by then. Over TCP, the drop is awaited
-    /// up to the step deadline instead.
-    dropped_in_its_context: Option<bool>,
+    /// What the destructor of the probe found, once the runtime settled
+    /// after the client left; `None` when the probe was not dropped by then.
+    /// Over TCP, the drop is awaited up to the step deadline instead.
+    dropped_in_its_context: Option<Destroyed>,
     /// How many times the context of the request was cleaned up by then.
     cleanups: usize,
     /// Whether the client received bytes of an answer from the
@@ -1563,15 +1633,15 @@ lets_expect! {
             let body = Body::ReturnsAProbedOutput;
             when the_body_sets_a_status {
                 let body = Body::SetsAStatus;
-                to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(true)) }
+                to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)) }
                 when the_function_is_registered_by_its_path {
                     let runner = Runner::ByPath;
-                    to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(true)) }
+                    to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)) }
                 }
             }
             when a_middleware_sets_a_status_on_the_response {
                 let layer = Layer::SetsAStatus;
-                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped_in_its_context) equal(Some(true)) }
+                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)) }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
                     let body = Body::ReturnsAfter(0);
@@ -1583,27 +1653,27 @@ lets_expect! {
                 to answers_with_that_response_and_drops_the_output {
                     have(status) equal(200),
                     have(body) equal(replaced()),
-                    have(output_dropped_in_its_context) equal(Some(true)),
+                    have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)),
                 }
                 when the_handshake_accepts_html {
                     let html_referer = Some("http://example.test/form");
                     to answers_with_that_response_and_drops_the_output {
                         have(status) equal(200),
                         have(body) equal(replaced()),
-                        have(output_dropped_in_its_context) equal(Some(true)),
+                        have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)),
                     }
                 }
             }
             when a_middleware_panics_after_the_function_returned {
                 let layer = Layer::PanicsAfterTheFunction;
-                to answers_with_500_and_drops_the_output { have(status) equal(500), have(output_dropped_in_its_context) equal(Some(true)) }
+                to answers_with_500_and_drops_the_output { have(status) equal(500), have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)) }
             }
             when the_handshake_accepts_html {
                 let html_referer = Some("http://example.test/form");
                 to answers_with_a_redirect_to_the_form_and_drops_the_output {
                     have(status) equal(302),
                     have_line("location", "/form"),
-                    have(output_dropped_in_its_context) equal(Some(true)),
+                    have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)),
                 }
             }
         }
@@ -1613,13 +1683,13 @@ lets_expect! {
                 let layer = Layer::AnswersOnceTheFunctionWaits;
                 to answers_with_that_response_and_drops_the_function_in_its_context {
                     have(status) equal(408),
-                    have(output_dropped_in_its_context) equal(Some(true)),
+                    have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)),
                 }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
                     to answers_with_that_response_and_drops_the_function_in_its_context {
                         have(status) equal(408),
-                        have(output_dropped_in_its_context) equal(Some(true)),
+                        have(output_dropped_in_its_context) equal(Some(Destroyed::IN_ITS_SCOPE)),
                     }
                 }
             }
@@ -1633,26 +1703,26 @@ lets_expect! {
         let asks = Asks::AHandshake;
         when the_body_waits_at_its_first_suspension {
             let body = Body::Waits { resumed: 0 };
-            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             when the_function_is_registered_by_its_path {
                 let runner = Runner::ByPath;
-                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             }
             when the_client_resets_the_connection {
                 let leaving = Leaving::ResetsTheConnection;
-                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             }
             when the_service_is_run_by_the_applications_own_handler {
                 let runner = Runner::OwnHandler;
-                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 when the_client_resets_the_connection {
                     let leaving = Leaving::ResetsTheConnection;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
             }
             when the_applications_handler_drops_the_payload_before_the_service_runs {
                 let runner = Runner::OwnHandlerWithoutThePayload;
-                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
             }
             when the_service_is_polled_in_a_task_that_the_applications_handler_spawns {
                 let runner = Runner::SpawnedHandler;
@@ -1661,40 +1731,40 @@ lets_expect! {
                 to keeps_the_body_that_waits { equal(Left { dropped_in_its_context: None, cleanups: 0, answered: false }) }
                 when the_client_resets_the_connection {
                     let leaving = Leaving::ResetsTheConnection;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
             }
             // A client over memory has no socket to close.
             when the_connection_is_a_tcp_connection {
                 let transport = Transport::Tcp;
-                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 when the_function_is_registered_by_its_path {
                     let runner = Runner::ByPath;
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 }
                 when the_client_closes_its_socket {
                     let leaving = Leaving::ClosesItsSocket;
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 }
                 when the_client_resets_the_connection {
                     let leaving = Leaving::ResetsTheConnection;
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                     when the_client_closes_its_socket {
                         let leaving = Leaving::ClosesItsSocket;
-                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                     }
                     when the_client_resets_the_connection {
                         let leaving = Leaving::ResetsTheConnection;
-                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                     }
                 }
                 when the_applications_handler_drops_the_payload_before_the_service_runs {
                     let runner = Runner::OwnHandlerWithoutThePayload;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
                 // Only the reset is opened: a drop is awaited over TCP, and
                 // the leaf over memory holds that the end of the stream keeps
@@ -1702,20 +1772,20 @@ lets_expect! {
                 when the_service_is_polled_in_a_task_that_the_applications_handler_spawns {
                     let runner = Runner::SpawnedHandler;
                     let leaving = Leaving::ResetsTheConnection;
-                    to drops_the_body_in_its_context_once_the_client_resets_the_connection { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context_once_the_client_resets_the_connection { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
             }
         }
         when a_middleware_polls_the_function_after_a_suspension {
             let body = Body::Waits { resumed: 0 };
             let layer = Layer::CallsTheFunctionAfterASuspension;
-            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             when the_connection_is_a_tcp_connection {
                 let transport = Transport::Tcp;
-                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
             }
         }
@@ -1726,25 +1796,25 @@ lets_expect! {
             // connection otherwise than a socket does.
             when the_connection_is_a_tcp_connection {
                 let transport = Transport::Tcp;
-                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 when the_function_is_registered_by_its_path {
                     let runner = Runner::ByPath;
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
-                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
                 when the_middleware_builds_the_request_again_from_its_parts {
                     let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::BuildsTheRequestAgain);
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                     when the_function_is_registered_by_its_path {
                         let runner = Runner::ByPath;
-                        to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                        to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                     }
                     when the_service_is_run_by_the_applications_own_handler {
                         let runner = Runner::OwnHandler;
-                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                     }
                 }
                 // The route by the path of the function hands the middleware
@@ -1752,10 +1822,10 @@ lets_expect! {
                 // the request built again only.
                 when the_middleware_keeps_the_payload_and_drops_it_later {
                     let layer = Layer::CallsTheFunctionOnceItsLatchIsRaised(Pair::KeepsThePayload);
-                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                    to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                     when the_service_is_run_by_the_applications_own_handler {
                         let runner = Runner::OwnHandler;
-                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                        to drops_the_body_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                     }
                 }
             }
@@ -1763,28 +1833,28 @@ lets_expect! {
         when a_middleware_drops_the_function_and_waits {
             let body = Body::Waits { resumed: 0 };
             let layer = Layer::DropsTheFunctionAndWaits;
-            to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             when the_connection_is_a_tcp_connection {
                 let transport = Transport::Tcp;
-                to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+                to drops_the_middleware_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
                 when the_service_is_run_by_the_applications_own_handler {
                     let runner = Runner::OwnHandler;
-                    to drops_the_middleware_in_its_context { equal(Left { dropped_in_its_context: Some(true), cleanups: 0, answered: false }) }
+                    to drops_the_middleware_in_its_context { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 0, answered: false }) }
                 }
             }
         }
         when the_body_waits_after_it_resumed_once {
             let body = Body::Waits { resumed: 1 };
-            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
         }
         when the_body_waits_for_its_input {
             let body = Body::WaitsForItsInput;
-            to answers_nothing_drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to answers_nothing_drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
         }
         when a_middleware_waits_after_the_function_returned {
             let body = Body::ReturnsAProbedOutput;
             let layer = Layer::WaitsAfterTheFunction;
-            to drops_the_output_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            to drops_the_output_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(Destroyed::IN_ITS_SCOPE), cleanups: 1, answered: false }) }
             // The function refuses the request, so only the middleware waits.
             // A reset of the connection is not opened here: the work is
             // dropped once ntex released the transport.

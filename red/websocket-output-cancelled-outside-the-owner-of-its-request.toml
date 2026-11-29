@@ -1,0 +1,27 @@
+about = "a task of Server::spawn in the dispatch of a WebSocket server function that the connection cancels drops its future with no reactive Owner current"
+spec = "src/tests/connection_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::connection_lifetime::expect_connection_lifetime::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_transport_disconnects::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_client_breaks_the_protocol::to_drops_pending_output_before_cleaning_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_transport_disconnects::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_reads_its_input_to_its_end::when_the_client_breaks_the_protocol::to_ends_the_input_before_dropping_the_output_in_its_context",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_transport_disconnects::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+    "tests::connection_lifetime::expect_connection_lifetime::when_the_function_keeps_its_input_without_reading_it::when_the_client_breaks_the_protocol::to_drops_the_output_in_its_context_without_the_end_of_the_input",
+]
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = """
+                    _ = scope.cancelled.fuse() => {},
+"""
+replace = """
+                    _ = scope.cancelled.fuse() => {
+                        if let Some(owner) = leptos::reactive::owner::Owner::current() {
+                            owner.unset();
+                        }
+                    },
+"""

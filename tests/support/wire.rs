@@ -5,7 +5,8 @@
 //! A peer reads a response with [`framed`], the one reader of whole HTTP/1
 //! responses of this module, the head and the first chunk of a chunked
 //! response with [`TcpPeer::first_chunk`], and the bytes of a whole
-//! connection with [`ended`]. `httparse` reads the response heads and the
+//! connection with [`ended`], or as received with
+//! [`TcpPeer::read_bytes_to_end`]. `httparse` reads the response heads and the
 //! chunk sizes. A peer reads a unit, a response or a WebSocket frame, through
 //! its `next`, which takes a reader of a unit at the start of the bytes it has
 //! not handed out: [`framed`] here, and the reader of frames of `super::ws`.
@@ -484,7 +485,7 @@ fn outside_of_a_connection(what: &str, bytes: &[u8]) -> ! {
 pub struct TcpPeer {
     socket: TcpStream,
     /// Bytes read from the socket that neither [`TcpPeer::next`] nor
-    /// [`TcpPeer::read_to_end`] has taken yet.
+    /// [`TcpPeer::read_bytes_to_end`] has taken yet.
     unread: Vec<u8>,
     /// The timeout of the reads of the socket.
     read_timeout: Duration,
@@ -632,12 +633,21 @@ impl TcpPeer {
     /// `write_stopped_at`. The bytes it returns do not stay for the next
     /// read of the peer.
     pub fn read_to_end(&mut self, sent: Result<(), usize>) -> Ended {
+        let (bytes, end) = self.read_bytes_to_end();
+        ended(&bytes, sent.err(), end)
+    }
+
+    /// Reads until the peer ends the connection and returns every byte that
+    /// it carried after the units that the peer read before, as received,
+    /// and how it ended. It reads no unit of those bytes, so it refuses
+    /// none. The bytes it returns do not stay for the next read of the peer.
+    pub fn read_bytes_to_end(&mut self) -> (Vec<u8>, End) {
         let end = loop {
             if let Some(end) = self.read("the end of the connection") {
                 break end;
             }
         };
-        ended(&std::mem::take(&mut self.unread), sent.err(), end)
+        (std::mem::take(&mut self.unread), end)
     }
 
     /// Reads once from the socket into `unread`, as the named step `step`:

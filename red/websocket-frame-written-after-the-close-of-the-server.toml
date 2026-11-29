@@ -1,0 +1,16 @@
+about = "a connection writes an empty text frame after its Close frame"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_connection_whose_client_closed_the_exchange::to_carries_nothing_after_the_close_of_the_server_and_is_ended_in_order",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let _ = io.encode(Message::Close(reason), codec);
+"""
+replace = '''
+    let _ = io.encode(Message::Close(reason), codec);
+    let _ = io.encode_slice(&[0x81, 0x00]);
+'''

@@ -507,7 +507,7 @@ lets_expect! {
 
 /// What the input of a connection gave the server function, as a stand
 /// reads it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     /// A message of four bytes, read as a big-endian index.
     Message(u32),
@@ -3895,6 +3895,99 @@ lets_expect! {
             when the_function_gives_its_output_a_message_next {
                 let next = Afterwards::AnOutputMessage;
                 to writes_the_client_that_message { have(written) equal(OUTPUT_FRAME.to_vec()) }
+            }
+        }
+    }
+}
+
+/// What a client of [`output_beside_a_frame_of_the_client`] observed.
+#[derive(Debug)]
+struct Beside {
+    /// The bytes that the server wrote once the function gave its output
+    /// [`OUTPUT`], before the client wrote the rest of its frame.
+    written: Vec<u8>,
+    /// What the input gave once the client wrote the rest of its frame and
+    /// the runtime settled.
+    delivered: Vec<Seen>,
+}
+
+/// Over a [`flow`], the client writes the first `written_first` bytes of
+/// the frame [`message`] of 0 and the server half takes them; the function
+/// then gives its output [`OUTPUT`], the server writes while the runtime
+/// settles, and the client writes the rest of the frame.
+fn output_beside_a_frame_of_the_client(written_first: usize) -> Beside {
+    runtime::run(move || async move {
+        let mut flow = flow(&LeptosServerFnConfig::new());
+        let frame = message(0);
+        let (first, rest) = frame.split_at(written_first);
+        if !first.is_empty() {
+            flow.peer.send(first);
+            reached("the server taking the first bytes of the frame", || {
+                flow.peer.untaken() == 0
+            })
+            .await;
+            let before = flow.peer.written_while_settling().await;
+            assert!(
+                before.is_empty() && flow.io.read_dst_size() == first.len(),
+                "the read buffer of the server half holds the first bytes of the frame"
+            );
+        }
+        flow.output
+            .try_send(Bytes::from_static(OUTPUT))
+            .expect("the output has room for a message");
+        let written = flow.peer.written_while_settling().await;
+        flow.peer.send(rest);
+        flow.peer.written_while_settling().await;
+        let mut delivered = Vec::new();
+        while let Ok(message) = flow.input.queue.try_recv() {
+            delivered.push(seen(&message));
+        }
+        Beside { written, delivered }
+    })
+}
+
+/// What clients of [`output_beside_a_frame_of_the_client`] observed for
+/// each beginning of the frame [`message`] of 0, from its first byte to its
+/// first nine, in that order.
+#[derive(Debug)]
+struct Beginnings {
+    /// [`Beside::written`] for each beginning.
+    written: Vec<Vec<u8>>,
+    /// [`Beside::delivered`] for each beginning.
+    delivered: Vec<Vec<Seen>>,
+}
+
+/// [`output_beside_a_frame_of_the_client`] for each beginning of the frame
+/// [`message`] of 0, each over a [`flow`] of its own.
+fn output_beside_every_beginning_of_a_frame_of_the_client() -> Beginnings {
+    let length = message(0).len();
+    assert_eq!(length, 10, "the frame of the client takes ten bytes");
+    let (written, delivered) = (1..length)
+        .map(output_beside_a_frame_of_the_client)
+        .map(|beside| (beside.written, beside.delivered))
+        .unzip();
+    Beginnings { written, delivered }
+}
+
+// For a client that writes a frame in parts, the connection encodes the
+// output of the function while the frame is unfinished.
+//
+// The step of writing reads no frame, so the kind of the unfinished frame,
+// a message or a control frame, is not opened; a whole Ping during output
+// is `input_during_continuous_output`. Every beginning of a frame of ten
+// bytes is opened, from one byte to nine. A beginning of a frame longer
+// than the read watermark is not opened: what a read does with it is
+// `a_frame_arrives_across_the_read_watermark` of
+// `the_read_of_the_closing_wait_while_writes_are_pressed_back`.
+lets_expect! {
+    expect(output_beside_a_frame_of_the_client(written_first)) as output_while_a_frame_of_the_client_is_unfinished {
+        let written_first = 0;
+        to writes_the_client_that_message { have(written) equal(OUTPUT_FRAME.to_vec()) }
+        to gives_the_input_the_message_once_the_frame_is_whole { have(delivered) equal(vec![Seen::Message(0)]) }
+        when the_read_buffer_holds_a_beginning_of_the_frame {
+            expect(output_beside_every_beginning_of_a_frame_of_the_client()) as at_every_beginning_from_one_byte_to_nine {
+                to writes_the_client_that_message { have(written) equal(vec![OUTPUT_FRAME.to_vec(); 9]) }
+                to gives_the_input_the_message_once_the_frame_is_whole { have(delivered) equal(vec![vec![Seen::Message(0)]; 9]) }
             }
         }
     }

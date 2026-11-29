@@ -659,6 +659,7 @@ mod response_fields;
 mod response_options;
 mod route_patterns;
 mod route_walks;
+mod scope_probe;
 mod server_fn_http;
 mod static_route_forms;
 mod static_routes;

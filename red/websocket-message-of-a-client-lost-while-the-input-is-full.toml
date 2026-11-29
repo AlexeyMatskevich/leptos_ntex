@@ -1,0 +1,16 @@
+about = "a connection drops a message of its client that the input of the function has no room for"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_ordered_delivery::to_deliver_entire_burst",
+    "tests::websocket::expect_ordered_delivery::when_producer_is_paced::to_deliver_entire_sequence",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Poll::Pending => Some(message),
+"""
+replace = """
+        Poll::Pending => None,
+"""

@@ -2,17 +2,17 @@
 // connection lets the function finish with its input, then drops its output
 // in the context of its request and cleans that context up once.
 
-use super::*;
+use super::{
+    scope_probe::{Destroyed, ScopeProbe},
+    *,
+};
 use futures::{
     Stream, StreamExt,
     channel::{mpsc, oneshot},
 };
 use leptos::{
     context::{provide_context, use_context},
-    reactive::{
-        owner::{Owner, StoredValue},
-        traits::GetValue,
-    },
+    reactive::owner::Owner,
 };
 use lets_expect::lets_expect;
 use ntex::web::{App, test};
@@ -106,23 +106,7 @@ struct LifetimeFixture {
     journal: Journal,
     hints: Arc<Mutex<Option<mpsc::UnboundedReceiver<Hint>>>>,
     acknowledged: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    dropped: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
-}
-
-struct DropProbe {
-    journal: Journal,
-    sender: Option<oneshot::Sender<bool>>,
-    value: StoredValue<usize>,
-}
-
-impl Drop for DropProbe {
-    fn drop(&mut self) {
-        let readable = self.value.try_get_value() == Some(7);
-        self.journal.lock().unwrap().push(Event::Dropped);
-        if let Some(sender) = self.sender.take() {
-            let _ = sender.send(readable);
-        }
-    }
+    dropped: Arc<Mutex<Option<oneshot::Sender<Destroyed>>>>,
 }
 
 type Items = Pin<Box<dyn Stream<Item = Result<String, ServerFnError>> + Send>>;
@@ -161,10 +145,19 @@ async fn pending_connection(
 ) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
     let fixture = use_context::<LifetimeFixture>().expect("test fixture provided");
     let journal = fixture.journal.clone();
-    let probe = DropProbe {
-        journal: journal.clone(),
-        sender: fixture.dropped.lock().unwrap().take(),
-        value: StoredValue::new(7),
+    let sender = fixture.dropped.lock().unwrap().take();
+    let probe = {
+        let journal = journal.clone();
+        let reported = journal.clone();
+        ScopeProbe::of(
+            move |seen: &LifetimeFixture| Arc::ptr_eq(&seen.journal, &journal),
+            move |destroyed| {
+                reported.lock().unwrap().push(Event::Dropped);
+                if let Some(sender) = sender {
+                    let _ = sender.send(destroyed);
+                }
+            },
+        )
     };
     let input: Items = input.into();
     let (read, kept): (Items, Option<Items>) = match fixture.reader {
@@ -218,9 +211,9 @@ struct LifetimeObservation {
     /// What the function and the stand recorded once the stand stopped
     /// waiting.
     journal: Vec<Event>,
-    /// Whether the output was dropped, within the step deadline, while the
-    /// context of its request was readable.
-    resource_dropped_with_context: bool,
+    /// What the destructor of the output found, when the output was dropped
+    /// within the step deadline.
+    output_destroyed: Option<Destroyed>,
     /// How many times that context was cleaned up by its first cleanup or,
     /// without one, by the step deadline.
     cleanups: usize,
@@ -341,13 +334,13 @@ async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObs
     }
     // Both are acknowledgments, not inference from elapsed time.
     let (dropped, _) = futures::future::join(awaited(dropped_rx), awaited(cleanup_rx)).await;
-    let resource_dropped_with_context = dropped.and_then(Result::ok) == Some(true);
+    let output_destroyed = dropped.and_then(Result::ok);
     let cleanups = cleanups.load(Ordering::SeqCst);
     let journal = std::mem::take(&mut *journal.lock().unwrap());
     drop((retained, io));
     LifetimeObservation {
         journal,
-        resource_dropped_with_context,
+        output_destroyed,
         cleanups,
     }
 }
@@ -366,7 +359,7 @@ lets_expect! {
         to drops_pending_output_before_cleaning_its_context {
             equal(LifetimeObservation {
                 journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                resource_dropped_with_context: true,
+                output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                 cleanups: 1,
             })
         }
@@ -375,7 +368,7 @@ lets_expect! {
             to drops_pending_output_before_cleaning_its_context {
                 equal(LifetimeObservation {
                     journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                    resource_dropped_with_context: true,
+                    output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                     cleanups: 1,
                 })
             }
@@ -385,7 +378,7 @@ lets_expect! {
             to drops_pending_output_before_cleaning_its_context {
                 equal(LifetimeObservation {
                     journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                    resource_dropped_with_context: true,
+                    output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                     cleanups: 1,
                 })
             }
@@ -398,7 +391,7 @@ lets_expect! {
             to drops_the_output_in_its_context_and_cleans_the_context_once {
                 equal(LifetimeObservation {
                     journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                    resource_dropped_with_context: true,
+                    output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                     cleanups: 1,
                 })
             }
@@ -413,7 +406,7 @@ lets_expect! {
             to ends_the_input_before_dropping_the_output_in_its_context {
                 equal(LifetimeObservation {
                     journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
-                    resource_dropped_with_context: true,
+                    output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                     cleanups: 1,
                 })
             }
@@ -422,7 +415,7 @@ lets_expect! {
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
                         journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
-                        resource_dropped_with_context: true,
+                        output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                         cleanups: 1,
                     })
                 }
@@ -432,7 +425,7 @@ lets_expect! {
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
                         journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
-                        resource_dropped_with_context: true,
+                        output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                         cleanups: 1,
                     })
                 }
@@ -441,7 +434,7 @@ lets_expect! {
                     to ends_the_input_before_dropping_the_output_in_its_context {
                         equal(LifetimeObservation {
                             journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::InputEnded, Event::Dropped],
-                            resource_dropped_with_context: true,
+                            output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                             cleanups: 1,
                         })
                     }
@@ -452,7 +445,7 @@ lets_expect! {
                 to ends_the_input_before_dropping_the_output_in_its_context {
                     equal(LifetimeObservation {
                         journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Refused, Event::InputEnded, Event::Dropped],
-                        resource_dropped_with_context: true,
+                        output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                         cleanups: 1,
                     })
                 }
@@ -461,7 +454,7 @@ lets_expect! {
                     to ends_the_input_before_dropping_the_output_in_its_context {
                         equal(LifetimeObservation {
                             journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Refused, Event::InputEnded, Event::Dropped],
-                            resource_dropped_with_context: true,
+                            output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                             cleanups: 1,
                         })
                     }
@@ -476,7 +469,7 @@ lets_expect! {
             to drops_the_output_in_its_context_without_the_end_of_the_input {
                 equal(LifetimeObservation {
                     journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                    resource_dropped_with_context: true,
+                    output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                     cleanups: 1,
                 })
             }
@@ -485,7 +478,7 @@ lets_expect! {
                 to drops_the_output_in_its_context_without_the_end_of_the_input {
                     equal(LifetimeObservation {
                         journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                        resource_dropped_with_context: true,
+                        output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                         cleanups: 1,
                     })
                 }
@@ -495,7 +488,7 @@ lets_expect! {
                 to drops_the_output_in_its_context_without_the_end_of_the_input {
                     equal(LifetimeObservation {
                         journal: vec![Event::Started, Event::Gave, Event::Acknowledged, Event::EndingBegan, Event::Dropped],
-                        resource_dropped_with_context: true,
+                        output_destroyed: Some(Destroyed::IN_ITS_SCOPE),
                         cleanups: 1,
                     })
                 }
