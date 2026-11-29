@@ -1,0 +1,11 @@
+about = "the first attempt of a read that found the publication lock releases it before it opens the HTML and the metadata record"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_a_publisher_between_the_opens_of_a_read_under_the_lock::to_waits_and_the_read_returns_the_pair_whose_html_it_opened",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let pinned = pin_snapshot(lockless)??;\n        // Publishers replace both inodes. Once their handles are pinned together,\n        // neither JSON parsing nor hashing needs to hold the directory read lock.\n        drop(lock);\n"
+replace = "        drop(lock);\n        let pinned = pin_snapshot(lockless)??;\n"

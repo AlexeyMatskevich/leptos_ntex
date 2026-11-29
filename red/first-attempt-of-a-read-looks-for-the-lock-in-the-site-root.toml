@@ -1,0 +1,17 @@
+about = "the first attempt of a read looks for the publication lock in the site root instead of the directory of its page"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::to_waits_for_the_publisher_and_reads_its_pair",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_lock_of_the_site_root_is_held::to_waits_for_the_publisher_alone_and_reads_its_pair",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_lock_of_the_site_root_is_held::when_the_pair_is_stored::to_waits_for_the_publisher_alone_and_reads_its_pair",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_lock_of_the_directory_is_free::when_the_lock_of_the_site_root_is_held::to_reads_the_stored_html_without_waiting",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_lock_of_the_directory_is_free::when_the_lock_of_the_site_root_is_held::when_the_pair_is_stored::to_reads_the_stored_pair_without_waiting",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_directory_has_no_file_of_its_lock::when_the_lock_of_the_site_root_is_held::to_reads_the_stored_html_without_waiting",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_directory_has_no_file_of_its_lock::when_the_lock_of_the_site_root_is_held::when_the_pair_is_stored::to_reads_the_stored_pair_without_waiting",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let lock = match publication_lock(dir, false) {\n"
+replace = "        let lock = match publication_lock(root.dir(), false) {\n"

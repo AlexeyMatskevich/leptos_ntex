@@ -316,6 +316,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         BlockingStep::ReadStarting
         | BlockingStep::LocklessReadStarted
         | BlockingStep::LocklessHtmlPinned
+        | BlockingStep::LockedHtmlPinned
         | BlockingStep::LegacyClassified
         | BlockingStep::LocklessSnapshotValidated
         | BlockingStep::DigestStarting

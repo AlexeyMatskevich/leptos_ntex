@@ -1,0 +1,11 @@
+about = "a metadata directory name that is a link which does not resolve is read as a page without metadata"
+spec = "tests/static_namespace.rs"
+target = "static_namespace"
+fails = [
+    "metadata_namespace::expect_metadata_namespace_representation::when_the_directory_is_a_dangling_link::to_rejects_without_serving_saved_html",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Err(resolve) => Err(Unread::Damaged(damaged_metadata_error(resolve))),\n"
+replace = "            Err(_) => Ok(None),\n"

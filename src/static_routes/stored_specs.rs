@@ -96,6 +96,15 @@ mod outcome {
         /// [`Planted::TheHtmlWithoutMetadata`], with the mode of its HTML
         /// `000`.
         TheHtmlWithoutMetadataWithoutPermissions,
+        /// [`Planted::TheHtmlWithoutMetadata`], with a link to a regular file
+        /// at the name of the metadata directory.
+        TheHtmlWithoutMetadataBesideALinkToARegularFile,
+        /// [`Planted::TheHtmlWithoutMetadata`], with a link to a missing
+        /// entry at the name of the metadata directory.
+        TheHtmlWithoutMetadataBesideALinkThatDoesNotResolve,
+        /// [`Planted::TheHtmlWithoutMetadata`], with a regular file at the
+        /// name of the metadata directory.
+        TheHtmlWithoutMetadataBesideARegularFile,
         /// [`Planted::ThePair`], with [`TAMPERED`] written over its HTML.
         TheHtmlNoLongerMatchingItsMetadata,
         /// [`Planted::ThePair`], with text that is not JSON written over its
@@ -330,6 +339,23 @@ mod outcome {
                 fs::write(&live, STORED).unwrap();
                 deny(&live, &mut permitted);
             }
+            Planted::TheHtmlWithoutMetadataBesideALinkToARegularFile => {
+                fs::create_dir(&pages).unwrap();
+                fs::write(&live, STORED).unwrap();
+                fs::write(pages.join("not-a-directory"), STORED).unwrap();
+                std::os::unix::fs::symlink("not-a-directory", pages.join(METADATA_DIRECTORY))
+                    .unwrap();
+            }
+            Planted::TheHtmlWithoutMetadataBesideALinkThatDoesNotResolve => {
+                fs::create_dir(&pages).unwrap();
+                fs::write(&live, STORED).unwrap();
+                std::os::unix::fs::symlink("missing", pages.join(METADATA_DIRECTORY)).unwrap();
+            }
+            Planted::TheHtmlWithoutMetadataBesideARegularFile => {
+                fs::create_dir(&pages).unwrap();
+                fs::write(&live, STORED).unwrap();
+                fs::write(pages.join(METADATA_DIRECTORY), STORED).unwrap();
+            }
             Planted::TheHtmlNoLongerMatchingItsMetadata => {
                 pair().await;
                 fs::write(&live, TAMPERED).unwrap();
@@ -444,6 +470,14 @@ mod outcome {
         }
     }
 
+    /// [`a_500_after_a_render`], with the stored page left in its file.
+    fn a_500_after_a_render_over_the_stored_page(reported: &[&str]) -> Answer {
+        Answer {
+            file: Text::Stored,
+            ..a_500_after_a_render(reported)
+        }
+    }
+
     /// The answer of one render of the page that its publication stores,
     /// after the lines `reported`.
     fn a_published_render(reported: &[&str]) -> Answer {
@@ -520,6 +554,9 @@ mod outcome {
 
     const DENIED: &str = "Permission denied (os error 13)";
     const NOT_A_DIRECTORY: &str = "Not a directory (os error 20)";
+    /// The line of a publication of `/pages/live` that cannot make the
+    /// metadata directory over the entry at its name.
+    const EXISTS: &str = "static generation of /pages/live failed: File exists (os error 17)";
     const INCOMPLETE: &str =
         "static page read did not complete: its blocking task panicked or its thread pool stopped";
 
@@ -747,6 +784,29 @@ mod outcome {
                     when the_method_is_head {
                         let method = Method::HEAD;
                         to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                    }
+                }
+                // A directory, or a link to one, at the name of the metadata
+                // directory is read as no metadata, as its absence is
+                // (`tests/static_namespace.rs`). The other entries there make
+                // the page damaged: it renders, and its publication, which
+                // cannot make that directory, fails.
+                when a_link_to_a_regular_file_is_at_the_name_of_the_metadata_directory {
+                    let planted = Planted::TheHtmlWithoutMetadataBesideALinkToARegularFile;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render_over_the_stored_page(&[&format!("static page /pages/live could not be served: {NOT_A_DIRECTORY}"), EXISTS]))
+                    }
+                }
+                when a_link_that_does_not_resolve_is_at_the_name_of_the_metadata_directory {
+                    let planted = Planted::TheHtmlWithoutMetadataBesideALinkThatDoesNotResolve;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render_over_the_stored_page(&["static page /pages/live could not be served: No such file or directory (os error 2)", EXISTS]))
+                    }
+                }
+                when a_regular_file_is_at_the_name_of_the_metadata_directory {
+                    let planted = Planted::TheHtmlWithoutMetadataBesideARegularFile;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render_over_the_stored_page(&[&format!("static page /pages/live could not be served: {NOT_A_DIRECTORY}"), EXISTS]))
                     }
                 }
             }

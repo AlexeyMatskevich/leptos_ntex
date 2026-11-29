@@ -1,3 +1,4 @@
+use super::publication_fixture::{HeaderFields, generation_field, parts_read};
 use super::*;
 use lets_expect::*;
 use ntex::http::header;
@@ -21,28 +22,17 @@ struct Returned {
     parts: Option<(Option<StatusCode>, HeaderFields)>,
 }
 
-/// The header fields of a record, sorted by name.
-type HeaderFields = Vec<(String, Vec<u8>)>;
-
 impl Returned {
     fn of((mut file, parts): (Representation, Option<ResponseParts>)) -> Self {
         let validators = file.validators().clone();
         let inode = file.file().metadata().unwrap().ino();
         let mut body = String::new();
         file.read_to_string(&mut body).unwrap();
-        let parts = parts.map(|ResponseParts { status, headers }| {
-            let mut headers = headers
-                .iter()
-                .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-                .collect::<Vec<_>>();
-            headers.sort();
-            (status, headers)
-        });
         Self {
             inode,
             body,
             validators,
-            parts,
+            parts: parts_read(parts),
         }
     }
 }
@@ -128,16 +118,6 @@ async fn first_writer_during_read(
         crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
         crate::checkpoint::BlockingAction::Hold(held_at_pin),
     );
-    let (validated_tx, validated_rx) = futures::channel::oneshot::channel();
-    let _validation = crate::checkpoint::arm_blocking(
-        crate::checkpoint::BlockingStep::LocklessSnapshotValidated,
-        crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
-        crate::checkpoint::BlockingAction::Run(Box::new(move || {
-            validated_tx
-                .send(())
-                .map_err(|_| io::Error::other("validation receiver ended"))
-        })),
-    );
     let (mut metadata, held_after_metadata) = crate::tests::support::gate::gate();
     let _publication = crate::checkpoint::arm_blocking(
         crate::checkpoint::BlockingStep::MetadataCommitted,
@@ -195,30 +175,36 @@ async fn first_writer_during_read(
         Err(fs4::TryLockError::WouldBlock)
     );
     drop(lock);
+    // The writer goes on once the second attempt of the reader finds its
+    // lock held, or once the reader returns without that attempt.
+    let (contended, found) = futures::channel::oneshot::channel();
+    let _contention = crate::tests::lock_contention_at(
+        &path.with_file_name(PUBLICATION_LOCK),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
+            let _ = contended.send(());
+            Ok(())
+        })),
+    )
+    .expect("the writer made the publication lock of the directory");
     pinned.open();
-    let reader = match futures::future::select(Box::pin(validated_rx), reader).await {
-        futures::future::Either::Left((Ok(()), reader)) => reader,
-        futures::future::Either::Left((Err(error), _)) => {
-            return Err(format!("validation notification ended: {error}"));
+    let read = crate::tests::support::runtime::within(
+        "the reader finds the lock of the writer held or returns",
+        futures::future::select(found, reader),
+    )
+    .await;
+    metadata.open();
+    let read = match read {
+        futures::future::Either::Left((_, reader)) => {
+            writer.await.unwrap().unwrap();
+            reader.await
         }
-        futures::future::Either::Right((result, _)) => {
-            return Err(match result {
-                Ok(Err(error)) => {
-                    format!("reader ended before validation notification: {error}")
-                }
-                Ok(Ok(_)) => "reader ended before validation gate".to_owned(),
-                Err(error) => {
-                    format!("reader task ended before validation notification: {error}")
-                }
-            });
+        futures::future::Either::Right((read, _)) => {
+            writer.await.unwrap().unwrap();
+            read
         }
     };
-    metadata.open();
-    writer.await.unwrap().unwrap();
     let returned = Returned::of(
-        reader
-            .await
-            .map_err(|error| error.to_string())?
+        read.map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?,
     );
     let published = Returned::of(read_page(&root, &path).map_err(|error| error.to_string())?);
@@ -250,11 +236,7 @@ fn be_one_published_generation(result: &Result<Observation, String>) -> Assertio
     if actual.returned == actual.published
         && actual.returned.inode != actual.old_inode
         && actual.returned.body == actual.expected_body
-        && actual.returned.parts
-            == Some((
-                Some(StatusCode::ACCEPTED),
-                vec![("x-generation".to_owned(), b"new".to_vec())],
-            ))
+        && actual.returned.parts == Some((Some(StatusCode::ACCEPTED), generation_field("new")))
         && actual.writer_holds_exclusive_lock
     {
         Ok(())
@@ -269,7 +251,8 @@ fn be_one_published_generation(result: &Result<Observation, String>) -> Assertio
 // publication into the directory returns the HTML of one generation
 // with the status, header fields and validators of that generation. The
 // writer waits in every leaf between the rename of its metadata and that
-// of its HTML.
+// of its HTML, and goes on once the second attempt of the reader finds
+// its lock held.
 lets_expect! {
     expect(first_writer_result(held, stored, changed_body)) as the_first_writer_during_a_lockless_read {
         let held = Held::WithTheHtml;

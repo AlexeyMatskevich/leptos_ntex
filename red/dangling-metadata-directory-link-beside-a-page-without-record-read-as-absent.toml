@@ -1,0 +1,11 @@
+about = "a page without a metadata record whose metadata directory name is a link that does not resolve is read as absent instead of damaged"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_html_is_stored_without_metadata::when_a_link_that_does_not_resolve_is_at_the_name_of_the_metadata_directory::to_renders_the_page_and_fails_its_publication",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Err(resolve) => Err(Unread::Damaged(damaged_metadata_error(resolve))),\n"
+replace = "            Err(resolve) => Err(Unread::Absent(damaged_metadata_error(resolve))),\n"

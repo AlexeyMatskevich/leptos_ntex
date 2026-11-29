@@ -1,0 +1,11 @@
+about = "a read that verifies a pair against its files returns the status of the record without its header fields"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_parts_of_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_the_second_read_comes_an_hour_later::to_gives_the_parts_of_the_verified_record",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    Ok((opened, Some((parts, tag))))\n"
+replace = "    Ok((\n        opened,\n        Some((\n            ResponseParts {\n                status: parts.status,\n                ..Default::default()\n            },\n            tag,\n        )),\n    ))\n"

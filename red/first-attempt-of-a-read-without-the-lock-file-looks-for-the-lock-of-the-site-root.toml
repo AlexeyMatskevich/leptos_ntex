@@ -1,0 +1,12 @@
+about = "the first attempt of a read that finds no publication lock in the directory of its page looks for the lock of the site root"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_directory_has_no_file_of_its_lock::when_the_lock_of_the_site_root_is_held::to_reads_the_stored_html_without_waiting",
+    "static_routes::locked_read_specs::expect_the_lock_that_a_read_waits_for::when_the_directory_has_no_file_of_its_lock::when_the_lock_of_the_site_root_is_held::when_the_pair_is_stored::to_reads_the_stored_pair_without_waiting",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Ok(lock) => Some(lock),\n            Err(error) if error.kind() == io::ErrorKind::NotFound => None,\n"
+replace = "            Ok(lock) => Some(lock),\n            Err(error) if error.kind() == io::ErrorKind::NotFound => {\n                match publication_lock(root.dir(), false) {\n                    Ok(lock) => Some(lock),\n                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,\n                    Err(error) => return Err(Unread::Failed(error)),\n                }\n            }\n"

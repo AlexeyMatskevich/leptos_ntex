@@ -1,0 +1,11 @@
+about = "a metadata directory name that is a link to a regular file is read as a page without metadata"
+spec = "tests/static_namespace.rs"
+target = "static_namespace"
+fails = [
+    "metadata_namespace::expect_metadata_namespace_representation::when_the_directory_is_a_link_to_a_regular_file::to_rejects_without_serving_saved_html",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Ok(resolved) if resolved.is_dir() => Ok(None),\n            Ok(_) => Err(Unread::Damaged(damaged_metadata_error(error))),\n"
+replace = "            Ok(resolved) if resolved.is_dir() => Ok(None),\n            Ok(_) => Ok(None),\n"

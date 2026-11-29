@@ -1,0 +1,11 @@
+about = "a page without a metadata record whose metadata directory exists is read as damaged"
+spec = "tests/static_namespace.rs"
+target = "static_namespace"
+fails = [
+    "metadata_namespace::expect_metadata_namespace_representation::when_only_the_entry_is_absent::to_reads_the_plain_html_of_an_older_publisher",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Ok(parent) if parent.is_dir() => Ok(None),\n"
+replace = "        Ok(parent) if parent.is_dir() => Err(Unread::Damaged(damaged_metadata_error(error))),\n"

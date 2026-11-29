@@ -1,13 +1,15 @@
-//! The publisher, the page files and the stray entries that specifications
-//! of static work and of the file routes use.
+//! The publisher, the page files, the stray entries and the projection of
+//! response parts that specifications of static work and of the file routes
+//! use.
 
 use super::{
     METADATA_DIRECTORY, Permit, StaticPolicyError, StaticRoutePolicy, StaticStorageError, storage,
     write_static_route_managed,
 };
 use crate::path::ArtifactPath;
-use crate::response::ResponseOptions;
+use crate::response::{ResponseOptions, ResponseParts};
 use leptos::config::LeptosOptions;
+use ntex::http::StatusCode;
 use std::path::{Path, PathBuf};
 
 /// Publishes `html` as the page of `path` with the response parts of
@@ -96,4 +98,34 @@ pub(super) fn static_path(options: &LeptosOptions, path: &str) -> Option<PathBuf
 /// pair that a publisher has just written against its files.
 pub(super) fn settled_read_moment() -> std::time::SystemTime {
     std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 34)
+}
+
+/// The header fields of response parts: each name with its values in the
+/// order of the parts.
+pub(super) type HeaderFields = std::collections::BTreeMap<String, Vec<Vec<u8>>>;
+
+/// What a read gives of the response parts of a page: `None` without parts,
+/// and otherwise their status and their header fields.
+pub(super) fn parts_read(
+    parts: Option<ResponseParts>,
+) -> Option<(Option<StatusCode>, HeaderFields)> {
+    parts.map(|ResponseParts { status, headers }| {
+        let mut fields = HeaderFields::new();
+        for (name, value) in &headers {
+            fields
+                .entry(name.as_str().to_owned())
+                .or_default()
+                .push(value.as_bytes().to_vec());
+        }
+        (status, fields)
+    })
+}
+
+/// The header field `x-generation: {generation}` alone, as [`parts_read`]
+/// gives header fields.
+pub(super) fn generation_field(generation: &str) -> HeaderFields {
+    HeaderFields::from([(
+        "x-generation".to_owned(),
+        vec![generation.as_bytes().to_vec()],
+    )])
 }

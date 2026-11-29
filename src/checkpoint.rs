@@ -63,6 +63,9 @@ pub(crate) enum BlockingStep {
     /// A read that found no publication lock opened the HTML of the page for
     /// the first time, and opens its metadata next.
     LocklessHtmlPinned,
+    /// A read that holds the publication lock of the directory of its page
+    /// opened the HTML of the page, and opens its metadata next.
+    LockedHtmlPinned,
     /// A read opened the HTML of the page and found no metadata of it.
     LegacyClassified,
     /// A read that found no publication lock, and did not find the HTML

@@ -1,8 +1,11 @@
 //! The memory of verified pairs, by the stamps and the times that it is
-//! given, and the reads of a stored static page, the digest checks that they
-//! make and the validators that they give, by who wrote the pair of the
-//! page, what changed it between two reads and when the second read comes.
+//! given, and the response parts that it gives, by the parts that it
+//! recorded; and the reads of a stored static page, the digest checks that
+//! they make and the validators and the response parts that they give, by
+//! who wrote the pair of the page, what changed it between two reads and
+//! when the second read comes.
 
+use super::publication_fixture::{HeaderFields, parts_read};
 use super::*;
 use crate::tests::support::{self, root::TempRoot};
 use lets_expect::*;
@@ -47,6 +50,9 @@ enum Moment {
 /// status that the second read gives or the kind of its error; the error of
 /// the first publication when it failed.
 type Observation = Result<(u64, u64, Result<Option<StatusCode>, io::ErrorKind>), String>;
+/// What a read gives of the response parts of the page, as [`parts_read`]
+/// gives it.
+type PartsRead = Option<(Option<StatusCode>, HeaderFields)>;
 /// What two reads of a page gave.
 struct Reads {
     /// The digest checks of the first read.
@@ -55,14 +61,18 @@ struct Reads {
     second_checks: u64,
     /// The validators that the first read gives.
     first: crate::representation::Validators,
-    /// The validators and the status that the second read gives, or the
-    /// kind of its error.
-    second: Result<(crate::representation::Validators, Option<StatusCode>), io::ErrorKind>,
+    /// The validators and the response parts that the second read gives, or
+    /// the kind of its error.
+    second: Result<(crate::representation::Validators, PartsRead), io::ErrorKind>,
 }
+/// Publishes `html` as the page `/page` of `root` with `status`, the
+/// header field `x-generation: {generation}` and the values `b=2` and `a=1`
+/// of `set-cookie`, in this order.
 async fn publish_page(
     root: &Path,
     policy: Option<StaticRoutePolicy>,
     status: StatusCode,
+    generation: &'static str,
     html: &str,
 ) -> Result<(), String> {
     let options = LeptosOptions::builder()
@@ -71,6 +81,18 @@ async fn publish_page(
         .build();
     let response = ResponseOptions::default();
     response.set_status(status);
+    response.insert_header(
+        ntex::http::header::HeaderName::from_static("x-generation"),
+        ntex::http::header::HeaderValue::from_static(generation),
+    );
+    response.append_header(
+        ntex::http::header::SET_COOKIE,
+        ntex::http::header::HeaderValue::from_static("b=2"),
+    );
+    response.append_header(
+        ntex::http::header::SET_COOKIE,
+        ntex::http::header::HeaderValue::from_static("a=1"),
+    );
     write_at_site_root(
         &options,
         Some(response),
@@ -121,6 +143,7 @@ async fn read_twice(writer: Writer, change: Change, second: Moment) -> Result<Re
         &published,
         policy.clone(),
         StatusCode::CREATED,
+        "first",
         "same-length-body",
     )
     .await?;
@@ -162,18 +185,19 @@ async fn read_twice(writer: Writer, change: Change, second: Moment) -> Result<Re
                 .unwrap();
         }
         Change::Republish => {
-            publish_page(&root, policy, StatusCode::ACCEPTED, "another-body")
-                .await
-                .unwrap();
+            publish_page(
+                &root,
+                policy,
+                StatusCode::ACCEPTED,
+                "second",
+                "another-body",
+            )
+            .await
+            .unwrap();
         }
     }
     let second = read_page_at(&root, &path, moment_of(&path, second))
-        .map(|(representation, parts)| {
-            (
-                representation.validators().clone(),
-                parts.and_then(|parts| parts.status),
-            )
-        })
+        .map(|(representation, parts)| (representation.validators().clone(), parts_read(parts)))
         .map_err(|error| error.kind());
     Ok(Reads {
         first_checks,
@@ -189,9 +213,26 @@ async fn repeated_reads(writer: Writer, change: Change, second: Moment) -> Obser
     Ok((
         reads.first_checks,
         reads.second_checks,
-        reads.second.map(|(_, status)| status),
+        reads
+            .second
+            .map(|(_, parts)| parts.and_then(|(status, _)| status)),
     ))
 }
+/// The digest checks of the two reads of [`read_twice`] and the response
+/// parts that the second read gives or the kind of its error.
+async fn repeated_parts(
+    writer: Writer,
+    change: Change,
+    second: Moment,
+) -> Result<(u64, u64, Result<PartsRead, io::ErrorKind>), String> {
+    let reads = read_twice(writer, change, second).await?;
+    Ok((
+        reads.first_checks,
+        reads.second_checks,
+        reads.second.map(|(_, parts)| parts),
+    ))
+}
+
 /// The digest checks of the two reads of [`read_twice`], both at
 /// [`Moment::Written`], and whether the second read gives the validators of
 /// the first.
@@ -309,6 +350,35 @@ lets_expect! {
             when only_the_time_of_the_metadata_record_changes {
                 let change = Change::RetimeMetadata;
                 to verifies_again_and_gives_those_of_the_first_read { equal(Ok((1, 1, true))) }
+            }
+        }
+    }
+}
+// The second read gives the parts from the memory when it makes no digest
+// check: those that the publisher recorded, or those that the first read
+// recorded under the renamed root; and after its check, those of the
+// record. The other changes between the reads give the parts of the
+// record through the same branches.
+lets_expect! {
+    expect(support::runtime::run(move || repeated_parts(writer, change, second))) as the_parts_of_the_repeated_static_read {
+        let writer = Writer::ThisProcess;
+        let change = Change::None;
+        let second = Moment::Written;
+        when the_publisher_of_this_process_wrote_the_pair_at_the_read_path {
+            to gives_from_the_memory_the_parts_that_the_publisher_recorded { equal(Ok((0, 0, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
+            when the_pair_is_republished {
+                let change = Change::Republish;
+                to gives_from_the_memory_the_parts_of_the_new_pair {
+                    equal(Ok((0, 0, Ok(Some((Some(StatusCode::ACCEPTED), fields_of("second")))))))
+                }
+            }
+        }
+        when the_site_root_was_renamed_after_publication {
+            let writer = Writer::MovedRoot;
+            to gives_from_the_memory_the_parts_that_the_first_read_recorded { equal(Ok((1, 0, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
+            when the_second_read_comes_an_hour_later {
+                let second = Moment::AnHourLater;
+                to gives_the_parts_of_the_verified_record { equal(Ok((1, 1, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
             }
         }
     }
@@ -452,28 +522,75 @@ fn differing(mut stamp: verified::Stamp, part: Part) -> verified::Stamp {
     }
     stamp
 }
+/// The response parts that the memory specification records: the status
+/// `201` when `status` holds, the header field `x-generation: first` and the
+/// values `b=2` and `a=1` of `set-cookie`, in this order.
+fn recorded_parts(status: bool) -> ResponseParts {
+    let mut parts = ResponseParts {
+        status: status.then_some(StatusCode::CREATED),
+        ..Default::default()
+    };
+    parts.headers.insert(
+        ntex::http::header::HeaderName::from_static("x-generation"),
+        ntex::http::header::HeaderValue::from_static("first"),
+    );
+    parts.headers.append(
+        ntex::http::header::SET_COOKIE,
+        ntex::http::header::HeaderValue::from_static("b=2"),
+    );
+    parts.headers.append(
+        ntex::http::header::SET_COOKIE,
+        ntex::http::header::HeaderValue::from_static("a=1"),
+    );
+    parts
+}
+
+/// The header fields that [`publish_page`] and [`recorded_parts`] set for
+/// `generation`, as [`parts_read`] gives them.
+fn fields_of(generation: &str) -> HeaderFields {
+    HeaderFields::from([
+        (
+            "x-generation".to_owned(),
+            vec![generation.as_bytes().to_vec()],
+        ),
+        (
+            "set-cookie".to_owned(),
+            vec![b"b=2".to_vec(), b"a=1".to_vec()],
+        ),
+    ])
+}
 /// The status of the parts that a read of `pair` at `read` takes from a
-/// memory that recorded `records`, in which `found` differs from the pair
-/// when it names a file and a part, and the number of pairs that the
-/// memory holds after.
+/// memory that recorded `records` with [`recorded_parts`] with a status, in
+/// which `found` differs from the pair when it names a file and a part, and
+/// the number of pairs that the memory holds after.
 fn memory_answer(
     pair: Pair,
     records: &[Record],
     found: Option<(File, Part)>,
     read: std::time::SystemTime,
 ) -> (Option<StatusCode>, usize) {
+    let (answer, len) = remembered(pair, records, found, read, &recorded_parts(true));
+    (answer.and_then(|(parts, _)| parts.status), len)
+}
+/// What a read of `pair` at `read` takes from a memory that recorded
+/// `records` with `parts`, in which `found` differs from the pair when it
+/// names a file and a part, and the number of pairs that the memory holds
+/// after.
+fn remembered(
+    pair: Pair,
+    records: &[Record],
+    found: Option<(File, Part)>,
+    read: std::time::SystemTime,
+    parts: &ResponseParts,
+) -> (Option<(ResponseParts, RecordTag)>, usize) {
     let path = Path::new("/site/page.html");
     let mut memo = verified::Memo::default();
     let (html, metadata) = stamps(pair);
-    let parts = ResponseParts {
-        status: Some(StatusCode::CREATED),
-        ..Default::default()
-    };
     let tag = RecordTag::of(b"record");
     for record in records {
         match *record {
             Record::Pair(at) => {
-                memo.remember(path, html.clone(), metadata.clone(), &parts, &tag, at);
+                memo.remember(path, html.clone(), metadata.clone(), parts, &tag, at);
             }
             Record::Others(count) => {
                 for index in 0..count {
@@ -481,7 +598,7 @@ fn memory_answer(
                         &PathBuf::from(format!("/site/other-{index}.html")),
                         html.clone(),
                         metadata.clone(),
-                        &parts,
+                        parts,
                         &tag,
                         after(3600, 0),
                     );
@@ -494,10 +611,57 @@ fn memory_answer(
         Some((File::Html, part)) => (differing(html, part), metadata),
         Some((File::Metadata, part)) => (html, differing(metadata, part)),
     };
-    let answer = memo
-        .lookup(path, &html, &metadata, read)
-        .and_then(|(parts, _)| parts.status);
+    let answer = memo.lookup(path, &html, &metadata, read);
     (answer, memo.len())
+}
+/// What the memory specification records at the read path.
+#[derive(Clone, Copy)]
+enum Recorded {
+    /// [`recorded_parts`] with a status.
+    PartsWithAStatus,
+    /// [`recorded_parts`] without a status.
+    PartsWithoutAStatus,
+    /// Nothing.
+    Nothing,
+}
+/// The response parts that a read of the pair within two seconds after its
+/// latest time takes from a memory that recorded `recorded` one second
+/// after that time, as [`parts_read`] gives them.
+fn parts_remembered(recorded: Recorded) -> PartsRead {
+    let pair = Pair::Timed(Latest::HtmlChanged);
+    let (records, status) = match recorded {
+        Recorded::PartsWithAStatus => (vec![Record::Pair(after(1, 0))], true),
+        Recorded::PartsWithoutAStatus => (vec![Record::Pair(after(1, 0))], false),
+        Recorded::Nothing => (vec![], true),
+    };
+    let (answer, _) = remembered(
+        pair,
+        &records,
+        None,
+        after(1, 500_000_000),
+        &recorded_parts(status),
+    );
+    parts_read(answer.map(|(parts, _)| parts))
+}
+// What the memory gives does not depend on the stamps and the times that
+// decide whether it gives anything, so the moments are not varied here.
+lets_expect! {
+    expect(parts_remembered(recorded)) as the_parts_of_the_verified_pair {
+        let recorded = Recorded::PartsWithAStatus;
+        to gives_the_status_and_the_header_fields_that_it_recorded {
+            equal(Some((Some(StatusCode::CREATED), fields_of("first"))))
+        }
+        when the_recorded_parts_have_no_status {
+            let recorded = Recorded::PartsWithoutAStatus;
+            to gives_the_header_fields_without_a_status {
+                equal(Some((None, fields_of("first"))))
+            }
+        }
+        when nothing_is_recorded_at_the_path {
+            let recorded = Recorded::Nothing;
+            to gives_no_parts { equal(None) }
+        }
+    }
 }
 lets_expect! {
     expect(memory_answer(pair, &records, found, read)) as the_verified_pair {

@@ -222,6 +222,7 @@ mod metadata_namespace {
         EmptyDirectoryLink,
         DanglingEntry,
         DanglingDirectory,
+        DirectoryLinkToARegularFile,
         InvalidEntryTarget,
         InvalidDirectoryTarget,
         EmptyDirectoryEntry,
@@ -382,6 +383,11 @@ mod metadata_namespace {
                     fs::remove_dir_all(&directory).unwrap();
                     symlink("missing-directory", &directory).unwrap();
                 }
+                Namespace::DirectoryLinkToARegularFile => {
+                    fs::remove_dir_all(&directory).unwrap();
+                    fs::write(path.join("not-a-directory"), b"not-a-directory").unwrap();
+                    symlink("not-a-directory", &directory).unwrap();
+                }
                 Namespace::InvalidEntryTarget => {
                     fs::remove_file(&entry).unwrap();
                     invalid_target_link(&entry);
@@ -482,7 +488,9 @@ mod metadata_namespace {
             && (!actual.read_only || actual.write_denied)
             && (!matches!(
                 actual.namespace,
-                Namespace::DanglingDirectory | Namespace::InvalidDirectoryTarget
+                Namespace::DanglingDirectory
+                    | Namespace::DirectoryLinkToARegularFile
+                    | Namespace::InvalidDirectoryTarget
             ) || actual.parent_is_link)
         {
             Ok(())
@@ -493,6 +501,14 @@ mod metadata_namespace {
         }
     }
 
+    // In every leaf the first request publishes the page, so the publication
+    // lock of its directory exists and is free. A directory without that
+    // file is not crossed with these states, since the outcome of the name
+    // of the metadata directory does not depend on it: an error of that name
+    // ends the read before the read looks at whether it found a lock, and a
+    // page without metadata is read without a second attempt.
+    // `the_stored_page_outcome` of the library holds the HTML without
+    // metadata in a directory without that file.
     lets_expect! {
         expect(observe(namespace, environment)) as metadata_namespace_representation {
             let namespace = Namespace::Present;
@@ -528,6 +544,10 @@ mod metadata_namespace {
             }
             when the_directory_is_a_dangling_link {
                 let namespace = Namespace::DanglingDirectory;
+                to rejects_without_serving_saved_html { refuses_saved }
+            }
+            when the_directory_is_a_link_to_a_regular_file {
+                let namespace = Namespace::DirectoryLinkToARegularFile;
                 to rejects_without_serving_saved_html { refuses_saved }
             }
             when the_entry_has_an_invalid_target {

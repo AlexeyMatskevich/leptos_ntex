@@ -1805,7 +1805,7 @@ fn read_paired_static_file(
         )?;
         type Pinned = (Opened, Option<Opened>);
         // The argument says whether the snapshot is pinned without the lock;
-        // only the checkpoint of test builds reads it. The inner error is the
+        // only the checkpoints of test builds read it. The inner error is the
         // one of a failed open.
         let pin_snapshot = |_lockless: bool| -> Result<Result<Pinned, Unread>, Unread> {
             // Open HTML first: absence of metadata then identifies a pinned legacy
@@ -1822,6 +1822,12 @@ fn read_paired_static_file(
             crate::checkpoint::blocking_when(
                 _lockless,
                 BlockingStep::LocklessHtmlPinned,
+                Key::path(file_path),
+            )?;
+            #[cfg(test)]
+            crate::checkpoint::blocking_when(
+                !_lockless,
+                BlockingStep::LockedHtmlPinned,
                 Key::path(file_path),
             )?;
             Ok(open_static_metadata(dir, name)
@@ -2722,6 +2728,9 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "static_routes/lockless_read_tests.rs"]
 mod lockless_read_tests;
+
+#[cfg(all(test, unix))]
+mod locked_read_specs;
 
 #[cfg(test)]
 mod digest_specs {

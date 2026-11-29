@@ -1,0 +1,11 @@
+about = "the second attempt of a read opens the metadata record before it takes the publication lock and the HTML under it"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_the_second_attempt_of_a_read_while_a_publisher_holds_the_lock::to_waits_and_returns_the_pair_of_the_publisher",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            match publication_lock(dir, false) {\n                Ok(lock) => {\n                    let pinned = pin_snapshot(false)??;\n                    drop(lock);\n                    snapshot = parse(pinned);\n                }\n"
+replace = "            let early = open_static_metadata(dir, name);\n            match publication_lock(dir, false) {\n                Ok(lock) => {\n                    let opened = located.open().map_err(Unread::of_fault)?;\n                    drop(lock);\n                    snapshot = parse((opened, early?));\n                }\n"
