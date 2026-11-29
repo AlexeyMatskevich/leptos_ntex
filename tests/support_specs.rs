@@ -444,7 +444,8 @@ fn process_role() {
         "Sends its place" => process::sent(format!("{:?}", process::place())),
         "Drops a holder of a process that does not end while its leaf panics" => {
             let seen: Ended<()> = ended(|| {
-                let _holder = a_held_stand_in(HeldEnd::Never, Rc::default(), std::io::empty());
+                let _holder =
+                    a_held_stand_in(HeldEnd::Never, SPENT_STEP, Rc::default(), std::io::empty());
                 std::panic::resume_unwind(Box::new("the leaf fails"))
             });
             process::observed(seen);
@@ -735,10 +736,20 @@ impl process::Awaited for HeldStandIn {
     }
 }
 
-/// A holder of a [`HeldStandIn`] that ends as `end` says, with a step
-/// deadline of 50 ms and `stdout` as its stdout.
+/// The step deadline of a holder none of whose waits runs out: no wait
+/// takes it, so it is ample for the thread that reads the stdout however
+/// loaded the machine is.
+const UNSPENT_STEP: Duration = Duration::from_secs(10);
+
+/// The step deadline of a holder one of whose waits runs out on the clock
+/// of the stand; that wait takes the whole step.
+const SPENT_STEP: Duration = Duration::from_millis(50);
+
+/// A holder of a [`HeldStandIn`] that ends as `end` says, with `step` as its
+/// step deadline and `stdout` as its stdout.
 fn a_held_stand_in(
     end: HeldEnd,
+    step: Duration,
     kills: Rc<Cell<usize>>,
     stdout: impl Read + Send + 'static,
 ) -> process::Holder<HeldStandIn> {
@@ -748,7 +759,7 @@ fn a_held_stand_in(
     };
     process::holder_of(
         HeldStandIn { end, kills },
-        Duration::from_millis(50),
+        step,
         stdout,
         "process_role",
         case,
@@ -772,10 +783,11 @@ struct Outlived {
     kills: usize,
 }
 
-/// How a leaf ends that does `last` with [`a_held_stand_in`] of `end`.
-fn a_stand_in_held(last: LastUse, end: HeldEnd) -> Outlived {
+/// How a leaf ends that does `last` with [`a_held_stand_in`] of `end` and
+/// `step`.
+fn a_stand_in_held(last: LastUse, end: HeldEnd, step: Duration) -> Outlived {
     let kills = Rc::new(Cell::new(0));
-    let holder = a_held_stand_in(end, kills.clone(), std::io::empty());
+    let holder = a_held_stand_in(end, step, kills.clone(), std::io::empty());
     let ended = ended(|| match last {
         LastUse::Drop => {
             drop(holder);
@@ -795,7 +807,7 @@ fn a_stand_in_held(last: LastUse, end: HeldEnd) -> Outlived {
 fn a_stand_in_ended_with_its_stdout_open() -> Outlived {
     let kills = Rc::new(Cell::new(0));
     let (reading, writing) = std::io::pipe().expect("create the pipe of a stdout");
-    let holder = a_held_stand_in(HeldEnd::ByItself, kills.clone(), reading);
+    let holder = a_held_stand_in(HeldEnd::ByItself, SPENT_STEP, kills.clone(), reading);
     let ended = ended(|| holder.end());
     drop(writing);
     Outlived {
@@ -804,12 +816,13 @@ fn a_stand_in_ended_with_its_stdout_open() -> Outlived {
     }
 }
 
-/// When the step deadline of 50 ms of a read passes on its clock.
+/// When the step deadline of a read passes on its clock.
 #[derive(Clone, Copy, Debug)]
 enum Deadline {
     /// Each read of the time gives zero.
     NotPassed,
-    /// Each read of the time comes 50 ms after the one before, from zero.
+    /// Each read of the time comes a step deadline after the one before, from
+    /// zero.
     PassesBetweenTwoReadsOfTheTime,
 }
 
@@ -837,14 +850,14 @@ impl process::Clock for Advancing {
 fn the_first_line_on(deadline: Deadline, stdout: &'static [u8]) -> Ended<Result<String, String>> {
     let by = match deadline {
         Deadline::NotPassed => Duration::ZERO,
-        Deadline::PassesBetweenTwoReadsOfTheTime => Duration::from_millis(50),
+        Deadline::PassesBetweenTwoReadsOfTheTime => UNSPENT_STEP,
     };
     let mut clock = Advancing {
         now: Duration::ZERO,
         by,
     };
     ended(|| {
-        a_held_stand_in(HeldEnd::ByItself, Rc::default(), stdout)
+        a_held_stand_in(HeldEnd::ByItself, UNSPENT_STEP, Rc::default(), stdout)
             .received_on(&mut clock, "the first line")
     })
 }
@@ -2006,18 +2019,18 @@ lets_expect! {
         when the_deadline_passes_between_two_reads_of_the_time {
             let deadline = Deadline::PassesBetweenTwoReadsOfTheTime;
             to is_an_error_with_the_step_although_the_line_came {
-                equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+                equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 10s; its stderr: []"))))
             }
             when another_line_comes_first {
                 let stdout: &'static [u8] = b"other\nSENT a\n";
                 to is_an_error_with_the_step {
-                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 10s; its stderr: []"))))
                 }
             }
             when its_stdout_ends_without_a_line {
                 let stdout: &'static [u8] = b"";
                 to is_an_error_with_the_step_without_the_end_of_the_child {
-                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 50ms; its stderr: []"))))
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 10s; its stderr: []"))))
                 }
             }
         }
@@ -2132,9 +2145,10 @@ lets_expect! {
         }
     }
 
-    expect(a_stand_in_held(last, end)) as a_held_process_that_does_not_end_after_its_kill {
+    expect(a_stand_in_held(last, end, step)) as a_held_process_that_does_not_end_after_its_kill {
         let end = HeldEnd::Never;
         let last = LastUse::Drop;
+        let step = SPENT_STEP;
         to fails_the_leaf_as_its_holder_drops {
             equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), kills: 1 })
         }
@@ -2154,9 +2168,10 @@ lets_expect! {
 
     // The end of the process and the last use of its holder share the kill
     // of the drop, so they are crossed in full.
-    expect(a_stand_in_held(last, end)) as a_held_process_that_ends {
+    expect(a_stand_in_held(last, end, step)) as a_held_process_that_ends {
         let end = HeldEnd::ByItself;
         let last = LastUse::Drop;
+        let step = UNSPENT_STEP;
         to is_killed_once_as_its_holder_drops {
             equal(Outlived { ended: Ended::Returned(None), kills: 1 })
         }
@@ -2185,6 +2200,7 @@ lets_expect! {
             }
             when the_leaf_ends_it {
                 let last = LastUse::End;
+                let step = SPENT_STEP;
                 to is_killed_once_and_fails_the_leaf {
                     equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role exits: no progress within 50ms; its stderr: []")), kills: 1 })
                 }
@@ -2334,6 +2350,10 @@ lets_expect! {
         let place = PathBuf::from("/a place/of the child");
         to is_the_path_it_was_given { equal(Ended::Returned(Ok(format!("{:?}", place)))) }
         // A path that is not UTF-8 is opened in on_unix.
+    }
+
+    expect(ended(process::place)) as the_place_of_a_process_that_was_given_none {
+        to fails_the_leaf { equal(Ended::Failed("place is called in a process that was given no place".to_owned())) }
     }
 
     expect(an_answer(limit, &case)) as the_answer_of_a_fresh_process {

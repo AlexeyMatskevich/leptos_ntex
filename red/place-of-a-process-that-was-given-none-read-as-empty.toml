@@ -1,0 +1,11 @@
+about = "a process that was given no place reads an empty path as its place"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_place_of_a_process_that_was_given_none::to_fails_the_leaf",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        || fail(\"place is called in a process that was given no place\".to_owned()),\n"
+replace = "        PathBuf::new,\n"

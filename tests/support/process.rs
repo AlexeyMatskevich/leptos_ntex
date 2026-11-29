@@ -154,9 +154,8 @@ pub fn fresh_within(limit: Duration, role_test_path: &str, case: &str) -> Report
 ///
 /// # Panics
 ///
-/// It fails the leaf as [`fresh`] does, with `answered` in place of
-/// `fresh`, in a child, on a thread that [`fresh`] refuses and when the
-/// child cannot be started.
+/// It fails the leaf as [`fresh`] does until the child has started, with
+/// `answered` in place of `fresh`.
 pub fn answered(role_test_path: &str, case: &str) -> Result<Report, String> {
     answered_within(
         Duration::from_millis(bound().0.run_ms),
@@ -236,10 +235,9 @@ pub fn reported(
 /// # Panics
 ///
 /// It fails the leaf as [`fresh`] does, naming `fresh_to_its_end` where
-/// [`fresh`] names itself: in a child, on a thread that [`fresh`] refuses,
-/// when the child cannot be started, when it has not seen the child exit
-/// within the limit, and when the child reported more than one
-/// observation.
+/// [`fresh`] names itself, except that it does not fail the leaf for the
+/// status of the child or for a missing observation, which its [`Ending`]
+/// gives, and fails it for more than one observation whatever the status.
 pub fn fresh_to_its_end(role_test_path: &str, case: &str, stderr: Stderr) -> Ending {
     fresh_to_its_end_within(
         Duration::from_millis(bound().0.run_ms),
@@ -326,7 +324,10 @@ struct Launched {
     stdout: Lines,
 }
 
-/// The lines of the stdout of a child, which a thread reads to its end.
+/// The lines of the stdout of a child, which a thread reads to its end. A
+/// read of that stdout that fails panics that thread, which ends the lines;
+/// only [`Lines::rest`], once it has read them to that end, passes the
+/// panic on.
 struct Lines {
     next: mpsc::Receiver<String>,
     reader: Option<thread::JoinHandle<()>>,
@@ -504,8 +505,8 @@ impl Launched {
 ///
 /// # Panics
 ///
-/// It fails the leaf as [`fresh`] does, with `held` in place of `fresh`,
-/// on a thread that [`fresh`] refuses and when the child cannot be started.
+/// It fails the leaf as [`fresh`] does until the child has started, with
+/// `held` in place of `fresh`.
 pub fn held(role_test_path: &str, case: &str) -> Holder {
     holder(None, None, role_test_path, case)
 }
