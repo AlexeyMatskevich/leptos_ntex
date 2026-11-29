@@ -1,0 +1,17 @@
+about = "the waker of the root future of RequestRuntime is released when the root future returns Ready instead of when the scope closes, so a root future still pending at the end of a failed runner leaves its waker to a handle held past the close"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_root_future_is_still_pending::when_the_runner_returns_an_error::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_root_future_is_still_pending::when_the_runner_panics::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    registry.wake.waker.take();\n"
+replace = ""
+
+[[edit]]
+file = "src/request.rs"
+find = "        self.future.as_mut().poll(cx)\n"
+replace = "        let polled = self.future.as_mut().poll(cx);\n        if polled.is_ready()\n            && let Some(registry) = self.registry.upgrade()\n        {\n            registry.wake.waker.take();\n        }\n        polled\n"

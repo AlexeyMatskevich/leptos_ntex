@@ -4,6 +4,8 @@ target = "managed_request"
 fails = [
     "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_runner_returns_an_error::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
     "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_runner_panics::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_root_future_is_still_pending::when_the_runner_returns_an_error::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
+    "expect_a_handle_held_past_the_close_of_the_scope_of_a_runtime::when_the_root_future_is_still_pending::when_the_runner_panics::to_releases_the_waker_of_the_root_and_does_not_wake_it_later",
 ]
 
 [[edit]]

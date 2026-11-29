@@ -1,0 +1,13 @@
+about = "a batch of destructor steps that reports its panics stops at the first step that panics, so the steps after it do not run"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_batch_of_destructor_steps::when_the_batch_reports_its_panics::when_one_step_panics::to_runs_the_steps_after_it_reports_its_panic_and_returns",
+    "owner::specs::expect_a_batch_of_destructor_steps::when_the_batch_reports_its_panics::when_several_steps_panic::to_runs_every_step_reports_each_panic_once_and_returns",
+    "owner::specs::expect_a_batch_of_destructor_steps::when_the_batch_reports_its_panics::when_several_steps_panic::when_the_thread_is_already_unwinding::to_runs_every_step_reports_each_panic_once_and_lets_the_unwind_go_on",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                Panics::Report => report_panic(Boundary::Destructor, &*payload),\n"
+replace = "                Panics::Report => {\n                    report_panic(Boundary::Destructor, &*payload);\n                    break;\n                }\n"

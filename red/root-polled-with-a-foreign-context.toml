@@ -1,0 +1,15 @@
+about = "the root future of RequestRuntime polls the future of the System with a context of its own instead of the one it is given, so a wake of that future does not poll the root again"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_runtime_retirement::to_collects_foreign_drop_before_next_poll",
+    "expect_runtime_retirement_of_a_native_request_whose_destructor_panics::to_keeps_the_panic_out_of_the_runtime",
+    "expect_worker_scope::to_installs_scope_on_worker",
+    "expect_pending_shutdown::to_closes_native_without_task_drop",
+]
+timeout = 300
+
+[[edit]]
+file = "src/request.rs"
+find = "        self.future.as_mut().poll(cx)\n"
+replace = "        self.future\n            .as_mut()\n            .poll(&mut Context::from_waker(std::task::Waker::noop()))\n"

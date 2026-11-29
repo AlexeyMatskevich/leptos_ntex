@@ -1,4 +1,4 @@
-about = "the batches of destructor steps run outside the gate of the route walks, so an on_cleanup hook that the cleanup of a page on another thread runs overlaps a walk, and a resource that the hook creates never loads"
+about = "the batches of destructor steps run outside the gate of the route walks, so an on_cleanup hook that the cleanup of a page on another thread runs overlaps a walk, which reaches its app while the hook runs"
 spec = "src/tests/route_walks.rs"
 target = "lib"
 fails = [

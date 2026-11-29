@@ -1,4 +1,4 @@
-about = "application code that the adapter runs on a thread whose gate a route walk holds does not wait for that walk to end, so a destruction of a value of the application, or the cleanup of a page, that starts on such a thread while a walk on another thread runs its app overlaps the walk, and a resource that the destructor or an on_cleanup hook creates never loads"
+about = "application code that the adapter runs on a thread whose gate a route walk holds does not wait for that walk to end, so a destruction of a value of the application, or the cleanup of a page, that starts on such a thread while a walk on another thread runs its app overlaps the walk"
 spec = "src/tests/route_walks.rs"
 target = "lib"
 fails = [

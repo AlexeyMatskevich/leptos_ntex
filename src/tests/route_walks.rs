@@ -14,7 +14,8 @@
 //! before the destruction, and in some scenarios also an empty piece of
 //! application code through the adapter. And a call of the adapter on
 //! another thread while a walk runs, which waits for the walk only when it
-//! runs application code.
+//! runs application code, and a walk that starts inside the first step of a
+//! batch of destructor steps on another thread.
 
 use super::support::{
     gate::{Pass, gate},
@@ -692,8 +693,10 @@ lets_expect! {
 enum HookRun {
     /// Nothing.
     Idle,
-    /// It stops at the pass, then creates its resource.
-    StopsAt(Pass),
+    /// It has the next walk that waits for the mark of the gate of its
+    /// thread send [`Met::AWalkWaitedForTheHook`], stops at the pass, then
+    /// creates its resource.
+    StopsAt(Pass, mpsc::UnboundedSender<Met>),
     /// It creates its resource.
     GoesOn,
 }
@@ -718,7 +721,12 @@ fn cleaning_app(mode: SsrMode, hook: Hook) -> impl Fn() -> AnyView + Clone + Sen
             let run = std::mem::replace(&mut *hook.run.lock().unwrap(), HookRun::Idle);
             match run {
                 HookRun::Idle => return,
-                HookRun::StopsAt(pass) => pass.through_blocking(),
+                HookRun::StopsAt(pass, met) => {
+                    crate::routes::walk_gate::waits::on_walk_waiting_for_this_thread(move || {
+                        let _ = met.unbounded_send(Met::AWalkWaitedForTheHook);
+                    });
+                    pass.through_blocking();
+                }
                 HookRun::GoesOn => {}
             }
             let _ = counted_resource(hook.loads.polls.clone());
@@ -748,39 +756,64 @@ fn cleaning_app(mode: SsrMode, hook: Hook) -> impl Fn() -> AnyView + Clone + Sen
 /// starts first.
 #[derive(Clone, Copy, Debug)]
 enum HookFirst {
-    /// The hook starts and stops; then the walk starts.
+    /// The body of the page is read to its end, where the hook starts and
+    /// stops; then the walk starts.
     TheHook,
-    /// The page renders and its body is read to its end and kept; the walk
-    /// starts and stops in its app; then the body is dropped.
+    /// The page renders and the first chunk of its body is read, before the
+    /// hook starts, and the body kept; the walk starts and stops in its app;
+    /// then the body is dropped.
     TheWalk,
 }
 
-/// The polls of the loader of the resource that the `on_cleanup` hook of
-/// the page at `/page`, rendered in `mode` on a runtime thread of its own and
-/// registered through `registrar`, creates beside a walk on another thread,
-/// `first` saying which of them starts first. The page reads the body of
-/// its response to its end and then drops it.
+/// What came first once the second of the `on_cleanup` hook of a page and a
+/// walk on another thread started.
+#[derive(Debug, PartialEq)]
+enum Met {
+    /// A walk waited for the mark of the gate of the thread of the page to
+    /// clear.
+    AWalkWaitedForTheHook,
+    /// The walk reached its app.
+    TheWalkReachedItsApp,
+    /// The thread of the page waited at the gate.
+    ThePageWaitedAtTheGate,
+    /// The hook created its resource.
+    TheHookCreatedItsResource,
+}
+
+/// What [`a_walk_starting_beside_a_hook`] observed.
+#[derive(Debug, PartialEq)]
+struct BesideAHook {
+    /// What came first once the second of the hook and the walk started.
+    met: Met,
+    /// The polls of the loader of the resource that the hook creates.
+    polls: usize,
+}
+
+/// The `on_cleanup` hook of the page at `/page`, rendered in `mode` on a
+/// runtime thread of its own and registered through `registrar`, beside a
+/// walk on another thread, `first` saying which of them starts first: what
+/// came first once the second started, and the polls of the loader of the
+/// resource that the hook creates.
 ///
-/// When the hook starts first, it stops; the walk starts, the hook goes on
-/// once the walk reached its app or waits at the gate, and the walk goes on
-/// once the hook created its resource. When the walk starts first, it starts
-/// once the page read its body to its end, and stops in its app; the page
-/// then drops its body, and the walk goes on once the thread of the page
-/// waits at the gate or the hook created its resource.
+/// When the hook starts first, it stops at the end of the body and the walk
+/// starts; what comes first is a wait of the walk for the mark of the gate
+/// of the thread of the page or the arrival of the walk in its app. The hook
+/// then goes on, and the walk goes on once the hook created its resource.
+/// When the walk starts first, it starts once the page read the first chunk
+/// of its body, and stops in its app; the page then drops its body, and what
+/// comes first is a wait of the thread of the page at the gate or the
+/// creation of the resource by the hook. The walk then goes on.
 async fn a_walk_starting_beside_a_hook(
     first: HookFirst,
     mode: SsrMode,
     registrar: Registrar,
-) -> usize {
+) -> BesideAHook {
     let _alone = ONE_AT_A_TIME.lock().await;
-    let (beyond, mut met) = mpsc::unbounded::<()>();
+    let (beyond, met) = mpsc::unbounded::<Met>();
     let (created, mut creations) = mpsc::unbounded::<()>();
     let loads = Loads {
         polls: Arc::new(AtomicUsize::new(0)),
-        created: match first {
-            HookFirst::TheHook => created,
-            HookFirst::TheWalk => beyond.clone(),
-        },
+        created,
     };
     let polls = loads.polls.clone();
     let run = Arc::new(Mutex::new(HookRun::Idle));
@@ -802,10 +835,17 @@ async fn a_walk_starting_beside_a_hook(
         let mut response =
             test::call_service(&service, test::TestRequest::with_uri("/page").to_request()).await;
         let mut body = response.take_body();
-        while futures::future::poll_fn(|cx| body.poll_next_chunk(cx))
-            .await
-            .is_some()
-        {}
+        match first {
+            HookFirst::TheHook => {
+                while futures::future::poll_fn(|cx| body.poll_next_chunk(cx))
+                    .await
+                    .is_some()
+                {}
+            }
+            HookFirst::TheWalk => {
+                let _ = futures::future::poll_fn(|cx| body.poll_next_chunk(cx)).await;
+            }
+        }
         let _ = read.send(());
         let _ = released.await;
         drop(body);
@@ -816,62 +856,60 @@ async fn a_walk_starting_beside_a_hook(
         .expect("the page announces its thread");
     let (walk, walk_pass) = gate();
     let (returned, walk_return) = oneshot::channel::<()>();
-    match first {
+    let (arrived, arrivals) = mpsc::unbounded::<()>();
+    let stop = Stop {
+        pass: Arc::new(Mutex::new(Some(walk_pass))),
+        arrived,
+    };
+    let mut reached = arrivals.map(|()| Met::TheWalkReachedItsApp);
+    let walking = move || {
+        thread::spawn(move || {
+            let _ = crate::generate_route_list(stopping_app(stop));
+            let _ = returned.send(());
+        });
+    };
+    let came = match first {
         HookFirst::TheHook => {
             let (mut inside, inside_pass) = gate();
-            *run.lock().unwrap() = HookRun::StopsAt(inside_pass);
+            *run.lock().unwrap() = HookRun::StopsAt(inside_pass, beyond);
             let _ = go.send(());
             let _ = release.send(());
             inside.reached("the hook of the page stops").await;
-
-            let stop = Stop {
-                pass: Arc::new(Mutex::new(Some(walk_pass))),
-                arrived: beyond.clone(),
-            };
-            let (start, started) = std::sync::mpsc::channel::<()>();
-            let walker = thread::spawn(move || {
-                let _ = started.recv();
-                let _ = crate::generate_route_list(stopping_app(stop));
-                let _ = returned.send(());
-            });
-            crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
-                let _ = beyond.unbounded_send(());
-            });
-            let _ = start.send(());
-            within("the walk reaches its app or waits at the gate", met.next()).await;
+            walking();
+            let came = within(
+                "a walk waits for the hook or the walk reaches its app",
+                futures::stream::select(met, reached).next(),
+            )
+            .await;
             inside.open();
             within("the hook creates its resource", creations.next()).await;
+            came
         }
         HookFirst::TheWalk => {
             *run.lock().unwrap() = HookRun::GoesOn;
             let _ = go.send(());
-            let _ = within("the page reads its body to its end", body_read).await;
-
-            let (arrived, mut arrivals) = mpsc::unbounded::<()>();
-            let stop = Stop {
-                pass: Arc::new(Mutex::new(Some(walk_pass))),
-                arrived,
-            };
-            thread::spawn(move || {
-                let _ = crate::generate_route_list(stopping_app(stop));
-                let _ = returned.send(());
-            });
-            within("the walk reaches its app", arrivals.next()).await;
+            let _ = within("the page reads the first chunk of its body", body_read).await;
+            walking();
+            within("the walk reaches its app", reached.next()).await;
             crate::routes::walk_gate::waits::on_wait(page_thread, move || {
-                let _ = beyond.unbounded_send(());
+                let _ = beyond.unbounded_send(Met::ThePageWaitedAtTheGate);
             });
             let _ = release.send(());
+            let created = creations.map(|()| Met::TheHookCreatedItsResource);
             within(
                 "the page waits at the gate or the hook creates its resource",
-                met.next(),
+                futures::stream::select(met, created).next(),
             )
-            .await;
+            .await
         }
-    }
+    };
     walk.open();
     let _ = within("the walk ends", walk_return).await;
     page.finished("the page ends").await;
-    polls.load(Ordering::SeqCst)
+    BesideAHook {
+        met: came.expect("the hook and the walk hold their senders"),
+        polls: polls.load(Ordering::SeqCst),
+    }
 }
 
 lets_expect! {
@@ -881,36 +919,36 @@ lets_expect! {
         let registrar = Registrar::TheApp;
 
         to loads_the_resource_that_it_creates_once {
-            equal(1)
+            equal(BesideAHook { met: Met::AWalkWaitedForTheHook, polls: 1 })
         }
         when the_walk_starts_first {
             let first = HookFirst::TheWalk;
             to loads_the_resource_that_it_creates_once {
-                equal(1)
+                equal(BesideAHook { met: Met::ThePageWaitedAtTheGate, polls: 1 })
             }
         }
         when the_routes_are_registered_on_a_service_config {
             let registrar = Registrar::AServiceConfig;
             to loads_the_resource_that_it_creates_once {
-                equal(1)
+                equal(BesideAHook { met: Met::AWalkWaitedForTheHook, polls: 1 })
             }
         }
         when the_page_renders_in_order {
             let mode = SsrMode::InOrder;
             to loads_the_resource_that_it_creates_once {
-                equal(1)
+                equal(BesideAHook { met: Met::AWalkWaitedForTheHook, polls: 1 })
             }
         }
         when the_page_streams_out_of_order {
             let mode = SsrMode::OutOfOrder;
             to loads_the_resource_that_it_creates_once {
-                equal(1)
+                equal(BesideAHook { met: Met::AWalkWaitedForTheHook, polls: 1 })
             }
         }
         when the_page_is_partially_blocked {
             let mode = SsrMode::PartiallyBlocked;
             to loads_the_resource_that_it_creates_once {
-                equal(1)
+                equal(BesideAHook { met: Met::AWalkWaitedForTheHook, polls: 1 })
             }
         }
     }
@@ -1418,6 +1456,107 @@ lets_expect! {
                 to waits_until_the_walk_ends {
                     equal(Beside::WaitedAtTheGate)
                 }
+            }
+        }
+    }
+}
+
+/// A batch of two destructor steps, run as `panics` says on a runtime
+/// thread of its own, whose first step stops; a walk on another thread
+/// starts and waits for the mark of the gate of that thread; the first step
+/// then goes on. Returns what came first after that: the second step, or a
+/// wait of the thread of the batch at the gate. The walk then goes on.
+async fn a_walk_inside_a_batch_of_this_process(panics: BatchPanics) -> Beside {
+    let (ready, readiness) = oneshot::channel::<ThreadId>();
+    let (go, going) = oneshot::channel::<()>();
+    let (held_up, mut holds) = mpsc::unbounded::<()>();
+    let (beside, mut events) = mpsc::unbounded::<Beside>();
+    let ran = beside.clone();
+    let (mut inside, inside_pass) = gate();
+    let batch = worker(move || async move {
+        let _ = ready.send(thread::current().id());
+        let _ = going.await;
+        let stops = move || {
+            crate::routes::walk_gate::waits::on_walk_waiting_for_this_thread(move || {
+                let _ = held_up.unbounded_send(());
+            });
+            inside_pass.through_blocking();
+        };
+        let second = move || {
+            let _ = ran.unbounded_send(Beside::RanAStep);
+        };
+        let steps: [Box<dyn FnOnce()>; 2] = [Box::new(stops), Box::new(second)];
+        match panics {
+            BatchPanics::Resumed => crate::owner::finish_all(steps),
+            BatchPanics::Reported => crate::owner::contained(steps),
+        }
+    });
+    let batching = within("the thread of the batch is ready", readiness)
+        .await
+        .expect("the thread of the batch announces itself");
+    let _ = go.send(());
+    inside.reached("the first step of the batch stops").await;
+    crate::routes::walk_gate::waits::on_wait(batching, move || {
+        let _ = beside.unbounded_send(Beside::WaitedAtTheGate);
+    });
+    let (walk_gate, walk_pass) = gate();
+    let (arrived, _arrivals) = mpsc::unbounded::<()>();
+    let stop = Stop {
+        pass: Arc::new(Mutex::new(Some(walk_pass))),
+        arrived,
+    };
+    let (returned, walk_return) = oneshot::channel::<()>();
+    thread::spawn(move || {
+        let _ = crate::generate_route_list(stopping_app(stop));
+        let _ = returned.send(());
+    });
+    within("a walk waits for the batch", holds.next()).await;
+    inside.open();
+    let first = within(
+        "the batch runs its second step or its thread waits at the gate",
+        events.next(),
+    )
+    .await
+    .expect("the thread of the batch holds a sender");
+    walk_gate.open();
+    let _ = within("the walk ends", walk_return).await;
+    batch.finished("the thread of the batch ends").await;
+    first
+}
+
+/// What [`a_walk_inside_a_batch_of_this_process`] returns in a child
+/// process of the leaf, where no other walk runs, so the walk that waits for
+/// the batch is the walk of the scenario. `Err` with why the child did not
+/// exit with status 0 and one observation.
+fn a_walk_starting_inside_a_batch(panics: BatchPanics) -> Result<Beside, String> {
+    use super::support::process;
+    process::play(|_| {
+        let came = run(move || a_walk_inside_a_batch_of_this_process(panics));
+        process::observed(came);
+    });
+    let report = process::answered(
+        &process::this_test(),
+        "a walk starts inside the first step of a batch",
+    )?;
+    match report.observation.as_str() {
+        "RanAStep" => Ok(Beside::RanAStep),
+        "WaitedAtTheGate" => Ok(Beside::WaitedAtTheGate),
+        "WentOn" => Ok(Beside::WentOn),
+        _ => Err(format!("the child observed {:?}", report.observation)),
+    }
+}
+
+lets_expect! {
+    expect(a_walk_starting_inside_a_batch(panics)) as a_batch_of_destructor_steps_as_a_route_walk_starts_inside_its_first_step {
+        let panics = BatchPanics::Resumed;
+
+        to runs_its_second_step_before_the_walk {
+            equal(Ok(Beside::RanAStep))
+        }
+        when the_batch_reports_its_panics {
+            let panics = BatchPanics::Reported;
+            to runs_its_second_step_before_the_walk {
+                equal(Ok(Beside::RanAStep))
             }
         }
     }

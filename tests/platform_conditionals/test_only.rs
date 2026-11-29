@@ -107,6 +107,7 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ("src/routes/walk_gate.rs", "waits::waiting"),
     ("src/routes/walk_gate.rs", "waits::waiting"),
     ("src/routes/walk_gate.rs", "waits::waiting"),
+    ("src/routes/walk_gate.rs", "waits::waiting_for"),
     (
         "src/static_routes.rs",
         "started: std::sync::atomic::AtomicUsize",

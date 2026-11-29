@@ -599,19 +599,51 @@ enum Entry {
     /// A function under `#[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]`.
     NtexMain,
 }
-const ENTRIES: [Entry; 2] = [Entry::Build, Entry::NtexMain];
+/// What `fixture` gives for [`Entry::Build`] and then for
+/// [`Entry::NtexMain`], or the first `Err`.
+fn both<T>(fixture: impl Fn(Entry) -> Result<T, String>) -> Result<[T; 2], String> {
+    Ok([fixture(Entry::Build)?, fixture(Entry::NtexMain)?])
+}
+/// Runs the future that `make` creates on a System that `entry` builds, on a
+/// thread of its own, and returns what `then` makes on that thread of how the
+/// run ended: the output of the future, or the panic that left it. `Err`
+/// names `step` when that does not come within the step deadline; the leaf
+/// waits for it outside the System, so the deadline does not depend on a
+/// poll of the root future.
+fn runtime<T, U, F>(
+    step: &'static str,
+    entry: Entry,
+    make: impl FnOnce() -> F + Send + 'static,
+    then: impl FnOnce(std::thread::Result<T>) -> U + Send + 'static,
+) -> Result<U, String>
+where
+    T: 'static,
+    U: Send + 'static,
+    F: Future<Output = T> + 'static,
+{
+    support::blocking::answered(step, move || {
+        then(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || match entry {
+                Entry::Build => built(make()),
+                Entry::NtexMain => under_ntex_main(make()),
+            },
+        )))
+    })
+}
+/// The output of a run that returned; the panic of one that unwound,
+/// resumed.
+fn resumed<T>(ran: std::thread::Result<T>) -> T {
+    ran.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
 #[allow(
     clippy::disallowed_methods,
-    reason = "the leaf observes the form in which the application builds its System, on the thread of the leaf"
+    reason = "the leaf observes the form Entry::Build in which the application builds its System, on the thread that runtime bounds"
 )]
-fn runtime<T: 'static>(entry: Entry, future: impl Future<Output = T> + 'static) -> T {
-    match entry {
-        Entry::Build => ntex::rt::System::build()
-            .testing()
-            .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
-            .block_on(future),
-        Entry::NtexMain => under_ntex_main(future),
-    }
+fn built<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
+    ntex::rt::System::build()
+        .testing()
+        .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
+        .block_on(future)
 }
 #[allow(
     clippy::disallowed_methods,
@@ -626,22 +658,32 @@ async fn under_ntex_main<T: 'static>(future: impl Future<Output = T> + 'static) 
 fn scoped(seen: &Seen) -> Option<Request> {
     Request::try_new(&native(seen)).ok()
 }
-fn runtime_retirement(entry: Entry) -> Option<(usize, bool)> {
-    let seen = Seen::default();
-    let observed = seen.clone();
-    let origin = thread::current().id();
-    runtime(entry, async move {
-        let request = scoped(&observed)?;
-        let (sent, ready) = futures::channel::oneshot::channel();
-        let foreign = thread::spawn(move || {
-            drop(request);
-            sent.send(()).unwrap();
-        });
-        ready.await.unwrap();
-        yield_once().await;
-        foreign.join().unwrap();
-        Some((observed.count(), observed.all_on(origin)))
-    })
+/// Drops on another thread the last handle of a request while the root
+/// future of a runtime runs; how many native requests were destroyed before
+/// the root future returned and whether each on the thread of the runtime,
+/// or `None` when no scope was open there. When the drop comes against a
+/// `Pending` of the root future is not part of the case:
+/// runtime_retirement_while_the_root_future_waits holds it.
+fn runtime_retirement(entry: Entry) -> Result<Option<(usize, bool)>, String> {
+    runtime(
+        "the runtime returns after its root future reads a drop on another thread",
+        entry,
+        || async move {
+            let seen = Seen::default();
+            let origin = thread::current().id();
+            let request = scoped(&seen)?;
+            let (sent, ready) = futures::channel::oneshot::channel();
+            let foreign = thread::spawn(move || {
+                drop(request);
+                sent.send(()).unwrap();
+            });
+            ready.await.unwrap();
+            yield_once().await;
+            foreign.join().unwrap();
+            Some((seen.count(), seen.all_on(origin)))
+        },
+        resumed,
+    )
 }
 /// A native value that records the thread of its destructor in `Seen`, and
 /// then panics. The panic is resumed rather than raised, so it prints nothing
@@ -654,15 +696,19 @@ impl Drop for PanicsWhenDropped {
     }
 }
 /// Drops on another thread the last handle of a request whose native
-/// destructor panics, while the root future of a runtime waits; whether the
+/// destructor panics, while the root future of a runtime runs; whether the
 /// native request was destroyed once, on the thread of the runtime, and
-/// whether the root future returned.
-fn runtime_retirement_of_a_panicking_destructor(entry: Entry) -> (usize, bool, bool) {
+/// whether the runtime returned. When the drop comes against a `Pending` of
+/// the root future is not part of the case, as in [`runtime_retirement`].
+fn runtime_retirement_of_a_panicking_destructor(
+    entry: Entry,
+) -> Result<(usize, bool, bool), String> {
     let seen = Seen::default();
     let observed = seen.clone();
-    let origin = thread::current().id();
-    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime(entry, async move {
+    runtime(
+        "the runtime returns after its root future reads a drop on another thread",
+        entry,
+        move || async move {
             let first = TestRequest::with_uri("/managed").to_http_request();
             first
                 .extensions_mut()
@@ -679,54 +725,82 @@ fn runtime_retirement_of_a_panicking_destructor(entry: Entry) -> (usize, bool, b
             ready.await.unwrap();
             yield_once().await;
             foreign.join().unwrap();
-        })
-    }))
-    .is_ok();
-    (seen.count(), seen.all_on(origin), returned)
+        },
+        move |ran| {
+            (
+                seen.count(),
+                seen.all_on(thread::current().id()),
+                ran.is_ok(),
+            )
+        },
+    )
 }
-fn runtime_close(entry: Entry, panic: bool) -> (bool, usize, bool) {
+fn runtime_close(entry: Entry, panic: bool) -> Result<(bool, usize, bool), String> {
     let seen = Seen::default();
     let observed = seen.clone();
     let retained = Arc::new(Mutex::new(None));
     let retained_in_future = retained.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime(entry, async move {
+    runtime(
+        "the runtime returns or unwinds after its root future",
+        entry,
+        move || async move {
             let request = scoped(&observed);
             *retained_in_future.lock().unwrap() = request.clone();
             if panic {
                 std::panic::resume_unwind(Box::new("controlled root panic"));
             }
             request
-        })
-    }));
-    let closed = retained
-        .lock()
-        .unwrap()
-        .take()
-        .is_some_and(|retained| retained.with(|_| ()) == Err(AccessError::Closed));
-    (result.is_err(), seen.count(), closed)
+        },
+        move |ran| {
+            // The handle is read on its origin, the thread of the runtime.
+            let closed = retained
+                .lock()
+                .unwrap()
+                .take()
+                .is_some_and(|retained| retained.with(|_| ()) == Err(AccessError::Closed));
+            (ran.is_err(), seen.count(), closed)
+        },
+    )
 }
 
-fn worker_scope(entry: Entry) -> Option<(usize, bool, bool)> {
-    let seen = Seen::default();
-    let observed = seen.clone();
-    let parent = thread::current().id();
-    runtime(entry, async move {
-        let mut arbiter = ntex::rt::Arbiter::new();
-        let (sent, ready) = futures::channel::oneshot::channel();
-        arbiter.handle().spawn(async move {
-            let origin = thread::current().id();
-            let request = scoped(&observed).map(|request| (request, origin));
-            sent.send(request).unwrap();
-            ntex::rt::Arbiter::current().stop();
-        });
-        let request = ready.await.unwrap();
-        arbiter.join().unwrap();
-        let (request, origin) = request?;
-        let result = (seen.count(), seen.all_on(origin), origin != parent);
-        drop(request);
-        Some(result)
-    })
+fn worker_scope(entry: Entry) -> Result<Option<(usize, bool, bool)>, String> {
+    runtime(
+        "the runtime returns after its root future reads the request of a worker",
+        entry,
+        || async move {
+            let seen = Seen::default();
+            let observed = seen.clone();
+            let parent = thread::current().id();
+            let mut arbiter = ntex::rt::Arbiter::new();
+            let (go, going) = futures::channel::oneshot::channel::<()>();
+            let (sent, mut ready) = futures::channel::oneshot::channel();
+            arbiter.handle().spawn(async move {
+                let _ = going.await;
+                let origin = thread::current().id();
+                let request = scoped(&observed).map(|request| (request, origin));
+                sent.send(request).unwrap();
+                ntex::rt::Arbiter::current().stop();
+            });
+            // The worker answers once the root future has returned Pending
+            // on its first wait for the answer.
+            let mut go = Some(go);
+            let request = poll_fn(|cx| {
+                let answer = Pin::new(&mut ready).poll(cx);
+                if let Some(go) = go.take() {
+                    let _ = go.send(());
+                }
+                answer
+            })
+            .await
+            .unwrap();
+            arbiter.join().unwrap();
+            let (request, origin) = request?;
+            let result = (seen.count(), seen.all_on(origin), origin != parent);
+            drop(request);
+            Some(result)
+        },
+        resumed,
+    )
 }
 struct PendingToken {
     request: Request,
@@ -746,28 +820,39 @@ impl Future for PendingToken {
         Pin::new(&mut self.external).poll(cx).map(|_| ())
     }
 }
-fn pending_shutdown(entry: Entry) -> Option<(usize, bool)> {
+fn pending_shutdown(entry: Entry) -> Result<Option<(usize, bool)>, String> {
     let seen = Seen::default();
     let observed = seen.clone();
     let (external, receiver) = futures::channel::oneshot::channel();
-    let origin = thread::current().id();
-    runtime(entry, async move {
-        let request = scoped(&observed)?;
-        let (started, ready) = futures::channel::oneshot::channel();
-        ntex::rt::spawn(PendingToken {
-            request,
-            started: Some(started),
-            external: receiver,
-        });
-        ready.await.unwrap();
-        Some(())
-    })?;
-    drop(external);
-    Some((seen.count(), seen.all_on(origin)))
+    runtime(
+        "the runtime returns after a task of its root future starts",
+        entry,
+        move || async move {
+            let request = scoped(&observed)?;
+            let (started, ready) = futures::channel::oneshot::channel();
+            ntex::rt::spawn(PendingToken {
+                request,
+                started: Some(started),
+                external: receiver,
+            });
+            ready.await.unwrap();
+            Some(())
+        },
+        move |ran| {
+            resumed(ran)?;
+            drop(external);
+            Some((seen.count(), seen.all_on(thread::current().id())))
+        },
+    )
 }
+/// When the last handle of the request of [`ControlledRoot`] drops on
+/// another thread.
 #[derive(Clone, Copy)]
 enum DropWindow {
+    /// Between the poll in which the root future gives out its request and
+    /// the next poll.
     AfterPending,
+    /// In the poll of the root future after that.
     DuringInnerPoll,
 }
 struct WakeCount(std::sync::atomic::AtomicUsize);
@@ -776,71 +861,103 @@ impl futures::task::ArcWake for WakeCount {
         arc.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
+/// What [`ControlledRunner`] observed: the destructions before the last poll
+/// of the root future, the wakes of the root before it, the destructions
+/// after it and whether each was on the thread of the runner.
+type Woken = (usize, usize, usize, bool);
 struct WakeFixture {
     request: Mutex<Option<Request>>,
     seen: Seen,
-    result: Mutex<Option<(usize, usize, usize, bool)>>,
+    /// The root future gave out its request.
+    given: AtomicBool,
+    /// The handle of that request dropped on another thread.
+    dropped: AtomicBool,
+    result: Mutex<Option<Result<Woken, String>>>,
 }
-fn drop_foreign(fixture: &WakeFixture) {
-    let request = fixture.request.lock().unwrap().take().unwrap();
-    thread::spawn(move || drop(request)).join().unwrap();
+/// Drops on another thread the handle of the request that the root future
+/// gave out.
+fn drop_foreign(fixture: &WakeFixture) -> Result<(), String> {
+    let request = fixture
+        .request
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("the root future gave out no request")?;
+    thread::spawn(move || drop(request))
+        .join()
+        .map_err(|_| "the handle drops on another thread")?;
+    fixture.dropped.store(true, Ordering::SeqCst);
+    Ok(())
 }
 struct ControlledRunner {
     fixture: Arc<WakeFixture>,
     window: DropWindow,
 }
 impl ControlledRunner {
-    fn run(&self, mut future: ntex::rt::BlockFuture) {
+    /// Polls the root future until it returns `Ready`, dropping the handle
+    /// as the window says, and returns what it observed; `Err` names the
+    /// poll that did not return what it should.
+    fn run(&self, mut future: ntex::rt::BlockFuture) -> Result<Woken, String> {
         let origin = thread::current().id();
         let wake = Arc::new(WakeCount(std::sync::atomic::AtomicUsize::new(0)));
         let waker = futures::task::waker(wake.clone());
         let mut cx = Context::from_waker(&waker);
-        assert!(future.as_mut().poll(&mut cx).is_pending());
+        let mut pending = |step: &str| match future.as_mut().poll(&mut cx) {
+            Poll::Pending => Ok(()),
+            Poll::Ready(()) => Err(step.to_owned()),
+        };
+        pending("the root future returns Pending after it gives out its request")?;
         match self.window {
-            DropWindow::AfterPending => drop_foreign(&self.fixture),
-            DropWindow::DuringInnerPoll => assert!(future.as_mut().poll(&mut cx).is_pending()),
+            DropWindow::AfterPending => drop_foreign(&self.fixture)?,
+            DropWindow::DuringInnerPoll => pending(
+                "the root future returns Pending after its poll dropped the handle on another thread",
+            )?,
         }
         let before = self.fixture.seen.count();
         let wakes = wake.0.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(future.as_mut().poll(&mut cx).is_ready());
-        *self.fixture.result.lock().unwrap() = Some((
+        if future.as_mut().poll(&mut cx).is_pending() {
+            return Err("the root future returns Ready".to_owned());
+        }
+        Ok((
             before,
             wakes,
             self.fixture.seen.count(),
             self.fixture.seen.all_on(origin),
-        ));
+        ))
     }
 }
 impl ntex::rt::Runner for ControlledRunner {
     fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
-        self.run(future);
+        *self.fixture.result.lock().unwrap() = Some(self.run(future));
         Ok(())
     }
 }
+/// A root future that gives out its request, then drops its handle on
+/// another thread unless that was done, then returns `Ready`, returning
+/// `Pending` after each of the first two.
 struct ControlledRoot {
     fixture: Arc<WakeFixture>,
-    window: DropWindow,
-    polls: u8,
 }
 impl Future for ControlledRoot {
     type Output = ();
-    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        self.polls += 1;
-        if self.polls == 1 {
-            *self.fixture.request.lock().unwrap() = Some(request(&self.fixture.seen));
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        let fixture = &self.fixture;
+        if !fixture.given.swap(true, Ordering::SeqCst) {
+            *fixture.request.lock().unwrap() = Some(request(&fixture.seen));
             Poll::Pending
-        } else if self.polls == 2 && matches!(self.window, DropWindow::DuringInnerPoll) {
-            drop_foreign(&self.fixture);
+        } else if !fixture.dropped.load(Ordering::SeqCst) && drop_foreign(fixture).is_ok() {
             Poll::Pending
         } else {
             Poll::Ready(())
         }
     }
 }
-fn wakeup(window: DropWindow) -> (usize, usize, usize, bool) {
+fn wakeup(window: DropWindow) -> Result<Woken, String> {
     let fixture = Arc::new(WakeFixture {
         request: Mutex::new(None),
         seen: Seen::default(),
+        given: AtomicBool::new(false),
+        dropped: AtomicBool::new(false),
         result: Mutex::new(None),
     });
     let runner = RequestRuntime::new(ControlledRunner {
@@ -849,12 +966,15 @@ fn wakeup(window: DropWindow) -> (usize, usize, usize, bool) {
     });
     let future = Box::pin(ControlledRoot {
         fixture: fixture.clone(),
-        window,
-        polls: 0,
     });
     // The Runner is the subject of the leaf, so it runs the future without a System.
     ntex::rt::Runner::block_on(&runner, future).expect("controlled runtime completes successfully");
-    fixture.result.lock().unwrap().take().unwrap()
+    fixture
+        .result
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the controlled runner runs the root future")
 }
 /// A native value that drops the last handle of another request on another
 /// thread when it is dropped.
@@ -1093,6 +1213,8 @@ fn registering_destructor(cleanup: RegisteringCleanup, beside: bool) -> Register
 /// requests is held.
 #[derive(Debug, PartialEq)]
 struct PastTheClose {
+    /// Whether the one poll of the root future returned `Ready`.
+    root_completed: bool,
     /// Whether nothing holds that waker any more.
     waker_released: bool,
     /// The wakes of that waker after the close, when the held handle drops
@@ -1120,11 +1242,22 @@ enum RunnerEnd {
     /// It unwinds.
     Panics,
 }
+/// What the root future of [`root_waker_past_the_close`] does after it
+/// gives out the handle of its request.
+#[derive(Clone, Copy)]
+enum Root {
+    /// It returns.
+    Completes,
+    /// It returns `Pending` on each poll and keeps no waker.
+    StaysPending,
+}
 /// A runner that polls the root future once with a waker of [`CountsWakes`],
-/// keeps nothing of that waker, and ends as `end` says.
+/// records in `completed` whether that poll returned `Ready`, keeps nothing
+/// of that waker, and ends as `end` says.
 struct OnePollRunner {
     waker: Arc<Mutex<Weak<CountsWakes>>>,
     wakes: Arc<AtomicUsize>,
+    completed: Arc<AtomicBool>,
     end: RunnerEnd,
 }
 impl ntex::rt::Runner for OnePollRunner {
@@ -1132,12 +1265,8 @@ impl ntex::rt::Runner for OnePollRunner {
         let counting = Arc::new(CountsWakes(self.wakes.clone()));
         *self.waker.lock().unwrap() = Arc::downgrade(&counting);
         let waker = futures::task::waker(counting);
-        assert!(
-            future
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_ready()
-        );
+        let polled = future.as_mut().poll(&mut Context::from_waker(&waker));
+        self.completed.store(polled.is_ready(), Ordering::SeqCst);
         drop(waker);
         match self.end {
             RunnerEnd::Returns => Ok(()),
@@ -1146,17 +1275,20 @@ impl ntex::rt::Runner for OnePollRunner {
         }
     }
 }
-/// Runs a root future that registers a request and gives its handle out on
-/// a runner that ends as `end` says, and drops that handle on another thread
-/// after the runtime returned or unwound.
-fn root_waker_past_the_close(end: RunnerEnd) -> PastTheClose {
+/// Runs a root future that registers a request, gives its handle out and
+/// then does what `root` says, on a runner that ends as `end` says, and
+/// drops that handle on another thread after the runtime returned or
+/// unwound.
+fn root_waker_past_the_close(end: RunnerEnd, root: Root) -> PastTheClose {
     let waker = Arc::new(Mutex::new(Weak::new()));
     let wakes = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicBool::new(false));
     let held = Arc::new(Mutex::new(None));
     let inside = held.clone();
     let runner = RequestRuntime::new(OnePollRunner {
         waker: waker.clone(),
         wakes: wakes.clone(),
+        completed: completed.clone(),
         end,
     });
     // The Runner is the subject of the leaf, so it runs the future without a System.
@@ -1166,6 +1298,9 @@ fn root_waker_past_the_close(end: RunnerEnd) -> PastTheClose {
                 &runner,
                 Box::pin(async move {
                     *inside.lock().unwrap() = Some(request(&Seen::default()));
+                    if let Root::StaysPending = root {
+                        std::future::pending::<()>().await;
+                    }
                 }),
             )
         }))
@@ -1175,6 +1310,7 @@ fn root_waker_past_the_close(end: RunnerEnd) -> PastTheClose {
     let request = held.lock().unwrap().take();
     thread::spawn(move || drop(request)).join().unwrap();
     PastTheClose {
+        root_completed: completed.load(Ordering::SeqCst),
         waker_released,
         later_wakes: wakes.load(Ordering::SeqCst) - before,
         runner: ended
@@ -1338,7 +1474,7 @@ lets_expect! {
             // A scope opened after it was the current scope before the close and stays it: nested_scopes.
         }
     }
-    expect(ENTRIES.map(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal([Some((1, true)), Some((1, true))]) } }
+    expect(both(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal(Ok([Some((1, true)), Some((1, true))])) } }
     expect(retirement_while_the_root_waits(retirement)) as runtime_retirement_while_the_root_future_waits {
         let retirement = RootRetirement::OfOneRequest;
         to destroys_the_request_on_its_origin_without_another_wake { equal(Ok((1, true))) }
@@ -1348,37 +1484,54 @@ lets_expect! {
         }
         // The forms of starting the System: runtime_retirement.
     }
-    expect(ENTRIES.map(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {
-        to keeps_the_panic_out_of_the_runtime { equal([(1, true, true), (1, true, true)]) }
+    expect(both(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {
+        to keeps_the_panic_out_of_the_runtime { equal(Ok([(1, true, true), (1, true, true)])) }
     }
-    expect(ENTRIES.map(|entry| runtime_close(entry, panic))) as runtime_close {
+    expect(both(|entry| runtime_close(entry, panic))) as runtime_close {
         let panic = false;
-        to closes_native_before_return { equal([(false, 1, true), (false, 1, true)]) }
-        when root_panics { let panic = true; to closes_native_during_unwind { equal([(true, 1, true), (true, 1, true)]) } }
+        to closes_native_before_return { equal(Ok([(false, 1, true), (false, 1, true)])) }
+        when root_panics { let panic = true; to closes_native_during_unwind { equal(Ok([(true, 1, true), (true, 1, true)])) } }
     }
-    expect(ENTRIES.map(worker_scope)) as worker_scope { to installs_scope_on_worker { equal([Some((1, true, true)), Some((1, true, true))]) } }
-    expect(ENTRIES.map(pending_shutdown)) as pending_shutdown { to closes_native_without_task_drop { equal([Some((1, true)), Some((1, true))]) } }
+    expect(both(worker_scope)) as worker_scope { to installs_scope_on_worker { equal(Ok([Some((1, true, true)), Some((1, true, true))])) } }
+    expect(both(pending_shutdown)) as pending_shutdown { to closes_native_without_task_drop { equal(Ok([Some((1, true)), Some((1, true))])) } }
     expect(wakeup(window)) as retirement_wakeup {
         let window = DropWindow::AfterPending;
-        to wakes_the_root_after_pending { equal((0, 1, 1, true)) }
-        when drop_occurs_during_inner_poll { let window = DropWindow::DuringInnerPoll; to wakes_the_next_collection { equal((0, 1, 1, true)) } }
+        to wakes_the_root_after_pending { equal(Ok((0, 1, 1, true))) }
+        when drop_occurs_during_inner_poll { let window = DropWindow::DuringInnerPoll; to wakes_the_next_collection { equal(Ok((0, 1, 1, true))) } }
         // A drop during the collection that the root makes: runtime_retirement_while_the_root_future_waits.
     }
-    expect(root_waker_past_the_close(end)) as a_handle_held_past_the_close_of_the_scope_of_a_runtime {
+    expect(root_waker_past_the_close(end, root)) as a_handle_held_past_the_close_of_the_scope_of_a_runtime {
         let end = RunnerEnd::Returns;
+        let root = Root::Completes;
         to releases_the_waker_of_the_root_and_does_not_wake_it_later {
-            equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Ok(Ok(())) })
+            equal(PastTheClose { root_completed: true, waker_released: true, later_wakes: 0, runner: Ok(Ok(())) })
         }
         when the_runner_returns_an_error {
             let end = RunnerEnd::ReturnsAnError;
             to releases_the_waker_of_the_root_and_does_not_wake_it_later {
-                equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Ok(Err("the runner fails".to_owned())) })
+                equal(PastTheClose { root_completed: true, waker_released: true, later_wakes: 0, runner: Ok(Err("the runner fails".to_owned())) })
             }
         }
         when the_runner_panics {
             let end = RunnerEnd::Panics;
             to releases_the_waker_of_the_root_and_does_not_wake_it_later {
-                equal(PastTheClose { waker_released: true, later_wakes: 0, runner: Err("the runner fails".to_owned()) })
+                equal(PastTheClose { root_completed: true, waker_released: true, later_wakes: 0, runner: Err("the runner fails".to_owned()) })
+            }
+        }
+        when the_root_future_is_still_pending {
+            let root = Root::StaysPending;
+            // No leaf of a runner that returns Ok: a Runner of ntex-rt returns Ok only after its future completes.
+            when the_runner_returns_an_error {
+                let end = RunnerEnd::ReturnsAnError;
+                to releases_the_waker_of_the_root_and_does_not_wake_it_later {
+                    equal(PastTheClose { root_completed: false, waker_released: true, later_wakes: 0, runner: Ok(Err("the runner fails".to_owned())) })
+                }
+            }
+            when the_runner_panics {
+                let end = RunnerEnd::Panics;
+                to releases_the_waker_of_the_root_and_does_not_wake_it_later {
+                    equal(PastTheClose { root_completed: false, waker_released: true, later_wakes: 0, runner: Err("the runner fails".to_owned()) })
+                }
             }
         }
     }
