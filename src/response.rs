@@ -160,10 +160,12 @@ impl ResponseParts {
 /// `Content-Type` set in the context of `file_and_error_handler_with_context`
 /// for the file that it finds selects the media type of that file, whatever
 /// status that context set, if each byte of that value is ASCII and it is a
-/// valid media type, and else that file has the media type of its name. The
-/// section "Status" gives the responses that the adapter builds in place of the
-/// response of a stored file. The response of a render of a static
-/// route that set an error status, `4xx` or `5xx`, has
+/// valid media type, and else that file has the media type of its name. For
+/// a stored file, the answer from a redirection status to a request that has
+/// one of the five fields that the section "Status" names carries no
+/// `Content-Type`. The section "Status" gives the responses that the adapter
+/// builds in place of the response of a stored file. The response of a render
+/// of a static route that set an error status, `4xx` or `5xx`, has
 /// `Content-Type: text/html; charset=utf-8` before the fields set here join
 /// it. The `413`
 /// and the WebSocket handshake errors of the server-function handlers, the
@@ -216,10 +218,13 @@ impl ResponseParts {
 /// For a page other than the page of a render of a static route, the adapter
 /// takes them once the first chunk of the HTML of the page is ready, or as it
 /// answers in place of a page whose render stopped before that chunk was
-/// ready. That chunk is ready only once each blocking resource that the page
-/// created before the adapter first waited for a resource has loaded. For a
-/// page that the adapter renders whole before it answers, a page of a route
-/// of `SsrMode::Async`, of `render_app_async` or of
+/// ready. When the adapter drops the work of a handler other than the handler
+/// of a static route before that work took them, for an error or a panic of
+/// the body of the request before the handler answered, it does not take
+/// them: they stay open. That chunk is ready only once each blocking resource
+/// that the page created before the adapter first waited for a resource has
+/// loaded. For a page that the adapter renders whole before it answers, a page
+/// of a route of `SsrMode::Async`, of `render_app_async` or of
 /// `render_app_async_with_context`, and for the shell of the file fallback,
 /// that chunk holds the whole render of the page. A render of a static route
 /// takes them for the page that it publishes or returns inline, once that

@@ -887,9 +887,11 @@ impl NtexRouteListing {
 ///   `handle_server_fns_with_context` returns, or that is the route of
 ///   `leptos_routes_service*`, `LeptosRoutes` or `register_leptos_routes` for
 ///   the listing of a static route;
-/// - the destruction, as a `leptos_routes_service*` function, a method of
-///   `LeptosRoutes` or `register_leptos_routes` returns, of the app that it
-///   takes with no listing and of a listing that it takes excluded;
+/// - the calls of `Clone` of the app and of the additional context that a
+///   `leptos_routes_service*` function, a method of `LeptosRoutes` or
+///   `register_leptos_routes` takes, which it makes for the routes that it
+///   registers, and the destruction, as it returns, of the listings, the app
+///   and the additional context that it takes;
 /// - the destruction of the function of a `PanicResponse` registered with
 ///   `App::with_config`, as ntex drops the service of the application;
 /// - the destruction of the middleware of the function of a service that
