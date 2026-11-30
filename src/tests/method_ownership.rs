@@ -842,11 +842,57 @@ enum ApplicationDefault {
     OfItsOwn,
 }
 
-/// The requests of [`mounted_answers`]: the name, the method, the path, and
-/// whether the path is below the prefix of the routes of the adapter.
+/// The path of the listing of [`mounted_answers`].
+#[derive(Clone, Copy, Debug)]
+enum ListingAt {
+    /// `/page`.
+    Page,
+    /// The empty path, which in the scope `/app` is the path `/app`. The
+    /// mounts [`Mount::App`] and [`Mount::ServiceConfig`] have no prefix, so
+    /// there it is not the path of a request.
+    TheScopeItself,
+}
+
+impl ListingAt {
+    fn path(self) -> &'static str {
+        match self {
+            ListingAt::Page => "/page",
+            ListingAt::TheScopeItself => "",
+        }
+    }
+
+    fn requests(self) -> &'static [(&'static str, &'static str, &'static str, bool)] {
+        match self {
+            ListingAt::Page => &MOUNTED_REQUESTS,
+            ListingAt::TheScopeItself => &SCOPE_ROOT_REQUESTS,
+        }
+    }
+}
+
+/// The requests of [`mounted_answers`] for [`ListingAt::Page`]: the name,
+/// the method, the path, and whether the path is below the prefix of the
+/// routes of the adapter.
 const MOUNTED_REQUESTS: [(&str, &str, &str, bool); 11] = [
     ("GET the page", "GET", "/page", true),
     ("PUT the page", "PUT", "/page", true),
+    ("POST the function", "POST", "/api/no_layers", true),
+    ("PUT the function", "PUT", "/api/no_layers", true),
+    ("GET the package file", "GET", "/pkg/app.js", true),
+    ("PUT the package file", "PUT", "/pkg/app.js", true),
+    ("GET a path without a route", "GET", "/missing", true),
+    ("PUT a path without a route", "PUT", "/missing", true),
+    ("GET the route of the application", "GET", "/own", true),
+    ("PUT the route of the application", "PUT", "/own", true),
+    ("GET a path outside the prefix", "GET", "/outside", false),
+];
+
+/// The requests of [`mounted_answers`] for [`ListingAt::TheScopeItself`],
+/// as in [`MOUNTED_REQUESTS`].
+const SCOPE_ROOT_REQUESTS: [(&str, &str, &str, bool); 13] = [
+    ("GET the page", "GET", "", true),
+    ("PUT the page", "PUT", "", true),
+    ("GET the path of the scope with a slash", "GET", "/", true),
+    ("GET a path of no listing", "GET", "/page", true),
     ("POST the function", "POST", "/api/no_layers", true),
     ("PUT the function", "PUT", "/api/no_layers", true),
     ("GET the package file", "GET", "/pkg/app.js", true),
@@ -884,20 +930,61 @@ const OF_THE_SCOPE: Seen = (298, None, false);
 /// `missing_put`, the route of the application to `GET`, `missing_put` to a
 /// `PUT` to that route, and `outside`.
 fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> Vec<Mounted> {
-    let seen = [
-        (200, None, true),
-        page,
-        (200, None, true),
-        (405, Some("POST"), true),
-        (200, None, true),
-        (405, Some("GET, HEAD"), false),
-        missing_get,
-        missing_put,
-        (200, None, true),
-        missing_put,
-        outside,
-    ];
-    MOUNTED_REQUESTS
+    named(
+        &MOUNTED_REQUESTS,
+        [
+            (200, None, true),
+            page,
+            (200, None, true),
+            (405, Some("POST"), true),
+            (200, None, true),
+            (405, Some("GET, HEAD"), false),
+            missing_get,
+            missing_put,
+            (200, None, true),
+            missing_put,
+            outside,
+        ],
+    )
+}
+
+/// The answers of [`mounted_answers`] to the requests of
+/// [`SCOPE_ROOT_REQUESTS`], in their order: those of [`mounted`], with
+/// `missing_get` to a `GET` to the path of the scope with a slash and to
+/// `/page`.
+fn mounted_at_the_root(
+    page: Seen,
+    missing_get: Seen,
+    missing_put: Seen,
+    outside: Seen,
+) -> Vec<Mounted> {
+    named(
+        &SCOPE_ROOT_REQUESTS,
+        [
+            (200, None, true),
+            page,
+            missing_get,
+            missing_get,
+            (200, None, true),
+            (405, Some("POST"), true),
+            (200, None, true),
+            (405, Some("GET, HEAD"), false),
+            missing_get,
+            missing_put,
+            (200, None, true),
+            missing_put,
+            outside,
+        ],
+    )
+}
+
+/// Each request of `requests` by its name, with what a client receives in
+/// the place of `seen`.
+fn named<const N: usize>(
+    requests: &[(&'static str, &str, &str, bool); N],
+    seen: [Seen; N],
+) -> Vec<Mounted> {
+    requests
         .iter()
         .zip(seen)
         .map(|((name, ..), (status, allow, body))| (*name, status, allow.map(str::to_owned), body))
@@ -909,15 +996,19 @@ fn shell(_: LeptosOptions) -> impl leptos::IntoView {
     "shell"
 }
 
-/// What a client receives for each request of [`MOUNTED_REQUESTS`], with
-/// the prefix `/app` before a path below the prefix of a scope, from an
-/// application whose configuration holds `LeptosOptions`, whose default
-/// service is that of `default`, and which registers, as `mount` says, the
-/// routes of `leptos_routes_service` for a listing of `GET` at `/page`,
+/// What a client receives for each request of `listing`, with the prefix
+/// `/app` before a path below the prefix of a scope, from an application
+/// whose configuration holds `LeptosOptions`, whose default service is that
+/// of `default`, and which registers, as `mount` says, the routes of
+/// `leptos_routes_service` for a listing of `GET` at the path of `listing`,
 /// which include the route of the server function at `/api/no_layers` for
 /// `POST`, `site_pkg_dir_service` for the directory `pkg`, whose site holds
 /// `pkg/app.js`, and a route of its own for `GET` at `/own`.
-async fn mounted_answers(mount: Mount, default: ApplicationDefault) -> Vec<Mounted> {
+async fn mounted_answers(
+    mount: Mount,
+    default: ApplicationDefault,
+    listing: ListingAt,
+) -> Vec<Mounted> {
     let root = crate::tests::support::root::TempRoot::new("method_ownership_mounted");
     std::fs::create_dir(root.join("pkg")).unwrap();
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
@@ -928,7 +1019,7 @@ async fn mounted_answers(mount: Mount, default: ApplicationDefault) -> Vec<Mount
         .build();
     let listings = || {
         vec![NtexRouteListing::new(
-            "/page".to_owned(),
+            listing.path().to_owned(),
             SsrMode::Async,
             [Listed::Get],
             Vec::new(),
@@ -986,7 +1077,7 @@ async fn mounted_answers(mount: Mount, default: ApplicationDefault) -> Vec<Mount
         | Mount::ScopeConfiguredWithTheFileFallback => "/app",
     };
     let mut answers = Vec::new();
-    for (name, method, path, below) in MOUNTED_REQUESTS {
+    for &(name, method, path, below) in listing.requests() {
         let uri = if below {
             format!("{prefix}{path}")
         } else {
@@ -1880,9 +1971,10 @@ lets_expect! {
 
     // The default service of the application answers in each scope only
     // the request to a path outside the prefix of the scope.
-    expect(support::runtime::run(move || mounted_answers(mount, default))) as the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered {
+    expect(support::runtime::run(move || mounted_answers(mount, default, listing))) as the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered {
         let mount = Mount::App;
         let default = ApplicationDefault::OfNtex;
+        let listing = ListingAt::Page;
         to is_the_404_of_ntex_where_no_route_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
         when the_application_has_the_file_fallback_as_its_default_service {
             let default = ApplicationDefault::FileAndErrorHandler;
@@ -1909,52 +2001,101 @@ lets_expect! {
         when the_routes_are_registered_in_a_scope_without_a_default_service {
             let mount = Mount::Scope;
             to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
+            // Only in a scope: `ListingAt::TheScopeItself` says why.
+            when the_listing_has_an_empty_path {
+                let listing = ListingAt::TheScopeItself;
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
+            }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
                 to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, SHELL_404)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(EMPTY_404, EMPTY_404, EMPTY_404, SHELL_404)) }
+                }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
                 to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, OF_THE_APPLICATION)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(EMPTY_404, EMPTY_404, EMPTY_404, OF_THE_APPLICATION)) }
+                }
             }
         }
 
         when the_routes_are_registered_in_a_scope_whose_default_service_is_the_file_fallback {
             let mount = Mount::ScopeWithTheFileFallback;
             to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            when the_listing_has_an_empty_path {
+                let listing = ListingAt::TheScopeItself;
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
                 to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+                }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
                 to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+                }
             }
         }
 
         when the_routes_are_registered_by_register_leptos_routes_in_a_scope_whose_default_service_is_the_file_fallback {
             let mount = Mount::ScopeConfiguredWithTheFileFallback;
             to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            when the_listing_has_an_empty_path {
+                let listing = ListingAt::TheScopeItself;
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
                 to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+                }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
                 to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+                }
             }
         }
 
         when the_routes_are_registered_in_a_scope_with_a_default_service_of_its_own {
             let mount = Mount::ScopeWithADefaultOfItsOwn;
             to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, EMPTY_404)) }
+            when the_listing_has_an_empty_path {
+                let listing = ListingAt::TheScopeItself;
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, EMPTY_404)) }
+            }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
                 to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, SHELL_404)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, SHELL_404)) }
+                }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
                 to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_APPLICATION)) }
+                when the_listing_has_an_empty_path {
+                    let listing = ListingAt::TheScopeItself;
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_APPLICATION)) }
+                }
             }
         }
     }

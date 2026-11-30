@@ -1955,6 +1955,20 @@ lets_expect! {
         when referer_carries_the_error_of_an_earlier_post {
             let referer = Some("http://example.test:8080/form?__path=%2Fapi%2Falways_err&__err=AA");
             to open_the_form_page_without_the_earlier_error { have_status(302), have_header("location", Some("/form")) }
+            // The two fields of the error leave three gaps; the last context
+            // fills each of them.
+            when the_page_has_a_parameter_of_its_own_before_the_error {
+                let referer = Some("http://example.test:8080/form?step=2&__path=%2Fapi%2Falways_err&__err=AA");
+                to keep_the_parameter_of_the_page { have_status(302), have_header("location", Some("/form?step=2")) }
+            }
+            when the_page_has_a_parameter_of_its_own_after_the_error {
+                let referer = Some("http://example.test:8080/form?__path=%2Fapi%2Falways_err&__err=AA&step=2");
+                to keep_the_parameter_of_the_page { have_status(302), have_header("location", Some("/form?step=2")) }
+            }
+            when the_page_has_parameters_of_its_own_around_each_field_of_the_error {
+                let referer = Some("http://example.test:8080/form?tag=b&__path=%2Fapi%2Falways_err&step=2&__err=AA&tag=a");
+                to keep_the_parameters_of_the_page_in_their_order { have_status(302), have_header("location", Some("/form?tag=b&step=2&tag=a")) }
+            }
         }
         when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
         when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(200), have_header("location", None) } }

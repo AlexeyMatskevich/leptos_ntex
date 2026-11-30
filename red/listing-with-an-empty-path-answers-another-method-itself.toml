@@ -1,0 +1,16 @@
+about = "the route of a listing with an empty path answers a method that it does not list with a 405 of its own rather than passing it to the default service"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_with_a_default_service_of_its_own::when_the_application_has_a_default_service_of_its_own::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_with_a_default_service_of_its_own::when_the_application_has_the_file_fallback_as_its_default_service::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_with_a_default_service_of_its_own::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_without_a_default_service::when_the_application_has_a_default_service_of_its_own::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_without_a_default_service::when_the_application_has_the_file_fallback_as_its_default_service::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::when_the_routes_are_registered_in_a_scope_without_a_default_service::when_the_listing_has_an_empty_path::to_is_the_page_at_the_path_of_the_scope_alone",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                Unlisted::ToFallback,\n"
+replace = "                if listing.path().is_empty() {\n                    Unlisted::MethodNotAllowed\n                } else {\n                    Unlisted::ToFallback\n                },\n"

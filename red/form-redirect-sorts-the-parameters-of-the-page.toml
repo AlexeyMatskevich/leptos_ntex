@@ -1,0 +1,21 @@
+about = "the form redirect writes the pairs of the query of its Location sorted"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_parameters_of_the_page_in_their_order",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "                .insert(header::LOCATION, without_an_empty_query(target));\n"
+replace = """                .insert(header::LOCATION, {
+                    let target = without_an_empty_query(target);
+                    let sorted = std::str::from_utf8(target.as_bytes()).ok().and_then(|text| {
+                        let (path, query) = text.split_once('?')?;
+                        let mut pairs = query.split('&').collect::<Vec<_>>();
+                        pairs.sort_unstable();
+                        HeaderValue::from_bytes(format!("{path}?{}", pairs.join("&")).as_bytes()).ok()
+                    });
+                    sorted.unwrap_or(target)
+                });
+"""

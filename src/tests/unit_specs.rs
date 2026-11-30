@@ -4,30 +4,68 @@ use ntex::http::{StatusCode, header};
 use ntex::web::test;
 use support::collection::contain_exactly;
 
-// Builder fields are independent axes; each context overrides one field.
+/// A setter of `LeptosServerFnConfig`.
+#[derive(Clone, Copy, Debug)]
+enum Setter {
+    PayloadLimit,
+    WsChannelBuffer,
+    WsSubprotocol,
+}
+
+/// The order in which [`configured_limits`] calls the setters.
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    /// The order of the example in the rustdoc of `LeptosServerFnConfig::new`.
+    PayloadBufferSubprotocol,
+    PayloadSubprotocolBuffer,
+    BufferPayloadSubprotocol,
+    BufferSubprotocolPayload,
+    SubprotocolPayloadBuffer,
+    /// The reverse of [`Order::PayloadBufferSubprotocol`].
+    SubprotocolBufferPayload,
+}
+
+impl Order {
+    fn setters(self) -> [Setter; 3] {
+        use Setter::{PayloadLimit as P, WsChannelBuffer as B, WsSubprotocol as S};
+        match self {
+            Order::PayloadBufferSubprotocol => [P, B, S],
+            Order::PayloadSubprotocolBuffer => [P, S, B],
+            Order::BufferPayloadSubprotocol => [B, P, S],
+            Order::BufferSubprotocolPayload => [B, S, P],
+            Order::SubprotocolPayloadBuffer => [S, P, B],
+            Order::SubprotocolBufferPayload => [S, B, P],
+        }
+    }
+}
+
+// Each sequence of distinct setters is a leaf. With two setters, the place
+// of the third in `order` changes nothing, since a setter without a value
+// is not called. A repeated call of one setter is not covered.
 fn configured_limits(
     payload: Option<usize>,
     buffer: Option<usize>,
     protocol: Option<&'static str>,
+    order: Order,
 ) -> crate::LeptosServerFnConfig {
     let mut config = crate::LeptosServerFnConfig::new();
-    if let Some(limit) = payload {
-        config = config.with_payload_limit(limit);
-    }
-    if let Some(limit) = buffer {
-        config = config.with_ws_channel_buffer(limit);
-    }
-    if let Some(protocol) = protocol {
-        config = config.with_ws_subprotocol(protocol);
+    for setter in order.setters() {
+        config = match (setter, payload, buffer, protocol) {
+            (Setter::PayloadLimit, Some(limit), ..) => config.with_payload_limit(limit),
+            (Setter::WsChannelBuffer, _, Some(limit), _) => config.with_ws_channel_buffer(limit),
+            (Setter::WsSubprotocol, .., Some(protocol)) => config.with_ws_subprotocol(protocol),
+            _ => config,
+        };
     }
     config
 }
 
 lets_expect! {
-    expect(configured_limits(payload, buffer, protocol)) as independent_config_fields {
+    expect(configured_limits(payload, buffer, protocol, order)) as independent_config_fields {
         let payload = None;
         let buffer = None;
         let protocol = None;
+        let order = Order::PayloadBufferSubprotocol;
         to preserves_every_independent_field {
             have(payload_limit) equal(2 * 1024 * 1024),
             have(ws_channel_buffer) equal(2048),
@@ -55,6 +93,14 @@ lets_expect! {
                     have(ws_channel_buffer) equal(32),
                     have(ws_subprotocol) equal(Some("graphql-ws")),
                 }
+                when the_calls_are_in_the_reverse_order {
+                    let order = Order::SubprotocolBufferPayload;
+                    to preserves_every_independent_field {
+                        have(payload_limit) equal(2 * 1024 * 1024),
+                        have(ws_channel_buffer) equal(32),
+                        have(ws_subprotocol) equal(Some("graphql-ws")),
+                    }
+                }
             }
         }
         when the_payload_limit_is_overridden {
@@ -71,6 +117,14 @@ lets_expect! {
                     have(ws_channel_buffer) equal(2048),
                     have(ws_subprotocol) equal(Some("graphql-ws")),
                 }
+                when the_calls_are_in_the_reverse_order {
+                    let order = Order::SubprotocolBufferPayload;
+                    to preserves_every_independent_field {
+                        have(payload_limit) equal(4096),
+                        have(ws_channel_buffer) equal(2048),
+                        have(ws_subprotocol) equal(Some("graphql-ws")),
+                    }
+                }
             }
             when the_channel_buffer_is_overridden {
                 let buffer = Some(32);
@@ -79,12 +133,60 @@ lets_expect! {
                     have(ws_channel_buffer) equal(32),
                     have(ws_subprotocol) equal(None),
                 }
+                when the_calls_are_in_the_reverse_order {
+                    let order = Order::SubprotocolBufferPayload;
+                    to preserves_every_independent_field {
+                        have(payload_limit) equal(4096),
+                        have(ws_channel_buffer) equal(32),
+                        have(ws_subprotocol) equal(None),
+                    }
+                }
                 when the_subprotocol_is_overridden {
                     let protocol = Some("graphql-ws");
                     to preserves_every_independent_field {
                         have(payload_limit) equal(4096),
                         have(ws_channel_buffer) equal(32),
                         have(ws_subprotocol) equal(Some("graphql-ws")),
+                    }
+                    when the_calls_are_in_the_reverse_order {
+                        let order = Order::SubprotocolBufferPayload;
+                        to preserves_every_independent_field {
+                            have(payload_limit) equal(4096),
+                            have(ws_channel_buffer) equal(32),
+                            have(ws_subprotocol) equal(Some("graphql-ws")),
+                        }
+                    }
+                    when the_order_is_payload_limit_subprotocol_channel_buffer {
+                        let order = Order::PayloadSubprotocolBuffer;
+                        to preserves_every_independent_field {
+                            have(payload_limit) equal(4096),
+                            have(ws_channel_buffer) equal(32),
+                            have(ws_subprotocol) equal(Some("graphql-ws")),
+                        }
+                    }
+                    when the_order_is_channel_buffer_payload_limit_subprotocol {
+                        let order = Order::BufferPayloadSubprotocol;
+                        to preserves_every_independent_field {
+                            have(payload_limit) equal(4096),
+                            have(ws_channel_buffer) equal(32),
+                            have(ws_subprotocol) equal(Some("graphql-ws")),
+                        }
+                    }
+                    when the_order_is_channel_buffer_subprotocol_payload_limit {
+                        let order = Order::BufferSubprotocolPayload;
+                        to preserves_every_independent_field {
+                            have(payload_limit) equal(4096),
+                            have(ws_channel_buffer) equal(32),
+                            have(ws_subprotocol) equal(Some("graphql-ws")),
+                        }
+                    }
+                    when the_order_is_subprotocol_payload_limit_channel_buffer {
+                        let order = Order::SubprotocolPayloadBuffer;
+                        to preserves_every_independent_field {
+                            have(payload_limit) equal(4096),
+                            have(ws_channel_buffer) equal(32),
+                            have(ws_subprotocol) equal(Some("graphql-ws")),
+                        }
                     }
                 }
             }

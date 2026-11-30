@@ -1,0 +1,13 @@
+about = "the referer of a server-fn request that carries the field __err loses its whole query, so the form redirect drops the parameters of the page"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_after_the_error::to_keep_the_parameter_of_the_page",
+    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_parameters_of_the_page_in_their_order",
+    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_before_the_error::to_keep_the_parameter_of_the_page",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "        self.snapshot.referer.as_deref().map(Cow::Borrowed)\n"
+replace = "        self.snapshot\n            .referer\n            .as_deref()\n            .map(|referer| {\n                if referer.contains(\"__err=\") {\n                    referer.split('?').next().unwrap_or(referer)\n                } else {\n                    referer\n                }\n            })\n            .map(Cow::Borrowed)\n"
