@@ -1,0 +1,11 @@
+about = "file_and_error_handler names the methods of a file of the site after those of a page that lists GET"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_site_has_a_file_at_the_path_of_the_scope::when_the_listing_is_for_put_and_get::to_is_the_page_for_put_and_get_and_a_405_that_allows_get_head_and_put_otherwise",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let mut allow = if found {\n"
+replace = "    let mut allow = if found && !crate::entry::passed(req).contains(&Method::GET) {\n"

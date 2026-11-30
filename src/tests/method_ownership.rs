@@ -46,6 +46,12 @@
 //! application for `GET` in the same place, beside each default service of
 //! the application of [`ApplicationDefault`], and asks each kind of path
 //! with a method that its route takes and with one that it does not.
+//!
+//! The sixth table registers them in the scope `/app` for a listing with an
+//! empty path, for `GET`, for `POST` and for `PUT` and `GET`, by each default
+//! service of the scope and, under `file_and_error_handler`, with and without
+//! a file of the site at `/app`, and asks `/app` with `GET`, `HEAD`, `POST`
+//! and `PUT`. The stand marks each answer of the default service of the scope.
 
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
 use crate::tests::support;
@@ -181,8 +187,11 @@ fn mode_name(mode: &SsrMode) -> &'static str {
     }
 }
 
+/// The text of [`page`].
+const PAGE_TEXT: &str = "Page Of The Application";
+
 fn page() -> impl leptos::IntoView {
-    "page"
+    PAGE_TEXT
 }
 
 /// The route of the application: `PUT`, answered with [`OWN`].
@@ -1009,19 +1018,204 @@ async fn mounted_answers(
     default: ApplicationDefault,
     listing: ListingAt,
 ) -> Vec<Mounted> {
+    stand_answers(
+        mount,
+        default,
+        (listing.path(), &[Listed::Get]),
+        SiteFile::Absent,
+        listing.requests(),
+    )
+    .await
+    .into_iter()
+    .map(|(name, status, allow, body, _)| (name, status, allow, !body.is_empty()))
+    .collect()
+}
+
+/// The methods of the listing of [`scope_path_answers`]. Each method of
+/// [`SCOPE_PATH_REQUESTS`] is listed in one of them and not in another.
+#[derive(Clone, Copy, Debug)]
+enum ListingOf {
+    Get,
+    Post,
+    PutAndGet,
+}
+
+impl ListingOf {
+    /// In the order of the listing, which is the order of the `Allow` field
+    /// of the fallback for a path without a file.
+    fn methods(self) -> &'static [Listed] {
+        match self {
+            Self::Get => &[Listed::Get],
+            Self::Post => &[Listed::Post],
+            Self::PutAndGet => &[Listed::Put, Listed::Get],
+        }
+    }
+}
+
+/// Whether the site of [`stand_answers`] holds the file `app`, whose text is
+/// [`SITE_FILE`], at the path of the scope `/app`.
+#[derive(Clone, Copy, Debug)]
+enum SiteFile {
+    Absent,
+    AtThePathOfTheScope,
+}
+
+/// The text of the file of [`SiteFile::AtThePathOfTheScope`].
+const SITE_FILE: &str = "a file of the site";
+
+/// The requests of [`scope_path_answers`], as in [`MOUNTED_REQUESTS`].
+const SCOPE_PATH_REQUESTS: [(&str, &str, &str, bool); 4] = [
+    ("GET", "GET", "", true),
+    ("HEAD", "HEAD", "", true),
+    ("POST", "POST", "", true),
+    ("PUT", "PUT", "", true),
+];
+
+/// The body of an answer of [`scope_path_answers`].
+#[derive(Debug, PartialEq)]
+enum Body {
+    Empty,
+    /// A body that holds [`PAGE_TEXT`].
+    ThePage,
+    /// [`SITE_FILE`].
+    TheFile,
+    Other(String),
+}
+
+/// The service of [`stand_answers`] that gave an answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    /// The default service of the scope, whose answer bears [`MARK`].
+    TheDefaultServiceOfTheScope,
+    AnotherService,
+}
+
+/// The header that [`marked`] puts on each answer of the default service of
+/// the scope.
+const MARK: (&str, &str) = ("x-answered-by", "the default service of the scope");
+
+/// The service of [`marked`].
+type Marked = ntex::service::dev::ServiceChainFactory<
+    ntex::service::dev::MapFactory<
+        fn(ntex::web::WebResponse) -> ntex::web::WebResponse,
+        ntex::web::Route<()>,
+        ntex::web::WebResponse,
+    >,
+    (),
+    ntex::web::WebRequest<()>,
+>;
+
+/// `service`, whose answers bear [`MARK`].
+fn marked(service: ntex::web::Route<()>) -> Marked {
+    fn mark(mut response: ntex::web::WebResponse) -> ntex::web::WebResponse {
+        response.headers_mut().insert(
+            ntex::http::header::HeaderName::from_static(MARK.0),
+            ntex::http::header::HeaderValue::from_static(MARK.1),
+        );
+        response
+    }
+    ntex::service::factory(service).map(mark as fn(_) -> _)
+}
+
+/// What a client receives: the status, the `Allow` field, the body and the
+/// service that answers.
+type Heard = (u16, Option<&'static str>, Body, By);
+
+/// An answer of [`scope_path_answers`]: the name of its request and what a
+/// client receives.
+type AtTheScope = (&'static str, u16, Option<String>, Body, By);
+
+/// The page.
+const PAGE: Heard = (200, None, Body::ThePage, By::AnotherService);
+/// The file of [`SiteFile::AtThePathOfTheScope`] from `file_and_error_handler`.
+const THE_FILE: Heard = (200, None, Body::TheFile, By::TheDefaultServiceOfTheScope);
+/// The answer of ntex where no service of the scope takes the request.
+const SCOPE_404: Heard = (404, None, Body::Empty, By::AnotherService);
+/// The default service of the scope that answers [`INNER_DEFAULT`].
+const SCOPE_DEFAULT: Heard = (298, None, Body::Empty, By::TheDefaultServiceOfTheScope);
+
+/// The `405` of `file_and_error_handler` whose `Allow` field is `allow`.
+fn the_405_of_the_fallback(allow: &'static str) -> Heard {
+    (
+        405,
+        Some(allow),
+        Body::Empty,
+        By::TheDefaultServiceOfTheScope,
+    )
+}
+
+/// The answers of [`scope_path_answers`] to `GET`, `HEAD`, `POST` and `PUT`.
+fn at_the_scope(get: Heard, head: Heard, post: Heard, put: Heard) -> Vec<AtTheScope> {
+    SCOPE_PATH_REQUESTS
+        .iter()
+        .zip([get, head, post, put])
+        .map(|((name, ..), (status, allow, body, by))| {
+            (*name, status, allow.map(str::to_owned), body, by)
+        })
+        .collect()
+}
+
+/// What a client receives for each request of [`SCOPE_PATH_REQUESTS`] to
+/// `/app` from the application of [`stand_answers`] without a default
+/// service, which registers in the scope of `mount` a listing with an empty
+/// path for the methods of `listed`, beside the site of `file`.
+async fn scope_path_answers(mount: Mount, listed: ListingOf, file: SiteFile) -> Vec<AtTheScope> {
+    stand_answers(
+        mount,
+        ApplicationDefault::OfNtex,
+        ("", listed.methods()),
+        file,
+        &SCOPE_PATH_REQUESTS,
+    )
+    .await
+    .into_iter()
+    .map(|(name, status, allow, body, by)| {
+        let body = match String::from_utf8_lossy(&body).into_owned() {
+            text if text == SITE_FILE => Body::TheFile,
+            text if text.is_empty() => Body::Empty,
+            text if text.contains(PAGE_TEXT) => Body::ThePage,
+            text => Body::Other(text),
+        };
+        (name, status, allow, body, by)
+    })
+    .collect()
+}
+
+/// The status, the `Allow` field, the body and the service of the answer to
+/// each of `requests`, with the prefix `/app` before a path below the prefix
+/// of a scope, from an application whose configuration holds
+/// `LeptosOptions`, whose default service is that of `default`, and which
+/// registers, as `mount` says, the routes of `leptos_routes_service` for a
+/// listing at the path and for the methods of `listing`, which include the
+/// route of the server function at `/api/no_layers` for `POST`,
+/// `site_pkg_dir_service` for the directory `pkg`, whose site holds
+/// `pkg/app.js` and the file of `file`, and a route of its own for `GET` at
+/// `/own`.
+async fn stand_answers(
+    mount: Mount,
+    default: ApplicationDefault,
+    listing: (&'static str, &'static [Listed]),
+    file: SiteFile,
+    requests: &[(&'static str, &'static str, &'static str, bool)],
+) -> Vec<(&'static str, u16, Option<String>, ntex::util::Bytes, By)> {
     let root = crate::tests::support::root::TempRoot::new("method_ownership_mounted");
     std::fs::create_dir(root.join("pkg")).unwrap();
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
+    match file {
+        SiteFile::Absent => {}
+        SiteFile::AtThePathOfTheScope => std::fs::write(root.join("app"), SITE_FILE).unwrap(),
+    }
     let options = LeptosOptions::builder()
         .output_name("method_ownership")
         .site_root(root.to_string_lossy().into_owned())
         .site_pkg_dir("pkg")
         .build();
+    let (path, methods) = listing;
     let listings = || {
         vec![NtexRouteListing::new(
-            listing.path().to_owned(),
+            path.to_owned(),
             SsrMode::Async,
-            [Listed::Get],
+            methods.iter().copied(),
             Vec::new(),
         )]
     };
@@ -1046,9 +1240,11 @@ async fn mounted_answers(
         }),
         Mount::Scope => app.service(scope()),
         Mount::ScopeWithTheFileFallback => {
-            app.service(scope().default_service(crate::file_and_error_handler(shell)))
+            app.service(scope().default_service(marked(crate::file_and_error_handler(shell))))
         }
-        Mount::ScopeWithADefaultOfItsOwn => app.service(scope().default_service(inner_default())),
+        Mount::ScopeWithADefaultOfItsOwn => {
+            app.service(scope().default_service(marked(inner_default())))
+        }
         Mount::ScopeConfiguredWithTheFileFallback => app.service(
             ntex::web::scope("/app")
                 .configure(|cfg| {
@@ -1056,7 +1252,7 @@ async fn mounted_answers(
                     cfg.service(package());
                     cfg.route("/own", own());
                 })
-                .default_service(crate::file_and_error_handler(shell)),
+                .default_service(marked(crate::file_and_error_handler(shell))),
         ),
     };
     let app = match default {
@@ -1077,7 +1273,7 @@ async fn mounted_answers(
         | Mount::ScopeConfiguredWithTheFileFallback => "/app",
     };
     let mut answers = Vec::new();
-    for &(name, method, path, below) in listing.requests() {
+    for &(name, method, path, below) in requests {
         let uri = if below {
             format!("{prefix}{path}")
         } else {
@@ -1090,8 +1286,12 @@ async fn mounted_answers(
         let response = test::call_service(&app, request).await;
         let status = response.status().as_u16();
         let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
+        let by = match response.headers().get(MARK.0) {
+            Some(value) if value == MARK.1 => By::TheDefaultServiceOfTheScope,
+            _ => By::AnotherService,
+        };
         let body = test::read_body(response).await;
-        answers.push((name, status, allow, !body.is_empty()));
+        answers.push((name, status, allow, body, by));
     }
     drop(root);
     answers
@@ -2095,6 +2295,66 @@ lets_expect! {
                 when the_listing_has_an_empty_path {
                     let listing = ListingAt::TheScopeItself;
                     to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_APPLICATION)) }
+                }
+            }
+        }
+    }
+
+    // Only in a scope: `ListingAt::TheScopeItself` says why. The methods of
+    // the listing cross each default service of the scope, since the
+    // resource records them for `file_and_error_handler`, which names them
+    // in its `405`. The default service of the application and
+    // `register_leptos_routes` are levels of the fifth table, which finds
+    // neither answering `/app`. Only `file_and_error_handler` reads the site
+    // at the path of the request, so the file is a level under it alone.
+    expect(support::runtime::run(move || scope_path_answers(mount, listed, file))) as the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path {
+        let mount = Mount::Scope;
+        let listed = ListingOf::Get;
+        let file = SiteFile::Absent;
+        to is_the_page_for_get_and_the_404_of_the_scope_otherwise { equal(at_the_scope(PAGE, PAGE, SCOPE_404, SCOPE_404)) }
+        when the_listing_is_for_post {
+            let listed = ListingOf::Post;
+            to is_the_page_for_post_and_the_404_of_the_scope_otherwise { equal(at_the_scope(SCOPE_404, SCOPE_404, PAGE, SCOPE_404)) }
+        }
+        when the_listing_is_for_put_and_get {
+            let listed = ListingOf::PutAndGet;
+            to is_the_page_for_put_and_get_and_the_404_of_the_scope_otherwise { equal(at_the_scope(PAGE, PAGE, SCOPE_404, PAGE)) }
+        }
+
+        when the_scope_has_a_default_service_of_its_own {
+            let mount = Mount::ScopeWithADefaultOfItsOwn;
+            to is_the_page_for_get_and_the_default_service_of_the_scope_otherwise { equal(at_the_scope(PAGE, PAGE, SCOPE_DEFAULT, SCOPE_DEFAULT)) }
+            when the_listing_is_for_post {
+                let listed = ListingOf::Post;
+                to is_the_page_for_post_and_the_default_service_of_the_scope_otherwise { equal(at_the_scope(SCOPE_DEFAULT, SCOPE_DEFAULT, PAGE, SCOPE_DEFAULT)) }
+            }
+            when the_listing_is_for_put_and_get {
+                let listed = ListingOf::PutAndGet;
+                to is_the_page_for_put_and_get_and_the_default_service_of_the_scope_otherwise { equal(at_the_scope(PAGE, PAGE, SCOPE_DEFAULT, PAGE)) }
+            }
+        }
+
+        when the_default_service_of_the_scope_is_the_file_fallback {
+            let mount = Mount::ScopeWithTheFileFallback;
+            to is_the_page_for_get_and_a_405_that_allows_get_and_head_otherwise { equal(at_the_scope(PAGE, PAGE, the_405_of_the_fallback("GET, HEAD"), the_405_of_the_fallback("GET, HEAD"))) }
+            when the_listing_is_for_post {
+                let listed = ListingOf::Post;
+                to is_the_page_for_post_and_a_405_that_allows_post_otherwise { equal(at_the_scope(the_405_of_the_fallback("POST"), the_405_of_the_fallback("POST"), PAGE, the_405_of_the_fallback("POST"))) }
+            }
+            when the_listing_is_for_put_and_get {
+                let listed = ListingOf::PutAndGet;
+                to is_the_page_for_put_and_get_and_a_405_that_allows_put_get_and_head_otherwise { equal(at_the_scope(PAGE, PAGE, the_405_of_the_fallback("PUT, GET, HEAD"), PAGE)) }
+            }
+            when the_site_has_a_file_at_the_path_of_the_scope {
+                let file = SiteFile::AtThePathOfTheScope;
+                to is_the_page_for_get_and_a_405_that_allows_get_and_head_otherwise { equal(at_the_scope(PAGE, PAGE, the_405_of_the_fallback("GET, HEAD"), the_405_of_the_fallback("GET, HEAD"))) }
+                when the_listing_is_for_post {
+                    let listed = ListingOf::Post;
+                    to is_the_file_for_get_and_head_the_page_for_post_and_a_405_that_allows_get_head_and_post_otherwise { equal(at_the_scope(THE_FILE, THE_FILE, PAGE, the_405_of_the_fallback("GET, HEAD, POST"))) }
+                }
+                when the_listing_is_for_put_and_get {
+                    let listed = ListingOf::PutAndGet;
+                    to is_the_page_for_put_and_get_and_a_405_that_allows_get_head_and_put_otherwise { equal(at_the_scope(PAGE, PAGE, the_405_of_the_fallback("GET, HEAD, PUT"), PAGE)) }
                 }
             }
         }

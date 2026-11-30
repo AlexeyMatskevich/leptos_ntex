@@ -1,0 +1,22 @@
+about = "the route of a listing with an empty path in the mode Async renders a text other than the application"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::to_is_the_page_for_get_and_the_404_of_the_scope_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::to_is_the_page_for_get_and_a_405_that_allows_get_and_head_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_listing_is_for_post::to_is_the_page_for_post_and_a_405_that_allows_post_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_listing_is_for_put_and_get::to_is_the_page_for_put_and_get_and_a_405_that_allows_put_get_and_head_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_site_has_a_file_at_the_path_of_the_scope::to_is_the_page_for_get_and_a_405_that_allows_get_and_head_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_site_has_a_file_at_the_path_of_the_scope::when_the_listing_is_for_post::to_is_the_file_for_get_and_head_the_page_for_post_and_a_405_that_allows_get_head_and_post_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_default_service_of_the_scope_is_the_file_fallback::when_the_site_has_a_file_at_the_path_of_the_scope::when_the_listing_is_for_put_and_get::to_is_the_page_for_put_and_get_and_a_405_that_allows_get_head_and_put_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_listing_is_for_post::to_is_the_page_for_post_and_the_404_of_the_scope_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_listing_is_for_put_and_get::to_is_the_page_for_put_and_get_and_the_404_of_the_scope_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_scope_has_a_default_service_of_its_own::to_is_the_page_for_get_and_the_default_service_of_the_scope_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_scope_has_a_default_service_of_its_own::when_the_listing_is_for_post::to_is_the_page_for_post_and_the_default_service_of_the_scope_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_at_the_path_of_a_scope_whose_listing_has_an_empty_path::when_the_scope_has_a_default_service_of_its_own::when_the_listing_is_for_put_and_get::to_is_the_page_for_put_and_get_and_the_default_service_of_the_scope_otherwise",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "        SsrMode::Async => async_route(additional_context, app_fn, method, provided),\n"
+replace = "        SsrMode::Async if listing.path().is_empty() => {\n            async_route(additional_context, || \"page unavailable\", method, provided)\n        }\n        SsrMode::Async => async_route(additional_context, app_fn, method, provided),\n"
