@@ -1,9 +1,14 @@
-about = "within awaits its event without a deadline, so a step awaited through it that never happens no longer fails with the name of the step"
+about = "happened awaits its event without a deadline, so a step awaited through it or through within that never happens no longer ends with the name of the step"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_a_step_that_never_happens::to_fails_with_the_name_of_the_step", "expect_a_step_that_never_happens::when_it_is_the_arrival_at_a_gate::to_fails_with_the_name_of_the_step", "expect_a_step_that_never_happens::when_it_is_the_end_of_a_worker::to_fails_with_the_name_of_the_step"]
+fails = [
+    "expect_a_step_that_never_happens::to_fails_with_the_name_of_the_step",
+    "expect_a_step_that_never_happens::when_it_is_the_arrival_at_a_gate::to_fails_with_the_name_of_the_step",
+    "expect_a_step_that_never_happens::when_it_is_the_end_of_a_worker::to_fails_with_the_name_of_the_step",
+    "expect_the_outcome_of_a_step::when_its_event_never_comes::to_is_an_error_with_the_name_of_the_step",
+]
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "        if expiry.poll_elapsed(cx).is_ready() {\n            no_progress(step, deadline);\n        }\n"
-replace = "        let _ = (&expiry, deadline);\n"
+find = "        if expiry.poll_elapsed(cx).is_ready() {\n            return Poll::Ready(Err(stalled(step, deadline)));\n        }\n"
+replace = "        let _ = (&expiry, step, deadline);\n"

@@ -49,8 +49,10 @@ use support::{
     process::{self, Ending, Report},
     root::TempRoot,
     runtime::{
-        Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
-        run_with, run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
+        Limits, a_step_whose_event_comes_with_its_deadline, happened, limits_from, run,
+        run_expecting_panics, run_with, run_with_deadline_ms, settle,
+        whether_a_step_whose_event_comes_with_its_deadline_happened, with_step_deadline_ms, within,
+        worker,
     },
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{self, Frame},
@@ -297,6 +299,41 @@ fn awaiting(step: Step) -> Ended<u8> {
                             pass.through_blocking();
                             7
                         })
+                    }
+                }
+            })
+        })
+    })
+}
+
+/// When the event of a step whose outcome a leaf reads comes.
+#[derive(Clone, Copy, Debug)]
+enum AwaitedEvent {
+    /// At once, with the output 7.
+    Comes,
+    /// Never.
+    NeverComes,
+    /// At the step deadline itself.
+    ComesWithTheDeadline,
+}
+
+/// How [`happened`] ends for `event`, in a run whose steps have a step
+/// deadline of `STEP_MS`.
+fn a_happening_of(event: AwaitedEvent) -> Ended<Result<u8, String>> {
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || {
+            with_step_deadline_ms(STEP_MS, async move {
+                match event {
+                    AwaitedEvent::Comes => happened("the ready event", async { 7 }).await,
+                    AwaitedEvent::NeverComes => {
+                        happened("the awaited event", futures::future::pending()).await
+                    }
+                    AwaitedEvent::ComesWithTheDeadline => {
+                        whether_a_step_whose_event_comes_with_its_deadline_happened(
+                            "the event at the deadline",
+                        )
+                        .await
+                        .map(|()| 7)
                     }
                 }
             })
@@ -1710,6 +1747,23 @@ lets_expect! {
             let step = Step::BlockingWork;
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the blocking work: no progress within 2s".to_owned()))
+            }
+        }
+    }
+
+    expect(a_happening_of(event)) as the_outcome_of_a_step {
+        let event = AwaitedEvent::Comes;
+        to is_the_output_of_its_event { equal(Ended::Returned(Ok(7))) }
+        when its_event_never_comes {
+            let event = AwaitedEvent::NeverComes;
+            to is_an_error_with_the_name_of_the_step {
+                equal(Ended::Returned(Err("the awaited event: no progress within 2s".to_owned())))
+            }
+        }
+        when its_event_comes_with_its_deadline {
+            let event = AwaitedEvent::ComesWithTheDeadline;
+            to is_an_error_with_the_name_of_the_step {
+                equal(Ended::Returned(Err("the event at the deadline: no progress within 2s".to_owned())))
             }
         }
     }

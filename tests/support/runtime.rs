@@ -1,21 +1,22 @@
 //! Runs of a specification on an ntex runtime, and the named steps of a
 //! scenario inside them.
 //!
-//! A named step ([`within`], [`Worker::finished`], `Gate::reached` and
-//! `Gate::reached_blocking` of `super::gate`, and `answered`, `bounded`
-//! and `attempt_while_each_held` of `super::blocking`) waits with the step
-//! deadline and, when it reaches it, fails the leaf with a message that
-//! names the step; `answered` returns that message as `Err`. [`within`],
-//! through which the other async steps await, checks its deadline when its
-//! runtime polls it; the blocking steps wait on the thread that calls them.
+//! A named step ([`happened`], [`within`], [`Worker::finished`],
+//! `Gate::reached` and `Gate::reached_blocking` of `super::gate`, and
+//! `answered`, `bounded` and `attempt_while_each_held` of `super::blocking`)
+//! waits with the step deadline and, when it reaches it, fails the leaf with
+//! a message that names the step; [`happened`] and `answered` return that
+//! message as `Err`. [`within`], through which the other async steps await,
+//! awaits through [`happened`], which checks its deadline when its runtime
+//! polls it; the blocking steps wait on the thread that calls them.
 //! A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
 //! with twice the step deadline of the run as the timeout, and fails the
 //! leaf with a message of its own. The step deadline is set by
 //! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states, and for the
 //! steps of one future by [`with_step_deadline_ms`].
 //!
-//! A step other than `answered`, or a run, that reaches its limit fails the
-//! leaf through [`fail`].
+//! A step other than [`happened`] and `answered`, or a run, that reaches its
+//! limit fails the leaf through [`fail`].
 //!
 //! [`returned`] tells the one panic that a scenario expects of one of its
 //! threads from any other panic of that thread, and [`caught`] runs a
@@ -511,42 +512,63 @@ pub fn system<R: ntex::rt::Runner>(
         .build(runner)
 }
 
-/// Awaits `event`, one named step of a scenario, and returns its output.
-///
-/// # Panics
+/// Awaits `event`, one named step of a scenario: its output, or `Err` with
+/// the message `{step}: no progress within {deadline:?}` when the step
+/// deadline passes first.
 ///
 /// At its first poll it creates an `ntex::time::sleep` of the step
-/// deadline, and at each poll it polls that sleep before `event`. When the
-/// sleep is ready, it fails with the message
-/// `{step}: no progress within {deadline:?}`, so an event that becomes
-/// ready at the wake of the sleep itself fails the step too.
+/// deadline, and at each poll it polls that sleep before `event`, so an
+/// event that becomes ready at the wake of the sleep itself gives `Err`.
 #[allow(
     clippy::disallowed_methods,
     reason = "the deadline of a step of the support, which bounds the wait for its event"
 )]
-pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T {
+pub async fn happened<T>(step: &'static str, event: impl Future<Output = T>) -> Result<T, String> {
     let deadline = step_deadline();
     let expiry = ntex::time::sleep(deadline);
     let mut event = pin!(event);
     poll_fn(|cx| {
         if expiry.poll_elapsed(cx).is_ready() {
-            no_progress(step, deadline);
+            return Poll::Ready(Err(stalled(step, deadline)));
         }
-        event.as_mut().poll(cx)
+        event.as_mut().poll(cx).map(Ok)
     })
     .await
+}
+
+/// [`happened`] that fails the leaf through [`fail`] instead of returning
+/// `Err`.
+pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T {
+    happened(step, event)
+        .await
+        .unwrap_or_else(|message| fail(message))
+}
+
+/// An event that becomes ready at the step deadline of this thread.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the event of the steps below is the deadline of the step itself"
+)]
+fn the_deadline_of_a_step() -> ntex::time::Sleep {
+    ntex::time::sleep(step_deadline())
 }
 
 /// [`within`] over an event that becomes ready at the deadline of the step
 /// itself, for the specifications of this module.
 #[doc(hidden)]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the event of this step is the deadline of the step itself"
-)]
 pub async fn a_step_whose_event_comes_with_its_deadline(step: &'static str) {
-    let event = ntex::time::sleep(step_deadline());
+    let event = the_deadline_of_a_step();
     within(step, event).await;
+}
+
+/// [`happened`] over the event of
+/// [`a_step_whose_event_comes_with_its_deadline`].
+#[doc(hidden)]
+pub async fn whether_a_step_whose_event_comes_with_its_deadline_happened(
+    step: &'static str,
+) -> Result<(), String> {
+    let event = the_deadline_of_a_step();
+    happened(step, event).await
 }
 
 /// The number of times [`settle`] yields.

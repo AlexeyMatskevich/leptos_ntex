@@ -6,10 +6,7 @@
 //! `additional_context` callback, in its `app_fn` (the view of a page), and
 //! in the `prerender_params` of its static route.
 
-use crate::tests::{
-    step_deadline,
-    support::{self, root::TempRoot},
-};
+use crate::tests::support::{self, root::TempRoot};
 use crate::{LeptosRoutes, NtexRouteListing};
 use futures::{StreamExt, channel::mpsc};
 use leptos::config::LeptosOptions;
@@ -118,20 +115,28 @@ impl Log {
         self.0.lock().unwrap().clear();
     }
 
-    /// What was recorded.
-    fn observations(&self) -> Observations {
-        Observations(self.0.lock().unwrap().clone())
+    /// What was recorded, with the outcome of the `regeneration` of the row.
+    fn observations(&self, regeneration: Result<(), String>) -> Observations {
+        Observations {
+            seen: self.0.lock().unwrap().clone(),
+            regeneration,
+        }
     }
 }
 
 /// What the probe found, in the order of the runs.
 #[derive(Debug)]
-struct Observations(Vec<Observation>);
+struct Observations {
+    seen: Vec<Observation>,
+    /// The first step of the regeneration of the row that did not happen,
+    /// as `Err` with its message; `Ok(())` for a row without one.
+    regeneration: Result<(), String>,
+}
 
 impl Observations {
     /// What the probe found in run `n` at `point`, counted from `0`.
     fn at(&self, point: Point, n: usize) -> Option<Vec<Seen>> {
-        self.0
+        self.seen
             .iter()
             .filter(|(at, _)| *at == point)
             .nth(n)
@@ -146,6 +151,16 @@ impl Observations {
     /// What the probe found in run `n` of the `app_fn` of a page.
     fn view(&self, n: usize) -> Option<Vec<Seen>> {
         self.at(Point::View, n)
+    }
+
+    /// [`Self::callback`], or the `Err` of the regeneration of the row.
+    fn regenerated_callback(&self, n: usize) -> Result<Option<Vec<Seen>>, String> {
+        self.regeneration.clone().map(|()| self.callback(n))
+    }
+
+    /// [`Self::view`], or the `Err` of the regeneration of the row.
+    fn regenerated_view(&self, n: usize) -> Result<Option<Vec<Seen>>, String> {
+        self.regeneration.clone().map(|()| self.view(n))
     }
 
     /// What the probe found in run `n` of `prerender_params`.
@@ -302,11 +317,7 @@ fn options(root: &TempRoot) -> LeptosOptions {
 /// What the probe found for a request to `entry`, with the header
 /// `Islands-Router` of the value `islands` when it is there.
 fn observe(entry: Entry, islands: Option<&'static str>) -> Observations {
-    support::runtime::run(move || async move {
-        ntex::time::timeout(step_deadline(), observed(entry, islands))
-            .await
-            .expect("the row must progress")
-    })
+    support::runtime::run(move || observed(entry, islands))
 }
 
 async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
@@ -330,7 +341,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
             request
         }
     };
-    match entry {
+    let regeneration = match entry {
         Entry::ListedRoute(mode, method) => {
             let listing =
                 NtexRouteListing::new("/page".to_owned(), mode.ssr_mode(), [method], vec![]);
@@ -345,6 +356,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 test::call_service(&app, request(method, "/page").to_request()).await,
             )
             .await;
+            Ok(())
         }
         Entry::BuilderRoute(builder) => {
             let route = match builder {
@@ -376,6 +388,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                     .await,
             )
             .await;
+            Ok(())
         }
         Entry::HandleResponseInner => {
             let response = crate::handle_response_inner(
@@ -387,6 +400,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
             )
             .await;
             drop(response);
+            Ok(())
         }
         Entry::Shell | Entry::FoundFile | Entry::NotAcceptableFile => {
             let root = TempRoot::new("environment_files");
@@ -410,6 +424,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                     .header("Accept-Encoding", "identity;q=0,*;q=0"),
             };
             let _ = test::read_body(test::call_service(&app, request.to_request()).await).await;
+            Ok(())
         }
         Entry::StaticStartup | Entry::StaticMiss(_) => {
             let root = TempRoot::new("environment_static");
@@ -431,7 +446,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 );
             log.clear();
             // The application stays registered until the regeneration has
-            // published its page.
+            // finished its pass.
             let _app = if let Entry::StaticMiss(method) = entry {
                 drop(generator);
                 let mut routes = routes;
@@ -458,15 +473,27 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 None
             };
             // The stream of the regeneration waits for its trigger, and is
-            // polled again once the regeneration published its page.
-            polls.next().await.expect("the regeneration subscribes");
-            regenerations.trigger();
-            polls.next().await.expect("the regeneration publishes");
+            // polled again once the regeneration has finished its pass.
+            async {
+                support::runtime::happened("the regeneration polls its stream", polls.next())
+                    .await?
+                    .expect("the row holds a sender of the polls");
+                regenerations.trigger();
+                support::runtime::happened(
+                    "the regeneration polls its stream again after its trigger",
+                    polls.next(),
+                )
+                .await?
+                .expect("the row holds a sender of the polls");
+                Ok::<_, String>(())
+            }
+            .await
         }
         Entry::Walk => {
             let _ = crate::generate_route_list_with_exclusions_and_ssg_and_context(
                 page, None, callback,
             );
+            Ok(())
         }
         Entry::ServerFnAtRequestPath | Entry::ServerFnAtRegisteredPath => {
             let app = match entry {
@@ -498,9 +525,10 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 .await,
             )
             .await;
+            Ok(())
         }
-    }
-    log.observations()
+    };
+    log.observations(regeneration)
 }
 
 lets_expect! {
@@ -617,10 +645,10 @@ lets_expect! {
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                        have(callback(2)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(regenerated_callback(2)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                     to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                        have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
             }
@@ -634,10 +662,10 @@ lets_expect! {
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                        have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                     to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                        have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
                 when the_route_is_listed_for_post {
@@ -650,10 +678,10 @@ lets_expect! {
                     }
                     when it_regenerates_the_page_that_it_started {
                         to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                            have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                            have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                         }
                         to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                            have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                            have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                         }
                     }
                 }
@@ -741,7 +769,7 @@ lets_expect! {
             }
             when it_regenerates_the_page_that_it_started {
                 to give_the_regenerated_page_no_navigation_of_the_islands_router {
-                    have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                 }
             }
             when the_value_is_not_the_one_that_the_client_sends {
@@ -751,7 +779,7 @@ lets_expect! {
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_regenerated_page_no_navigation_of_the_islands_router {
-                        have(view(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
             }
