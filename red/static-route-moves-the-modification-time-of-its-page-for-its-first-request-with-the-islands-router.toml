@@ -1,0 +1,19 @@
+about = "the handler of a static route moves the modification time of the file of its page when its first request has the field Islands-Router"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_has_a_stored_status_and_field::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_has_a_stored_media_type::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_a_stored_redirect::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_legacy_html::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored_and_its_render_sets_a_status_and_a_field::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_page_is_not_stored_and_its_render_redirects::to_are_none",
+    "tests::static_routes::expect_the_values_of_islands_router_that_change_the_answer_of_a_static_route::when_the_body_no_longer_matches_its_metadata::to_are_none",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            let first = open_static_response(\n"
+replace = "            if held.get().is_none() && req.headers().contains_key(\"Islands-Router\") {\n                let _ = std::fs::File::options()\n                    .write(true)\n                    .open(root.join(file_path.as_path()))\n                    .and_then(|file| {\n                        file.set_modified(\n                            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400),\n                        )\n                    });\n            }\n            let first = open_static_response(\n"

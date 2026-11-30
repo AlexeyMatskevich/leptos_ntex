@@ -207,39 +207,15 @@ struct StaticObservation {
     disk_exists: bool,
 }
 
-/// What an [`Answer`] keeps of `ETag` or `Last-Modified`: how its values
-/// relate to those of the request without the field `Islands-Router` that
-/// goes to the same site after it.
+/// What an [`Answer`] keeps of `ETag` or `Last-Modified`, whose values one
+/// site does not share with another.
 #[derive(Debug, PartialEq)]
 enum Validator {
     /// The answer has no such field.
     Absent,
-    /// The answer has the values of the field in the answer after it.
-    OfTheReadAfter,
-    /// Any other values of the field.
-    Other(Vec<String>),
-}
-
-impl Validator {
-    /// The relation of the values of the field `name` in `fields` to those
-    /// in `after`.
-    fn between(name: &str, fields: &[(String, String)], after: &[(String, String)]) -> Self {
-        let values = |fields: &[(String, String)]| -> Vec<String> {
-            fields
-                .iter()
-                .filter(|(field, _)| field == name)
-                .map(|(_, value)| value.clone())
-                .collect()
-        };
-        let (values, later) = (values(fields), values(after));
-        if values.is_empty() {
-            Self::Absent
-        } else if values == later {
-            Self::OfTheReadAfter
-        } else {
-            Self::Other(values)
-        }
-    }
+    /// The index of the first answer of the same site whose field has the
+    /// values of this one.
+    FirstIn(usize),
 }
 
 /// What a [`StaticObservation`] tells of the answer: each field of the
@@ -278,41 +254,89 @@ fn without_nonces(text: &str) -> String {
     kept
 }
 
-impl StaticObservation {
-    /// The answer of this observation, whose validators relate to those of
-    /// `after`.
-    fn answer(self, after: &StaticObservation) -> Answer {
-        let validator = |name| Validator::between(name, &self.fields, &after.fields);
-        Answer {
-            status: self.status,
-            body: without_nonces(&self.body),
-            etag: validator("etag"),
-            modified: validator("last-modified"),
-            fields: self
-                .fields
-                .iter()
-                .filter(|(name, _)| name != "etag" && name != "last-modified")
-                .cloned()
-                .collect(),
-            stored: self.stored.as_deref().map(without_nonces),
-            published: self.published.as_deref().map(without_nonces),
-            rendered_on_request: self.rendered_on_request,
-            disk_exists: self.disk_exists,
+/// The answers of `observed`, the observations of one site in the order of
+/// their requests.
+fn answers(observed: Vec<StaticObservation>) -> Vec<Answer> {
+    let values = |observation: &StaticObservation, name: &str| -> Vec<String> {
+        observation
+            .fields
+            .iter()
+            .filter(|(field, _)| field == name)
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let validator = |observation: &StaticObservation, name: &str| {
+        let own = values(observation, name);
+        if own.is_empty() {
+            return Validator::Absent;
         }
-    }
+        Validator::FirstIn(
+            observed
+                .iter()
+                .position(|earlier| values(earlier, name) == own)
+                .expect("the answer itself has its values"),
+        )
+    };
+    let validators: Vec<(Validator, Validator)> = observed
+        .iter()
+        .map(|observation| {
+            (
+                validator(observation, "etag"),
+                validator(observation, "last-modified"),
+            )
+        })
+        .collect();
+    observed
+        .into_iter()
+        .zip(validators)
+        .map(|(observation, (etag, modified))| Answer {
+            status: observation.status,
+            body: without_nonces(&observation.body),
+            etag,
+            modified,
+            fields: observation
+                .fields
+                .into_iter()
+                .filter(|(name, _)| name != "etag" && name != "last-modified")
+                .collect(),
+            stored: observation.stored.as_deref().map(without_nonces),
+            published: observation.published.as_deref().map(without_nonces),
+            rendered_on_request: observation.rendered_on_request,
+            disk_exists: observation.disk_exists,
+        })
+        .collect()
+}
+
+/// The registration of the routes of a site through which a request goes;
+/// each registration has a handler of its own over the same site.
+#[derive(Clone, Copy, PartialEq)]
+enum Registration {
+    First,
+    Second,
+}
+
+/// One request of a sequence to a site.
+#[derive(Clone, Copy)]
+struct SiteRequest {
+    islands_router: Option<&'static str>,
+    through: Registration,
 }
 
 async fn static_request(request: StaticRequest) -> StaticObservation {
-    let mut observed = static_requests(&request, &[request.islands_router]).await;
+    let only = SiteRequest {
+        islands_router: request.islands_router,
+        through: Registration::First,
+    };
+    let mut observed = static_requests(&request, &[only]).await;
     observed.pop().expect("one request is made")
 }
 
 /// Prepares one site as `request` says and makes `request` to it once for
-/// each value of `islands_router`, in their order, each with that value of
-/// the field `Islands-Router`.
+/// each element of `sequence`, in their order, each with its value of the
+/// field `Islands-Router` and through its registration.
 async fn static_requests(
     request: &StaticRequest,
-    islands_router: &[Option<&'static str>],
+    sequence: &[SiteRequest],
 ) -> Vec<StaticObservation> {
     let root = crate::tests::support::root::TempRoot::new("static_http_contract");
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -363,20 +387,38 @@ async fn static_requests(
         }
     }
     let stored = std::fs::read_to_string(&file).ok();
-    let app = test::init_service(
-        NtexApp::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options))
-            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
-    )
-    .await;
+    let register = || {
+        test::init_service(
+            NtexApp::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+                .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+        )
+    };
+    let first = register().await;
+    let second = if sequence
+        .iter()
+        .any(|step| step.through == Registration::Second)
+    {
+        Some(register().await)
+    } else {
+        None
+    };
     let mut observed = Vec::new();
-    for &islands_router in islands_router {
+    for &SiteRequest {
+        islands_router,
+        through,
+    } in sequence
+    {
+        let app = match through {
+            Registration::First => &first,
+            Registration::Second => second.as_ref().expect("the sequence names it"),
+        };
         let mut req = test::TestRequest::with_uri(request.uri).method(request.method.clone());
         match request.constraint {
             Constraint::None => {}
             Constraint::MatchCurrent => {
                 let full =
-                    test::call_service(&app, test::TestRequest::with_uri(request.uri).to_request())
+                    test::call_service(app, test::TestRequest::with_uri(request.uri).to_request())
                         .await;
                 req = req.header(
                     header::IF_NONE_MATCH,
@@ -403,7 +445,7 @@ async fn static_requests(
             req = req.header("Islands-Router", value);
         }
         let before = count.load(std::sync::atomic::Ordering::Relaxed);
-        let response = test::call_service(&app, req.to_request()).await;
+        let response = test::call_service(app, req.to_request()).await;
         let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
         let headers = response.headers();
         let status = response.status();
@@ -456,23 +498,45 @@ async fn static_requests(
     observed
 }
 
-/// The values of the field `Islands-Router` with which the answer to
-/// `request` is not the answer to it without the field. Each answer is the
-/// answer to the first request to a site prepared as `request` says, and its
-/// `ETag` and `Last-Modified` are compared with those of the request without
-/// the field that goes to that site next.
+/// The values of the field `Islands-Router` with which the answers of sites
+/// prepared as `request` says are not those without the field. For each
+/// value, through the first registration unless said otherwise, one site gets
+/// `request` with the value and then without the field; another gets
+/// `request` without the field, with the value and without the field again;
+/// a third gets `request` without the field through the second registration,
+/// then with the value and without the field.
 async fn values_of_islands_router_that_change_the_answer(
     request: StaticRequest,
 ) -> Vec<&'static str> {
     let values = [None, Some("true"), Some("1")];
-    let mut answers = Vec::new();
+    let step = |islands_router, through| SiteRequest {
+        islands_router,
+        through,
+    };
+    let mut observed = Vec::new();
     for value in values {
-        let [first, after] =
-            <[StaticObservation; 2]>::try_from(static_requests(&request, &[value, None]).await)
-                .expect("two requests are made");
-        answers.push(first.answer(&after));
+        let mut sites = Vec::new();
+        for order in [
+            &[
+                step(value, Registration::First),
+                step(None, Registration::First),
+            ][..],
+            &[
+                step(None, Registration::First),
+                step(value, Registration::First),
+                step(None, Registration::First),
+            ],
+            &[
+                step(None, Registration::Second),
+                step(value, Registration::First),
+                step(None, Registration::First),
+            ],
+        ] {
+            sites.push(answers(static_requests(&request, order).await));
+        }
+        observed.push(sites);
     }
-    let (without, with) = answers
+    let (without, with) = observed
         .split_first()
         .expect("a request is made without the field");
     values[1..]
@@ -686,12 +750,15 @@ lets_expect::lets_expect! {
     }
 }
 
-// The state of the page and the value of the field `Islands-Router` share the
-// body of the handler, so they are crossed in full: each state of the page
-// that a spec over `static_request` names, with each value. The method, the
-// validators and the range are read by the file response, which has a spec of
-// its own. What the route answers in each state is held by the leaves of that
-// state without the field.
+// The state of the page, the value of the field `Islands-Router` and what the
+// site answered before the request (nothing; a request without the field to
+// the same handler; a request without the field to another registration of
+// the same routes) share the body of the handler and the stored page, so
+// they are crossed in full: each state of the page that a spec over
+// `static_request` names, with each value, after each of those answers. The
+// method, the validators and the range are read by the file response, which
+// has a spec of its own. What the route answers in each state is held by the
+// leaves of that state without the field.
 lets_expect::lets_expect! {
     expect(support::runtime::run(move || values_of_islands_router_that_change_the_answer(request))) as the_values_of_islands_router_that_change_the_answer_of_a_static_route {
         let request = StaticRequest::default();
