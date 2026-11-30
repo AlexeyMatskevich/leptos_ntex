@@ -16,10 +16,7 @@ use leptos_router::{
 };
 use lets_expect::*;
 use ntex::web::{App, test};
-use std::{
-    sync::atomic::{AtomicBool, AtomicUsize},
-    task::{Context, Poll},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 const PAGE: &str = "/pages/live";
 
@@ -76,19 +73,6 @@ fn options(root: &Path) -> LeptosOptions {
         .output_name("static_reports")
         .site_root(root.to_string_lossy().into_owned())
         .build()
-}
-
-/// Ready once `ready` holds; checked on every poll of this System.
-async fn until(mut ready: impl FnMut() -> bool) {
-    futures::future::poll_fn(|cx: &mut Context<'_>| {
-        if ready() {
-            Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
-    .await;
 }
 
 /// The regeneration streams of the page: each fires when told to, and all of
@@ -277,7 +261,11 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
             let misses = futures::future::join_all((0..callers).map(|_| miss(&app)));
             let release_once_they_wait = async {
                 entering.await.unwrap();
-                until(|| runtime.snapshot().iter().any(|row| row.callers == callers)).await;
+                crate::tests::support::runtime::within(
+                    "every caller waits for the generation",
+                    runtime.until(|works| works.a_work_holds(callers)),
+                )
+                .await;
                 release.send(()).unwrap();
             };
             let (statuses, ()) = futures::join!(misses, release_once_they_wait);

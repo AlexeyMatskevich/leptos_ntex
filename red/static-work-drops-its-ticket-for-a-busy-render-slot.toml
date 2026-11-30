@@ -1,0 +1,11 @@
+about = "a static work that finds every render slot in use drops its ticket instead of waiting for a slot, so its page is never rendered"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::when_a_refresh_of_an_earlier_page_holds_the_slot::to_queues_the_later_page_for_the_slot",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                            open.turn = Turn::AwaitingSlot { ticket };\n"
+replace = "                            drop(ticket);\n"

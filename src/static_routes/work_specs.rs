@@ -274,19 +274,18 @@ async fn miss_while_the_slot_is_held() -> (bool, StatusCode) {
         &app,
         test::TestRequest::with_uri("/pages/one").to_request(),
     ));
-    let mut answered = None;
-    let waited = futures::future::poll_fn(|cx| {
-        if let Poll::Ready(response) = call.as_mut().poll(cx) {
-            answered = Some(response);
-            return Poll::Ready(false);
-        }
-        if runtime.snapshot().iter().any(|row| row.awaiting_slot) {
-            return Poll::Ready(true);
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
+    let (waited, answered) = match support::runtime::within(
+        "the miss is answered or its work waits for the render slot",
+        futures::future::select(
+            call.as_mut(),
+            std::pin::pin!(runtime.until(work::Works::awaiting_slot)),
+        ),
+    )
+    .await
+    {
+        futures::future::Either::Left((response, _)) => (false, Some(response)),
+        futures::future::Either::Right(_) => (true, None),
+    };
     drop(held);
     let response = match answered {
         Some(response) => response,
@@ -445,8 +444,8 @@ struct RefreshHold {
     armed: Mutex<Option<oneshot::Receiver<()>>>,
     /// Releases that render when it is sent or dropped.
     release: Mutex<Option<oneshot::Sender<()>>>,
-    /// That render has started to wait.
-    holding: std::sync::atomic::AtomicBool,
+    /// Told when that render starts to wait.
+    holding: Mutex<Option<oneshot::Sender<()>>>,
 }
 impl RefreshHold {
     fn arm(&self) {
@@ -485,7 +484,9 @@ fn refreshed_shell(signals: Arc<Signals>, hold: Arc<RefreshHold>) -> impl IntoVi
         let hold = hold.clone();
         Suspend::new(async move {
             if let Some(armed) = armed {
-                hold.holding.store(true, Ordering::SeqCst);
+                if let Some(holding) = hold.holding.lock().unwrap().take() {
+                    let _ = holding.send(());
+                }
                 let _ = armed.await;
             }
             "one"
@@ -508,6 +509,11 @@ struct EarlyRefresh {
     /// What became of the refresh of `/one` by the time `try_generate`
     /// returned.
     refresh: Refresh,
+}
+impl EarlyRefresh {
+    fn refresh(&self) -> &Refresh {
+        &self.refresh
+    }
 }
 
 /// What became of the refresh of `/one` in startup generation.
@@ -533,11 +539,14 @@ enum Refresh {
 /// subscription of `/one` fires, and the render of `/one` that this starts,
 /// its refresh, is held until a generation waits for a render slot or
 /// `try_generate` returns, so that the refresh renders when `/two` wants its
-/// first render slot.
-async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
+/// first render slot. `Err` names the step that did not happen.
+async fn startup_with_an_early_refresh(renders: u64) -> Result<EarlyRefresh, String> {
+    use futures::future::Either;
     let root = crate::tests::support::root::TempRoot::new("static_policy_startup_refresh");
     let signals = Arc::new(Signals::default());
     let hold = Arc::new(RefreshHold::default());
+    let (holding, held) = oneshot::channel();
+    *hold.holding.lock().unwrap() = Some(holding);
     let policy = StaticRoutePolicy::open(
         &*root,
         StaticStorageLimits::new(),
@@ -556,24 +565,44 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
     let options = options(&root);
     policy.configure_generator(&generator).unwrap();
     let mut generate = std::pin::pin!(generator.try_generate(&options));
-    let mut released_for_a_waiting_generation = false;
-    let result = futures::future::poll_fn(|cx| {
-        if let Poll::Ready(result) = generate.as_mut().poll(cx) {
-            return Poll::Ready(result);
+    // A work that waits for a slot once the refresh is held is not the
+    // refresh, which holds a slot.
+    let waits = async {
+        if held.await.is_ok() {
+            runtime.until(work::Works::awaiting_slot).await;
+        } else {
+            std::future::pending::<()>().await;
         }
-        if !released_for_a_waiting_generation {
-            if hold.holding.load(Ordering::SeqCst)
-                && runtime.snapshot().iter().any(|row| row.awaiting_slot)
-            {
-                released_for_a_waiting_generation = true;
-                hold.release();
-            } else {
-                cx.waker().wake_by_ref();
+    };
+    let waits = std::pin::pin!(waits);
+    let raced = support::runtime::happened(
+        "try_generate returns or a generation waits for a render slot while the refresh is held",
+        futures::future::select(generate.as_mut(), waits),
+    )
+    .await;
+    let (result, released_for_a_waiting_generation) = match raced {
+        Ok(Either::Left((result, _))) => (result, false),
+        Ok(Either::Right(((), _))) => {
+            hold.release();
+            let result = support::runtime::happened(
+                "try_generate returns once the refresh is released",
+                generate,
+            )
+            .await;
+            match result {
+                Ok(result) => (result, true),
+                Err(step) => {
+                    signals.close();
+                    return Err(step);
+                }
             }
         }
-        Poll::Pending
-    })
-    .await;
+        Err(step) => {
+            hold.release();
+            signals.close();
+            return Err(step);
+        }
+    };
     let refresh = if released_for_a_waiting_generation {
         Refresh::ReleasedForAWaitingGeneration
     } else if !hold.is_armed() {
@@ -596,11 +625,11 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
         }
     })
     .await;
-    EarlyRefresh {
+    Ok(EarlyRefresh {
         generated,
         installed,
         refresh,
-    }
+    })
 }
 
 /// A listing composed by hand and a generator built separately share the
@@ -782,29 +811,35 @@ lets_expect! {
     expect(support::runtime::run(move || startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {
         let renders = 2;
         to completes_every_page {
-            have(generated.completed) equal(2),
-            have(generated.failed) equal(None),
-            have(installed) equal(2)
-        }
-        to renders_the_later_page_beside_the_refresh { have(refresh) equal(Refresh::HeldWhileNobodyWaited) }
-        when a_refresh_of_an_earlier_page_holds_the_slot {
-            let renders = 1;
-            to completes_every_page {
+            be_ok_and pages {
                 have(generated.completed) equal(2),
                 have(generated.failed) equal(None),
                 have(installed) equal(2)
             }
-            to queues_the_later_page_for_the_slot { have(refresh) equal(Refresh::ReleasedForAWaitingGeneration) }
+        }
+        to renders_the_later_page_beside_the_refresh { have(as_ref().map(EarlyRefresh::refresh)) equal(Ok(&Refresh::HeldWhileNobodyWaited)) }
+        when a_refresh_of_an_earlier_page_holds_the_slot {
+            let renders = 1;
+            to completes_every_page {
+                be_ok_and pages {
+                    have(generated.completed) equal(2),
+                    have(generated.failed) equal(None),
+                    have(installed) equal(2)
+                }
+            }
+            to queues_the_later_page_for_the_slot { have(as_ref().map(EarlyRefresh::refresh)) equal(Ok(&Refresh::ReleasedForAWaitingGeneration)) }
         }
         when render_capacity_is_zero {
             let renders = 0;
             to refuses_every_page {
-                have(generated.completed) equal(0),
-                have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::WorkCapacity { resource: "renders", limit: 0 })),
-                have(generated.failed) equal(Some(vec!["/one".to_owned(), "/two".to_owned()])),
-                have(installed) equal(0)
+                be_ok_and pages {
+                    have(generated.completed) equal(0),
+                    have(mut generated.errors.iter()) all(match_pattern!(StaticPolicyError::WorkCapacity { resource: "renders", limit: 0 })),
+                    have(generated.failed) equal(Some(vec!["/one".to_owned(), "/two".to_owned()])),
+                    have(installed) equal(0)
+                }
             }
-            to holds_no_refresh { have(refresh) equal(Refresh::NotArmed) }
+            to holds_no_refresh { have(as_ref().map(EarlyRefresh::refresh)) equal(Ok(&Refresh::NotArmed)) }
         }
     }
 }
@@ -1132,15 +1167,10 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     live.signals.senders.lock().unwrap()[0]
         .unbounded_send(())
         .unwrap();
-    futures::future::poll_fn(|cx| {
-        let blocked = live.runtime.snapshot().iter().any(|row| row.awaiting_slot);
-        if blocked {
-            Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
+    support::runtime::within(
+        "the refresh awaits the render slot",
+        live.runtime.until(work::Works::awaiting_slot),
+    )
     .await;
     let mut new_waiter = Box::pin(live.runtime.render(
         Demand::Request,
@@ -1150,25 +1180,24 @@ async fn pending_regeneration() -> (bool, usize, bool) {
         crate::environment::AppContext::new(|| {}),
         Vec::new(),
     ));
-    let refused = futures::future::poll_fn(|cx| {
-        if let Poll::Ready(result) = new_waiter.as_mut().poll(cx) {
-            return Poll::Ready(matches!(
-                result.map_err(|failure| failure.error),
-                Err(StaticPolicyError::WorkCapacity {
-                    resource: "renders",
-                    ..
-                })
-            ));
-        }
-        let accepted = live.runtime.snapshot().iter().any(|row| row.callers > 0);
-        if accepted {
-            Poll::Ready(false)
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
-    .await;
+    let refused = match support::runtime::within(
+        "the new waiter is answered or admitted",
+        futures::future::select(
+            new_waiter.as_mut(),
+            std::pin::pin!(live.runtime.until(|works| works.callers() > 0)),
+        ),
+    )
+    .await
+    {
+        futures::future::Either::Left((result, _)) => matches!(
+            result.map_err(|failure| failure.error),
+            Err(StaticPolicyError::WorkCapacity {
+                resource: "renders",
+                ..
+            })
+        ),
+        futures::future::Either::Right(_) => false,
+    };
     drop(new_waiter);
     let (published_tx, published_rx) = oneshot::channel();
     let path = live.root.join("pages/live.html");
@@ -1535,27 +1564,28 @@ async fn cancelled_miss() -> usize {
             "cancelled miss"
         }
     };
-    let mut miss = Some(Box::pin(live.runtime.render(
+    let miss = Box::pin(live.runtime.render(
         Demand::Request,
         options(&live.root),
         "/pages/live".into(),
         cancelled_app,
         crate::environment::AppContext::new(|| {}),
         Vec::new(),
-    )));
+    ));
     // The future is dropped in the poll that shows it admitted, before the
     // generation task can run again.
-    futures::future::poll_fn(|cx| {
-        let pending = miss.as_mut().unwrap().as_mut().poll(cx).is_pending();
-        assert!(pending, "the miss cannot complete before it is dropped");
-        if live.runtime.snapshot().iter().any(|row| row.callers > 0) {
-            miss = None;
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
+    match support::runtime::within(
+        "the work admits the miss",
+        futures::future::select(
+            miss,
+            std::pin::pin!(live.runtime.until(|works| works.callers() > 0)),
+        ),
+    )
+    .await
+    {
+        futures::future::Either::Left(_) => panic!("the miss cannot complete before it is dropped"),
+        futures::future::Either::Right((_, miss)) => drop(miss),
+    }
     live.signals.senders.lock().unwrap()[0]
         .unbounded_send(())
         .unwrap();
@@ -1619,14 +1649,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         .unwrap();
     within(
         "the refresh awaits the render slot",
-        futures::future::poll_fn(|cx| {
-            if live.runtime.snapshot().iter().any(|row| row.awaiting_slot) {
-                Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        }),
+        live.runtime.until(work::Works::awaiting_slot),
     )
     .await;
     let (root, route) = spelled(&live.root, joiner, "/pages/live");
@@ -1766,33 +1789,26 @@ impl GatedPage {
         })
     }
 
-    /// Polls `caller` until the generation holds `callers` admitted callers,
-    /// then leaks it in the same poll, as a worker that stops polling a
-    /// request leaves its future.
+    /// Polls `caller` until a work of the page holds `callers` admitted
+    /// callers, then leaks it in the same poll, as a worker that stops
+    /// polling a request leaves its future.
     async fn forget_once_admitted(
         &self,
         caller: Pin<Box<dyn Future<Output = StaticResult>>>,
         callers: usize,
     ) {
-        let mut caller = Some(caller);
-        futures::future::poll_fn(|cx| {
-            let pending = caller.as_mut().unwrap().as_mut().poll(cx).is_pending();
-            assert!(pending, "the caller cannot finish before it is forgotten");
-            let admitted = self
-                .runtime
-                .snapshot()
-                .iter()
-                .map(|row| row.callers)
-                .max()
-                .unwrap_or(0);
-            if admitted == callers {
-                std::mem::forget(caller.take());
-                Poll::Ready(())
-            } else {
-                Poll::Pending
+        let admitted = self.runtime.until(|works| works.a_work_holds(callers));
+        match support::runtime::within(
+            "the generation admits the caller",
+            futures::future::select(caller, std::pin::pin!(admitted)),
+        )
+        .await
+        {
+            futures::future::Either::Left(_) => {
+                panic!("the caller cannot finish before it is forgotten")
             }
-        })
-        .await;
+            futures::future::Either::Right((_, caller)) => std::mem::forget(caller),
+        }
     }
 
     /// Waits until the render runs.
@@ -1806,14 +1822,10 @@ impl GatedPage {
 
     /// Waits until the generation of the page has ended.
     async fn ended(&self) {
-        futures::future::poll_fn(|cx| {
-            if self.runtime.snapshot().is_empty() {
-                Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        })
+        support::runtime::within(
+            "the generation of the page ends",
+            self.runtime.until(work::Works::ended),
+        )
         .await;
     }
 
@@ -1878,30 +1890,24 @@ async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
     }
     let taken = std::iter::from_fn(|| page.policy.waiter().ok()).collect::<Vec<_>>();
     let mut second = page.caller(joiner);
-    let answer = futures::future::poll_fn(|cx| {
-        if let Poll::Ready(result) = second.as_mut().poll(cx) {
-            return Poll::Ready(match result.map_err(|failure| failure.error) {
+    let admitted = page.runtime.until(|works| works.a_work_holds(2));
+    let answer = match support::runtime::within(
+        "the second caller is answered or admitted",
+        futures::future::select(second.as_mut(), std::pin::pin!(admitted)),
+    )
+    .await
+    {
+        futures::future::Either::Left((result, _)) => {
+            match result.map_err(|failure| failure.error) {
                 Ok(_) => "rendered".to_owned(),
                 Err(StaticPolicyError::WorkCapacity { resource, .. }) => {
                     format!("{resource} capacity")
                 }
                 Err(error) => format!("other: {error}"),
-            });
+            }
         }
-        let callers = page
-            .runtime
-            .snapshot()
-            .iter()
-            .map(|row| row.callers)
-            .max()
-            .unwrap_or(0);
-        if callers == 2 {
-            Poll::Ready("admitted".to_owned())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
+        futures::future::Either::Right(_) => "admitted".to_owned(),
+    };
     drop(taken);
     page.release();
     // A creator outside the policy publishes into the directory above the

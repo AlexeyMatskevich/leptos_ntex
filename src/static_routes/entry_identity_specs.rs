@@ -379,31 +379,22 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
         };
         let mut responses = Box::pin(futures::future::join(first_response, second_response));
         let canonical_root = root.canonicalize().unwrap();
-        let (registered_waiters, pending_work) = poll_fn(|cx| {
-            assert!(
-                responses.as_mut().poll(cx).is_pending(),
-                "SSR cannot finish before gate release"
-            );
-            let mut waiters = 0;
-            // One work may be registered under more than one spelling.
-            let mut works = std::collections::HashSet::new();
-            for row in runtime
-                .snapshot()
-                .into_iter()
-                .filter(|row| row.key.starts_with(&canonical_root))
-            {
-                if works.insert(row.work) {
-                    waiters += row.callers;
-                }
+        // The listing is shared with the other leaves of this file, so only
+        // the works below this root count; one work may be registered under
+        // more than one spelling.
+        let waiting = runtime.until(|works| works.below(&canonical_root).callers() == 2);
+        let (registered_waiters, pending_work) = match crate::tests::support::runtime::within(
+            "both requests wait for a generation of the entry",
+            futures::future::select(responses.as_mut(), std::pin::pin!(waiting)),
+        )
+        .await
+        {
+            futures::future::Either::Left(_) => panic!("SSR cannot finish before gate release"),
+            futures::future::Either::Right((works, _)) => {
+                let works = works.below(&canonical_root);
+                (works.callers(), works.open.len())
             }
-            if waiters == 2 {
-                Poll::Ready((waiters, works.len()))
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        })
-        .await;
+        };
         match initial {
             InitialEntry::Symlink => assert!(
                 fs::symlink_metadata(root.join(format!("{first_name}.html")))

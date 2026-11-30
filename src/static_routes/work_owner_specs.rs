@@ -91,14 +91,27 @@ enum Holders {
     Released,
 }
 
+/// The generations of a static runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Generations {
+    /// The works that are open.
+    open: usize,
+    /// The generation tasks that are neither destroyed nor left undestroyed
+    /// by a scope that closes.
+    tasks: usize,
+}
+
+/// No open work and no generation task.
+const NO_GENERATION: Generations = Generations { open: 0, tasks: 0 };
+
 /// The state of the shared runtime once the fate of the worker has played
 /// out: after the thread of a worker that returned or panicked was joined,
 /// otherwise once the generation settled after the scope closed.
 #[derive(Debug, Default, PartialEq)]
 struct Aftermath {
-    /// Generations open in the static runtime of the listing; `None` once
+    /// The generations of the static runtime of the listing; `None` once
     /// nothing holds that runtime.
-    open_works: Option<usize>,
+    generations: Option<Generations>,
     /// Stream units of the policy in use.
     stream_units: u64,
     /// The policy hands out its one render slot, once the slot the
@@ -476,36 +489,25 @@ impl Site {
         }
     }
 
-    fn open_works(&self) -> Option<usize> {
-        let mut works = self
-            .runtime
-            .upgrade()?
-            .snapshot()
-            .iter()
-            .map(|row| row.work)
-            .collect::<Vec<_>>();
-        works.sort_unstable();
-        works.dedup();
-        Some(works.len())
-    }
-
-    /// The callers the generation of the page holds.
-    fn callers(&self) -> usize {
-        self.runtime.upgrade().map_or(0, |runtime| {
-            runtime
-                .snapshot()
-                .iter()
-                .map(|row| row.callers)
-                .max()
-                .unwrap_or(0)
+    /// The generations of the static runtime of the listing; `None` once
+    /// nothing holds that runtime.
+    fn generations(&self) -> Option<Generations> {
+        let works = self.runtime.upgrade()?.works();
+        Some(Generations {
+            open: works.open.len(),
+            tasks: works.tasks,
         })
     }
 
-    /// The refresh of the page waits for a render slot.
-    fn awaiting_slot(&self) -> bool {
-        self.runtime
+    /// Waits, as the named step `step` of [`within`], until `holds` holds
+    /// for the works of the static runtime of the listing, which it holds
+    /// only while it waits.
+    async fn until(&self, step: &'static str, holds: impl FnMut(&work::Works) -> bool) {
+        let runtime = self
+            .runtime
             .upgrade()
-            .is_some_and(|runtime| runtime.snapshot().iter().any(|row| row.awaiting_slot))
+            .expect("the listing holds its static runtime while a step waits");
+        within(step, runtime.until(holds)).await;
     }
 
     /// The route listing of the page.
@@ -544,7 +546,7 @@ impl Site {
     fn aftermath(&self) -> Aftermath {
         drop(self.held_slot.lock().unwrap().take());
         Aftermath {
-            open_works: self.open_works(),
+            generations: self.generations(),
             stream_units: self.policy.units_in_use().1,
             slot_free: self.policy.render().is_ok(),
             render_resumed: self.gate.resumed.load(Ordering::SeqCst),
@@ -615,23 +617,6 @@ async fn within_deadline<T>(future: impl Future<Output = T>) -> Option<T> {
     ntex::time::timeout(crate::tests::step_deadline(), future)
         .await
         .ok()
-}
-
-/// Ready once `ready` holds, checked on every poll of this worker: the
-/// named step `step` of [`within`].
-async fn until(step: &'static str, mut ready: impl FnMut() -> bool) {
-    within(
-        step,
-        futures::future::poll_fn(|cx| {
-            if ready() {
-                Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        }),
-    )
-    .await;
 }
 
 /// The panic of a worker whose fate is [`Fate::Panics`].
@@ -810,9 +795,10 @@ async fn owner(
             assert_eq!(first, StatusCode::OK, "the page is published");
             *site.held_slot.lock().unwrap() = Some(site.policy.render().unwrap());
             site.streams.fire();
-            until("the refresh of the page waits for the render slot", || {
-                site.awaiting_slot()
-            })
+            site.until(
+                "the refresh of the page waits for the render slot",
+                work::Works::awaiting_slot,
+            )
             .await;
             None
         }
@@ -862,12 +848,10 @@ async fn owner(
             }
             let _ = within_deadline(async {
                 if fate == Fate::ItsGenerationTaskPanics {
-                    until("the generation of the page ends", || {
-                        site.open_works() == Some(0)
-                    })
-                    .await;
+                    site.until("the generation of the page ends", work::Works::ended)
+                        .await;
                 } else {
-                    until("the generation of the page reports a failure", || {
+                    site.until("the generation of the page reports a failure", |_| {
                         !site.reports().is_empty()
                     })
                     .await;
@@ -932,7 +916,10 @@ async fn joiner(
         .await
         .unwrap();
     let joined = miss(&app);
-    until("the cache miss joins the render", || site.callers() == 2).await;
+    site.until("the cache miss joins the render", |works| {
+        works.a_work_holds(2)
+    })
+    .await;
     let _ = admitted.send(());
     let answer = within_deadline(joined).await.map(Result::unwrap);
     within("the aftermath of the owner is observed", observed)
@@ -1366,7 +1353,7 @@ struct Remains {
     /// it; `None` without that miss or once it left.
     other: Option<String>,
     reports: Vec<String>,
-    open_works: Option<usize>,
+    generations: Option<Generations>,
     /// The request scopes whose ended works are still to be reported.
     unreported_scopes: usize,
     held: Held,
@@ -1399,7 +1386,7 @@ fn due(end: ThreadEnd, stage: Stage, waiting: Waiting) -> Remains {
     Remains {
         other: (waiting == Waiting::ItsThreadAndAnother).then(|| LOST_TASK_ANSWER.to_owned()),
         reports,
-        open_works: Some(0),
+        generations: Some(NO_GENERATION),
         unreported_scopes: 0,
         held: NOTHING_HELD,
         stream_units: 0,
@@ -1566,14 +1553,16 @@ fn remains_holding(
                 }
                 if waiting == Waiting::NobodySinceBothLeft {
                     let _ = other_leaves.send(());
-                    until("the cache miss on another thread leaves", || {
-                        runtime.waiting_callers() == 1
-                    })
+                    within(
+                        "the cache miss on another thread leaves",
+                        runtime.until(|works| works.callers() == 1),
+                    )
                     .await;
                     let _ = first_leaves.send(());
-                    until("the cache miss on this thread leaves", || {
-                        runtime.waiting_callers() == 0
-                    })
+                    within(
+                        "the cache miss on this thread leaves",
+                        runtime.until(|works| works.callers() == 0),
+                    )
                     .await;
                     // A task spawned after the leave runs after the task of
                     // the generation, which the leave woke.
@@ -1626,7 +1615,7 @@ fn remains_holding(
     Remains {
         other,
         reports: site.reports(),
-        open_works: site.open_works(),
+        generations: site.generations(),
         unreported_scopes: site
             .runtime
             .upgrade()
@@ -1756,7 +1745,7 @@ lets_expect! {
             when idle_subscribed {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
@@ -1765,7 +1754,7 @@ lets_expect! {
                 let standing = Standing::SubscribedAtStartup;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
@@ -1782,7 +1771,7 @@ lets_expect! {
                 let standing = Standing::AwaitingSlotForRefresh;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to leaves_the_slot_reusable { have(slot_free) equal(true) }
             }
         }
@@ -1791,7 +1780,7 @@ lets_expect! {
             when idle_subscribed {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
@@ -1800,7 +1789,7 @@ lets_expect! {
                 let standing = Standing::SubscribedAtStartup;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
@@ -1816,7 +1805,7 @@ lets_expect! {
                 let standing = Standing::AwaitingSlotForRefresh;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to leaves_the_slot_reusable { have(slot_free) equal(true) }
             }
         }
@@ -1825,7 +1814,7 @@ lets_expect! {
             when idle_subscribed {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
@@ -1841,7 +1830,7 @@ lets_expect! {
                 let standing = Standing::SubscribedAtStartup;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
                 to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
@@ -1859,7 +1848,7 @@ lets_expect! {
                 to runs_no_more_of_the_render { have(render_resumed) equal(false) }
                 to publishes_nothing { have(published) equal(false) }
                 to installs_no_regeneration_stream { have(subscriptions) equal(0) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
@@ -1868,7 +1857,7 @@ lets_expect! {
                 let standing = Standing::AwaitingSlotForRefresh;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
                 to leaves_the_slot_reusable { have(slot_free) equal(true) }
             }
@@ -1878,7 +1867,7 @@ lets_expect! {
             when idle_subscribed {
                 to keeps_what_it_holds_for_the_application { have(held) equal(SUBSCRIBED_GENERATION) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
-                to keeps_the_work_open { have(open_works) equal(Some(1)) }
+                to keeps_the_work_open { have(generations) equal(Some(Generations { open: 1, tasks: 1 })) }
             }
         }
         when its_generation_task_panics {
@@ -1887,14 +1876,14 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
@@ -1908,7 +1897,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
         }
         when the_next_render_of_its_page_panics {
@@ -1917,14 +1906,14 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
@@ -1938,7 +1927,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
-                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
             }
         }
     }

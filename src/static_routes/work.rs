@@ -1110,6 +1110,8 @@ impl StaticRuntime {
         #[cfg(test)]
         self.started.fetch_add(1, Ordering::Relaxed);
         drop(entries);
+        #[cfg(test)]
+        self.transitioned();
         Admission::Started {
             caller: StaticCaller {
                 work: work.clone(),
@@ -1205,7 +1207,10 @@ impl TaskSlot {
             .ok()
             .flatten();
         if let Some(slot) = slot {
-            std::mem::forget(slot.task.borrow_mut().take());
+            let task = slot.task.borrow_mut().take();
+            #[cfg(test)]
+            let task = task.inspect(|_| work.runtime.task_over());
+            std::mem::forget(task);
         }
     }
 
@@ -1277,6 +1282,8 @@ impl WhileOpen {
     ) -> Self {
         let work = seat.work.clone();
         let task: Pin<Box<dyn Future<Output = Closed>>> = Box::pin(run(seat));
+        #[cfg(test)]
+        let task = CountedTask::boxed(&work.runtime, task);
         let slot = Rc::new(TaskSlot {
             work,
             task: RefCell::new(Some(task)),
@@ -1319,6 +1326,52 @@ impl Future for WhileOpen {
                 slot.end();
                 Poll::Ready(())
             }
+        }
+    }
+}
+
+/// A generation task that [`Works::tasks`] counts until it is destroyed.
+#[cfg(test)]
+struct CountedTask {
+    task: Pin<Box<dyn Future<Output = Closed>>>,
+    /// Declared after `task`, so that it is dropped once the destructors of
+    /// the task have run.
+    _counted: TaskCounted,
+}
+
+#[cfg(test)]
+impl CountedTask {
+    /// `task`, counted from now on.
+    fn boxed(
+        runtime: &Arc<StaticRuntime>,
+        task: Pin<Box<dyn Future<Output = Closed>>>,
+    ) -> Pin<Box<dyn Future<Output = Closed>>> {
+        runtime.tasks.fetch_add(1, Ordering::SeqCst);
+        Box::pin(Self {
+            task,
+            _counted: TaskCounted(Arc::downgrade(runtime)),
+        })
+    }
+}
+
+#[cfg(test)]
+impl Future for CountedTask {
+    type Output = Closed;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Closed> {
+        self.task.as_mut().poll(cx)
+    }
+}
+
+/// Ends the count of a [`CountedTask`] when it is dropped; it does not hold
+/// the runtime.
+#[cfg(test)]
+struct TaskCounted(Weak<StaticRuntime>);
+
+#[cfg(test)]
+impl Drop for TaskCounted {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.upgrade() {
+            runtime.task_over();
         }
     }
 }
@@ -1677,6 +1730,68 @@ pub(super) struct WorkSnapshot {
     pub(super) callers: usize,
 }
 
+/// How the static works of a runtime stand, as [`StaticRuntime::works`]
+/// reads it.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Works {
+    /// The open works, in no particular order.
+    pub(crate) open: Vec<OpenWork>,
+    /// The generation tasks of the runtime that were made and are neither
+    /// destroyed nor left undestroyed by a scope that closes.
+    pub(crate) tasks: usize,
+}
+
+/// One open work of [`Works`].
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenWork {
+    /// Each spelling the work is registered under, as [`WorkSnapshot::key`]
+    /// says.
+    keys: Vec<PathBuf>,
+    /// As [`WorkSnapshot::callers`].
+    callers: usize,
+    /// As [`WorkSnapshot::awaiting_slot`].
+    awaiting_slot: bool,
+}
+
+#[cfg(test)]
+impl Works {
+    /// The admitted callers of the open works, each work counted once.
+    pub(crate) fn callers(&self) -> usize {
+        self.open.iter().map(|work| work.callers).sum()
+    }
+
+    /// Whether one open work holds exactly `callers` admitted callers.
+    pub(crate) fn a_work_holds(&self, callers: usize) -> bool {
+        self.open.iter().any(|work| work.callers == callers)
+    }
+
+    /// This read narrowed to the works registered under a spelling below
+    /// `root`; the generation tasks stay those of the whole runtime.
+    pub(crate) fn below(&self, root: &std::path::Path) -> Works {
+        Works {
+            open: self
+                .open
+                .iter()
+                .filter(|work| work.keys.iter().any(|key| key.starts_with(root)))
+                .cloned()
+                .collect(),
+            tasks: self.tasks,
+        }
+    }
+
+    /// Whether an open work waits for a render slot.
+    pub(crate) fn awaiting_slot(&self) -> bool {
+        self.open.iter().any(|work| work.awaiting_slot)
+    }
+
+    /// Whether no work is open and no generation task is left.
+    pub(crate) fn ended(&self) -> bool {
+        self.open.is_empty() && self.tasks == 0
+    }
+}
+
 #[cfg(all(test, unix))]
 impl StaticRuntime {
     /// How many works this runtime has registered.
@@ -1695,31 +1810,68 @@ impl StaticRuntime {
     /// The admitted callers that the open works of this runtime hold, for a
     /// specification outside this module.
     pub(crate) fn waiting_callers(&self) -> usize {
-        self.snapshot().iter().map(|row| row.callers).sum()
+        self.works().callers()
     }
 
     /// Waits until the open works of this runtime hold at least `callers`
-    /// admitted callers, by [`StaticRuntime::waiting_callers`], read again
-    /// after each transition of a work of this runtime.
+    /// admitted callers, by [`StaticRuntime::waiting_callers`], as
+    /// [`StaticRuntime::until`] reads them.
     pub(crate) async fn until_waiting_callers(&self, callers: usize) {
+        self.until(|works| works.callers() >= callers).await;
+    }
+
+    /// How the works of this runtime stand.
+    pub(crate) fn works(&self) -> Works {
+        let mut open: Vec<(usize, OpenWork)> = Vec::new();
+        for row in self.snapshot() {
+            match open.iter_mut().find(|(work, _)| *work == row.work) {
+                Some((_, work)) => work.keys.push(row.key),
+                None => open.push((
+                    row.work,
+                    OpenWork {
+                        keys: vec![row.key],
+                        callers: row.callers,
+                        awaiting_slot: row.awaiting_slot,
+                    },
+                )),
+            }
+        }
+        Works {
+            open: open.into_iter().map(|(_, work)| work).collect(),
+            tasks: self.tasks.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Waits until `holds` holds for [`StaticRuntime::works`], read at the
+    /// first poll and again after each transition of a work of this
+    /// runtime, and returns the read for which it held.
+    pub(crate) async fn until(&self, mut holds: impl FnMut(&Works) -> bool) -> Works {
         std::future::poll_fn(|cx| {
-            // The waker is left before the count is read, so a transition
+            // The waker is left before the works are read, so a transition
             // that ends after the read wakes it.
             self.transitions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(cx.waker().clone());
-            if self.waiting_callers() >= callers {
-                Poll::Ready(())
+            let works = self.works();
+            if holds(&works) {
+                Poll::Ready(works)
             } else {
                 Poll::Pending
             }
         })
-        .await;
+        .await
     }
 
-    /// Wakes the waits of [`StaticRuntime::until_waiting_callers`] after a
-    /// transition of a work of this runtime.
+    /// Counts the end of a generation task of this runtime, as
+    /// [`Works::tasks`] says, as a transition.
+    fn task_over(&self) {
+        self.tasks.fetch_sub(1, Ordering::SeqCst);
+        self.transitioned();
+    }
+
+    /// Wakes the waits of [`StaticRuntime::until`] after a transition of a
+    /// work of this runtime.
     fn transitioned(&self) {
         let waiting = std::mem::take(
             &mut *self

@@ -70,10 +70,14 @@ pub(crate) struct StaticRuntime {
     /// The works this runtime has registered.
     #[cfg(test)]
     started: std::sync::atomic::AtomicUsize,
-    /// The wakers that `until_waiting_callers` left for the next transition
-    /// of a work of this runtime.
+    /// The wakers that `until` left for the next transition of a work of
+    /// this runtime.
     #[cfg(test)]
     transitions: Mutex<Vec<std::task::Waker>>,
+    /// The generation tasks of this runtime that were made and are neither
+    /// destroyed nor left undestroyed by a scope that closes.
+    #[cfg(test)]
+    tasks: std::sync::atomic::AtomicUsize,
 }
 
 impl StaticRuntime {
@@ -2319,7 +2323,7 @@ mod tests {
     use lets_expect::lets_expect;
     use ntex::http::header;
 
-    async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
+    async fn cancelled_initial_render(survivor: bool) -> Result<(usize, usize, bool), String> {
         use crate::tests::support::root::TempRoot;
         use leptos::prelude::{Suspend, on_cleanup};
         use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -2415,32 +2419,23 @@ mod tests {
             drop(second);
             true
         };
-        // A scheduler turn lets the task finish its destructor sequence.
-        // The condition is observed directly, not inferred from a sleep.
-        support::runtime::within(
+        support::runtime::happened(
             "the generation task ends",
-            futures::future::poll_fn(|cx| {
-                if runtime.snapshot().is_empty() {
-                    std::task::Poll::Ready(())
-                } else {
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                }
-            }),
+            runtime.until(work::Works::ended),
         )
-        .await;
+        .await?;
         let after = cleanup.load(Ordering::SeqCst);
         drop(retained);
-        (before, after, completed)
+        Ok((before, after, completed))
     }
 
     lets_expect! {
         expect(crate::tests::support::runtime::run(move || cancelled_initial_render(survivor))) as the_pending_static_render {
             let survivor = false;
-            to releases_the_owner_when_its_last_waiter_leaves { equal((0_usize, 1_usize, true)) }
+            to releases_the_owner_when_its_last_waiter_leaves { equal(Ok((0_usize, 1_usize, true))) }
             when another_waiter_remains {
                 let survivor = true;
-                to completes_for_the_survivor_before_cleanup { equal((0_usize, 1_usize, true)) }
+                to completes_for_the_survivor_before_cleanup { equal(Ok((0_usize, 1_usize, true))) }
             }
         }
     }

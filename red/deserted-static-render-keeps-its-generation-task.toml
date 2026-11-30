@@ -1,0 +1,12 @@
+about = "a static work that nobody waits for and nothing subscribes to stays open, so its generation task is never destroyed"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = [
+    "static_routes::tests::expect_the_pending_static_render::to_releases_the_owner_when_its_last_waiter_leaves",
+    "static_routes::tests::expect_the_pending_static_render::when_another_waiter_remains::to_completes_for_the_survivor_before_cleanup",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                } else {\n                    Step::Close(Ended::Finished)\n                }\n"
+replace = "                } else {\n                    Step::Stay(Poll::Pending)\n                }\n"
