@@ -159,8 +159,10 @@ The shared stands are modules of `tests/support/`; the documentation of a
 stand states what it delivers and what it refuses. Choose the stand by the
 property under test. `call` of `tests/support/http.rs` delivers a
 request to a service in process and returns the response as data; a request
-has no version and no framing there. A property of the bytes of HTTP/1, such
-as the version, the framing, a target that does not parse, the order of the
+has no version and no framing there. A spec that observes a header field
+reads it with the readers of that module, which give every line of the
+field, each read from its bytes. A property of the bytes of HTTP/1, such as
+the version, the framing, a target that does not parse, the order of the
 header names or the end of a connection, takes a peer of
 `tests/support/wire.rs`: `MemoryPeer` without a port or a kernel, `TcpPeer`
 when the property is how a real connection ends. `tests/support/h2.rs` is the

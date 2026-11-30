@@ -1,0 +1,12 @@
+about = "the readers of all lines of a header map and of a head of the test support order the lines of one name by their values"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_lines_of_a_head::to_are_by_name_and_in_their_order_within_a_name",
+    "expect_the_lines_of_a_header_map::to_are_by_name_and_in_their_order_within_a_name",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "    lines.sort_by(|(left, _), (right, _)| left.cmp(right));\n"
+replace = "    lines.sort();\n"

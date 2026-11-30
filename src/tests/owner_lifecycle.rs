@@ -297,11 +297,7 @@ fn cache_control_directives() -> Vec<String> {
             ready_body,
         )
         .await;
-        response
-            .headers()
-            .get_all(header::CACHE_CONTROL)
-            .map(|v| v.to_str().unwrap().to_string())
-            .collect()
+        support::http::field_lines(response.headers(), header::CACHE_CONTROL)
     })
 }
 lets_expect! {

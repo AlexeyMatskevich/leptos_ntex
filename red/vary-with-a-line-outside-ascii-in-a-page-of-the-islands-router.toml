@@ -1,0 +1,14 @@
+about = "the Vary of a reply carries a line with a byte outside ASCII after the name of its selector"
+spec = "src/render_specs.rs"
+target = "lib"
+fails = [
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_it_is_the_shell_of_the_file_fallback::when_the_islands_router_header_is_present::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_the_islands_router_header_is_present::to_names_islands_router",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n"
+replace = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n        headers.append(header::VARY, HeaderValue::from_bytes(b\"\\x80\").unwrap());\n"

@@ -1,0 +1,27 @@
+about = "the readers of a header field of the test support read only the first line of the field"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_field_read_from_a_header_map::when_the_field_has_two_lines::to_joins_their_values_by_a_line_feed_in_their_order",
+    "expect_the_field_read_from_a_header_map::when_the_field_has_two_lines::when_they_come_in_the_other_order::to_joins_them_in_that_order",
+    "expect_the_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_joins_it_as_a_replacement_character",
+    "expect_the_lines_of_a_field_read_from_a_header_map::when_the_field_has_two_lines::to_are_both_in_their_order",
+    "expect_the_lines_of_a_field_read_from_a_header_map::when_the_field_has_two_lines::when_they_come_in_the_other_order::to_are_both_in_that_order",
+    "expect_the_lines_of_a_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_keep_it_as_a_replacement_character",
+    "expect_the_members_of_a_list_field_read_from_a_header_map::when_the_field_has_two_lines::to_are_the_elements_of_both_in_their_order",
+    "expect_the_members_of_a_list_field_read_from_a_header_map::when_the_field_has_two_lines::when_they_come_in_the_other_order::to_are_the_elements_of_both_in_that_order",
+    "expect_the_members_of_a_list_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_keep_it_as_a_replacement_character",
+    "expect_the_field_read_from_a_head::when_the_field_has_two_lines::to_joins_their_values_by_a_line_feed_in_their_order",
+    "expect_the_field_read_from_a_head::when_the_field_has_two_lines::when_they_come_in_the_other_order::to_joins_them_in_that_order",
+    "expect_the_field_read_from_a_head::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_joins_it_as_a_replacement_character",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        .get_all(name.as_ref())\n        .map(|value| text(value.as_bytes()))\n"
+replace = "        .get_all(name.as_ref())\n        .take(1)\n        .map(|value| text(value.as_bytes()))\n"
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        self.values(name).into_iter().map(text).collect()\n"
+replace = "        self.values(name).into_iter().take(1).map(text).collect()\n"

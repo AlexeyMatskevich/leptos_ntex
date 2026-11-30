@@ -1,0 +1,16 @@
+about = "the Vary of a reply carries a line with a byte outside ASCII after the name of its selector"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_vary_after_a_redirect::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::to_names_accept_once",
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::when_the_client_does_not_accept_html::to_names_accept_once",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_accept_is_not_utf8::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_client_does_not_accept_html::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_request_has_no_accept::to_names_accept",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n"
+replace = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n        headers.append(header::VARY, HeaderValue::from_bytes(b\"\\x80\").unwrap());\n"

@@ -135,13 +135,7 @@ fn page_vary(entry: PageEntry, with_header: bool) -> (StatusCode, Vec<String>) {
         }
         let response = test::call_service(&app, request.to_request()).await;
         let status = response.status();
-        let members = response
-            .headers()
-            .get_all(ntex::http::header::VARY)
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(|member| member.trim().to_owned())
-            .collect();
+        let members = support::http::field_members(response.headers(), ntex::http::header::VARY);
         let _ = test::read_body(response).await;
         (status, members)
     })

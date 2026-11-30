@@ -1122,13 +1122,10 @@ fn static_generation(caller_present: bool, request_value: Option<u8>) -> ResultS
         )
         .await;
         assert_eq!(response.status(), ntex::http::StatusCode::OK);
-        let context_header = response
-            .headers()
-            .get("x-context")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
+        let context_header = format!(
+            "{:?}",
+            support::http::field(response.headers(), "x-context")
+        );
         let after_poll = marker();
         let html = test::read_body(response).await;
         assert!(std::str::from_utf8(&html).unwrap().contains("static scope"));
@@ -1146,7 +1143,7 @@ lets_expect! {
         to keeps_generation_scope_after_deferred_pending {
             have(initial) equal(Some(Some(42))),
             have(resumed) equal(Some(Some(42))),
-            have(body) contain("context:Some(42)"),
+            have(body) equal("Some(\"context:Some(42)\")".to_owned()),
             have(caller_after_poll) equal(Some(7)),
             have(caller_after_drop) equal(Some(7)),
             have(cleaned) equal(1)
@@ -1156,7 +1153,7 @@ lets_expect! {
             to keeps_generation_scope_after_deferred_pending {
                 have(initial) equal(Some(Some(42))),
                 have(resumed) equal(Some(Some(42))),
-                have(body) contain("context:Some(42)"),
+                have(body) equal("Some(\"context:Some(42)\")".to_owned()),
                 have(caller_after_poll) equal(None),
                 have(caller_after_drop) equal(None),
                 have(cleaned) equal(1)
@@ -1167,7 +1164,7 @@ lets_expect! {
             to does_not_inherit_caller_context_after_deferred_pending {
                 have(initial) equal(Some(None)),
                 have(resumed) equal(Some(None)),
-                have(body) contain("context:None"),
+                have(body) equal("Some(\"context:None\")".to_owned()),
                 have(caller_after_poll) equal(Some(7)),
                 have(caller_after_drop) equal(Some(7)),
                 have(cleaned) equal(1)

@@ -411,16 +411,10 @@ fn refusal_of(requirement: Requirement) -> Refusal {
 
 /// The status, the reason phrase and the header lines of `response`.
 fn refusal_in(response: &HttpResponse) -> Refusal {
-    let mut lines: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.to_str().unwrap().to_owned()))
-        .collect();
-    lines.sort();
     Refusal {
         status: response.status().as_u16(),
         reason: response.head().reason().to_owned(),
-        lines,
+        lines: crate::tests::support::http::fields(response.headers()),
     }
 }
 

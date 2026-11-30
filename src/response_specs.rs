@@ -118,15 +118,10 @@ fn vary_after_redirect(
             redirect(path);
         }
     });
-    options
+    let parts = options
         .snapshot()
-        .expect("redirect leaves the options open")
-        .headers
-        .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|member| member.trim().to_owned())
-        .collect()
+        .expect("redirect leaves the options open");
+    crate::tests::support::http::field_members(&parts.headers, header::VARY)
 }
 
 lets_expect! {

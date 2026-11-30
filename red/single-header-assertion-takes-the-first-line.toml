@@ -5,5 +5,5 @@ fails = ["expect_an_assertion_over_a_response::when_it_expects_one_line_of_a_hea
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "        let actual = lines(snapshot, name);\n        let wanted: Vec<String>"
-replace = "        let actual: Vec<String> = lines(snapshot, name).into_iter().take(1).collect();\n        let wanted: Vec<String>"
+find = "        let actual = snapshot.head.lines(name);\n        let wanted: Vec<String>"
+replace = "        let actual: Vec<String> = snapshot.head.lines(name).into_iter().take(1).collect();\n        let wanted: Vec<String>"

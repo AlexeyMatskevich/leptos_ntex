@@ -793,11 +793,7 @@ mod tests {
             .snapshot()
             .expect("redirect leaves the options open");
         RedirectOutcome {
-            location: parts
-                .headers
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            location: crate::tests::support::http::field(&parts.headers, header::LOCATION),
             status: parts.status,
             redirect_header_present: parts
                 .headers

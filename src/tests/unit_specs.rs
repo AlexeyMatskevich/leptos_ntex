@@ -342,12 +342,7 @@ fn response_parts_header_values(inserts: &[&str]) -> Vec<String> {
     for value in inserts {
         parts.insert_header(name.clone(), header::HeaderValue::from_str(value).unwrap());
     }
-    parts
-        .headers
-        .get_all(&name)
-        .filter_map(|value| value.to_str().ok())
-        .map(str::to_string)
-        .collect()
+    support::http::field_lines(&parts.headers, &name)
 }
 
 lets_expect! {
@@ -622,11 +617,7 @@ fn after_redirect(target: &str) -> (StatusCode, Option<String>) {
     let mut response = server_fn_text_response();
     server_fn::response::Res::redirect(&mut response, target);
     let response = response.take();
-    let location = response
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let location = support::http::field(response.headers(), header::LOCATION);
     (response.status(), location)
 }
 
@@ -636,12 +627,7 @@ fn after_content_type(value: &str) -> Option<String> {
     let _scope = crate::RequestScope::new();
     let mut response = server_fn_text_response();
     server_fn::response::Res::content_type(&mut response, value);
-    response
-        .take()
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
+    support::http::field(response.take().headers(), header::CONTENT_TYPE)
 }
 
 // The refused contexts hold values that `HeaderValue::from_str` refuses: a

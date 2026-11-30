@@ -6,14 +6,16 @@
 //! `request` writes a call as bytes. [`answered_to_a_body`] observes what a
 //! service in process took of a body by the time it answered, and after, and
 //! whether anything still holds that body once the response is read.
+//! [`field`], [`field_lines`], [`field_members`] and [`fields`] read the
+//! header fields of a map, each line from its bytes.
 
-use std::{cell::Cell, collections::BTreeMap, rc::Rc, task::Poll};
+use std::{cell::Cell, rc::Rc, task::Poll};
 
 use futures::stream;
 use lets_expect::{AssertionError, AssertionResult};
 use ntex::{
     http::{
-        Method, Payload, Request, Response,
+        HeaderMap, Method, Payload, Request, Response,
         header::{HeaderName, HeaderValue},
     },
     service::Pipeline,
@@ -110,6 +112,87 @@ impl Head {
             .map(|(_, value)| value.as_slice())
             .collect()
     }
+
+    /// The values of the lines of `name`, in order, each read from its
+    /// bytes, with invalid UTF-8 replaced.
+    pub fn lines(&self, name: &str) -> Vec<String> {
+        self.values(name).into_iter().map(text).collect()
+    }
+
+    /// The lines of `name`, read as [`Head::lines`] reads them: `None`
+    /// without a line, the value of its one line, or the values of its
+    /// lines joined by a line feed, which no field value holds.
+    pub fn field(&self, name: &str) -> Option<String> {
+        joined(self.lines(name))
+    }
+
+    /// Each line of the head, ordered and read as [`fields`] orders and
+    /// reads the lines of a map.
+    pub fn fields(&self) -> Vec<(String, String)> {
+        texts(by_name(self.headers.clone()))
+    }
+}
+
+/// The values of the lines of `name` in `headers`, in order, each read from
+/// its bytes, with invalid UTF-8 replaced.
+pub fn field_lines(headers: &HeaderMap, name: impl AsRef<str>) -> Vec<String> {
+    headers
+        .get_all(name.as_ref())
+        .map(|value| text(value.as_bytes()))
+        .collect()
+}
+
+/// The lines of `name` in `headers`, read and joined as [`Head::field`]
+/// reads and joins them.
+pub fn field(headers: &HeaderMap, name: impl AsRef<str>) -> Option<String> {
+    joined(field_lines(headers, name))
+}
+
+/// The comma-separated elements of all lines of `name` in `headers`, read
+/// as [`field_lines`] reads them, in order, with the spaces and tabs around
+/// them removed. An empty element is the member `""`.
+pub fn field_members(headers: &HeaderMap, name: impl AsRef<str>) -> Vec<String> {
+    split_members(&field_lines(headers, name))
+}
+
+/// Each line of `headers`: its name and the value read as [`field_lines`]
+/// reads it. The names are in byte order, and the lines of one name keep
+/// their order.
+pub fn fields(headers: &HeaderMap) -> Vec<(String, String)> {
+    texts(by_name(header_lines(headers)))
+}
+
+/// The text of `value`, read from its bytes, with invalid UTF-8 replaced.
+pub fn value_text(value: &HeaderValue) -> String {
+    text(value.as_bytes())
+}
+
+/// `None` without a line, the one line, or the lines joined by a line feed.
+fn joined(lines: Vec<String>) -> Option<String> {
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `lines` with the names in byte order and the lines of one name in their
+/// order.
+fn by_name(mut lines: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    lines.sort_by(|(left, _), (right, _)| left.cmp(right));
+    lines
+}
+
+/// `lines` in their order, each value read from its bytes.
+fn texts(lines: Vec<(String, Vec<u8>)>) -> Vec<(String, String)> {
+    lines
+        .into_iter()
+        .map(|(name, value)| (name, text(&value)))
+        .collect()
+}
+
+/// Each line of `headers`: its name and the bytes of its value.
+fn header_lines(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect()
 }
 
 /// A complete response.
@@ -272,17 +355,7 @@ where
 async fn snapshot(response: Response) -> Snapshot {
     let status = response.status().as_u16();
     let reason = response.head().reason().to_owned();
-    let mut by_name = BTreeMap::<String, Vec<Vec<u8>>>::new();
-    for (name, value) in response.headers() {
-        by_name
-            .entry(name.as_str().to_owned())
-            .or_default()
-            .push(value.as_bytes().to_vec());
-    }
-    let headers = by_name
-        .into_iter()
-        .flat_map(|(name, values)| values.into_iter().map(move |value| (name.clone(), value)))
-        .collect();
+    let headers = by_name(header_lines(response.headers()));
     let body = read_body(response).await.to_vec();
     Snapshot {
         head: Head {
@@ -330,7 +403,7 @@ pub fn have_header(
     expected: Option<&'static str>,
 ) -> impl Fn(&Snapshot) -> AssertionResult {
     move |snapshot| {
-        let actual = lines(snapshot, name);
+        let actual = snapshot.head.lines(name);
         let wanted: Vec<String> = expected.iter().map(|value| (*value).to_owned()).collect();
         verdict(actual == wanted, || {
             format!("expected {name}: {expected:?}, got the lines {actual:?}")
@@ -344,7 +417,7 @@ pub fn have_header_lines(
     expected: &'static [&'static str],
 ) -> impl Fn(&Snapshot) -> AssertionResult {
     move |snapshot| {
-        let actual = lines(snapshot, name);
+        let actual = snapshot.head.lines(name);
         verdict(actual == expected, || {
             format!("expected the lines of {name} {expected:?}, got {actual:?}")
         })
@@ -416,12 +489,8 @@ pub fn have_field_names(
 /// Fails the leaf through `super::runtime::fail` when a non-empty element
 /// is not a token.
 fn members(snapshot: &Snapshot, name: &str) -> Vec<String> {
-    let values = lines(snapshot, name);
-    let members: Vec<String> = values
-        .iter()
-        .flat_map(|line| line.split(','))
-        .map(|member| member.trim_matches([' ', '\t']).to_owned())
-        .collect();
+    let values = snapshot.head.lines(name);
+    let members = split_members(&values);
     if !members
         .iter()
         .all(|member| member.is_empty() || is_token(member))
@@ -431,6 +500,16 @@ fn members(snapshot: &Snapshot, name: &str) -> Vec<String> {
         ));
     }
     members
+}
+
+/// The comma-separated elements of `lines`, in order, with the spaces and
+/// tabs around them removed.
+fn split_members(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .flat_map(|line| line.split(','))
+        .map(|member| member.trim_matches([' ', '\t']).to_owned())
+        .collect()
 }
 
 /// The body is `expected`.
@@ -473,9 +552,4 @@ fn is_token(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-}
-
-/// The values of the lines of `name`, as text.
-fn lines(snapshot: &Snapshot, name: &str) -> Vec<String> {
-    snapshot.head.values(name).into_iter().map(text).collect()
 }

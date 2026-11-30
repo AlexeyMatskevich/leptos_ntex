@@ -1,0 +1,16 @@
+about = "the response of a server function carries a second Content-Type line after the media type it was given"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "server_fn_values::expect_each_operation_on_a_value_of_a_server_function::to_gives_the_value_on_its_origin_while_its_scope_is_open_and_otherwise_the_error_without_a_panic_destroying_it_once_on_its_origin",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        .insert(header::CONTENT_TYPE, content_type);\n    NtexServerResponse::try_new(response)"
+replace = "        .insert(header::CONTENT_TYPE, content_type);\n    response\n        .headers_mut()\n        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n    NtexServerResponse::try_new(response)"
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "                        .insert(header::CONTENT_TYPE, content_type)\n                });\n"
+replace = "                        .insert(header::CONTENT_TYPE, content_type);\n                    native\n                        .headers_mut()\n                        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n                });\n"

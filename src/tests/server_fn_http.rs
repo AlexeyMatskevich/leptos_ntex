@@ -898,11 +898,7 @@ fn redirect_parts(path: &'static str, accept: &[&[u8]]) -> (Option<StatusCode>, 
             .expect("redirect leaves the options open");
         (
             parts.status,
-            parts
-                .headers
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            support::http::field(&parts.headers, header::LOCATION),
         )
     })
 }

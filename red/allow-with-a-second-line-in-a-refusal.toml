@@ -1,0 +1,22 @@
+about = "a 405 of the adapter carries a second Allow line, TRACE, after the methods it allows"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_method_is_not_one_that_the_adapter_answers_at_the_path::to_is_an_empty_405_that_allows_those_methods",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_server_functions_at_the_path_take_other_methods::to_is_a_405_that_allows_their_methods",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "                .header(header::ALLOW, allow_field(allow))\n                .body(format!(\n"
+replace = "                .header(header::ALLOW, allow_field(allow))\n                .header(header::ALLOW, \"TRACE\")\n                .body(format!(\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                .header(header::ALLOW, allow_field(allow))\n                .build(),\n"
+replace = "                .header(header::ALLOW, allow_field(allow))\n                .header(header::ALLOW, \"TRACE\")\n                .build(),\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                        response.header(header::ALLOW, \"GET\");\n"
+replace = "                        response.header(header::ALLOW, \"GET\");\n                        response.header(header::ALLOW, \"TRACE\");\n"

@@ -2069,8 +2069,8 @@ mod server_fn_values {
             Ok(response) => format!(
                 "Ok({} {:?} {:?})",
                 response.status().as_u16(),
-                response.headers().get(header::LOCATION),
-                response.headers().get(header::CONTENT_TYPE)
+                support::http::field(response.headers(), header::LOCATION),
+                support::http::field(response.headers(), header::CONTENT_TYPE)
             ),
             Err(error) => format!("Err({error:?})"),
         }

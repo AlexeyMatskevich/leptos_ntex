@@ -943,10 +943,7 @@ async fn answer_beside_the_file_fallback(
         .to_request();
     let response = test::call_service(&app, request).await;
     let status = response.status().as_u16();
-    let allow = response
-        .headers()
-        .get(header::ALLOW)
-        .map(|value| value.to_str().unwrap().to_owned());
+    let allow = crate::tests::support::http::field(response.headers(), header::ALLOW);
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     let answer = if body.contains(PAGE) {
         Answer::Page

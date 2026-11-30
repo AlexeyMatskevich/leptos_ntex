@@ -1,0 +1,11 @@
+about = "redirect leaves a second Location line after the target in the response options"
+spec = "tests/request_access.rs"
+target = "request_access"
+fails = [
+    "expect_managed_request_redirect::to_preserves_the_html_redirect_contract",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        res.insert_header(header::LOCATION, location);\n"
+replace = "        res.insert_header(header::LOCATION, location);\n        res.append_header(header::LOCATION, HeaderValue::from_static(\"/second\"));\n"

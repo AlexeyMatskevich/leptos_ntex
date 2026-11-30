@@ -251,10 +251,7 @@ async fn answers(
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .to_request();
         let response = test::call_service(&app, request).await;
-        let allow = response
-            .headers()
-            .get(ntex::http::header::ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         answers.push((method, response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
@@ -399,10 +396,7 @@ async fn resource_answers(
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .to_request();
         let response = test::call_service(&app, request).await;
-        let allow = response
-            .headers()
-            .get(ntex::http::header::ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         answers.push((method, response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
@@ -532,10 +526,7 @@ async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<S
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .to_request();
         let response = test::call_service(&app, request).await;
-        let allow = response
-            .headers()
-            .get(ntex::http::header::ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         answers.push((method, response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
@@ -657,11 +648,7 @@ async fn on_one_connection(
         answers.push(OnTheConnection {
             sent,
             status: response.head.status,
-            allow: response
-                .head
-                .values("allow")
-                .first()
-                .map(|value| String::from_utf8_lossy(value).into_owned()),
+            allow: response.head.field("allow"),
             body: match response.body {
                 wire::Body::Complete(body) => String::from_utf8_lossy(&body).into_owned(),
                 wire::Body::Forbidden => String::new(),
@@ -817,10 +804,7 @@ async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16, Option<St
             .method(method)
             .to_request();
         let response = test::call_service(&app, request).await;
-        let allow = response
-            .headers()
-            .get(ntex::http::header::ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         answers.push((response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
@@ -1014,10 +998,7 @@ async fn mounted_answers(mount: Mount, default: ApplicationDefault) -> Vec<Mount
             .to_request();
         let response = test::call_service(&app, request).await;
         let status = response.status().as_u16();
-        let allow = response
-            .headers()
-            .get(ntex::http::header::ALLOW)
-            .map(|value| value.to_str().unwrap().to_owned());
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         let body = test::read_body(response).await;
         answers.push((name, status, allow, !body.is_empty()));
     }

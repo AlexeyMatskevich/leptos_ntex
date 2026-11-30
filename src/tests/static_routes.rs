@@ -405,43 +405,31 @@ async fn static_requests(
         let before = count.load(std::sync::atomic::Ordering::Relaxed);
         let response = test::call_service(&app, req.to_request()).await;
         let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
-        let value = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
+        let headers = response.headers();
         let status = response.status();
-        let content_type = value(header::CONTENT_TYPE);
-        let content_length = value(header::CONTENT_LENGTH);
-        let encoding = value(header::CONTENT_ENCODING);
-        let transfer = value(header::TRANSFER_ENCODING);
-        let content_range = value(header::CONTENT_RANGE);
-        let ranges = value(header::ACCEPT_RANGES);
-        let etag = value(header::ETAG);
-        let modified = value(header::LAST_MODIFIED);
-        let marker = value(header::HeaderName::from_static(
-            if matches!(request.kind, StaticAppKind::Framing) {
+        let content_type = support::http::field(headers, header::CONTENT_TYPE);
+        let content_length = support::http::field(headers, header::CONTENT_LENGTH);
+        let encoding = support::http::field(headers, header::CONTENT_ENCODING);
+        let transfer = support::http::field(headers, header::TRANSFER_ENCODING);
+        let content_range = support::http::field(headers, header::CONTENT_RANGE);
+        let ranges = support::http::field(headers, header::ACCEPT_RANGES);
+        let etag = support::http::field(headers, header::ETAG);
+        let modified = support::http::field(headers, header::LAST_MODIFIED);
+        let marker = support::http::field(
+            headers,
+            header::HeaderName::from_static(if matches!(request.kind, StaticAppKind::Framing) {
                 "x-custom-marker"
             } else {
                 "x-static-cache"
-            },
-        ));
-        let location = value(header::LOCATION);
-        let vary = value(header::VARY);
-        let unknown_content = value(header::HeaderName::from_static("content-x-unknown"));
-        let mut fields: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                )
-            })
-            .collect();
-        fields.sort_by(|(left, _), (right, _)| left.cmp(right));
+            }),
+        );
+        let location = support::http::field(headers, header::LOCATION);
+        let vary = support::http::field(headers, header::VARY);
+        let unknown_content = support::http::field(
+            headers,
+            header::HeaderName::from_static("content-x-unknown"),
+        );
+        let fields = support::http::fields(headers);
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         observed.push(StaticObservation {
             status,
@@ -1006,13 +994,7 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
     let statuses = vec![first.status(), second.status(), third.status()];
     let headers = [&first, &second, &third]
         .into_iter()
-        .map(|response| {
-            response
-                .headers()
-                .get("x-static-cache")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        })
+        .map(|response| support::http::field(response.headers(), "x-static-cache"))
         .collect();
     RepeatedStaticObservation {
         statuses,
@@ -2887,7 +2869,8 @@ struct ObservedRequest {
     query: String,
     /// The query of the URL that the Leptos router of the page reads.
     search: String,
-    /// Each header line as `(name, value)`, sorted.
+    /// Each header line as `(name, value)`, as `support::http::fields`
+    /// lists them.
     headers: Vec<(String, String)>,
     /// The scheme that ntex resolves for the request.
     scheme: String,
@@ -2914,18 +2897,7 @@ fn StaticRequestApp(seen: std::sync::Arc<std::sync::Mutex<Vec<ObservedRequest>>>
                                 .get_untracked();
                             let observed = expect_context::<crate::Request>()
                                 .with(|request| {
-                                    let mut headers = request
-                                        .headers()
-                                        .iter()
-                                        .map(|(name, value)| {
-                                            (
-                                                name.as_str().to_owned(),
-                                                String::from_utf8_lossy(value.as_bytes())
-                                                    .into_owned(),
-                                            )
-                                        })
-                                        .collect::<Vec<_>>();
-                                    headers.sort();
+                                    let headers = support::http::fields(request.headers());
                                     ObservedRequest {
                                         method: request.method().as_str().to_owned(),
                                         path: request.path().to_owned(),

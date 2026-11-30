@@ -108,10 +108,7 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
         let status = response.status();
-        let selected_header = response
-            .headers()
-            .get("x-saved-representation")
-            .map(|value| value.to_str().unwrap().to_owned());
+        let selected_header = support::http::field(response.headers(), "x-saved-representation");
         let body = test::read_body(response).await.to_vec();
         let html = match std::fs::read(root.join(format!("{segment}.html"))) {
             Ok(contents) => Some(contents),
@@ -421,10 +418,7 @@ mod metadata_namespace {
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
             let status = response.status();
-            let revision = response
-                .headers()
-                .get("x-namespace-revision")
-                .map(|value| value.to_str().unwrap().to_owned());
+            let revision = support::http::field(response.headers(), "x-namespace-revision");
             let body = test::read_body(response).await.to_vec();
             ResponseObservation {
                 namespace,

@@ -187,7 +187,7 @@ impl Drop for ContextFixture {
     }
 }
 
-fn contextual_redirect(access: Access) -> (Option<StatusCode>, String, bool) {
+fn contextual_redirect(access: Access) -> (Option<StatusCode>, Option<String>, bool) {
     let fixture = ContextFixture::new(access, Context::TheRequest);
     fixture.run(access, || redirect("/target"));
     let parts = fixture
@@ -196,13 +196,7 @@ fn contextual_redirect(access: Access) -> (Option<StatusCode>, String, bool) {
         .expect("redirect leaves the options open");
     (
         parts.status,
-        parts
-            .headers
-            .get(header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned(),
+        support::http::field(&parts.headers, header::LOCATION),
         parts.headers.contains_key("serverfnredirect"),
     )
 }
@@ -275,18 +269,18 @@ lets_expect! {
     expect(contextual_redirect(access)) as managed_request_redirect {
         let access = Access::Active;
         to preserves_the_html_redirect_contract {
-            equal((Some(StatusCode::FOUND), "/target".to_owned(), false))
+            equal((Some(StatusCode::FOUND), Some("/target".to_owned()), false))
         }
         when the_request_scope_is_closed {
             let access = Access::Closed;
             to leaves_the_response_unchanged {
-                equal((Some(StatusCode::ACCEPTED), "/initial".to_owned(), false))
+                equal((Some(StatusCode::ACCEPTED), Some("/initial".to_owned()), false))
             }
         }
         when called_on_a_foreign_thread {
             let access = Access::Foreign;
             to leaves_the_response_unchanged {
-                equal((Some(StatusCode::ACCEPTED), "/initial".to_owned(), false))
+                equal((Some(StatusCode::ACCEPTED), Some("/initial".to_owned()), false))
             }
         }
     }

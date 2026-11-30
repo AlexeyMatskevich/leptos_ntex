@@ -157,7 +157,8 @@ fn changed_elsewhere_answer() -> String {
             .to_request();
         let response = test::call_service(&app, request).await;
         let status = response.status().as_u16();
-        let cache_control = response.headers().get(header::CACHE_CONTROL).cloned();
+        let cache_control =
+            crate::tests::support::http::field(response.headers(), header::CACHE_CONTROL);
         (status, cache_control, test::read_body(response).await)
     });
     format!("POST answered {status}, Cache-Control {cache_control:?}, body {body:?}")
@@ -240,7 +241,7 @@ fn redirected(path: &str, contexts: Contexts) -> String {
         .expect("redirect leaves the options open");
     format!(
         "Location {:?}, status {:?}, client redirect header {}",
-        parts.headers.get(header::LOCATION),
+        crate::tests::support::http::field(&parts.headers, header::LOCATION),
         parts.status,
         parts
             .headers
@@ -263,8 +264,8 @@ fn server_fn_response(change: impl FnOnce(&mut crate::NtexServerResponse)) -> St
     format!(
         "status {}, Content-Type {:?}, Location {:?}",
         response.status().as_u16(),
-        response.headers().get(header::CONTENT_TYPE),
-        response.headers().get(header::LOCATION),
+        crate::tests::support::http::field(response.headers(), header::CONTENT_TYPE),
+        crate::tests::support::http::field(response.headers(), header::LOCATION),
     )
 }
 

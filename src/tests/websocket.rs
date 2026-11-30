@@ -197,12 +197,10 @@ async fn selected_protocol(
     let connection = support::runtime::within("the handshake of the client", client.connect())
         .await
         .unwrap();
-    let selected = connection
-        .response()
-        .headers()
-        .get(ntex::http::header::SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let selected = support::http::field(
+        connection.response().headers(),
+        ntex::http::header::SEC_WEBSOCKET_PROTOCOL,
+    );
     connection
         .sink()
         .send(ws::Message::Close(None))
@@ -1044,7 +1042,8 @@ async fn shaped_peer<T: Serving>(
 #[derive(Debug, PartialEq)]
 struct Seen {
     status: u16,
-    /// The header lines of the head other than `date`, ordered.
+    /// The header lines of the head other than `date`, by name, the lines of
+    /// one name in their order.
     lines: Vec<(String, String)>,
     /// The body of an answer that is not `101`.
     body: Vec<u8>,
@@ -1101,14 +1100,12 @@ fn handshake(case: Case) -> Seen {
             case.body,
             Body::SetsAStatus | Body::ReturnsAProbedOutput | Body::WaitsForItsInput
         );
-        let mut lines: Vec<(String, String)> = framed
+        let lines: Vec<(String, String)> = framed
             .head
-            .headers
-            .iter()
+            .fields()
+            .into_iter()
             .filter(|(name, _)| name != "date")
-            .map(|(name, value)| (name.clone(), String::from_utf8_lossy(value).into_owned()))
             .collect();
-        lines.sort();
         let status = framed.head.status;
         let (body, frames, output_dropped_in_its_context) = match (status, probed) {
             (101, true) => (Vec::new(), Vec::new(), None),
@@ -1339,7 +1336,8 @@ fn left(case: Case, transport: Transport, leaving: Leaving, asks: Asks) -> Left 
     })
 }
 
-/// The header lines of the `101` to `support::ws::handshake`, ordered.
+/// The header lines of the `101` to `support::ws::handshake`, by name, the
+/// lines of one name in their order.
 fn handshake_lines() -> Vec<(String, String)> {
     vec![
         ("connection".to_owned(), "upgrade".to_owned()),
@@ -1351,7 +1349,8 @@ fn handshake_lines() -> Vec<(String, String)> {
     ]
 }
 
-/// [`handshake_lines`] with `extra`, ordered.
+/// [`handshake_lines`] with `extra`, by name, the lines of one name in
+/// their order.
 fn handshake_lines_with(extra: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut lines = handshake_lines();
     lines.extend(
@@ -1359,7 +1358,7 @@ fn handshake_lines_with(extra: &[(&str, &str)]) -> Vec<(String, String)> {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
     );
-    lines.sort();
+    lines.sort_by(|(left, _), (right, _)| left.cmp(right));
     lines
 }
 

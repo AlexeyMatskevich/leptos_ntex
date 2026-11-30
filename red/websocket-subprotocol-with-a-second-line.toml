@@ -1,0 +1,11 @@
+about = "the 101 of a websocket function carries a second Sec-WebSocket-Protocol line after the selected protocol"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_configured_subprotocol_response::to_selects_the_matching_valid_protocol",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);\n"
+replace = "            .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);\n        response.headers_mut().append(\n            header::SEC_WEBSOCKET_PROTOCOL,\n            header::HeaderValue::from_static(\"json\"),\n        );\n"

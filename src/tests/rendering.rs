@@ -54,10 +54,7 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
     )
     .await;
     let status = response.status();
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .map(|v| v.to_str().unwrap().to_string());
+    let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
     let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     Page {
         status,
@@ -637,10 +634,7 @@ async fn delivered(
         async move {
             use ntex::http::body::MessageBody;
             let mut response = response.await;
-            let content_type = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .map(|v| v.to_str().unwrap().to_string());
+            let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
             received.borrow_mut().head = Some((response.status(), content_type));
             wake_the_waiting(&received);
             let mut body = response.take_body();
@@ -1009,10 +1003,7 @@ async fn helper_page(helper: Helper) -> Page {
     let app = test::init_service(NtexApp::new().route("/", route)).await;
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
     let status = response.status();
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .map(|v| v.to_str().unwrap().to_string());
+    let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
     let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     Page {
         status,
@@ -1053,10 +1044,7 @@ fn cloned_request_heads() -> [(String, Option<String>, Option<String>); 2] {
         (
             request.uri().path().to_string(),
             request.uri().query().map(|query| query.as_str().to_owned()),
-            request
-                .headers()
-                .get("x-custom")
-                .map(|v| v.to_str().unwrap().to_string()),
+            support::http::field(request.headers(), "x-custom"),
         )
     })
 }
@@ -1216,10 +1204,7 @@ fn prefetch_page_with(
             let response =
                 test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
             let status = response.status();
-            let content_type = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .map(|v| v.to_str().unwrap().to_string());
+            let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
             let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             Page {
                 status,
@@ -1549,10 +1534,7 @@ mod keyed_lists {
             let _ = release.send(());
         }
         let status = response.status();
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .map(|v| v.to_str().unwrap().to_string());
+        let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
         let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         Page {
             status,

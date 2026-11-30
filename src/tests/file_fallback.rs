@@ -4,36 +4,21 @@
 use super::*;
 use crate::tests::support::{
     http::{
-        Call, Snapshot, contain, have_body, have_field_names, have_header, have_header_lines,
-        have_header_members, have_status, omit,
+        Call, Snapshot, contain, field, have_body, have_field_names, have_header,
+        have_header_lines, have_header_members, have_status, omit,
     },
     root::TempRoot,
 };
 use lets_expect::lets_expect;
 use ntex::{
     http::{
-        HeaderMap, Method as HttpMethod, StatusCode,
+        Method as HttpMethod, StatusCode,
         body::{BodySize, MessageBody},
         header,
     },
     web::{App as NtexApp, test},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// The values of the lines of one field, in order, each read from its bytes
-/// lossily and joined by a line feed, or `None` without a line.
-fn joined<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Option<String> {
-    let lines: Vec<String> = values
-        .into_iter()
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-        .collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
-}
-
-/// The lines of the field `name` of `headers`, [`joined`].
-fn field(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
-    joined(headers.get_all(name).map(|value| value.as_bytes()))
-}
 
 /// The route of the adapter that answers a case of [`response_to`].
 enum FileRoute {
@@ -2130,8 +2115,8 @@ mod methods {
                     }
                     None => (support::http::answer(&app, request).await, None),
                 };
-                let allow = joined(answer.head.values("allow"));
-                let content_type = joined(answer.head.values("content-type"));
+                let allow = answer.head.field("allow");
+                let content_type = answer.head.field("content-type");
                 let status = answer.head.status;
                 let body = String::from_utf8(answer.body).unwrap();
                 let content = if body.is_empty() {

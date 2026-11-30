@@ -1,0 +1,29 @@
+about = "the readers of a header field of the test support leave out a line that is not visible ASCII"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_joins_it_as_a_replacement_character",
+    "expect_the_field_read_from_a_header_map::when_its_line_has_a_byte_outside_ascii::to_reads_it_as_a_replacement_character",
+    "expect_the_lines_of_a_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_keep_it_as_a_replacement_character",
+    "expect_the_lines_of_a_field_read_from_a_header_map::when_its_line_has_a_byte_outside_ascii::to_read_it_as_a_replacement_character",
+    "expect_the_members_of_a_list_field_read_from_a_header_map::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_keep_it_as_a_replacement_character",
+    "expect_the_members_of_a_list_field_read_from_a_header_map::when_its_line_has_a_byte_outside_ascii::to_read_it_as_a_replacement_character",
+    "expect_the_lines_of_a_header_map::when_a_line_has_a_byte_outside_ascii::to_read_it_as_a_replacement_character",
+    "expect_the_field_read_from_a_head::when_the_field_has_two_lines::when_the_second_has_a_byte_outside_ascii::to_joins_it_as_a_replacement_character",
+    "expect_the_field_read_from_a_head::when_its_line_has_a_byte_outside_ascii::to_reads_it_as_a_replacement_character",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        .get_all(name.as_ref())\n        .map(|value| text(value.as_bytes()))\n"
+replace = "        .get_all(name.as_ref())\n        .filter_map(|value| value.to_str().ok().map(str::to_owned))\n"
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        self.values(name).into_iter().map(text).collect()\n"
+replace = "        self.values(name)\n            .into_iter()\n            .filter_map(|value| std::str::from_utf8(value).ok().filter(|text| text.bytes().all(|byte| byte == b'\\t' || (32..127).contains(&byte))).map(str::to_owned))\n            .collect()\n"
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        .map(|(name, value)| (name, text(&value)))\n"
+replace = "        .filter_map(|(name, value)| {\n            let value = &value;\n            std::str::from_utf8(value).ok().filter(|text| text.bytes().all(|byte| byte == b'\\t' || (32..127).contains(&byte))).map(|text| (name, text.to_owned()))\n        })\n"

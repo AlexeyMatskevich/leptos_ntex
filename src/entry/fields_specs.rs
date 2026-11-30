@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::support::http::{field_lines, fields};
 use lets_expect::*;
 use ntex::http::header;
 
@@ -224,10 +225,7 @@ fn reconcile_header(key: header::HeaderName, existing: &[&str], incoming: &[&str
         parts.append_header(key.clone(), header::HeaderValue::from_str(value).unwrap());
     }
     merge(&mut headers, &parts.headers, |_, _| true);
-    headers
-        .get_all(key)
-        .map(|value| value.to_str().unwrap().to_string())
-        .collect()
+    field_lines(&headers, key)
 }
 
 lets_expect! {
@@ -566,12 +564,7 @@ fn merged_beside_another_field(
         parts.append_header(key.clone(), header::HeaderValue::from_str(value).unwrap());
     }
     merge(&mut headers, &parts.headers, |_, _| joins);
-    let mut lines: Vec<(String, String)> = headers
-        .iter()
-        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
-        .collect();
-    lines.sort_by(|left, right| left.0.cmp(&right.0));
-    lines
+    fields(&headers)
 }
 
 // A merge touches only the field that the application set: a field of

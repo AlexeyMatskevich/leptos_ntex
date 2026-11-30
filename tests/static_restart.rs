@@ -161,11 +161,7 @@ async fn child_worker(role: String, root: String) {
                     )
                 };
                 let status = head.status;
-                let values = head
-                    .values("x-isr-value")
-                    .into_iter()
-                    .map(|value| String::from_utf8(value.to_vec()).unwrap())
-                    .collect::<Vec<_>>();
+                let values = head.lines("x-isr-value");
                 let body = String::from_utf8(body).unwrap();
                 emit(
                     json!({"event":"page", "status":status, "values":values, "body":body, "subscriptions":state.subscriptions.load(Ordering::SeqCst)}),

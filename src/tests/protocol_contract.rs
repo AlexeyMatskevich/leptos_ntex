@@ -40,17 +40,9 @@ async fn configured_handshake(configured: Option<&'static str>) -> HandshakeObse
     ))
     .expect("the server takes the handshake");
     let head = peer.response(&call).head;
-    let subprotocol = match head.values("sec-websocket-protocol").as_slice() {
-        [] => None,
-        [value] => Some(String::from_utf8(value.to_vec()).unwrap()),
-        values => panic!(
-            "the fixture reads at most one sec-websocket-protocol line; revisit it for {}",
-            values.len()
-        ),
-    };
     HandshakeObservation {
         status: head.status,
-        subprotocol,
+        subprotocol: head.field("sec-websocket-protocol"),
     }
 }
 
@@ -325,20 +317,12 @@ fn answer_head_to(call: Call, version: Version) -> (Head, bool) {
     })
 }
 
-/// The values of the lines `name` of `head`, as text.
-fn texts(head: &Head, name: &str) -> Vec<String> {
-    head.values(name)
-        .into_iter()
-        .map(|value| String::from_utf8(value.to_vec()).unwrap())
-        .collect()
-}
-
 /// The answer to `shape`, sent to the probed function in memory.
 fn answered(shape: Shape) -> Answer {
     let (head, body_ran) = answer_head(shape);
     Answer {
         status: head.status,
-        versions: texts(&head, "sec-websocket-version"),
+        versions: head.lines("sec-websocket-version"),
         reason: head.reason,
         body_ran,
     }
@@ -369,7 +353,7 @@ fn answered_in(method: &'static str) -> MethodRefusal {
     let (head, body_ran) = answer_head_to(call, Version::Http11);
     MethodRefusal {
         status: head.status,
-        allow: texts(&head, "allow"),
+        allow: head.lines("allow"),
         body_ran,
     }
 }
@@ -396,7 +380,7 @@ fn answered_in_each(methods: &[&'static str]) -> Vec<(&'static str, MethodRefusa
 /// The values of the `connection` lines of the answer to `shape`, sent to
 /// the probed function in memory.
 fn connection_lines(shape: Shape) -> Vec<String> {
-    texts(&answer_head(shape).0, "connection")
+    answer_head(shape).0.lines("connection")
 }
 
 /// The shapes of [`product`] for `versions`, `connections` and `rests`
@@ -934,13 +918,11 @@ struct OnTheWire {
 }
 
 fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
-    let mut lines: Vec<(String, String)> = head
-        .headers
+    let lines = head
+        .fields()
         .into_iter()
         .filter(|(name, _)| name != "date")
-        .map(|(name, value)| (name, String::from_utf8(value).unwrap()))
         .collect();
-    lines.sort();
     OnTheWire {
         status: head.status,
         lines,

@@ -120,7 +120,7 @@ fn named_against(cases: &[Case]) -> Vec<(String, Option<String>)> {
             };
             let named =
                 same_origin_location(Some(&origin), &HeaderValue::from_str(location).unwrap())
-                    .map(|value| value.to_str().unwrap().to_owned());
+                    .map(|value| crate::tests::support::http::value_text(&value));
             (format!("{scheme} {host} <- {location}"), named)
         })
         .collect()

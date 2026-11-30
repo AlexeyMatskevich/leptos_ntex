@@ -3465,6 +3465,38 @@ enum Assertion {
     Omits(&'static str),
 }
 
+/// Header lines in order: a name and the bytes of its value.
+type Lines = &'static [(&'static str, &'static [u8])];
+
+/// A header map with `lines`, appended in order.
+fn map_of(lines: Lines) -> ntex::http::HeaderMap {
+    let mut map = ntex::http::HeaderMap::new();
+    for &(name, value) in lines {
+        map.append(
+            ntex::http::header::HeaderName::from_static(name),
+            ntex::http::header::HeaderValue::from_bytes(value).unwrap(),
+        );
+    }
+    map
+}
+
+/// The head of a response with the status 200 and `lines`.
+fn head_of(lines: Lines) -> Head {
+    Head {
+        status: 200,
+        reason: "OK".to_owned(),
+        headers: lines
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
+            .collect(),
+    }
+}
+
+/// `texts` as owned strings.
+fn owned(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| (*text).to_owned()).collect()
+}
+
 /// The verdict of `assertion` over a response with the status 200, the
 /// header lines `vary: accept`, `vary: accept-encoding, origin`,
 /// `x-one: 1`, `cache-control: no-cache="a, b", private`, `x-empty` without
@@ -4357,6 +4389,199 @@ lets_expect! {
                 let source = ReasonSource::InProcess(None);
                 to is_the_canonical_reason_of_its_status { equal("Bad Request".to_owned()) }
             }
+        }
+    }
+
+    // The readers of a header field give a leaf the lines of the field it
+    // observes: the bytes of each line, read as text, and their number and
+    // order. A header value holds no byte below 32 but the tab, and no 127.
+    expect(http::field(&map_of(lines), "x-a")) as the_field_read_from_a_header_map {
+        let lines: Lines = &[("x-b", b"z"), ("x-a", b"a")];
+        to is_the_value_of_its_one_line { equal(Some("a".to_owned())) }
+        when the_field_has_no_line {
+            let lines: Lines = &[("x-b", b"z")];
+            to is_none { equal(None) }
+        }
+        when the_field_has_two_lines {
+            let lines: Lines = &[("x-a", b"a"), ("x-b", b"z"), ("x-a", b"b")];
+            to joins_their_values_by_a_line_feed_in_their_order { equal(Some("a\nb".to_owned())) }
+            when they_come_in_the_other_order {
+                let lines: Lines = &[("x-a", b"b"), ("x-a", b"a")];
+                to joins_them_in_that_order { equal(Some("b\na".to_owned())) }
+            }
+            when the_second_has_a_byte_outside_ascii {
+                let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+                to joins_it_as_a_replacement_character { equal(Some("a\n\u{fffd}".to_owned())) }
+            }
+        }
+        when its_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to is_the_empty_value { equal(Some(String::new())) }
+        }
+        when its_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a\x80")];
+            to reads_it_as_a_replacement_character { equal(Some("a\u{fffd}".to_owned())) }
+        }
+        when its_line_has_a_tab {
+            let lines: Lines = &[("x-a", b"a\tb")];
+            to keeps_the_tab { equal(Some("a\tb".to_owned())) }
+        }
+    }
+
+    expect(http::field_lines(&map_of(lines), "x-a")) as the_lines_of_a_field_read_from_a_header_map {
+        let lines: Lines = &[("x-b", b"z"), ("x-a", b"a")];
+        to are_its_one_line { equal(owned(&["a"])) }
+        when the_field_has_no_line {
+            let lines: Lines = &[("x-b", b"z")];
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_field_has_two_lines {
+            let lines: Lines = &[("x-a", b"a"), ("x-b", b"z"), ("x-a", b"b")];
+            to are_both_in_their_order { equal(owned(&["a", "b"])) }
+            when they_come_in_the_other_order {
+                let lines: Lines = &[("x-a", b"b"), ("x-a", b"a")];
+                to are_both_in_that_order { equal(owned(&["b", "a"])) }
+            }
+            when the_second_has_a_byte_outside_ascii {
+                let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+                to keep_it_as_a_replacement_character { equal(owned(&["a", "\u{fffd}"])) }
+            }
+        }
+        when its_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to are_the_empty_line { equal(owned(&[""])) }
+        }
+        when its_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a\x80")];
+            to read_it_as_a_replacement_character { equal(owned(&["a\u{fffd}"])) }
+        }
+        when its_line_has_a_tab {
+            let lines: Lines = &[("x-a", b"a\tb")];
+            to keep_the_tab { equal(owned(&["a\tb"])) }
+        }
+    }
+
+    expect(http::field_members(&map_of(lines), "x-a")) as the_members_of_a_list_field_read_from_a_header_map {
+        let lines: Lines = &[("x-b", b"z"), ("x-a", b"a, b")];
+        to are_the_elements_of_its_line { equal(owned(&["a", "b"])) }
+        when the_field_has_no_line {
+            let lines: Lines = &[("x-b", b"z")];
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_field_has_two_lines {
+            let lines: Lines = &[("x-a", b"a, b"), ("x-b", b"z"), ("x-a", b"c")];
+            to are_the_elements_of_both_in_their_order { equal(owned(&["a", "b", "c"])) }
+            when they_come_in_the_other_order {
+                let lines: Lines = &[("x-a", b"c"), ("x-a", b"a, b")];
+                to are_the_elements_of_both_in_that_order { equal(owned(&["c", "a", "b"])) }
+            }
+            when the_second_has_a_byte_outside_ascii {
+                let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+                to keep_it_as_a_replacement_character { equal(owned(&["a", "\u{fffd}"])) }
+            }
+        }
+        when its_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to are_the_empty_member { equal(owned(&[""])) }
+        }
+        when its_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a\x80")];
+            to read_it_as_a_replacement_character { equal(owned(&["a\u{fffd}"])) }
+        }
+        when its_line_has_tabs {
+            let lines: Lines = &[("x-a", b"a\tb,\tc\t")];
+            to keep_a_tab_inside_a_member_and_remove_those_around_it { equal(owned(&["a\tb", "c"])) }
+        }
+    }
+
+    expect(http::fields(&map_of(lines))) as the_lines_of_a_header_map {
+        let lines: Lines = &[("x-b", b"1"), ("x-a", b"2"), ("x-a", b"1")];
+        to are_by_name_and_in_their_order_within_a_name {
+            equal(vec![
+                ("x-a".to_owned(), "2".to_owned()),
+                ("x-a".to_owned(), "1".to_owned()),
+                ("x-b".to_owned(), "1".to_owned()),
+            ])
+        }
+        when the_map_has_no_line {
+            let lines: Lines = &[];
+            to are_none { equal(Vec::<(String, String)>::new()) }
+        }
+        when a_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to have_the_empty_value { equal(vec![("x-a".to_owned(), String::new())]) }
+        }
+        when a_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+            to read_it_as_a_replacement_character {
+                equal(vec![("x-a".to_owned(), "a".to_owned()), ("x-a".to_owned(), "\u{fffd}".to_owned())])
+            }
+        }
+        when a_line_has_a_tab {
+            let lines: Lines = &[("x-a", b"a\tb")];
+            to keep_the_tab { equal(vec![("x-a".to_owned(), "a\tb".to_owned())]) }
+        }
+    }
+
+    expect(head_of(lines).fields()) as the_lines_of_a_head {
+        let lines: Lines = &[("x-b", b"1"), ("x-a", b"2"), ("x-a", b"1")];
+        to are_by_name_and_in_their_order_within_a_name {
+            equal(vec![
+                ("x-a".to_owned(), "2".to_owned()),
+                ("x-a".to_owned(), "1".to_owned()),
+                ("x-b".to_owned(), "1".to_owned()),
+            ])
+        }
+        when the_head_has_no_line {
+            let lines: Lines = &[];
+            to are_none { equal(Vec::<(String, String)>::new()) }
+        }
+        when a_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to have_the_empty_value { equal(vec![("x-a".to_owned(), String::new())]) }
+        }
+        when a_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+            to read_it_as_a_replacement_character {
+                equal(vec![("x-a".to_owned(), "a".to_owned()), ("x-a".to_owned(), "\u{fffd}".to_owned())])
+            }
+        }
+        when a_line_has_a_tab {
+            let lines: Lines = &[("x-a", b"a\tb")];
+            to keep_the_tab { equal(vec![("x-a".to_owned(), "a\tb".to_owned())]) }
+        }
+    }
+
+    expect(head_of(lines).field("x-a")) as the_field_read_from_a_head {
+        let lines: Lines = &[("x-b", b"z"), ("x-a", b"a")];
+        to is_the_value_of_its_one_line { equal(Some("a".to_owned())) }
+        when the_field_has_no_line {
+            let lines: Lines = &[("x-b", b"z")];
+            to is_none { equal(None) }
+        }
+        when the_field_has_two_lines {
+            let lines: Lines = &[("x-a", b"a"), ("x-b", b"z"), ("x-a", b"b")];
+            to joins_their_values_by_a_line_feed_in_their_order { equal(Some("a\nb".to_owned())) }
+            when they_come_in_the_other_order {
+                let lines: Lines = &[("x-a", b"b"), ("x-a", b"a")];
+                to joins_them_in_that_order { equal(Some("b\na".to_owned())) }
+            }
+            when the_second_has_a_byte_outside_ascii {
+                let lines: Lines = &[("x-a", b"a"), ("x-a", b"\x80")];
+                to joins_it_as_a_replacement_character { equal(Some("a\n\u{fffd}".to_owned())) }
+            }
+        }
+        when its_line_is_empty {
+            let lines: Lines = &[("x-a", b"")];
+            to is_the_empty_value { equal(Some(String::new())) }
+        }
+        when its_line_has_a_byte_outside_ascii {
+            let lines: Lines = &[("x-a", b"a\x80")];
+            to reads_it_as_a_replacement_character { equal(Some("a\u{fffd}".to_owned())) }
+        }
+        when its_line_has_a_tab {
+            let lines: Lines = &[("x-a", b"a\tb")];
+            to keeps_the_tab { equal(Some("a\tb".to_owned())) }
         }
     }
 

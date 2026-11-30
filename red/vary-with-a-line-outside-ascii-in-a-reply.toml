@@ -1,0 +1,33 @@
+about = "the Vary of a reply carries a line with a byte outside ASCII after the name of its selector"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_a_precondition_fails::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_a_precondition_fails::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_no_range_is_in_the_file::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_no_range_is_in_the_file::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_the_file_cannot_be_read::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_the_file_cannot_be_read::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::to_names_the_selector",
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::when_another_field_is_named::to_names_the_selector_after_it",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::to_appends_accept_encoding_once",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_a_line_has_a_character_outside_ascii::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_a_line_has_a_character_outside_ascii::when_the_line_is_a_wildcard::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_a_line_is_not_utf_8::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_the_existing_vary_value_is_empty::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_a_reply_selected_by_accept_encoding::when_the_existing_vary_value_is_whitespace_only::to_still_appends_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_406::to_names_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_406::when_the_application_named_another_field::to_names_accept_encoding_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::to_names_islands_router",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_another_field::to_names_islands_router_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::to_names_accept",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::to_names_accept_and_referer",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_accept::to_names_accept_once_and_referer_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_another_field::to_names_accept_and_referer_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_the_application_named_referer::to_names_accept_after_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n"
+replace = "        headers.append(header::VARY, HeaderValue::from_static(selector.name()));\n        headers.append(header::VARY, HeaderValue::from_bytes(b\"\\x80\").unwrap());\n"

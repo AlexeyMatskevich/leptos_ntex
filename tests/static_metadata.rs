@@ -218,11 +218,7 @@ fn response_data(head: &Head, body: Vec<u8>) -> ResponseData {
             .into_iter()
             .map(<[u8]>::to_vec)
             .collect(),
-        repeated: head
-            .values("x-static-value")
-            .into_iter()
-            .map(|value| String::from_utf8(value.to_vec()).unwrap())
-            .collect(),
+        repeated: head.lines("x-static-value"),
         body,
     }
 }
@@ -1016,12 +1012,22 @@ mod revalidation {
     async fn answer(
         app: &ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
         request: test::TestRequest,
-    ) -> (StatusCode, Option<header::HeaderValue>) {
+    ) -> (StatusCode, Tag) {
         let response = test::call_service(app, request.uri("/page").to_request()).await;
         let status = response.status();
-        let tag = response.headers().get(header::ETAG).cloned();
+        let tag = Tag {
+            carried: response.headers().get(header::ETAG).cloned(),
+            field: support::http::field(response.headers(), header::ETAG),
+        };
         let _ = test::read_body(response).await;
         (status, tag)
+    }
+
+    /// The `ETag` of an answer: the value that a next request carries, and
+    /// the field as `support::http::field` reads it.
+    struct Tag {
+        carried: Option<header::HeaderValue>,
+        field: Option<String>,
     }
 
     /// The pair that a render of `/page` with `body` publishes, in a site
@@ -1195,7 +1201,7 @@ mod revalidation {
             carrying(
                 test::TestRequest::default().method(method),
                 header::IF_NONE_MATCH,
-                &earlier,
+                &earlier.carried,
             ),
         )
         .await;
@@ -1204,18 +1210,22 @@ mod revalidation {
             carrying(
                 test::TestRequest::default().header(header::RANGE, "bytes=0-3"),
                 header::IF_RANGE,
-                &earlier,
+                &earlier.carried,
             ),
         )
         .await;
         let (repeated, _) = answer(
             &app,
-            carrying(test::TestRequest::default(), header::IF_NONE_MATCH, &tag),
+            carrying(
+                test::TestRequest::default(),
+                header::IF_NONE_MATCH,
+                &tag.carried,
+            ),
         )
         .await;
         Revalidation {
             conditional,
-            same_tag: tag.is_some() && tag == earlier,
+            same_tag: tag.field.is_some() && tag.field == earlier.field,
             ranged,
             repeated,
             renders: renders.load(Ordering::Relaxed),

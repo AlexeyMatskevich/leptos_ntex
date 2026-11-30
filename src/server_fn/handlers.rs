@@ -613,7 +613,7 @@ mod tests {
             Some(&example_origin()),
             &HeaderValue::from_str(value).unwrap(),
         )
-        .and_then(|v| v.to_str().ok().map(str::to_owned))
+        .map(|value| crate::tests::support::http::value_text(&value))
     }
 
     lets_expect! {
@@ -713,7 +713,7 @@ mod tests {
     // leaf below builds it from bytes.
     fn same_origin_from_header(value: HeaderValue) -> Option<String> {
         same_origin_location(Some(&example_origin()), &value)
-            .and_then(|v| v.to_str().ok().map(str::to_owned))
+            .map(|value| crate::tests::support::http::value_text(&value))
     }
 
     lets_expect! {

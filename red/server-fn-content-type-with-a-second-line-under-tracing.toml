@@ -1,0 +1,17 @@
+about = "the response of a server function carries a second Content-Type line after the media type it was given"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_the_outcome_of_each_site_under_tracing::to_is_what_the_site_gives_its_caller",
+    "tests::diagnostic_sites::expect_the_outcome_of_each_site_under_tracing::when_the_subscriber_panics_in_event::to_is_what_the_site_gives_its_caller",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        .insert(header::CONTENT_TYPE, content_type);\n    NtexServerResponse::try_new(response)"
+replace = "        .insert(header::CONTENT_TYPE, content_type);\n    response\n        .headers_mut()\n        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n    NtexServerResponse::try_new(response)"
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "                        .insert(header::CONTENT_TYPE, content_type)\n                });\n"
+replace = "                        .insert(header::CONTENT_TYPE, content_type);\n                    native\n                        .headers_mut()\n                        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n                });\n"

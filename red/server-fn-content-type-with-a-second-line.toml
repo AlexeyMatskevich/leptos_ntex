@@ -1,0 +1,19 @@
+about = "the response of a server function carries a second Content-Type line after the media type it was given"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_server_function_content_type::to_replaces_the_content_type",
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_delete::to_keeps_the_previous_content_type",
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_line_break::to_keeps_the_previous_content_type",
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_nul::to_keeps_the_previous_content_type",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        .insert(header::CONTENT_TYPE, content_type);\n    NtexServerResponse::try_new(response)"
+replace = "        .insert(header::CONTENT_TYPE, content_type);\n    response\n        .headers_mut()\n        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n    NtexServerResponse::try_new(response)"
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "                        .insert(header::CONTENT_TYPE, content_type)\n                });\n"
+replace = "                        .insert(header::CONTENT_TYPE, content_type);\n                    native\n                        .headers_mut()\n                        .append(header::CONTENT_TYPE, HeaderValue::from_static(\"text/second\"));\n                });\n"

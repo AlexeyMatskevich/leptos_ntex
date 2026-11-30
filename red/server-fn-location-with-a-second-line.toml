@@ -1,0 +1,12 @@
+about = "the redirect of a server function response carries a second Location line after its target"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_server_function_redirect::to_sets_found_and_the_location",
+    "tests::unit_specs::expect_the_server_function_redirect::when_the_target_is_an_absolute_url::to_sets_found_and_the_location",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "                    native.headers_mut().insert(header::LOCATION, path);\n"
+replace = "                    native.headers_mut().insert(header::LOCATION, path);\n                    native\n                        .headers_mut()\n                        .append(header::LOCATION, HeaderValue::from_static(\"/second\"));\n"

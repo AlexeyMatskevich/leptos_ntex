@@ -1,5 +1,6 @@
 use super::*;
 use crate::files::Precompressed;
+use crate::tests::support::http;
 use lets_expect::*;
 
 /// `Sun, 06 Nov 1994 08:49:37 GMT`, the `Last-Modified` of the validators
@@ -781,21 +782,16 @@ fn fields(
         StatusCode::from_u16(base).unwrap(),
         &request,
     )?;
-    let value = |name| {
-        response
-            .headers()
-            .get(name)
-            .map(|value: &HeaderValue| value.to_str().unwrap().to_owned())
-    };
+    let headers = response.headers();
     use ntex::http::body::MessageBody as _;
     Ok(Fields {
         status: response.status().as_u16(),
         etag: response.headers().contains_key(header::ETAG),
-        last_modified: value(header::LAST_MODIFIED),
-        content_type: value(header::CONTENT_TYPE),
-        accept_ranges: value(header::ACCEPT_RANGES),
-        content_range: value(header::CONTENT_RANGE),
-        content_encoding: value(header::CONTENT_ENCODING),
+        last_modified: http::field(headers, header::LAST_MODIFIED),
+        content_type: http::field(headers, header::CONTENT_TYPE),
+        accept_ranges: http::field(headers, header::ACCEPT_RANGES),
+        content_range: http::field(headers, header::CONTENT_RANGE),
+        content_encoding: http::field(headers, header::CONTENT_ENCODING),
         content_disposition: response.headers().contains_key(header::CONTENT_DISPOSITION),
         size: format!("{:?}", response.body().size()),
     })
@@ -1190,10 +1186,7 @@ fn tags_of_one_file() -> (Option<String>, Option<String>) {
     let response = ntex_files::NamedFile::open(&path)
         .unwrap()
         .into_response(&request);
-    let theirs = response
-        .headers()
-        .get(header::ETAG)
-        .map(|value| value.to_str().unwrap().to_owned());
+    let theirs = http::field(response.headers(), header::ETAG);
     (ours, theirs)
 }
 
@@ -1270,10 +1263,7 @@ fn parts_answered_otherwise() -> Vec<String> {
             .map(|response| {
                 (
                     response.status().as_u16(),
-                    response
-                        .headers()
-                        .get(header::CONTENT_RANGE)
-                        .map(|value| value.to_str().unwrap().to_owned()),
+                    http::field(response.headers(), header::CONTENT_RANGE),
                 )
             });
             let expected = Ok((206, Some(format!("bytes {start}-{end}/6"))));
@@ -1358,10 +1348,7 @@ fn named_file_answer(range: &'static str) -> (u16, Option<String>) {
         .into_response(&request);
     (
         response.status().as_u16(),
-        response
-            .headers()
-            .get(header::CONTENT_RANGE)
-            .map(|value| value.to_str().unwrap().to_owned()),
+        http::field(response.headers(), header::CONTENT_RANGE),
     )
 }
 
@@ -1409,16 +1396,11 @@ fn named_file_before_the_epoch() -> (u16, Option<String>, Option<String>) {
     let response = ntex_files::NamedFile::open(&path)
         .unwrap()
         .into_response(&request);
-    let value = |name| {
-        response
-            .headers()
-            .get(name)
-            .map(|value: &HeaderValue| value.to_str().unwrap().to_owned())
-    };
+    let headers = response.headers();
     (
         response.status().as_u16(),
-        value(header::ETAG),
-        value(header::LAST_MODIFIED),
+        http::field(headers, header::ETAG),
+        http::field(headers, header::LAST_MODIFIED),
     )
 }
 
@@ -1431,7 +1413,7 @@ lets_expect! {
 
 /// The `Content-Disposition` of [`respond`] for [`Decision::Full`] of the
 /// six bytes `abcdef` opened for the path `name`, to a GET without header
-/// fields, as UTF-8.
+/// fields, as text.
 fn content_disposition_of(name: &'static str) -> Option<String> {
     let root = crate::tests::support::root::TempRoot::new("content_disposition_of");
     let path = root.join("page.txt");
@@ -1443,11 +1425,8 @@ fn content_disposition_of(name: &'static str) -> Option<String> {
     )
     .unwrap();
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    respond(representation, Decision::Full, StatusCode::OK, &request)
-        .unwrap()
-        .headers()
-        .get(header::CONTENT_DISPOSITION)
-        .map(|value| String::from_utf8(value.as_bytes().to_vec()).unwrap())
+    let response = respond(representation, Decision::Full, StatusCode::OK, &request).unwrap();
+    http::field(response.headers(), header::CONTENT_DISPOSITION)
 }
 
 lets_expect! {

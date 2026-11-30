@@ -1,0 +1,11 @@
+about = "the redirect of a server function response carries a second Location line after its target"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "server_fn_values::expect_each_operation_on_a_value_of_a_server_function::to_gives_the_value_on_its_origin_while_its_scope_is_open_and_otherwise_the_error_without_a_panic_destroying_it_once_on_its_origin",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "                    native.headers_mut().insert(header::LOCATION, path);\n"
+replace = "                    native.headers_mut().insert(header::LOCATION, path);\n                    native\n                        .headers_mut()\n                        .append(header::LOCATION, HeaderValue::from_static(\"/second\"));\n"

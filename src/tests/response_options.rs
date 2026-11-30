@@ -32,7 +32,7 @@ use support::{
     wire::{self, Framing, MemoryPeer, Version},
 };
 
-/// The status and the header lines of parts, in their order.
+/// The status and the header lines of parts, sorted by name.
 type Parts = (Option<u16>, Vec<(String, String)>);
 
 /// The [`Parts`] of the status `status` and the lines `lines`.
@@ -50,16 +50,7 @@ fn parts(status: Option<u16>, lines: &[(&str, &str)]) -> Parts {
 fn parts_of(parts: crate::ResponseParts) -> Parts {
     (
         parts.status.map(|status| status.as_u16()),
-        parts
-            .headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_owned(),
-                    value.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect(),
+        support::http::fields(&parts.headers),
     )
 }
 

@@ -1,9 +1,13 @@
-about = "the snapshot of a response in process lists its header names in reverse order"
+about = "the readers of the test support and the snapshot of a response in process order the header names in reverse"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_the_snapshot_of_a_response_in_process::to_has_its_status_its_header_lines_by_name_and_its_body"]
+fails = [
+    "expect_the_lines_of_a_head::to_are_by_name_and_in_their_order_within_a_name",
+    "expect_the_lines_of_a_header_map::to_are_by_name_and_in_their_order_within_a_name",
+    "expect_the_snapshot_of_a_response_in_process::to_has_its_status_its_header_lines_by_name_and_its_body",
+]
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "    let headers = by_name\n        .into_iter()\n"
-replace = "    let headers = by_name\n        .into_iter()\n        .rev()\n"
+find = "    lines.sort_by(|(left, _), (right, _)| left.cmp(right));\n"
+replace = "    lines.sort_by(|(left, _), (right, _)| right.cmp(left));\n"

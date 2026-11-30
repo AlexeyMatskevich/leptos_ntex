@@ -131,14 +131,8 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
         }
         let second = test::call_service(&app, request.to_request()).await;
         let second_status = second.status();
-        let language = second
-            .headers()
-            .get(header::CONTENT_LANGUAGE)
-            .map(|v| v.to_str().unwrap().to_owned());
-        let location = second
-            .headers()
-            .get(header::CONTENT_LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned());
+        let language = support::http::field(second.headers(), header::CONTENT_LANGUAGE);
+        let location = support::http::field(second.headers(), header::CONTENT_LOCATION);
         let second_body = test::read_body(second).await.to_vec();
         Observation {
             status,

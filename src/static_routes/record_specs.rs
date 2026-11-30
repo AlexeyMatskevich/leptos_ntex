@@ -674,15 +674,9 @@ mod page {
         let before = entries(&root);
         let request = || test::TestRequest::with_uri("/pages/live").to_request();
         let response = test::call_service(&app, request()).await;
-        let field = |name: header::HeaderName| {
-            response
-                .headers()
-                .get(name)
-                .map(|value| value.to_str().unwrap().to_owned())
-        };
         let (marker, location) = (
-            field(header::HeaderName::from_static("x-render")),
-            field(header::LOCATION),
+            crate::tests::support::http::field(response.headers(), "x-render"),
+            crate::tests::support::http::field(response.headers(), header::LOCATION),
         );
         let status = response.status();
         let body = test::read_body(response).await;

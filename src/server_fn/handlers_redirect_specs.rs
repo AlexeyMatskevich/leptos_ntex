@@ -47,10 +47,7 @@ fn settled_for(request: &HttpRequest, status: u16, targets: &[&str]) -> (u16, Op
     }
     let mut response = response.take();
     settle_form_redirect(&mut response, request);
-    let location = response
-        .headers()
-        .get(header::LOCATION)
-        .map(|value| value.to_str().unwrap().to_owned());
+    let location = crate::tests::support::http::field(response.headers(), header::LOCATION);
     (response.status().as_u16(), location)
 }
 
@@ -136,10 +133,7 @@ fn left_without_a_redirect_from_each_status() -> FromEachStatus {
                     .header(header::LOCATION, ELSEWHERE)
                     .build();
             settle_form_redirect(&mut response, &request);
-            let location = response
-                .headers()
-                .get(header::LOCATION)
-                .map(|value| value.to_str().unwrap().to_owned());
+            let location = crate::tests::support::http::field(response.headers(), header::LOCATION);
             (status, (response.status().as_u16(), location))
         })
         .collect()

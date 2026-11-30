@@ -5,7 +5,7 @@ use crate::render::PageSelection;
 use crate::tests::support::{
     self,
     collection::contain_exactly,
-    http::Call,
+    http::{self, Call},
     wire::{self, Framing, MemoryPeer},
 };
 use futures::{StreamExt, channel::oneshot, future::poll_fn};
@@ -464,12 +464,7 @@ fn switching(answered: HeaderMap, set: Option<HeaderMap>) -> Vec<(String, String
         status: None,
         headers,
     });
-    let mut lines: Vec<(String, String)> = switching_fields(&answered, parts)
-        .iter()
-        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
-        .collect();
-    lines.sort_by(|left, right| left.0.cmp(&right.0));
-    lines
+    http::fields(&switching_fields(&answered, parts))
 }
 
 /// `name: value`, as a line of [`switching`].
@@ -577,10 +572,7 @@ fn language_of_a_page_file(
     let response = crate::files::serve(open(), &request, Some(parts)).finish(&request);
     (
         response.status().as_u16(),
-        response
-            .headers()
-            .get(header::CONTENT_LANGUAGE)
-            .map(|value| value.to_str().unwrap().to_owned()),
+        http::field(response.headers(), header::CONTENT_LANGUAGE),
     )
 }
 
@@ -687,17 +679,7 @@ async fn answer_of(kind: RefusalKind) -> Answer {
     let mut response = kind.sample().response(&request);
     let status = response.status().as_u16();
     let reason = response.head().reason;
-    let mut fields = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                value.to_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    fields.sort();
+    let fields = http::fields(response.headers());
     let mut body = response.take_body();
     let mut bytes = Vec::new();
     while let Some(chunk) = poll_fn(|cx| body.poll_next_chunk(cx)).await {
@@ -756,11 +738,7 @@ fn answer_to_a_panic(registered: Registered) -> (u16, bool, Vec<String>) {
     let response = RefusalKind::ApplicationPanic
         .sample()
         .response(&request.to_http_request());
-    let cache_control = response
-        .headers()
-        .get_all(header::CACHE_CONTROL)
-        .map(|value| value.to_str().unwrap_or_default().to_owned())
-        .collect();
+    let cache_control = http::field_lines(response.headers(), header::CACHE_CONTROL);
     (
         response.status().as_u16(),
         crate::PanicResponse::is_answer(&response),
@@ -989,17 +967,7 @@ fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, Stri
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(super::super::Refusal::File { refusal, coding }, Some(parts))
         .finish(&request);
-    let mut fields = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                value.to_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    fields.sort();
+    let fields = http::fields(response.headers());
     (response.status().as_u16(), fields)
 }
 
@@ -1094,17 +1062,10 @@ fn freshness_of_a_refusal(kind: RefusalKind) -> Freshness {
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(kind.sample(), Some(parts)).finish(&request);
-    let lines = |name: &str| {
-        response
-            .headers()
-            .get_all(name)
-            .map(|value| value.to_str().unwrap_or_default().to_owned())
-            .collect::<Vec<_>>()
-    };
     Freshness {
-        cache_control: lines("cache-control"),
+        cache_control: http::field_lines(response.headers(), "cache-control"),
         expires: response.headers().contains_key("expires"),
-        application: lines("x-application"),
+        application: http::field_lines(response.headers(), "x-application"),
     }
 }
 
@@ -1133,18 +1094,6 @@ lets_expect! {
     }
 }
 
-/// The members of the `Vary` of `response`, trimmed, in the order of its
-/// lines.
-fn vary_members(response: &HttpResponse) -> Vec<String> {
-    response
-        .headers()
-        .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|member| member.trim().to_owned())
-        .collect()
-}
-
 /// The variants of [`Refusal`](super::super::Refusal) whose
 /// [`RefusalKind::sample`], a refusal of a file chosen without
 /// `Accept-Encoding` for the variants of a file, gives a response through
@@ -1155,7 +1104,8 @@ fn kinds_varied_by_accept_encoding() -> Vec<RefusalKind> {
         .iter()
         .copied()
         .filter(|kind| {
-            vary_members(&Reply::refused(kind.sample(), None).finish(&request))
+            let response = Reply::refused(kind.sample(), None).finish(&request);
+            http::field_members(response.headers(), header::VARY)
                 .iter()
                 .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
         })
@@ -1174,7 +1124,7 @@ fn vary_of_a_406(context: Option<&'static str>) -> Vec<String> {
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response =
         Reply::refused(super::super::Refusal::NotAcceptable, Some(parts)).finish(&request);
-    vary_members(&response)
+    http::field_members(response.headers(), header::VARY)
 }
 
 lets_expect! {
@@ -1229,7 +1179,7 @@ fn vary_of_a_page(context: Option<&'static str>) -> Vec<String> {
         PageSelection::of(&HeaderMap::new()),
     );
     let response = Reply::page(page, parts_with_vary(context)).finish(&request);
-    vary_members(&response)
+    http::field_members(response.headers(), header::VARY)
 }
 
 #[cfg(all(test, feature = "islands-router"))]
@@ -1307,7 +1257,7 @@ fn vary_of_a_server_fn(chained: Chained, context: Option<&'static str>) -> Vec<S
     };
     let output = crate::server_fn::handlers::ChainOutput::of(response, settled_for);
     let response = Reply::server_fn(output, Some(parts_with_vary(context))).finish(&request);
-    vary_members(&response)
+    http::field_members(response.headers(), header::VARY)
 }
 
 lets_expect! {
@@ -1393,16 +1343,7 @@ fn vary_after_naming_accept_encoding(existing: &'static [&'static [u8]]) -> Vec<
         headers.append(header::VARY, HeaderValue::from_bytes(line).unwrap());
     }
     vary(&mut headers, super::Selector::AcceptEncoding);
-    headers
-        .get_all(header::VARY)
-        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-        .flat_map(|value| {
-            value
-                .split(',')
-                .map(|member| member.trim_matches([' ', '\t']).to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    http::field_members(&headers, header::VARY)
 }
 
 lets_expect! {
@@ -1551,13 +1492,7 @@ fn vary_after_naming_each_selector(lines: Lines) -> Vec<(super::Selector, Vec<St
                 headers.append(header::VARY, HeaderValue::from_static(line));
             }
             vary(&mut headers, selector);
-            let members = headers
-                .get_all(header::VARY)
-                .filter_map(|value| value.to_str().ok())
-                .flat_map(|value| value.split(','))
-                .map(|value| value.trim().to_owned())
-                .collect();
-            (selector, members)
+            (selector, http::field_members(&headers, header::VARY))
         })
         .collect()
 }
@@ -1749,17 +1684,7 @@ fn finished_with_fields(status: u16) -> (u16, Vec<(String, String)>) {
         PageSelection::of(&HeaderMap::new()),
     );
     let response = Reply::page(page, parts).finish(&request);
-    let mut fields = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                value.to_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    fields.sort();
+    let fields = http::fields(response.headers());
     (response.status().as_u16(), fields)
 }
 

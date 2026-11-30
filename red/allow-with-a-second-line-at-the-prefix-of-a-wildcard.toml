@@ -1,0 +1,21 @@
+about = "a 405 of the adapter carries a second Allow line, TRACE, after the methods it allows"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback::when_the_request_is_a_post::to_is_a_405_that_allows_the_methods_of_the_wildcard",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "                .header(header::ALLOW, allow_field(allow))\n                .body(format!(\n"
+replace = "                .header(header::ALLOW, allow_field(allow))\n                .header(header::ALLOW, \"TRACE\")\n                .body(format!(\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                .header(header::ALLOW, allow_field(allow))\n                .build(),\n"
+replace = "                .header(header::ALLOW, allow_field(allow))\n                .header(header::ALLOW, \"TRACE\")\n                .build(),\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                        response.header(header::ALLOW, \"GET\");\n"
+replace = "                        response.header(header::ALLOW, \"GET\");\n                        response.header(header::ALLOW, \"TRACE\");\n"

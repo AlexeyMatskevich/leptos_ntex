@@ -2804,11 +2804,7 @@ mod digest_specs {
             let mut body = String::new();
             file.read_to_string(&mut body)?;
             let parts = parts.ok_or_else(|| io::Error::other("expected generated metadata"))?;
-            let generation = parts
-                .headers
-                .get("x-generation")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
+            let generation = crate::tests::support::http::field(&parts.headers, "x-generation");
             Ok(Some((body, parts.status, generation)))
         })
         .await
