@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "            .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n            .collect();\n"
-replace = "            .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n            .filter(|member| !member.is_empty())\n            .collect();\n"
+find = "        .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n        .collect();\n"
+replace = "        .map(|member| member.trim_matches([' ', '\\t']).to_owned())\n        .filter(|member| !member.is_empty())\n        .collect();\n"

@@ -1,0 +1,16 @@
+about = "have_field_names holds for the expected names of a list field in any order"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_assertion_over_a_response::when_it_expects_the_field_names_of_a_list_field::when_they_are_in_another_order::to_fails_with_the_members",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = """
+                .zip(expected)
+                .all(|(member, wanted)| member.eq_ignore_ascii_case(wanted));
+"""
+replace = """
+                .all(|member| expected.iter().any(|wanted| member.eq_ignore_ascii_case(wanted)));
+"""

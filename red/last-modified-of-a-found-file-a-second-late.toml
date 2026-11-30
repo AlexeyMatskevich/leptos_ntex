@@ -1,0 +1,13 @@
+about = "the Last-Modified of a found file names the second after its time of modification"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::date_ranges::expect_the_date_conditioned_file_range::to_serves_the_requested_bytes",
+    "tests::file_fallback::date_ranges::expect_the_date_conditioned_file_range::when_the_condition_date_is_earlier::to_serves_the_complete_representation",
+    "tests::file_fallback::date_ranges::expect_the_date_conditioned_file_range::when_the_condition_date_is_later::to_serves_the_complete_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "HeaderValue::from_str(&modified.to_string())"
+replace = "HeaderValue::from_str(&HttpDate::from(SystemTime::from(modified) + std::time::Duration::from_secs(1)).to_string())"

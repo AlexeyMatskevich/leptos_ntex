@@ -371,20 +371,7 @@ pub fn have_header_members(
     expected: &'static [&'static str],
 ) -> impl Fn(&Snapshot) -> AssertionResult {
     move |snapshot| {
-        let values = lines(snapshot, name);
-        let mut actual: Vec<String> = values
-            .iter()
-            .flat_map(|line| line.split(','))
-            .map(|member| member.trim_matches([' ', '\t']).to_owned())
-            .collect();
-        if !actual
-            .iter()
-            .all(|member| member.is_empty() || is_token(member))
-        {
-            fail(format!(
-                "the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}"
-            ));
-        }
+        let mut actual = members(snapshot, name);
         let mut wanted: Vec<&str> = expected.to_vec();
         actual.sort();
         wanted.sort_unstable();
@@ -392,6 +379,58 @@ pub fn have_header_members(
             format!("expected the members of {name} {expected:?} in any order, got {actual:?}")
         })
     }
+}
+
+/// The members of the list field `name`, read as [`have_header_members`]
+/// reads them, are the field names `expected`, in this order. A field name
+/// compares without regard to ASCII case (RFC 9110, section 5.1).
+///
+/// The area of this assertion: list fields whose members are field names,
+/// such as `vary` (RFC 9110, section 12.5.5).
+///
+/// # Panics
+///
+/// As [`have_header_members`].
+pub fn have_field_names(
+    name: &'static str,
+    expected: &'static [&'static str],
+) -> impl Fn(&Snapshot) -> AssertionResult {
+    move |snapshot| {
+        let actual = members(snapshot, name);
+        let same = actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(member, wanted)| member.eq_ignore_ascii_case(wanted));
+        verdict(same, || {
+            format!("expected the field names of {name} {expected:?} in this order, got {actual:?}")
+        })
+    }
+}
+
+/// The comma-separated elements of all lines of the list field `name`, in
+/// order, with the spaces and tabs around them removed.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` when a non-empty element
+/// is not a token.
+fn members(snapshot: &Snapshot, name: &str) -> Vec<String> {
+    let values = lines(snapshot, name);
+    let members: Vec<String> = values
+        .iter()
+        .flat_map(|line| line.split(','))
+        .map(|member| member.trim_matches([' ', '\t']).to_owned())
+        .collect();
+    if !members
+        .iter()
+        .all(|member| member.is_empty() || is_token(member))
+    {
+        fail(format!(
+            "the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}"
+        ));
+    }
+    members
 }
 
 /// The body is `expected`.

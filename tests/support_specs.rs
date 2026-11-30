@@ -3459,6 +3459,7 @@ enum Assertion {
     Header(&'static str, Option<&'static str>),
     HeaderLines(&'static str, &'static [&'static str]),
     HeaderMembers(&'static str, &'static [&'static str]),
+    FieldNames(&'static str, &'static [&'static str]),
     Body(&'static str),
     Contains(&'static str),
     Omits(&'static str),
@@ -3496,6 +3497,7 @@ fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
         Assertion::HeaderMembers(name, expected) => {
             http::have_header_members(name, expected)(&snapshot)
         }
+        Assertion::FieldNames(name, expected) => http::have_field_names(name, expected)(&snapshot),
         Assertion::Body(expected) => http::have_body(expected)(&snapshot),
         Assertion::Contains(expected) => http::contain(expected)(&snapshot),
         Assertion::Omits(unexpected) => http::omit(unexpected)(&snapshot),
@@ -4426,6 +4428,38 @@ lets_expect! {
                 let assertion = Assertion::HeaderMembers("x-list", &["a", "b"]);
                 to fails_with_the_empty_member {
                     equal(Ended::Returned(Err(vec!["expected the members of x-list [\"a\", \"b\"] in any order, got [\"\", \"a\", \"b\"]".to_owned()])))
+                }
+            }
+        }
+        when it_expects_the_field_names_of_a_list_field {
+            let assertion = Assertion::FieldNames("vary", &["accept", "accept-encoding", "origin"]);
+            to holds_in_this_order { equal(Ended::Returned(Ok(()))) }
+            when they_are_written_in_another_case {
+                let assertion = Assertion::FieldNames("vary", &["Accept", "Accept-Encoding", "Origin"]);
+                to holds_in_any_case { equal(Ended::Returned(Ok(()))) }
+            }
+            when they_are_in_another_order {
+                let assertion = Assertion::FieldNames("vary", &["origin", "accept", "accept-encoding"]);
+                to fails_with_the_members {
+                    equal(Ended::Returned(Err(vec!["expected the field names of vary [\"origin\", \"accept\", \"accept-encoding\"] in this order, got [\"accept\", \"accept-encoding\", \"origin\"]".to_owned()])))
+                }
+            }
+            when a_name_is_missing {
+                let assertion = Assertion::FieldNames("vary", &["accept", "accept-encoding"]);
+                to fails_with_the_members {
+                    equal(Ended::Returned(Err(vec!["expected the field names of vary [\"accept\", \"accept-encoding\"] in this order, got [\"accept\", \"accept-encoding\", \"origin\"]".to_owned()])))
+                }
+            }
+            when a_name_is_not_there {
+                let assertion = Assertion::FieldNames("vary", &["accept", "accept-encoding", "origin", "cookie"]);
+                to fails_with_the_members {
+                    equal(Ended::Returned(Err(vec!["expected the field names of vary [\"accept\", \"accept-encoding\", \"origin\", \"cookie\"] in this order, got [\"accept\", \"accept-encoding\", \"origin\"]".to_owned()])))
+                }
+            }
+            when a_member_is_not_a_token {
+                let assertion = Assertion::FieldNames("cache-control", &["no-cache", "private"]);
+                to is_refused_by_the_assertion {
+                    equal(Ended::Failed("the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of cache-control [\"no-cache=\\\"a, b\\\", private\"]".to_owned()))
                 }
             }
         }

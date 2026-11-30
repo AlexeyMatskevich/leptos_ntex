@@ -1,0 +1,17 @@
+about = "the Content-Range of a part of a file names its range of bytes over an unknown complete length"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::expect_the_full_cover_file_range::to_keeps_partial_response_semantics"]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let headers = response.headers_mut();\n"
+replace = """
+    let headers = response.headers_mut();
+    if let Decision::Partial { start, end } = decision {
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/*")).unwrap(),
+        );
+    }
+"""

@@ -1,0 +1,9 @@
+about = "a file last modified before the Unix epoch gets an ETag and a Last-Modified of the epoch"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::expect_the_pre_epoch_file_timestamp::to_serves_the_file_without_validators"]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let since = modified.duration_since(UNIX_EPOCH).ok()?;\n"
+replace = "    let (modified, since) = modified\n        .duration_since(UNIX_EPOCH)\n        .map_or((UNIX_EPOCH, std::time::Duration::ZERO), |since| (modified, since));\n"

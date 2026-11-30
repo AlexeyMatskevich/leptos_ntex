@@ -1,0 +1,9 @@
+about = "a Range from the first to the last byte of a file is answered with the whole file and 200"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::expect_the_full_cover_file_range::to_keeps_partial_response_semantics"]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        Some((start, end)) => Decision::Partial { start, end },\n"
+replace = "        Some((0, end)) if end + 1 == len => Decision::Full,\n        Some((start, end)) => Decision::Partial { start, end },\n"

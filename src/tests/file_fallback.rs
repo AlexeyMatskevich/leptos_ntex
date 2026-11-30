@@ -2,6 +2,13 @@
 // files for a file of the site gets: the representation of the file that
 // the path names, by the conditions, the range and the codings of the request.
 use super::*;
+use crate::tests::support::{
+    http::{
+        Call, Snapshot, contain, have_body, have_field_names, have_header, have_header_lines,
+        have_header_members, have_status, omit,
+    },
+    root::TempRoot,
+};
 use lets_expect::lets_expect;
 use ntex::{
     http::{
@@ -11,6 +18,7 @@ use ntex::{
     },
     web::{App as NtexApp, test},
 };
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The values of the lines of one field, in order, each read from its bytes
 /// lossily and joined by a line feed, or `None` without a line.
@@ -27,71 +35,137 @@ fn field(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     joined(headers.get_all(name).map(|value| value.as_bytes()))
 }
 
-/// The members of every line of `Vary` of `headers`, in order, each read
-/// from its bytes lossily.
-fn vary_members(headers: &HeaderMap) -> Vec<String> {
-    headers
-        .get_all(header::VARY)
-        .flat_map(|value| {
-            String::from_utf8_lossy(value.as_bytes())
-                .split(',')
-                .map(|member| member.trim().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect()
+/// The route of the adapter that answers a case of [`response_to`].
+enum FileRoute {
+    /// `file_and_error_handler` at `/{tail}*`.
+    Fallback,
+    /// `file_and_error_handler_with_context` at `/{tail}*`, whose context
+    /// does what the value says.
+    FallbackWithContext(FallbackContext),
+    /// `site_pkg_dir_service` of the directory `assets` of the site root.
+    Package,
 }
 
-#[derive(Debug)]
-struct FileObservation {
-    status: StatusCode,
-    body: String,
-    content_type: Option<String>,
-    encoding: Option<String>,
-    vary: Vec<String>,
-    context: Option<String>,
-    cookies: Vec<String>,
-    content_range: Option<String>,
-    content_disposition: Option<String>,
+/// What the context of the file fallback does through `ResponseOptions`:
+/// it sets `status`, when that is set, then makes `writes` in order.
+#[derive(Clone, Default)]
+struct FallbackContext {
+    status: Option<StatusCode>,
+    writes: Vec<HeaderWrite>,
 }
 
-#[derive(Clone)]
-struct FileRequest {
-    uri: String,
-    method: HttpMethod,
-    headers: Vec<(&'static str, &'static str)>,
-    context: bool,
-    /// The status that the context of the file fallback sets, when it sets
-    /// one.
-    set_status: Option<StatusCode>,
-    /// The values of `Content-Type` that the context of the file fallback
-    /// appends, in order.
-    set_content_type: &'static [&'static [u8]],
-    /// Whether the application mounts the package scope of `assets` in
-    /// place of the file fallback.
-    package: bool,
+#[derive(Clone, Copy)]
+enum HeaderWrite {
+    /// `ResponseOptions::append_header` of the name and the bytes.
+    Append(&'static str, &'static [u8]),
+    /// `ResponseOptions::insert_header` of the name and the bytes.
+    Insert(&'static str, &'static [u8]),
 }
 
-impl Default for FileRequest {
-    fn default() -> Self {
+/// The writes of a context that appends two cookies and inserts
+/// `x-context: yes`.
+const COOKIES_AND_A_FIELD: [HeaderWrite; 3] = [
+    HeaderWrite::Append("set-cookie", b"session=one; HttpOnly"),
+    HeaderWrite::Append("set-cookie", b"csrf=two; SameSite=Lax"),
+    HeaderWrite::Insert("x-context", b"yes"),
+];
+
+impl FallbackContext {
+    /// The context without a status whose writes are `writes`.
+    fn writing(writes: &[HeaderWrite]) -> Self {
         Self {
-            uri: "/hello.txt".into(),
-            method: HttpMethod::GET,
-            headers: Vec::new(),
-            context: false,
-            set_status: None,
-            set_content_type: &[],
-            package: false,
+            status: None,
+            writes: writes.to_vec(),
+        }
+    }
+
+    /// The context that sets `status` and writes nothing.
+    fn setting(status: StatusCode) -> Self {
+        Self {
+            status: Some(status),
+            writes: Vec::new(),
+        }
+    }
+
+    /// Does what the value says through the `ResponseOptions` of the request.
+    fn apply(&self) {
+        let options = || use_context::<crate::ResponseOptions>().unwrap();
+        if let Some(status) = self.status {
+            options().set_status(status);
+        }
+        for write in &self.writes {
+            let value = |bytes| header::HeaderValue::from_bytes(bytes).unwrap();
+            match *write {
+                HeaderWrite::Append(name, bytes) => {
+                    options().append_header(header::HeaderName::from_static(name), value(bytes));
+                }
+                HeaderWrite::Insert(name, bytes) => {
+                    options().insert_header(header::HeaderName::from_static(name), value(bytes));
+                }
+            }
         }
     }
 }
 
-/// The status of the default services of the applications of
-/// [`file_request`] and [`named_file_response`], which the services of the
-/// adapter that they mount do not answer with.
+/// An entry of the directory of a case of [`response_to`], whose directory
+/// `public` is the site root.
+#[derive(Clone, Copy)]
+enum SiteEntry {
+    /// A file of the site root: its path below the root and its content.
+    File(&'static str, &'static str),
+    /// The same, last modified at the moment.
+    Dated(&'static str, &'static str, SystemTime),
+    /// A file beside the site root, outside it: its name and its content.
+    Outside(&'static str, &'static str),
+    /// A symlink of the site root at the path to the file of the name
+    /// beside the root.
+    #[cfg(all(test, unix))]
+    LinkOutside(&'static str, &'static str),
+}
+
+/// `Sun, 06 Nov 1994 08:49:37 GMT`, the time of modification of the dated
+/// files of the specs below.
+fn the_date() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(784_111_777)
+}
+
+/// A new site root, the directory `public` of a new temporary directory,
+/// with the entries `site`.
+fn site_root(site: Vec<SiteEntry>) -> std::path::PathBuf {
+    let parent = TempRoot::new("file_fallback");
+    let root = parent.join("public");
+    std::fs::create_dir_all(&root).unwrap();
+    let write = |path: &std::path::Path, content: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    for entry in site {
+        match entry {
+            SiteEntry::File(path, content) => write(&root.join(path), content),
+            SiteEntry::Dated(path, content, moment) => {
+                write(&root.join(path), content);
+                std::fs::File::open(root.join(path))
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(moment))
+                    .unwrap();
+            }
+            SiteEntry::Outside(name, content) => write(&parent.join(name), content),
+            #[cfg(all(test, unix))]
+            SiteEntry::LinkOutside(path, name) => {
+                std::os::unix::fs::symlink(parent.join(name), root.join(path)).unwrap();
+            }
+        }
+    }
+    root
+}
+
+/// The status of the default services of the applications of the specs
+/// below, which the services of the adapter that they mount do not answer
+/// with.
 const UNTAKEN: StatusCode = StatusCode::MISDIRECTED_REQUEST;
 
-/// The default service of the applications of [`file_request`] and
-/// [`named_file_response`] and of their package scope.
+/// The default service of the applications of the specs below and of their
+/// package scope.
 async fn untaken() -> ntex::web::HttpResponse {
     ntex::web::HttpResponse::builder(UNTAKEN).build()
 }
@@ -104,153 +178,83 @@ fn package_scope(
     crate::site_pkg_dir_service::<(), ()>(options).default_service(ntex::web::to(untaken))
 }
 
-async fn file_request(request: FileRequest) -> FileObservation {
-    let parent = crate::tests::support::root::TempRoot::new("file_contract");
-    let root = parent.join("public");
-    std::fs::create_dir_all(root.join("assets/css")).unwrap();
-    std::fs::create_dir_all(root.join(".well-known/acme-challenge")).unwrap();
-    std::fs::create_dir_all(root.join("subdir")).unwrap();
-    std::fs::write(root.join("hello.txt"), "world!").unwrap();
-    // `hello.txt` was last modified at `Sun, 06 Nov 1994 08:49:37 GMT`, the
-    // date that the requests of the specs below compare it with.
-    std::fs::File::open(root.join("hello.txt"))
-        .unwrap()
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777)),
-        )
-        .unwrap();
-    std::fs::write(root.join("empty.txt"), "").unwrap();
-    // `fraction.txt` was last modified half a second after the date of
-    // `hello.txt`, which is also the date of its `Last-Modified`.
-    std::fs::write(root.join("fraction.txt"), "world!").unwrap();
-    std::fs::File::open(root.join("fraction.txt"))
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(
-            std::time::UNIX_EPOCH + std::time::Duration::new(784_111_777, 500_000_000),
-        ))
-        .unwrap();
-    std::fs::write(root.join("assets/css/app.css"), "body{color:red}").unwrap();
-    std::fs::write(root.join(".well-known/acme-challenge/token"), "acme-proof").unwrap();
-    std::fs::write(root.join(".env"), "SECRET").unwrap();
-    std::fs::write(root.join("subdir/.env"), "SECRET").unwrap();
-    std::fs::write(root.join("\u{200C}.env"), "SECRET").unwrap();
-    std::fs::write(root.join("assets/\u{FEFF}.env"), "SECRET").unwrap();
-    std::fs::write(parent.join("secret.txt"), "SECRET").unwrap();
-    std::fs::write(root.join("app.js"), "console.log('plain');").unwrap();
-    std::fs::write(root.join("app.js.br"), "br-bytes").unwrap();
-    std::fs::write(root.join("app.js.gz"), "gzip-bytes").unwrap();
-    std::fs::write(root.join("brotli-only.js"), "console.log('brotli only');").unwrap();
-    std::fs::write(root.join("brotli-only.js.br"), "brotli-only-br-bytes").unwrap();
-    #[cfg(all(test, unix))]
-    std::os::unix::fs::symlink(parent.join("secret.txt"), root.join("escape.txt")).unwrap();
-    let options = LeptosOptions::builder()
-        .output_name("file_contract")
-        .site_root(root.to_string_lossy().into_owned())
-        .site_pkg_dir("")
-        .build();
-    let add_context = request.context;
-    let set_status = request.set_status;
-    let set_content_type = request.set_content_type;
-    let fallback = crate::file_and_error_handler_with_context(
-        move || {
-            if let Some(status) = set_status {
-                use_context::<crate::ResponseOptions>()
-                    .unwrap()
-                    .set_status(status);
-            }
-            for content_type in set_content_type {
-                use_context::<crate::ResponseOptions>()
-                    .unwrap()
-                    .append_header(
-                        header::CONTENT_TYPE,
-                        header::HeaderValue::from_bytes(content_type).unwrap(),
-                    );
-            }
-            if add_context {
-                let response_options = use_context::<crate::ResponseOptions>().unwrap();
-                response_options.append_header(
-                    header::SET_COOKIE,
-                    header::HeaderValue::from_static("session=one; HttpOnly"),
-                );
-                response_options.append_header(
-                    header::SET_COOKIE,
-                    header::HeaderValue::from_static("csrf=two; SameSite=Lax"),
-                );
-                use_context::<crate::ResponseOptions>()
-                    .unwrap()
-                    .insert_header(
-                        header::HeaderName::from_static("x-context"),
-                        header::HeaderValue::from_static("yes"),
-                    );
-            }
-        },
-        |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
-    );
-    let app = NtexApp::new()
-        .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
-        .default_service(ntex::web::to(untaken));
-    let app = if request.package {
-        app.service(package_scope(
-            &LeptosOptions::builder()
-                .output_name("file_contract_pkg")
-                .site_root(root.to_string_lossy().into_owned())
-                .site_pkg_dir("assets")
-                .build(),
-        ))
-    } else {
-        app.route("/{tail}*", fallback)
+/// The application over the site root `root` whose one service of the
+/// adapter is the one of `route`, and whose default service is [`untaken`].
+async fn application(
+    root: &std::path::Path,
+    route: FileRoute,
+) -> ntex::service::Pipeline<
+    ntex::http::Request,
+    ntex::http::Response,
+    impl std::fmt::Debug + 'static,
+> {
+    let options = |pkg: &str| {
+        LeptosOptions::builder()
+            .output_name("file_fallback")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir(pkg.to_owned())
+            .build()
     };
-    let app = test::init_service(app).await;
-    // The package scope fixture has the same bytes, so only the public
-    // serving boundary changes in its context.
-    if request.package {
-        std::fs::write(root.join("assets/app.js"), "console.log('plain');").unwrap();
-        std::fs::write(root.join("assets/app.js.br"), "br-bytes").unwrap();
-        std::fs::write(root.join("assets/app.js.gz"), "gzip-bytes").unwrap();
-    }
-    let mut req = test::TestRequest::with_uri(&request.uri).method(request.method);
-    for (name, value) in request.headers {
-        req = req.header(name, value);
-    }
-    let response = test::call_service(&app, req.to_request()).await;
-    let value = |name| field(response.headers(), name);
-    let cookies = response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-        .collect();
-    let status = response.status();
-    let content_type = value(header::CONTENT_TYPE);
-    let encoding = value(header::CONTENT_ENCODING);
-    let content_range = value(header::CONTENT_RANGE);
-    let content_disposition = value(header::CONTENT_DISPOSITION);
-    let context = value(header::HeaderName::from_static("x-context"));
-    let vary = vary_members(response.headers())
-        .into_iter()
-        .map(|member| member.to_ascii_lowercase())
-        .collect();
-    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-    FileObservation {
-        status,
-        body,
-        content_type,
-        encoding,
-        vary,
-        context,
-        cookies,
-        content_range,
-        content_disposition,
-    }
+    let shell = |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> };
+    let app = NtexApp::new()
+        .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
+        .default_service(ntex::web::to(untaken));
+    let app = match route {
+        FileRoute::Fallback => app.route(
+            "/{tail}*",
+            crate::file_and_error_handler::<_, (), ()>(shell),
+        ),
+        FileRoute::FallbackWithContext(context) => app.route(
+            "/{tail}*",
+            crate::file_and_error_handler_with_context(move || context.apply(), shell),
+        ),
+        FileRoute::Package => app.service(package_scope(&options("assets"))),
+    };
+    test::init_service(app).await
 }
 
-fn negotiated_request(encodings: &'static str, package: bool) -> FileRequest {
-    FileRequest {
-        uri: if package { "/assets/app.js" } else { "/app.js" }.into(),
-        headers: vec![("accept-encoding", encodings)],
-        package,
-        ..Default::default()
-    }
+/// The response of the application of `site` and `route` to `call`.
+async fn response_to(site: Vec<SiteEntry>, route: FileRoute, call: Call) -> Snapshot {
+    let app = application(&site_root(site), route).await;
+    support::http::call(&app, call).await
+}
+
+/// The response of the application of `site` and `route` to `call` with one
+/// more line of the field `validator` after its own lines: the `ETag` of the
+/// response of the same application to a GET of the target of `call`
+/// without header lines.
+async fn response_with_the_current_etag_in(
+    site: Vec<SiteEntry>,
+    route: FileRoute,
+    call: Call,
+    validator: &'static str,
+) -> Snapshot {
+    let app = application(&site_root(site), route).await;
+    let first = support::http::call(&app, Call::get(call.target.clone())).await;
+    let [etag] = first.head.values("etag")[..] else {
+        panic!(
+            "the case needs the one ETag of a GET of {}, which gave the head {:?}",
+            call.target, first.head
+        );
+    };
+    let etag = etag.to_vec();
+    support::http::call(&app, call.header(validator, etag)).await
+}
+
+/// The call of `method` at `target` with the header lines `lines`, in order.
+fn request(
+    method: &'static str,
+    target: &'static str,
+    lines: impl IntoIterator<Item = (&'static str, &'static str)>,
+) -> Call {
+    lines.into_iter().fold(
+        Call {
+            method,
+            target: target.to_owned(),
+            ..Call::default()
+        },
+        |call, (name, value)| call.header(name, value),
+    )
 }
 
 fn contains_text(expected: &'static str) -> impl Fn(&String) -> lets_expect::AssertionResult {
@@ -267,72 +271,64 @@ fn contains_text(expected: &'static str) -> impl Fn(&String) -> lets_expect::Ass
     }
 }
 
-fn excludes_text(expected: &'static str) -> impl Fn(&String) -> lets_expect::AssertionResult {
-    move |actual| {
-        if !actual.contains(expected) {
-            Ok(())
-        } else {
-            Err(lets_expect::AssertionError {
-                message: vec![format!(
-                    "Expected body without {expected:?}, received {actual:?}"
-                )],
-            })
-        }
-    }
-}
-
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_fallback_response {
-        let request = FileRequest::default();
-        to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
-        to reports_the_file_mime { have(content_type) equal(Some("text/plain".to_owned())) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_fallback_response {
+        let site = vec![
+            SiteEntry::File("hello.txt", "world!"),
+            SiteEntry::File("assets/css/app.css", "body{color:red}"),
+            SiteEntry::File(".well-known/acme-challenge/token", "acme-proof"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let call = Call::get("/hello.txt");
+        to serves_the_file { have_status(200), have_body("world!") }
+        to reports_the_file_mime { have_header("content-type", Some("text/plain")) }
         when the_method_is_head {
-            let request = FileRequest { method: HttpMethod::HEAD, ..Default::default() };
-            to preserves_get_status_and_mime { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            let call = Call::head("/hello.txt");
+            to preserves_get_status_and_mime { have_status(200), have_header("content-type", Some("text/plain")) }
         }
         when additional_context_sets_a_header {
-            let request = FileRequest { context: true, ..Default::default() };
-            to applies_the_header_on_a_file_hit { have(context) equal(Some("yes".to_owned())) }
+            let route = FileRoute::FallbackWithContext(FallbackContext::writing(&COOKIES_AND_A_FIELD));
+            to applies_the_header_on_a_file_hit { have_header("x-context", Some("yes")) }
         }
         when the_target_is_missing {
-            let request = FileRequest { uri: "/missing".into(), ..Default::default() };
-            to renders_the_404_shell { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell") }
+            let call = Call::get("/missing");
+            to renders_the_404_shell { have_status(404), contain("Not Found Shell") }
             when the_method_is_head {
-                let request = FileRequest { uri: "/missing".into(), method: HttpMethod::HEAD, ..Default::default() };
-                to preserves_the_404_mime { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
+                let call = Call::head("/missing");
+                to preserves_the_404_mime { have_status(404), have_header("content-type", Some("text/html; charset=utf-8")) }
             }
             when additional_context_sets_a_header {
-                let request = FileRequest { uri: "/missing".into(), context: true, ..Default::default() };
-                to applies_the_header_on_the_shell { have(status) equal(StatusCode::NOT_FOUND), have(context) equal(Some("yes".to_owned())) }
+                let route = FileRoute::FallbackWithContext(FallbackContext::writing(&COOKIES_AND_A_FIELD));
+                to applies_the_header_on_the_shell { have_status(404), have_header("x-context", Some("yes")) }
             }
         }
         when the_missing_target_is_nested {
-            let request = FileRequest { uri: "/deep/missing/page".into(), ..Default::default() };
-            to reaches_the_shell { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell") }
+            let call = Call::get("/deep/missing/page");
+            to reaches_the_shell { have_status(404), contain("Not Found Shell") }
         }
         when the_target_is_nested_css {
-            let request = FileRequest { uri: "/assets/css/app.css".into(), ..Default::default() };
-            to serves_the_nested_file { have(status) equal(StatusCode::OK), have(body) equal("body{color:red}".to_owned()) }
+            let call = Call::get("/assets/css/app.css");
+            to serves_the_nested_file { have_status(200), have_body("body{color:red}") }
         }
         when a_single_dot_segment_comes_before_the_file {
-            let request = FileRequest { uri: "/./hello.txt".into(), ..Default::default() };
-            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            let call = Call::get("/./hello.txt");
+            to serves_the_file { have_status(200), have_body("world!") }
             when the_method_is_head {
-                let request = FileRequest { uri: "/./hello.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
-                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+                let call = Call::head("/./hello.txt");
+                to answers_with_the_head_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
             }
         }
         when a_letter_of_the_file_name_is_percent_encoded {
-            let request = FileRequest { uri: "/hell%6F.txt".into(), ..Default::default() };
-            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            let call = Call::get("/hell%6F.txt");
+            to serves_the_file { have_status(200), have_body("world!") }
             when the_method_is_head {
-                let request = FileRequest { uri: "/hell%6F.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
-                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+                let call = Call::head("/hell%6F.txt");
+                to answers_with_the_head_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_target_is_a_well_known_resource {
-            let request = FileRequest { uri: "/.well-known/acme-challenge/token".into(), ..Default::default() };
-            to serves_the_proof { have(status) equal(StatusCode::OK), have(body) equal("acme-proof".to_owned()) }
+            let call = Call::get("/.well-known/acme-challenge/token");
+            to serves_the_proof { have_status(200), have_body("acme-proof") }
         }
     }
 }
@@ -701,665 +697,675 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_rejected_file_path_response {
-        let uri = "/../secret.txt";
-        let request = FileRequest { uri: uri.into(), ..Default::default() };
-        to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_rejected_file_path_response {
+        let site = vec![
+            SiteEntry::Outside("secret.txt", "SECRET"),
+            SiteEntry::File(".env", "SECRET"),
+            SiteEntry::File("subdir/.env", "SECRET"),
+            SiteEntry::File("\u{200C}.env", "SECRET"),
+            SiteEntry::File("assets/\u{FEFF}.env", "SECRET"),
+            SiteEntry::File("hello.txt", "world!"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let target = "/../secret.txt";
+        let call = Call::get(target);
+        to rejects_parent_traversal { have_status(404), have_header("content-type", None), have_body("") }
         when the_method_is_head {
-            let request = FileRequest { uri: uri.into(), method: HttpMethod::HEAD, ..Default::default() };
-            to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+            let call = Call::head(target);
+            to rejects_parent_traversal { have_status(404), have_header("content-type", None), have_body("") }
         }
         when parent_is_percent_encoded {
-            let uri = "/%2e%2e/secret.txt";
-            to rejects_encoded_parent { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+            let target = "/%2e%2e/secret.txt";
+            to rejects_encoded_parent { have_status(404), have_header("content-type", None), have_body("") }
             when the_method_is_head {
-                let request = FileRequest { uri: uri.into(), method: HttpMethod::HEAD, ..Default::default() };
-                to rejects_encoded_parent { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+                let call = Call::head(target);
+                to rejects_encoded_parent { have_status(404), have_header("content-type", None), have_body("") }
             }
         }
         when the_path_has_an_absolute_root_shape {
-            let uri = "/etc/passwd";
-            to stays_in_the_site_root { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("root:") }
+            let target = "/etc/passwd";
+            to stays_in_the_site_root { have_status(404), contain("Not Found Shell"), omit("root:") }
         }
         when the_target_is_a_dotfile {
-            let uri = "/.env";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+            let target = "/.env";
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit("SECRET") }
         }
         when the_dotfile_is_nested {
-            let uri = "/subdir/.env";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+            let target = "/subdir/.env";
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit("SECRET") }
         }
         when a_code_point_that_hfs_plus_ignores_comes_before_the_dot {
-            let uri = "/%E2%80%8C.env";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+            let target = "/%E2%80%8C.env";
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit("SECRET") }
         }
         when the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores {
-            let uri = "/assets/%EF%BB%BF.env";
-            let request = FileRequest { uri: uri.into(), package: true, ..Default::default() };
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text("SECRET") }
+            let route = FileRoute::Package;
+            let target = "/assets/%EF%BB%BF.env";
+            to hides_the_file { have_status(404), omit("SECRET") }
         }
         when the_separator_is_encoded {
-            let uri = "/subdir%2F.env";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+            let target = "/subdir%2F.env";
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit("SECRET") }
         }
         when the_path_contains_a_nul {
-            let uri = "/hello%00hidden.txt";
-            to rejects_the_path { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("world!") }
+            let target = "/hello%00hidden.txt";
+            to rejects_the_path { have_status(404), contain("Not Found Shell"), omit("world!") }
         }
         when the_target_is_the_root_directory {
-            let uri = "/";
-            to renders_the_shell { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell") }
+            let target = "/";
+            to renders_the_shell { have_status(404), contain("Not Found Shell") }
         }
     }
 }
 
 #[cfg(all(test, unix))]
 lets_expect! {
-    expect(support::runtime::run(move || file_request(FileRequest { uri: "/escape.txt".into(), ..Default::default() }))) as the_external_symlink_response {
-        to keeps_the_external_file_private { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_external_symlink_response {
+        let site = vec![SiteEntry::Outside("secret.txt", "SECRET"), SiteEntry::LinkOutside("escape.txt", "secret.txt")];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let call = Call::get("/escape.txt");
+        to keeps_the_external_file_private { have_status(404), contain("Not Found Shell"), omit("SECRET") }
     }
 }
 
 // A request for a file whose precompressed siblings are stored is served the
 // one of the stored codings that its Accept-Encoding selects.
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_negotiated_file_response {
-        let encodings = "";
-        let package = false;
-        let request = negotiated_request(encodings, package);
-        to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
-        to keeps_the_original_mime { have(content_type) equal(Some("text/javascript".to_owned())) }
-        to varies_even_when_identity_is_selected { have(vary) equal(vec!["accept-encoding".to_owned()]) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_negotiated_file_response {
+        let site = vec![
+            SiteEntry::File("app.js", "console.log('plain');"),
+            SiteEntry::File("app.js.br", "br-bytes"),
+            SiteEntry::File("app.js.gz", "gzip-bytes"),
+            SiteEntry::File("brotli-only.js", "console.log('brotli only');"),
+            SiteEntry::File("brotli-only.js.br", "brotli-only-br-bytes"),
+            SiteEntry::File("assets/app.js", "console.log('plain');"),
+            SiteEntry::File("assets/app.js.br", "br-bytes"),
+            SiteEntry::File("assets/app.js.gz", "gzip-bytes"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let target = "/app.js";
+        let encodings = Some("");
+        let call = request("GET", target, encodings.map(|value| ("accept-encoding", value)));
+        to serves_identity { have_status(200), have_body("console.log('plain');"), have_header("content-encoding", None) }
+        to keeps_the_original_mime { have_header("content-type", Some("text/javascript")) }
+        to varies_even_when_identity_is_selected { have_field_names("vary", &["accept-encoding"]) }
         when the_request_has_no_accept_encoding {
-            let request = {
-                let mut unnegotiated = negotiated_request(encodings, package);
-                unnegotiated.headers.clear();
-                unnegotiated
-            };
-            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
-            to varies_by_accept_encoding { have(vary) equal(vec!["accept-encoding".to_owned()]) }
+            let encodings: Option<&str> = None;
+            to serves_identity { have_status(200), have_body("console.log('plain');"), have_header("content-encoding", None) }
+            to varies_by_accept_encoding { have_field_names("vary", &["accept-encoding"]) }
         }
         when brotli_is_accepted {
-            let encodings = "br";
-            to serves_brotli_bytes { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
-            to preserves_mime_and_vary { have(content_type) equal(Some("text/javascript".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]) }
+            let encodings = Some("br");
+            to serves_brotli_bytes { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
+            to preserves_mime_and_vary { have_header("content-type", Some("text/javascript")), have_field_names("vary", &["accept-encoding"]) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to serves_the_same_representation { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to serves_the_same_representation { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
             }
         }
         when only_gzip_is_named {
-            let encodings = "gzip;q=0.1";
-            to serves_gzip { have(body) equal("gzip-bytes".to_owned()), have(encoding) equal(Some("gzip".to_owned())), have(content_type) equal(Some("text/javascript".to_owned())) }
+            let encodings = Some("gzip;q=0.1");
+            to serves_gzip { have_body("gzip-bytes"), have_header("content-encoding", Some("gzip")), have_header("content-type", Some("text/javascript")) }
         }
         when gzip_has_a_higher_weight {
-            let encodings = "gzip;q=1,br;q=0.1";
-            to prefers_gzip { have(body) equal("gzip-bytes".to_owned()), have(encoding) equal(Some("gzip".to_owned())) }
+            let encodings = Some("gzip;q=1,br;q=0.1");
+            to prefers_gzip { have_body("gzip-bytes"), have_header("content-encoding", Some("gzip")) }
         }
         when the_wildcard_has_a_higher_weight_than_named_codings {
-            let encodings = "*;q=1,br;q=0.1,gzip;q=0.1";
-            to serves_brotli_without_an_explicit_identity_preference { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+            let encodings = Some("*;q=1,br;q=0.1,gzip;q=0.1");
+            to serves_brotli_without_an_explicit_identity_preference { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
         }
         when gzip_inherits_the_wildcard_weight {
-            let encodings = "*;q=1,br;q=0.5";
-            to prefers_gzip { have(status) equal(StatusCode::OK), have(body) equal("gzip-bytes".to_owned()), have(encoding) equal(Some("gzip".to_owned())) }
+            let encodings = Some("*;q=1,br;q=0.5");
+            to prefers_gzip { have_status(200), have_body("gzip-bytes"), have_header("content-encoding", Some("gzip")) }
         }
         when both_codings_are_refused_despite_the_wildcard {
-            let encodings = "br;q=0,gzip;q=0,*;q=1";
-            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+            let encodings = Some("br;q=0,gzip;q=0,*;q=1");
+            to serves_identity { have_status(200), have_body("console.log('plain');"), have_header("content-encoding", None) }
         }
         when identity_is_also_refused {
-            let encodings = "identity;q=0,*;q=0";
-            to reports_no_acceptable_representation { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal("".to_owned()) }
+            let encodings = Some("identity;q=0,*;q=0");
+            to reports_no_acceptable_representation { have_status(406), have_body("") }
             when the_service_is_the_package_scope {
-                let package = true;
-                to reports_the_same_refusal { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal("".to_owned()) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to reports_the_same_refusal { have_status(406), have_body("") }
             }
         }
         when identity_has_an_explicit_higher_weight {
-            let encodings = "identity;q=1,br;q=0.1,gzip;q=0.2";
-            to prefers_identity { have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+            let encodings = Some("identity;q=1,br;q=0.1,gzip;q=0.2");
+            to prefers_identity { have_body("console.log('plain');"), have_header("content-encoding", None) }
         }
         when identity_and_brotli_have_one_weight {
-            let encodings = "identity;q=0.5, br;q=0.5";
-            to serves_brotli { have(status) equal(StatusCode::OK), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+            let encodings = Some("identity;q=0.5, br;q=0.5");
+            to serves_brotli { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
         }
         when identity_has_a_weight_between_those_of_the_codings {
-            let encodings = "identity;q=0.5, br;q=0.1, gzip;q=0.9";
-            to serves_the_coding_above_identity { have(status) equal(StatusCode::OK), have(body) equal("gzip-bytes".to_owned()), have(encoding) equal(Some("gzip".to_owned())) }
+            let encodings = Some("identity;q=0.5, br;q=0.1, gzip;q=0.9");
+            to serves_the_coding_above_identity { have_status(200), have_body("gzip-bytes"), have_header("content-encoding", Some("gzip")) }
             when the_file_has_no_gzip_sibling {
-                let request = {
-                    let mut brotli_only = negotiated_request(encodings, package);
-                    brotli_only.uri = "/brotli-only.js".into();
-                    brotli_only
-                };
-                to serves_identity_rather_than_the_coding_below_it { have(status) equal(StatusCode::OK), have(body) equal("console.log('brotli only');".to_owned()), have(encoding) be_none }
+                let target = "/brotli-only.js";
+                to serves_identity_rather_than_the_coding_below_it { have_status(200), have_body("console.log('brotli only');"), have_header("content-encoding", None) }
             }
         }
         when identity_is_named_beside_a_wildcard_that_refuses_the_rest {
-            let encodings = "identity;q=0.5, *;q=0";
-            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+            let encodings = Some("identity;q=0.5, *;q=0");
+            to serves_identity { have_status(200), have_body("console.log('plain');"), have_header("content-encoding", None) }
         }
         when a_wildcard_alone_refuses_every_coding {
-            let encodings = "*;q=0";
-            to reports_no_acceptable_representation { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal("".to_owned()) }
+            let encodings = Some("*;q=0");
+            to reports_no_acceptable_representation { have_status(406), have_body("") }
         }
         when its_accept_encoding_has_a_character_outside_ascii {
-            let encodings = "br, \u{e9}";
-            to serves_identity { have(status) equal(StatusCode::OK), have(body) equal("console.log('plain');".to_owned()), have(encoding) be_none }
+            let encodings = Some("br, \u{e9}");
+            to serves_identity { have_status(200), have_body("console.log('plain');"), have_header("content-encoding", None) }
         }
-    }
-}
-
-/// The request that accepts `encodings` and carries `condition` for
-/// `/app.js`, whose brotli and gzip siblings are stored, to the file
-/// fallback, whose context sets `set_status` when it is set, or for
-/// `/assets/app.js` to the package scope when `package` is set.
-fn conditional_negotiated_request(
-    encodings: &'static str,
-    condition: Option<(&'static str, &'static str)>,
-    method: HttpMethod,
-    set_status: Option<StatusCode>,
-    package: bool,
-) -> FileRequest {
-    let mut request = negotiated_request(encodings, package);
-    request.headers.extend(condition);
-    FileRequest {
-        method,
-        set_status,
-        ..request
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_content_encoding_of_a_precompressed_file {
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_content_encoding_of_a_precompressed_file {
+        let site = vec![
+            SiteEntry::File("app.js", "console.log('plain');"),
+            SiteEntry::File("app.js.br", "br-bytes"),
+            SiteEntry::File("app.js.gz", "gzip-bytes"),
+            SiteEntry::File("assets/app.js", "console.log('plain');"),
+            SiteEntry::File("assets/app.js.br", "br-bytes"),
+            SiteEntry::File("assets/app.js.gz", "gzip-bytes"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let method = "GET";
+        let target = "/app.js";
         let encodings = "br";
         let condition = None;
-        let method = HttpMethod::GET;
-        let package = false;
-        let set_status = None;
-        let request = conditional_negotiated_request(encodings, condition, method, set_status, package);
-        to is_sent_with_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+        let call = request(method, target, [("accept-encoding", encodings)].into_iter().chain(condition));
+        to is_sent_with_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
         when the_method_is_head {
-            let method = HttpMethod::HEAD;
-            to is_sent_with_the_head_of_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+            let method = "HEAD";
+            to is_sent_with_the_head_of_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_sent_with_its_head_of_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_sent_with_its_head_of_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
             }
         }
         when a_range_is_served {
             let condition = Some(("range", "bytes=0-1"));
-            to is_sent_with_the_part_of_the_representation { have(status) equal(StatusCode::PARTIAL_CONTENT), have(encoding) equal(Some("br".to_owned())) }
+            to is_sent_with_the_part_of_the_representation { have_status(206), have_header("content-encoding", Some("br")) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_sent_with_the_same_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(encoding) equal(Some("br".to_owned())) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_sent_with_the_same_part { have_status(206), have_header("content-encoding", Some("br")) }
             }
         }
         when the_copy_of_the_client_is_current {
             let condition = Some(("if-none-match", "*"));
-            to is_not_sent_with_a_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(encoding) be_none }
+            to is_not_sent_with_a_304 { have_status(304), have_header("content-encoding", None) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_not_sent_with_its_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(encoding) be_none }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_not_sent_with_its_304 { have_status(304), have_header("content-encoding", None) }
             }
         }
         when the_precondition_fails {
             let condition = Some(("if-match", "\"not-current\""));
-            to is_not_sent_with_a_412 { have(status) equal(StatusCode::PRECONDITION_FAILED), have(encoding) be_none }
+            to is_not_sent_with_a_412 { have_status(412), have_header("content-encoding", None) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_not_sent_with_its_412 { have(status) equal(StatusCode::PRECONDITION_FAILED), have(encoding) be_none }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_not_sent_with_its_412 { have_status(412), have_header("content-encoding", None) }
             }
         }
         when the_range_is_unsatisfiable {
             let condition = Some(("range", "bytes=999-"));
-            to is_not_sent_with_a_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+            to is_not_sent_with_a_416 { have_status(416), have_header("content-encoding", None) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_not_sent_with_its_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_not_sent_with_its_416 { have_status(416), have_header("content-encoding", None) }
             }
             when gzip_is_selected {
                 let encodings = "gzip";
-                to is_not_sent_with_the_416_of_gzip { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+                to is_not_sent_with_the_416_of_gzip { have_status(416), have_header("content-encoding", None) }
             }
         }
         when the_range_has_a_character_outside_ascii {
             let condition = Some(("range", "bytes=1-2\u{a0}"));
-            to is_not_sent_with_a_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+            to is_not_sent_with_a_416 { have_status(416), have_header("content-encoding", None) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to is_not_sent_with_its_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to is_not_sent_with_its_416 { have_status(416), have_header("content-encoding", None) }
             }
         }
         when the_context_of_the_fallback_sets_a_status_with_content {
-            let set_status = Some(StatusCode::IM_A_TEAPOT);
-            to is_sent_with_the_bytes_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+            let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::IM_A_TEAPOT));
+            to is_sent_with_the_bytes_under_that_status { have_status(418), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
             when the_method_is_head {
-                let method = HttpMethod::HEAD;
-                to is_sent_with_the_head_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(encoding) equal(Some("br".to_owned())) }
+                let method = "HEAD";
+                to is_sent_with_the_head_under_that_status { have_status(418), have_header("content-encoding", Some("br")) }
             }
             when the_status_is_a_redirection {
-                let set_status = Some(StatusCode::FOUND);
-                to is_sent_with_the_bytes_under_the_redirection { have(status) equal(StatusCode::FOUND), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+                let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::FOUND));
+                to is_sent_with_the_bytes_under_the_redirection { have_status(302), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
                 when the_request_has_a_condition {
                     let condition = Some(("if-none-match", "*"));
-                    to is_not_sent_with_the_redirection_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()), have(encoding) be_none }
+                    to is_not_sent_with_the_redirection_without_content { have_status(302), have_body(""), have_header("content-encoding", None) }
                 }
             }
         }
         when the_context_of_the_fallback_sets_a_status_without_content {
-            let set_status = Some(StatusCode::NOT_MODIFIED);
-            to is_not_sent_with_that_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()), have(encoding) be_none }
+            let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::NOT_MODIFIED));
+            to is_not_sent_with_that_304 { have_status(304), have_body(""), have_header("content-encoding", None) }
             when the_request_has_a_condition {
                 let condition = Some(("if-none-match", "*"));
-                to is_not_sent_with_that_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()), have(encoding) be_none }
+                to is_not_sent_with_that_304 { have_status(304), have_body(""), have_header("content-encoding", None) }
             }
             when the_status_is_204 {
-                let set_status = Some(StatusCode::NO_CONTENT);
-                to is_not_sent_with_that_204 { have(status) equal(StatusCode::NO_CONTENT), have(body) equal(String::new()), have(encoding) be_none }
+                let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::NO_CONTENT));
+                to is_not_sent_with_that_204 { have_status(204), have_body(""), have_header("content-encoding", None) }
             }
             when the_status_is_205 {
-                let set_status = Some(StatusCode::RESET_CONTENT);
-                to is_not_sent_with_that_205 { have(status) equal(StatusCode::RESET_CONTENT), have(body) equal(String::new()), have(encoding) be_none }
+                let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::RESET_CONTENT));
+                to is_not_sent_with_that_205 { have_status(205), have_body(""), have_header("content-encoding", None) }
             }
         }
-    }
-}
-
-/// The request for `/hello.txt`, the six bytes `world!` last modified at
-/// `Sun, 06 Nov 1994 08:49:37 GMT`, with `method` and `condition`, to the
-/// file fallback whose context sets `set_status`.
-fn request_after_a_status(
-    set_status: StatusCode,
-    method: HttpMethod,
-    condition: Option<(&'static str, &'static str)>,
-) -> FileRequest {
-    FileRequest {
-        method,
-        headers: condition.into_iter().collect(),
-        set_status: Some(set_status),
-        ..Default::default()
-    }
-}
-
-/// The request for `/hello.txt`, a file of the media type `text/plain`, of
-/// `method` and with the field `condition`, to the file fallback whose
-/// context sets `set_status`, when it is given, and appends `values`, in
-/// order, as the values of its `Content-Type`.
-fn request_after_a_content_type(
-    method: HttpMethod,
-    condition: Option<(&'static str, &'static str)>,
-    set_status: Option<StatusCode>,
-    values: &'static [&'static [u8]],
-) -> FileRequest {
-    FileRequest {
-        method,
-        headers: condition.into_iter().collect(),
-        set_status,
-        set_content_type: values,
-        ..Default::default()
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_content_type_that_the_context_sets_for_a_found_file {
-        let method = HttpMethod::GET;
-        let condition = None;
-        let set_status = None;
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_content_type_that_the_context_sets_for_a_found_file {
+        let site = vec![SiteEntry::File("hello.txt", "world!")];
+        let status: Option<StatusCode> = None;
         let values: &'static [&'static [u8]] = &[b"text/x-app"];
-        let request = request_after_a_content_type(method, condition, set_status, values);
+        let route = FileRoute::FallbackWithContext(FallbackContext {
+            status,
+            writes: values.iter().map(|value| HeaderWrite::Append("content-type", value)).collect(),
+        });
+        let method = "GET";
+        let condition = None;
+        let call = request(method, "/hello.txt", condition);
 
-        to is_the_media_type_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
+        to is_the_media_type_of_the_file { have_status(200), have_header("content-type", Some("text/x-app")) }
 
         when it_sets_none {
             let values: &'static [&'static [u8]] = &[];
-            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
         }
         when it_is_not_a_media_type {
             let values: &'static [&'static [u8]] = &[b"not a media type"];
-            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
         }
         when it_has_a_character_outside_ascii {
             let values: &'static [&'static [u8]] = &[b"text/x-app; a=\"\xc3\xa9\""];
-            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
         }
         when it_is_not_utf8 {
             let values: &'static [&'static [u8]] = &[b"\xff"];
-            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
         }
         when it_has_repeated_values_whose_last_is_a_media_type {
             let values: &'static [&'static [u8]] = &[b"text/x-other", b"text/x-app"];
-            to is_the_last_media_type { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
+            to is_the_last_media_type { have_status(200), have_header("content-type", Some("text/x-app")) }
         }
         when it_has_repeated_values_whose_last_is_not_a_media_type {
             let values: &'static [&'static [u8]] = &[b"text/x-app", b"not a media type"];
-            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
         }
 
         when the_method_is_head {
-            let method = HttpMethod::HEAD;
-            to is_the_media_type_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
+            let method = "HEAD";
+            to is_the_media_type_of_the_file { have_status(200), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
             }
         }
         when a_range_is_requested {
             let condition = Some(("range", "bytes=1-2"));
-            to is_the_media_type_of_the_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(content_type) equal(Some("text/x-app".to_owned())) }
+            to is_the_media_type_of_the_part { have_status(206), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::PARTIAL_CONTENT), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(206), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_copy_of_the_client_is_current {
             let condition = Some(("if-none-match", "*"));
-            to is_the_media_type_of_the_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(content_type) equal(Some("text/x-app".to_owned())) }
+            to is_the_media_type_of_the_304 { have_status(304), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::NOT_MODIFIED), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(304), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_context_sets_another_success_status {
-            let set_status = Some(StatusCode::CREATED);
-            to is_the_media_type_of_the_file { have(status) equal(StatusCode::CREATED), have(content_type) equal(Some("text/x-app".to_owned())) }
+            let status = Some(StatusCode::CREATED);
+            to is_the_media_type_of_the_file { have_status(201), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::CREATED), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(201), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_context_sets_a_redirection_status {
-            let set_status = Some(StatusCode::FOUND);
-            to is_the_media_type_of_the_file { have(status) equal(StatusCode::FOUND), have(content_type) equal(Some("text/x-app".to_owned())) }
+            let status = Some(StatusCode::FOUND);
+            to is_the_media_type_of_the_file { have_status(302), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::FOUND), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(302), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_context_sets_an_error_status {
-            let set_status = Some(StatusCode::IM_A_TEAPOT);
-            to is_the_media_type_of_the_file { have(status) equal(StatusCode::IM_A_TEAPOT), have(content_type) equal(Some("text/x-app".to_owned())) }
+            let status = Some(StatusCode::IM_A_TEAPOT);
+            to is_the_media_type_of_the_file { have_status(418), have_header("content-type", Some("text/x-app")) }
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
-                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::IM_A_TEAPOT), have(content_type) equal(Some("text/plain".to_owned())) }
+                to leaves_the_media_type_of_the_name_of_the_file { have_status(418), have_header("content-type", Some("text/plain")) }
             }
         }
         // A value that is not a media type is not opened under this status:
         // its outcome does not depend on the status, as the statuses above
         // show.
         when the_context_sets_a_server_error_status {
-            let set_status = Some(StatusCode::NOT_IMPLEMENTED);
-            to is_the_media_type_of_the_file { have(status) equal(StatusCode::NOT_IMPLEMENTED), have(content_type) equal(Some("text/x-app".to_owned())) }
+            let status = Some(StatusCode::NOT_IMPLEMENTED);
+            to is_the_media_type_of_the_file { have_status(501), have_header("content-type", Some("text/x-app")) }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as a_found_file_whose_context_set_a_status {
-        let set_status = StatusCode::IM_A_TEAPOT;
-        let method = HttpMethod::GET;
+    expect(support::runtime::run(move || response_to(site, route, call))) as a_found_file_whose_context_set_a_status {
+        let site = vec![SiteEntry::Dated("hello.txt", "world!", the_date())];
+        let status = StatusCode::IM_A_TEAPOT;
+        let route = FileRoute::FallbackWithContext(FallbackContext::setting(status));
+        let method = "GET";
         let condition = None;
-        let request = request_after_a_status(set_status, method, condition);
+        let call = request(method, "/hello.txt", condition);
 
-        to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+        to is_served_whole_with_that_status { have_status(418), have_body("world!"), have_header("content-range", None) }
         when the_method_is_head {
-            let method = HttpMethod::HEAD;
-            to answers_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT) }
+            let method = "HEAD";
+            to answers_with_that_status { have_status(418) }
         }
         when a_range_is_requested {
             let condition = Some(("range", "bytes=1-2"));
-            to is_served_whole_without_a_part { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+            to is_served_whole_without_a_part { have_status(418), have_body("world!"), have_header("content-range", None) }
         }
         when the_range_has_a_character_outside_ascii {
             let condition = Some(("range", "bytes=1-2\u{a0}"));
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+            to is_served_whole_with_that_status { have_status(418), have_body("world!"), have_header("content-range", None) }
         }
         when the_copy_of_the_client_is_current {
             let condition = Some(("if-none-match", "*"));
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+            to is_served_whole_with_that_status { have_status(418), have_body("world!") }
         }
         when a_precondition_fails {
             let condition = Some(("if-match", "\"other\""));
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+            to is_served_whole_with_that_status { have_status(418), have_body("world!") }
         }
         when the_copy_of_the_client_is_as_recent_as_the_file {
             let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+            to is_served_whole_with_that_status { have_status(418), have_body("world!") }
         }
         when the_file_was_modified_after_the_date_of_a_precondition {
             let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+            to is_served_whole_with_that_status { have_status(418), have_body("world!") }
         }
 
         when the_status_is_200 {
-            let set_status = StatusCode::OK;
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()), have(content_range) be_none }
+            let status = StatusCode::OK;
+            to is_served_whole_with_that_status { have_status(200), have_body("world!"), have_header("content-range", None) }
             when a_range_is_requested {
                 let condition = Some(("range", "bytes=1-2"));
-                to is_served_as_the_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(body) equal("or".to_owned()), have(content_range) equal(Some("bytes 1-2/6".to_owned())) }
+                to is_served_as_the_part { have_status(206), have_body("or"), have_header("content-range", Some("bytes 1-2/6")) }
             }
             when the_copy_of_the_client_is_current {
                 let condition = Some(("if-none-match", "*"));
-                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+                to answers_304_without_content { have_status(304), have_body("") }
             }
             when a_precondition_fails {
                 let condition = Some(("if-match", "\"other\""));
-                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+                to answers_412 { have_status(412) }
             }
             when the_copy_of_the_client_is_as_recent_as_the_file {
                 let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
-                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+                to answers_304_without_content { have_status(304), have_body("") }
             }
             when the_file_was_modified_after_the_date_of_a_precondition {
                 let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
-                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+                to answers_412 { have_status(412) }
             }
         }
         when the_status_is_another_success {
-            let set_status = StatusCode::CREATED;
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::CREATED), have(body) equal("world!".to_owned()) }
+            let status = StatusCode::CREATED;
+            to is_served_whole_with_that_status { have_status(201), have_body("world!") }
             when a_range_is_requested {
                 let condition = Some(("range", "bytes=1-2"));
-                to is_served_whole_without_a_part { have(status) equal(StatusCode::CREATED), have(body) equal("world!".to_owned()), have(content_range) be_none }
+                to is_served_whole_without_a_part { have_status(201), have_body("world!"), have_header("content-range", None) }
             }
             when the_copy_of_the_client_is_current {
                 let condition = Some(("if-none-match", "*"));
-                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+                to answers_304_without_content { have_status(304), have_body("") }
             }
             when a_precondition_fails {
                 let condition = Some(("if-match", "\"other\""));
-                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+                to answers_412 { have_status(412) }
             }
             when the_copy_of_the_client_is_as_recent_as_the_file {
                 let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
-                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+                to answers_304_without_content { have_status(304), have_body("") }
             }
             when the_file_was_modified_after_the_date_of_a_precondition {
                 let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
-                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+                to answers_412 { have_status(412) }
             }
         }
         when the_status_is_a_redirection {
-            let set_status = StatusCode::FOUND;
-            to is_served_whole_with_that_status { have(status) equal(StatusCode::FOUND), have(body) equal("world!".to_owned()) }
+            let status = StatusCode::FOUND;
+            to is_served_whole_with_that_status { have_status(302), have_body("world!") }
             when a_range_is_requested {
                 let condition = Some(("range", "bytes=1-2"));
-                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()), have(content_range) be_none }
+                to answers_with_that_status_without_content { have_status(302), have_body(""), have_header("content-range", None) }
             }
             when the_copy_of_the_client_is_current {
                 let condition = Some(("if-none-match", "*"));
-                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+                to answers_with_that_status_without_content { have_status(302), have_body("") }
             }
             when a_precondition_fails {
                 let condition = Some(("if-match", "\"other\""));
-                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+                to answers_with_that_status_without_content { have_status(302), have_body("") }
             }
             when the_copy_of_the_client_is_as_recent_as_the_file {
                 let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
-                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+                to answers_with_that_status_without_content { have_status(302), have_body("") }
             }
             when the_file_was_modified_after_the_date_of_a_precondition {
                 let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
-                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+                to answers_with_that_status_without_content { have_status(302), have_body("") }
             }
         }
         when the_status_is_304 {
-            let set_status = StatusCode::NOT_MODIFIED;
-            to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            let status = StatusCode::NOT_MODIFIED;
+            to answers_304_without_content { have_status(304), have_body("") }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request)).vary) as the_vary_of_a_response_of_a_negotiated_file {
-        let encodings = "br";
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_vary_of_a_response_of_a_negotiated_file {
+        let site = vec![
+            SiteEntry::File("app.js", "console.log('plain');"),
+            SiteEntry::File("app.js.br", "br-bytes"),
+            SiteEntry::File("assets/app.js", "console.log('plain');"),
+            SiteEntry::File("assets/app.js.br", "br-bytes"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let method = "GET";
+        let target = "/app.js";
         let condition = None;
-        let method = HttpMethod::GET;
-        let package = false;
-        let set_status = None;
-        let request = conditional_negotiated_request(encodings, condition, method, set_status, package);
-        to names_accept_encoding_on_a_200 { equal(vec!["accept-encoding".to_owned()]) }
+        let call = request(method, target, [("accept-encoding", "br")].into_iter().chain(condition));
+        to names_accept_encoding_on_a_200 { have_field_names("vary", &["accept-encoding"]) }
         when the_method_is_head {
-            let method = HttpMethod::HEAD;
-            to names_accept_encoding_on_the_head_of_a_200 { equal(vec!["accept-encoding".to_owned()]) }
+            let method = "HEAD";
+            to names_accept_encoding_on_the_head_of_a_200 { have_field_names("vary", &["accept-encoding"]) }
         }
         when a_range_is_served {
             let condition = Some(("range", "bytes=0-1"));
-            to names_accept_encoding_on_a_206 { equal(vec!["accept-encoding".to_owned()]) }
+            to names_accept_encoding_on_a_206 { have_field_names("vary", &["accept-encoding"]) }
         }
         when the_copy_of_the_client_is_current {
             let condition = Some(("if-none-match", "*"));
-            to names_accept_encoding_on_a_304 { equal(vec!["accept-encoding".to_owned()]) }
+            to names_accept_encoding_on_a_304 { have_field_names("vary", &["accept-encoding"]) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to names_accept_encoding_on_its_304 { equal(vec!["accept-encoding".to_owned()]) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to names_accept_encoding_on_its_304 { have_field_names("vary", &["accept-encoding"]) }
             }
         }
         // The package scope has no context, so the statuses below never reach it.
         when the_context_of_the_fallback_sets_a_status_without_content {
-            let set_status = Some(StatusCode::NO_CONTENT);
-            to names_accept_encoding_on_a_204 { equal(vec!["accept-encoding".to_owned()]) }
+            let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::NO_CONTENT));
+            to names_accept_encoding_on_a_204 { have_field_names("vary", &["accept-encoding"]) }
         }
         when the_context_of_the_fallback_sets_a_redirection {
-            let set_status = Some(StatusCode::FOUND);
-            to names_accept_encoding_on_the_redirection { equal(vec!["accept-encoding".to_owned()]) }
+            let route = FileRoute::FallbackWithContext(FallbackContext::setting(StatusCode::FOUND));
+            to names_accept_encoding_on_the_redirection { have_field_names("vary", &["accept-encoding"]) }
             when the_request_has_a_condition {
                 let condition = Some(("if-none-match", "*"));
-                to names_accept_encoding_on_the_redirection_without_content { equal(vec!["accept-encoding".to_owned()]) }
+                to names_accept_encoding_on_the_redirection_without_content { have_field_names("vary", &["accept-encoding"]) }
             }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request)).vary) as the_vary_of_a_refusal_of_a_negotiated_file {
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_vary_of_a_refusal_of_a_negotiated_file {
+        let site = vec![
+            SiteEntry::File("app.js", "console.log('plain');"),
+            SiteEntry::File("app.js.br", "br-bytes"),
+            SiteEntry::File("assets/app.js", "console.log('plain');"),
+            SiteEntry::File("assets/app.js.br", "br-bytes"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let target = "/app.js";
         let encodings = "br";
         let condition = Some(("if-match", "\"not-current\""));
-        let package = false;
-        let request = conditional_negotiated_request(encodings, condition, HttpMethod::GET, None, package);
-        to names_accept_encoding_on_a_412 { equal(vec!["accept-encoding".to_owned()]) }
+        let call = request("GET", target, [("accept-encoding", encodings)].into_iter().chain(condition));
+        to names_accept_encoding_on_a_412 { have_field_names("vary", &["accept-encoding"]) }
         when the_range_is_unsatisfiable {
             let condition = Some(("range", "bytes=999-"));
-            to names_accept_encoding_on_a_416 { equal(vec!["accept-encoding".to_owned()]) }
+            to names_accept_encoding_on_a_416 { have_field_names("vary", &["accept-encoding"]) }
         }
         when the_range_has_a_character_outside_ascii {
             let condition = Some(("range", "bytes=1-2\u{a0}"));
-            to names_accept_encoding_on_a_416 { equal(vec!["accept-encoding".to_owned()]) }
+            to names_accept_encoding_on_a_416 { have_field_names("vary", &["accept-encoding"]) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to names_accept_encoding_on_its_416 { equal(vec!["accept-encoding".to_owned()]) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to names_accept_encoding_on_its_416 { have_field_names("vary", &["accept-encoding"]) }
             }
         }
         when the_request_accepts_no_coding {
             let encodings = "identity;q=0,*;q=0";
             let condition = None;
-            to names_accept_encoding_on_a_406 { equal(vec!["accept-encoding".to_owned()]) }
+            to names_accept_encoding_on_a_406 { have_field_names("vary", &["accept-encoding"]) }
             when the_service_is_the_package_scope {
-                let package = true;
-                to names_accept_encoding_on_its_406 { equal(vec!["accept-encoding".to_owned()]) }
+                let route = FileRoute::Package;
+                let target = "/assets/app.js";
+                to names_accept_encoding_on_its_406 { have_field_names("vary", &["accept-encoding"]) }
             }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_file_conditional_response {
-        let headers = Vec::new();
-        let method = HttpMethod::GET;
-        let request = FileRequest { headers, method, ..Default::default() };
-        to serves_the_full_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_file_conditional_response {
+        let site = vec![SiteEntry::File("hello.txt", "world!")];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let method = "GET";
+        let lines = Vec::new();
+        let call = request(method, "/hello.txt", lines);
+        to serves_the_full_file { have_status(200), have_body("world!") }
         when a_partial_range_is_requested {
-            let headers = vec![("range", "bytes=1-2")];
-            to serves_the_slice { have(status) equal(StatusCode::PARTIAL_CONTENT), have(body) equal("or".to_owned()), have(content_range) equal(Some("bytes 1-2/6".to_owned())) }
+            let lines = vec![("range", "bytes=1-2")];
+            to serves_the_slice { have_status(206), have_body("or"), have_header("content-range", Some("bytes 1-2/6")) }
             when the_method_is_head {
-                let method = HttpMethod::HEAD;
-                to ignores_range { have(status) equal(StatusCode::OK), have(content_range) be_none }
+                let method = "HEAD";
+                to ignores_range { have_status(200), have_header("content-range", None) }
             }
             when if_range_does_not_match {
-                let headers = vec![("range", "bytes=1-2"), ("if-range", "\"not-current\"")];
-                to serves_the_full_representation { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()), have(content_range) be_none }
+                let lines = vec![("range", "bytes=1-2"), ("if-range", "\"not-current\"")];
+                to serves_the_full_representation { have_status(200), have_body("world!"), have_header("content-range", None) }
             }
         }
         when range_has_no_members {
-            let headers = vec![("range", "bytes=")];
-            to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal("".to_owned()) }
+            let lines = vec![("range", "bytes=")];
+            to is_not_satisfiable { have_status(416), have_body("") }
         }
         when if_match_fails_and_range_is_unsatisfiable {
-            let headers = vec![("if-match", "\"not-current\""), ("range", "bytes=99-100")];
-            to evaluates_the_precondition_first { have(status) equal(StatusCode::PRECONDITION_FAILED), have(content_range) be_none }
+            let lines = vec![("if-match", "\"not-current\""), ("range", "bytes=99-100")];
+            to evaluates_the_precondition_first { have_status(412), have_header("content-range", None) }
         }
         when if_none_match_matches_and_range_is_unsatisfiable {
-            let headers = vec![("if-none-match", "*"), ("range", "bytes=99-100")];
-            to evaluates_the_precondition_first { have(status) equal(StatusCode::NOT_MODIFIED), have(content_range) be_none }
+            let lines = vec![("if-none-match", "*"), ("range", "bytes=99-100")];
+            to evaluates_the_precondition_first { have_status(304), have_header("content-range", None) }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as the_conditions_and_the_range_that_the_adapter_evaluates {
-        let uri = "/hello.txt";
-        let headers = Vec::new();
-        let request = FileRequest { uri: uri.into(), headers, ..Default::default() };
-        to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_conditions_and_the_range_that_the_adapter_evaluates {
+        let site = vec![
+            SiteEntry::Dated("hello.txt", "world!", the_date()),
+            SiteEntry::File("empty.txt", ""),
+            // Modified half a second after the date of `hello.txt`, which is
+            // also the date of its `Last-Modified`.
+            SiteEntry::Dated("fraction.txt", "world!", the_date() + Duration::from_millis(500)),
+            SiteEntry::File("app.js", "console.log('plain');"),
+            SiteEntry::File("app.js.br", "br-bytes"),
+        ];
+        let route = FileRoute::FallbackWithContext(FallbackContext::default());
+        let target = "/hello.txt";
+        let lines = Vec::new();
+        let call = request("GET", target, lines);
+        to serves_the_file { have_status(200), have_body("world!") }
         when a_repeated_if_modified_since {
-            let headers = vec![("if-modified-since", "Mon, 07 Nov 1994 08:49:37 GMT"), ("if-modified-since", "Sat, 05 Nov 1994 08:49:37 GMT")];
-            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            let lines = vec![("if-modified-since", "Mon, 07 Nov 1994 08:49:37 GMT"), ("if-modified-since", "Sat, 05 Nov 1994 08:49:37 GMT")];
+            to serves_the_file { have_status(200), have_body("world!") }
         }
         when a_repeated_if_unmodified_since {
-            let headers = vec![("if-unmodified-since", "Sat, 05 Nov 1994 08:49:37 GMT"), ("if-unmodified-since", "Mon, 07 Nov 1994 08:49:37 GMT")];
-            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            let lines = vec![("if-unmodified-since", "Sat, 05 Nov 1994 08:49:37 GMT"), ("if-unmodified-since", "Mon, 07 Nov 1994 08:49:37 GMT")];
+            to serves_the_file { have_status(200), have_body("world!") }
         }
         when an_empty_file_with_a_suffix_range {
-            let uri = "/empty.txt";
-            let headers = vec![("range", "bytes=-5")];
-            to serves_the_empty_representation { have(status) equal(StatusCode::OK), have(body) equal(String::new()), have(content_range) be_none }
+            let target = "/empty.txt";
+            let lines = vec![("range", "bytes=-5")];
+            to serves_the_empty_representation { have_status(200), have_body(""), have_header("content-range", None) }
         }
         when an_empty_file_with_a_range_from_its_first_byte {
-            let uri = "/empty.txt";
-            let headers = vec![("range", "bytes=0-")];
-            to is_not_satisfiable_with_the_length_zero { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal(String::new()), have(content_range) equal(Some("bytes */0".to_owned())) }
+            let target = "/empty.txt";
+            let lines = vec![("range", "bytes=0-")];
+            to is_not_satisfiable_with_the_length_zero { have_status(416), have_body(""), have_header("content-range", Some("bytes */0")) }
         }
         when a_range_from_past_the_end_of_the_precompressed_file_that_is_selected {
-            let uri = "/app.js";
-            let headers = vec![("accept-encoding", "br"), ("range", "bytes=9-")];
-            to is_not_satisfiable_with_the_length_of_that_file { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(body) equal(String::new()), have(content_range) equal(Some("bytes */8".to_owned())) }
+            let target = "/app.js";
+            let lines = vec![("accept-encoding", "br"), ("range", "bytes=9-")];
+            to is_not_satisfiable_with_the_length_of_that_file { have_status(416), have_body(""), have_header("content-range", Some("bytes */8")) }
         }
         when a_range_with_a_character_outside_ascii {
-            let headers = vec![("range", "bytes=1-2\u{a0}")];
-            to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(content_range) equal(Some("bytes */6".to_owned())) }
+            let lines = vec![("range", "bytes=1-2\u{a0}")];
+            to is_not_satisfiable { have_status(416), have_header("content-range", Some("bytes */6")) }
         }
         when the_copy_of_the_client_is_current {
-            let headers = vec![("if-none-match", "*")];
-            to answers_304_without_a_content_disposition { have(status) equal(StatusCode::NOT_MODIFIED), have(content_disposition) be_none }
+            let lines = vec![("if-none-match", "*")];
+            to answers_304_without_a_content_disposition { have_status(304), have_header("content-disposition", None) }
         }
         when a_file_modified_within_the_second_of_its_last_modified {
-            let uri = "/fraction.txt";
-            let headers = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT")];
-            to answers_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            let target = "/fraction.txt";
+            let lines = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT")];
+            to answers_304 { have_status(304), have_body("") }
             when the_date_is_a_second_earlier {
-                let headers = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT")];
-                to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+                let lines = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT")];
+                to serves_the_file { have_status(200), have_body("world!") }
             }
         }
     }
@@ -1368,108 +1374,52 @@ lets_expect! {
 #[cfg(test)]
 mod conditional_fields {
     use super::*;
-    use crate::file_and_error_handler;
     use lets_expect::lets_expect;
-    async fn response(kind: u8) -> (StatusCode, String, bool) {
-        let root = crate::tests::support::root::TempRoot::new("http_extra");
-        std::fs::create_dir_all(&*root).unwrap();
-        std::fs::write(root.join("plain.txt"), "world!").unwrap();
-        let opts = LeptosOptions::builder()
-            .output_name("http_extra")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let app = ntex::web::test::init_service(
-            ntex::web::App::new()
-                .with_config(ntex::web::WebAppConfig::new().set_value(opts))
-                .route("/{tail}*", file_and_error_handler(|_| "missing")),
-        )
-        .await;
-        let initial = ntex::web::test::call_service(
-            &app,
-            ntex::web::test::TestRequest::with_uri("/plain.txt").to_request(),
-        )
-        .await;
-        let etag = initial.headers().get(header::ETAG).unwrap().clone();
-        let mut req = ntex::web::test::TestRequest::with_uri("/plain.txt");
-        if kind == 0 {
-            req = req.header(header::RANGE, "pages=0-1");
-        } else {
-            let name = if kind == 1 {
-                header::IF_MATCH
-            } else {
-                header::IF_NONE_MATCH
-            };
-            req = req.header(name.clone(), "\"unmatched\"").header(name, etag);
-        }
-        let response = ntex::web::test::call_service(&app, req.to_request()).await;
-        let status = response.status();
-        let range = response.headers().contains_key(header::CONTENT_RANGE);
-        let body = String::from_utf8(ntex::web::test::read_body(response).await.to_vec()).unwrap();
-        (status, body, range)
-    }
-    fn run(kind: u8) -> (StatusCode, String, bool) {
-        crate::tests::support::runtime::run(move || response(kind))
-    }
     lets_expect! {
-        expect(run(0)) as unknown_range_unit { to ignore_it { equal((StatusCode::OK,"world!".to_owned(),false)) } }
-        expect(run(kind)) as repeated_validator {
-            let kind = 1;
-            to accepts_a_matching_if_match_member_on_the_second_line { equal((StatusCode::OK,"world!".to_owned(),false)) }
+        expect(support::runtime::run(move || response_to(site, route, call))) as unknown_range_unit {
+            let site = vec![SiteEntry::File("plain.txt", "world!")];
+            let route = FileRoute::Fallback;
+            let call = Call::get("/plain.txt").header("range", "pages=0-1");
+            to ignore_it { have_status(200), have_body("world!"), have_header("content-range", None) }
+        }
+        expect(support::runtime::run(move || response_with_the_current_etag_in(site, route, call, validator))) as repeated_validator {
+            let site = vec![SiteEntry::File("plain.txt", "world!")];
+            let route = FileRoute::Fallback;
+            let validator = "if-match";
+            let call = Call::get("/plain.txt").header(validator, "\"unmatched\"");
+            to accepts_a_matching_if_match_member_on_the_second_line { have_status(200), have_body("world!"), have_header("content-range", None) }
             when the_condition_is_if_none_match {
-                let kind = 2;
-                to recognizes_a_matching_member_on_the_second_line { equal((StatusCode::NOT_MODIFIED,"".to_owned(),false)) }
+                let validator = "if-none-match";
+                to recognizes_a_matching_member_on_the_second_line { have_status(304), have_body(""), have_header("content-range", None) }
             }
         }
     }
 }
 
-async fn boundary_file_response(pre_epoch: bool) -> (StatusCode, String, bool, bool, bool) {
-    let root = crate::tests::support::root::TempRoot::new("file_boundary");
-    std::fs::create_dir_all(&*root).unwrap();
-    let path = root.join("boundary.txt");
-    std::fs::write(&path, "world!").unwrap();
-    if pre_epoch {
-        let modified = std::time::UNIX_EPOCH - std::time::Duration::from_secs(10);
-        std::fs::File::open(&path)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-    }
-    let options = LeptosOptions::builder()
-        .output_name("file_boundary")
-        .site_root(root.to_string_lossy().into_owned())
-        .build();
-    let app = test::init_service(
-        NtexApp::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options))
-            .route("/{tail}*", crate::file_and_error_handler(|_| "missing")),
-    )
-    .await;
-    let mut request = test::TestRequest::with_uri("/boundary.txt");
-    if !pre_epoch {
-        request = request.header(ntex::http::header::RANGE, "bytes=0-5");
-    }
-    let response = test::call_service(&app, request.to_request()).await;
-    let status = response.status();
-    let range = response
-        .headers()
-        .contains_key(ntex::http::header::CONTENT_RANGE);
-    let etag = response.headers().contains_key(ntex::http::header::ETAG);
-    let modified = response
-        .headers()
-        .contains_key(ntex::http::header::LAST_MODIFIED);
-    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-    (status, body, range, etag, modified)
-}
 lets_expect::lets_expect! {
-    expect(support::runtime::run(move || boundary_file_response(false))) as the_full_cover_file_range {
-        to keeps_partial_response_semantics { equal((StatusCode::PARTIAL_CONTENT,"world!".to_owned(),true,true,true)) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_full_cover_file_range {
+        let site = vec![SiteEntry::File("boundary.txt", "world!")];
+        let route = FileRoute::Fallback;
+        let call = Call::get("/boundary.txt").header("range", "bytes=0-5");
+        // The ETag holds the inode of the file and its time of modification
+        // is the one that the write gave it, so neither validator has a
+        // value of the case.
+        to keeps_partial_response_semantics {
+            have_status(206), have_body("world!"), have_header("content-range", Some("bytes 0-5/6")),
+            have(head.values("etag").is_empty()) equal(false), have(head.values("last-modified").is_empty()) equal(false)
+        }
     }
 }
 #[cfg(all(test, unix))]
 lets_expect::lets_expect! {
-    expect(support::runtime::run(move || boundary_file_response(true))) as the_pre_epoch_file_timestamp {
-        to serves_the_file_without_validators { equal((StatusCode::OK,"world!".to_owned(),false,false,false)) }
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_pre_epoch_file_timestamp {
+        let site = vec![SiteEntry::Dated("boundary.txt", "world!", UNIX_EPOCH - Duration::from_secs(10))];
+        let route = FileRoute::Fallback;
+        let call = Call::get("/boundary.txt");
+        to serves_the_file_without_validators {
+            have_status(200), have_body("world!"), have_header("content-range", None),
+            have_header("etag", None), have_header("last-modified", None)
+        }
     }
 }
 
@@ -1477,347 +1427,225 @@ lets_expect::lets_expect! {
 mod date_ranges {
     use super::*;
 
-    async fn dated_range(condition: &'static str) -> (StatusCode, String, Option<String>) {
-        let root = crate::tests::support::root::TempRoot::new("dated_range");
-        std::fs::create_dir_all(&*root).unwrap();
-        let path = root.join("dated.txt");
-        std::fs::write(&path, "world!").unwrap();
-        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
-        std::fs::File::open(&path)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-        let options = LeptosOptions::builder()
-            .output_name("dated_range")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let app = test::init_service(
-            NtexApp::new()
-                .with_config(ntex::web::WebAppConfig::new().set_value(options))
-                .route("/{tail}*", crate::file_and_error_handler(|_| "missing")),
-        )
-        .await;
-        let request = test::TestRequest::with_uri("/dated.txt")
-            .header(header::RANGE, "bytes=1-2")
-            .header(header::IF_RANGE, condition)
-            .to_request();
-        let response = test::call_service(&app, request).await;
-        assert_eq!(
-            field(response.headers(), header::LAST_MODIFIED).as_deref(),
-            Some("Sun, 06 Nov 1994 08:49:37 GMT")
-        );
-        let status = response.status();
-        let range = field(response.headers(), header::CONTENT_RANGE);
-        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-        (status, body, range)
-    }
-
     lets_expect! {
-        expect(support::runtime::run(move || dated_range(condition))) as the_date_conditioned_file_range {
+        expect(support::runtime::run(move || response_to(site, route, call))) as the_date_conditioned_file_range {
+            let site = vec![SiteEntry::Dated("dated.txt", "world!", the_date())];
+            let route = FileRoute::Fallback;
             let condition = "Sun, 06 Nov 1994 08:49:37 GMT";
-            to serves_the_requested_bytes { equal((StatusCode::PARTIAL_CONTENT, "or".to_owned(), Some("bytes 1-2/6".to_owned()))) }
+            let call = Call::get("/dated.txt").header("range", "bytes=1-2").header("if-range", condition);
+            to serves_the_requested_bytes {
+                have_status(206), have_body("or"), have_header("content-range", Some("bytes 1-2/6")),
+                have_header("last-modified", Some("Sun, 06 Nov 1994 08:49:37 GMT"))
+            }
             when the_condition_date_is_earlier {
                 let condition = "Sun, 06 Nov 1994 08:49:36 GMT";
-                to serves_the_complete_representation { equal((StatusCode::OK, "world!".to_owned(), None)) }
+                to serves_the_complete_representation {
+                    have_status(200), have_body("world!"), have_header("content-range", None),
+                    have_header("last-modified", Some("Sun, 06 Nov 1994 08:49:37 GMT"))
+                }
             }
             when the_condition_date_is_later {
                 let condition = "Sun, 06 Nov 1994 08:49:38 GMT";
-                to serves_the_complete_representation { equal((StatusCode::OK, "world!".to_owned(), None)) }
+                to serves_the_complete_representation {
+                    have_status(200), have_body("world!"), have_header("content-range", None),
+                    have_header("last-modified", Some("Sun, 06 Nov 1994 08:49:37 GMT"))
+                }
             }
         }
     }
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || file_request(request))) as file_context_on_negotiation_failure {
-        let method = HttpMethod::GET;
-        let set_status = None;
-        let request = FileRequest { method, context: true, set_status, headers: vec![("accept-encoding", "identity;q=0,*;q=0")], ..Default::default() };
+    expect(support::runtime::run(move || response_to(site, route, call))) as file_context_on_negotiation_failure {
+        let site = vec![SiteEntry::File("hello.txt", "world!")];
+        let status: Option<StatusCode> = None;
+        let route = FileRoute::FallbackWithContext(FallbackContext { status, writes: COOKIES_AND_A_FIELD.to_vec() });
+        let method = "GET";
+        let call = request(method, "/hello.txt", [("accept-encoding", "identity;q=0,*;q=0")]);
         to preserves_the_context_headers_on_get {
-            have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()),
-            have(context) equal(Some("yes".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]),
-            have(cookies) equal(vec!["session=one; HttpOnly".to_owned(), "csrf=two; SameSite=Lax".to_owned()])
+            have_status(406), have_body(""),
+            have_header("x-context", Some("yes")), have_field_names("vary", &["accept-encoding"]),
+            have_header_lines("set-cookie", &["session=one; HttpOnly", "csrf=two; SameSite=Lax"])
         }
         when the_method_is_head {
-            let method = HttpMethod::HEAD;
+            let method = "HEAD";
             to preserves_the_context_headers_on_head {
-                have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()),
-                have(context) equal(Some("yes".to_owned())), have(vary) equal(vec!["accept-encoding".to_owned()]),
-                have(cookies) equal(vec!["session=one; HttpOnly".to_owned(), "csrf=two; SameSite=Lax".to_owned()])
+                have_status(406), have_body(""),
+                have_header("x-context", Some("yes")), have_field_names("vary", &["accept-encoding"]),
+                have_header_lines("set-cookie", &["session=one; HttpOnly", "csrf=two; SameSite=Lax"])
             }
         }
         // HEAD is not opened here: the method reads neither the refusal nor its status.
         when the_context_sets_a_status {
-            let set_status = Some(StatusCode::IM_A_TEAPOT);
-            to keeps_the_406 { have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()), have(vary) equal(vec!["accept-encoding".to_owned()]) }
+            let status = Some(StatusCode::IM_A_TEAPOT);
+            to keeps_the_406 { have_status(406), have_body(""), have_field_names("vary", &["accept-encoding"]) }
         }
     }
-}
-
-/// What `file_and_error_handler_with_context`, whose context sets
-/// `Content-Language: de` and `vary` as its `Vary`, answers to a GET of
-/// its file of the six bytes `world!`, last modified at
-/// `Sun, 06 Nov 1994 08:49:37 GMT`, with the header fields `headers`: the
-/// status, the `Content-Language` and the members of `Vary`.
-async fn found_file_with_context_fields(
-    vary: &'static str,
-    headers: Vec<(&'static str, &'static str)>,
-) -> (StatusCode, Option<String>, Vec<String>) {
-    let root = crate::tests::support::root::TempRoot::new("found_file_with_context_fields");
-    let path = root.join("dated.txt");
-    std::fs::write(&path, "world!").unwrap();
-    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
-    std::fs::File::open(&path)
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(modified))
-        .unwrap();
-    let options = LeptosOptions::builder()
-        .output_name("found_file_with_context_fields")
-        .site_root(root.to_string_lossy().into_owned())
-        .build();
-    let app = test::init_service(
-        NtexApp::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options))
-            .route(
-                "/{tail}*",
-                crate::file_and_error_handler_with_context(
-                    move || {
-                        let response_options = use_context::<crate::ResponseOptions>().unwrap();
-                        response_options.insert_header(
-                            header::CONTENT_LANGUAGE,
-                            header::HeaderValue::from_static("de"),
-                        );
-                        response_options
-                            .insert_header(header::VARY, header::HeaderValue::from_static(vary));
-                    },
-                    |_: LeptosOptions| "missing",
-                ),
-            ),
-    )
-    .await;
-    let mut request = test::TestRequest::with_uri("/dated.txt");
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-    let response = test::call_service(&app, request.to_request()).await;
-    let language = field(response.headers(), header::CONTENT_LANGUAGE);
-    let vary = vary_members(response.headers());
-    (response.status(), language, vary)
 }
 
 lets_expect! {
-    expect(support::runtime::run(move || found_file_with_context_fields(vary, headers))) as the_fields_that_the_context_sets_for_a_found_file {
-        let vary = "Accept-Encoding";
-        let headers = Vec::new();
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_fields_that_the_context_sets_for_a_found_file {
+        let site = vec![SiteEntry::Dated("dated.txt", "world!", the_date())];
+        let vary: &'static [u8] = b"Accept-Encoding";
+        let route = FileRoute::FallbackWithContext(FallbackContext::writing(&[
+            HeaderWrite::Insert("content-language", b"de"),
+            HeaderWrite::Insert("vary", vary),
+        ]));
+        let lines = Vec::new();
+        let call = request("GET", "/dated.txt", lines);
 
         to are_sent_with_the_file {
-            equal((StatusCode::OK, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+            have_status(200), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
         }
 
         when the_context_names_another_field_in_vary {
-            let vary = "Origin";
+            let vary: &'static [u8] = b"Origin";
             to are_sent_with_the_file_before_accept_encoding {
-                equal((StatusCode::OK, Some("de".to_owned()), vec!["Origin".to_owned(), "Accept-Encoding".to_owned()]))
+                have_status(200), have_header("content-language", Some("de")),
+                have_header_members("vary", &["Origin", "Accept-Encoding"]), have_field_names("vary", &["Origin", "Accept-Encoding"])
             }
         }
 
         when a_range_is_served {
-            let headers = vec![("range", "bytes=1-2")];
+            let lines = vec![("range", "bytes=1-2")];
             to are_sent_with_the_part {
-                equal((StatusCode::PARTIAL_CONTENT, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+                have_status(206), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
             }
 
             when the_if_range_of_the_request_is_the_date_of_the_file {
-                let headers = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:37 GMT")];
+                let lines = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:37 GMT")];
                 to are_sent_with_the_part_without_the_language {
-                    equal((StatusCode::PARTIAL_CONTENT, None, vec!["Accept-Encoding".to_owned()]))
+                    have_status(206), have_header("content-language", None), have_header_members("vary", &["Accept-Encoding"])
                 }
             }
 
             when the_if_range_of_the_request_is_another_date {
-                let headers = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:36 GMT")];
+                let lines = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:36 GMT")];
                 to are_sent_with_the_file {
-                    equal((StatusCode::OK, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+                    have_status(200), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
                 }
             }
         }
 
         when the_copy_of_the_client_is_current {
-            let headers = vec![("if-none-match", "*")];
+            let lines = vec![("if-none-match", "*")];
             to are_sent_with_the_304_without_the_language {
-                equal((StatusCode::NOT_MODIFIED, None, vec!["Accept-Encoding".to_owned()]))
+                have_status(304), have_header("content-language", None), have_header_members("vary", &["Accept-Encoding"])
             }
         }
 
         when a_precondition_of_the_request_fails {
-            let headers = vec![("if-match", "\"other\"")];
+            let lines = vec![("if-match", "\"other\"")];
             to name_accept_encoding_once_in_the_412_without_the_language {
-                equal((StatusCode::PRECONDITION_FAILED, None, vec!["Accept-Encoding".to_owned()]))
+                have_status(412), have_header("content-language", None), have_header_members("vary", &["Accept-Encoding"])
             }
         }
 
         when the_request_accepts_no_coding_of_the_file {
-            let headers = vec![("accept-encoding", "identity;q=0,*;q=0")];
+            let lines = vec![("accept-encoding", "identity;q=0,*;q=0")];
             to name_accept_encoding_once_in_the_406_without_the_language {
-                equal((StatusCode::NOT_ACCEPTABLE, None, vec!["Accept-Encoding".to_owned()]))
+                have_status(406), have_header("content-language", None), have_header_members("vary", &["Accept-Encoding"])
             }
         }
     }
-}
-
-/// The status and the body of the response that [`named_file_response`]
-/// returns.
-#[derive(Debug, PartialEq)]
-struct NamedFileResponse {
-    status: StatusCode,
-    body: String,
-}
-
-/// Serves `uri` from a site root whose files are named by the names that the
-/// rule for path components accepts or refuses, and by the names that a
-/// wrong reading of a request path would give: the package service of its
-/// `assets` directory when `package` is set, else the file fallback of the
-/// site root.
-async fn named_file_response(uri: &'static str, package: bool) -> NamedFileResponse {
-    let root = crate::tests::support::root::TempRoot::new("named_file");
-    for (name, content) in [
-        ("plain.txt", "FILE plain"),
-        (".well-known/x", "FILE well-known at the root"),
-        ("a/.well-known/x", "FILE well-known below the root"),
-        ("a\u{1b}b.txt", "FILE escape"),
-        ("a\u{7f}b.txt", "FILE delete"),
-        ("a\u{85}b.txt", "FILE next line"),
-        ("%2e%2e/plain.txt", "FILE below the directory named %2e%2e"),
-        (
-            "caf\u{e9}/plain.txt",
-            "FILE below the directory whose name ends in U+00E9",
-        ),
-        (
-            "caf\u{fffd}/plain.txt",
-            "FILE below the directory whose name ends in U+FFFD",
-        ),
-        ("caf%E9/plain.txt", "FILE below the directory named caf%E9"),
-        ("assets/plain.txt", "FILE package plain"),
-        ("assets/.well-known/x", "FILE package well-known"),
-        ("assets/a\u{1b}b.txt", "FILE package escape"),
-        (
-            "assets/caf\u{e9}/plain.txt",
-            "FILE package below the directory whose name ends in U+00E9",
-        ),
-        (
-            "assets/caf\u{fffd}/plain.txt",
-            "FILE package below the directory whose name ends in U+FFFD",
-        ),
-        (
-            "assets/caf%E9/plain.txt",
-            "FILE package below the directory named caf%E9",
-        ),
-    ] {
-        let path = root.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
-    let options = |pkg: &str| {
-        LeptosOptions::builder()
-            .output_name("named_file")
-            .site_root(root.to_string_lossy().into_owned())
-            .site_pkg_dir(pkg.to_owned())
-            .build()
-    };
-    let app = NtexApp::new()
-        .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
-        .default_service(ntex::web::to(untaken));
-    let app = if package {
-        app.service(package_scope(&options("assets")))
-    } else {
-        app.route(
-            "/{tail}*",
-            crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
-                view! { <h1>"Not Found Shell"</h1> }
-            }),
-        )
-    };
-    let app = test::init_service(app).await;
-    let response = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-    let status = response.status();
-    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-    NamedFileResponse { status, body }
 }
 
 // A GET request for a file of the site or of the package directory is served
 // the file that its path names, and no other file.
 lets_expect! {
-    expect(support::runtime::run(move || named_file_response(uri, package))) as the_named_file_request {
-        let uri = "/plain.txt";
-        let package = false;
+    expect(support::runtime::run(move || response_to(site, route, call))) as the_named_file_request {
+        // Files named by the names that the rule for path components accepts
+        // or refuses, and by the names that a wrong reading of a request
+        // path would give.
+        let site = vec![
+            SiteEntry::File("plain.txt", "FILE plain"),
+            SiteEntry::File(".well-known/x", "FILE well-known at the root"),
+            SiteEntry::File("a/.well-known/x", "FILE well-known below the root"),
+            SiteEntry::File("a\u{1b}b.txt", "FILE escape"),
+            SiteEntry::File("a\u{7f}b.txt", "FILE delete"),
+            SiteEntry::File("a\u{85}b.txt", "FILE next line"),
+            SiteEntry::File("%2e%2e/plain.txt", "FILE below the directory named %2e%2e"),
+            SiteEntry::File("caf\u{e9}/plain.txt", "FILE below the directory whose name ends in U+00E9"),
+            SiteEntry::File("caf\u{fffd}/plain.txt", "FILE below the directory whose name ends in U+FFFD"),
+            SiteEntry::File("caf%E9/plain.txt", "FILE below the directory named caf%E9"),
+            SiteEntry::File("assets/plain.txt", "FILE package plain"),
+            SiteEntry::File("assets/.well-known/x", "FILE package well-known"),
+            SiteEntry::File("assets/a\u{1b}b.txt", "FILE package escape"),
+            SiteEntry::File("assets/caf\u{e9}/plain.txt", "FILE package below the directory whose name ends in U+00E9"),
+            SiteEntry::File("assets/caf\u{fffd}/plain.txt", "FILE package below the directory whose name ends in U+FFFD"),
+            SiteEntry::File("assets/caf%E9/plain.txt", "FILE package below the directory named caf%E9"),
+        ];
+        let route = FileRoute::Fallback;
+        let target = "/plain.txt";
+        let call = Call::get(target);
         let content = "FILE plain";
-        to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+        to serves_the_file { have_status(200), have_body(content) }
         when the_well_known_directory_is_the_first_segment {
-            let uri = "/.well-known/x";
+            let target = "/.well-known/x";
             let content = "FILE well-known at the root";
-            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            to serves_the_file { have_status(200), have_body(content) }
         }
         when a_segment_is_percent_encoded_twice {
-            let uri = "/%252e%252e/plain.txt";
+            let target = "/%252e%252e/plain.txt";
             let content = "FILE below the directory named %2e%2e";
-            to serves_the_file_whose_directory_has_the_name_decoded_once { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            to serves_the_file_whose_directory_has_the_name_decoded_once { have_status(200), have_body(content) }
         }
         when the_well_known_directory_is_below_the_first_segment {
-            let uri = "/a/.well-known/x";
+            let target = "/a/.well-known/x";
             let content = "FILE well-known below the root";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            to hides_the_file { have_status(404), omit(content) }
         }
         when the_name_holds_a_c0_control_character {
-            let uri = "/a%1Bb.txt";
+            let target = "/a%1Bb.txt";
             let content = "FILE escape";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            to hides_the_file { have_status(404), omit(content) }
         }
         when the_name_holds_the_delete_character {
-            let uri = "/a%7Fb.txt";
+            let target = "/a%7Fb.txt";
             let content = "FILE delete";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            to hides_the_file { have_status(404), omit(content) }
         }
         when the_name_holds_a_c1_control_character {
-            let uri = "/a%C2%85b.txt";
+            let target = "/a%C2%85b.txt";
             let content = "FILE next line";
-            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            to hides_the_file { have_status(404), omit(content) }
         }
         when an_escape_of_the_path_is_not_utf8 {
-            let uri = "/caf%E9/plain.txt";
-            to renders_the_shell_without_a_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("FILE ") }
+            let target = "/caf%E9/plain.txt";
+            to renders_the_shell_without_a_file { have_status(404), contain("Not Found Shell"), omit("FILE ") }
         }
         when an_escape_of_the_path_is_utf8_beyond_ascii {
-            let uri = "/caf%C3%A9/plain.txt";
+            let target = "/caf%C3%A9/plain.txt";
             let content = "FILE below the directory whose name ends in U+00E9";
-            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            to serves_the_file { have_status(200), have_body(content) }
         }
         when the_request_reaches_the_package_service {
-            let package = true;
-            let uri = "/assets/plain.txt";
+            let route = FileRoute::Package;
+            let target = "/assets/plain.txt";
             let content = "FILE package plain";
-            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            to serves_the_file { have_status(200), have_body(content) }
             when a_single_dot_segment_comes_before_the_file {
-                let uri = "/assets/./plain.txt";
-                to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+                let target = "/assets/./plain.txt";
+                to serves_the_file { have_status(200), have_body(content) }
             }
             when the_well_known_directory_is_the_first_segment_of_the_package_directory {
-                let uri = "/assets/.well-known/x";
+                let target = "/assets/.well-known/x";
                 let content = "FILE package well-known";
-                to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+                to hides_the_file { have_status(404), omit(content) }
             }
             when the_name_holds_a_c0_control_character {
-                let uri = "/assets/a%1Bb.txt";
+                let target = "/assets/a%1Bb.txt";
                 let content = "FILE package escape";
-                to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+                to hides_the_file { have_status(404), omit(content) }
             }
             when an_escape_of_the_path_is_not_utf8 {
-                let uri = "/assets/caf%E9/plain.txt";
-                to serves_no_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text("FILE ") }
+                let target = "/assets/caf%E9/plain.txt";
+                to serves_no_file { have_status(404), omit("FILE ") }
             }
             when an_escape_of_the_path_is_utf8_beyond_ascii {
-                let uri = "/assets/caf%C3%A9/plain.txt";
+                let target = "/assets/caf%C3%A9/plain.txt";
                 let content = "FILE package below the directory whose name ends in U+00E9";
-                to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+                to serves_the_file { have_status(200), have_body(content) }
             }
         }
     }

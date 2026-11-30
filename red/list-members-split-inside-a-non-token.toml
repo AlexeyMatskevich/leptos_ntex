@@ -1,9 +1,12 @@
 about = "the assertion of the members of a list field splits a member that is not a token at its commas"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_list_field::when_a_member_is_not_a_token::to_is_refused_by_the_assertion"]
+fails = [
+    "expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_list_field::when_a_member_is_not_a_token::to_is_refused_by_the_assertion",
+    "expect_an_assertion_over_a_response::when_it_expects_the_field_names_of_a_list_field::when_a_member_is_not_a_token::to_is_refused_by_the_assertion",
+]
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "        if !actual\n            .iter()\n            .all(|member| member.is_empty() || is_token(member))\n        {\n            fail(format!(\n                \"the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}\"\n            ));\n        }\n"
-replace = "        let _ = is_token;\n"
+find = "    if !members\n        .iter()\n        .all(|member| member.is_empty() || is_token(member))\n    {\n        fail(format!(\n            \"the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of {name} {values:?}\"\n        ));\n    }\n"
+replace = "    let _ = is_token;\n"

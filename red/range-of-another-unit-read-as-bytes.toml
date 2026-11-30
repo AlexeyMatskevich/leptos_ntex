@@ -1,0 +1,9 @@
+about = "a Range of a unit other than bytes is read as a range of bytes"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::conditional_fields::expect_unknown_range_unit::to_ignore_it"]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    if !unit.eq_ignore_ascii_case(\"bytes\") {\n"
+replace = "    if unit.is_empty() {\n"

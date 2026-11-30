@@ -1,0 +1,12 @@
+about = "each condition field of a request, If-Match and If-None-Match among them, is read from its first line only"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::conditional_fields::expect_repeated_validator::to_accepts_a_matching_if_match_member_on_the_second_line",
+    "tests::file_fallback::conditional_fields::expect_repeated_validator::when_the_condition_is_if_none_match::to_recognizes_a_matching_member_on_the_second_line",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "                .get_all(name)\n"
+replace = "                .get_all(name)\n                .take(1)\n"

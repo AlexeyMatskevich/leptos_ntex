@@ -1,0 +1,17 @@
+about = "a symlink of the site root whose target is an absolute path outside the root is opened at that target"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::expect_the_external_symlink_response::to_keeps_the_external_file_private"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            let (target, followed) = self.canonical_below(path)?;\n"
+replace = """
+            let link = fs::read_link(self.canonical.join(path))?;
+            if link.is_absolute() && !link.starts_with(&self.canonical) {
+                let name = link.file_name().ok_or_else(not_regular)?.to_os_string();
+                let dir = Dir::open_ambient_dir(link.parent().ok_or_else(not_regular)?, ambient_authority())?;
+                return Ok(Located { path: link.clone(), dir, entry: PathBuf::from(&name), name, again });
+            }
+            let (target, followed) = self.canonical_below(path)?;
+"""

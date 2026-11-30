@@ -1,0 +1,11 @@
+about = "have_field_names compares the members of a list field with the expected names by their case"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_an_assertion_over_a_response::when_it_expects_the_field_names_of_a_list_field::when_they_are_written_in_another_case::to_holds_in_any_case",
+]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = ".all(|(member, wanted)| member.eq_ignore_ascii_case(wanted));"
+replace = ".all(|(member, wanted)| member.as_str() == *wanted);"
