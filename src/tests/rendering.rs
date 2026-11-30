@@ -2,6 +2,7 @@ use super::*;
 use crate::LeptosRoutes;
 use lets_expect::*;
 use ntex::http::{Method as HttpMethod, StatusCode, header};
+use ntex::util::Bytes;
 use ntex::web::{App as NtexApp, test};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -231,6 +232,11 @@ struct Delivery {
     /// response had not begun; otherwise the parts of the body, in the order
     /// of their first occurrence.
     while_loading: Vec<Option<Vec<&'static str>>>,
+    /// The bytes of the body that the client received from the moment the
+    /// stand settled while the first resource was still held until the
+    /// specification let the late resource load; `None` when the page has
+    /// no late resource.
+    received_between_the_loads: Option<Bytes>,
     /// The status of the answer; the page sets 404 once its resource is loaded.
     status: StatusCode,
     content_type: Option<String>,
@@ -312,8 +318,8 @@ fn loading_shell(mode: SsrMode, loads: Loads, passes: Passes) -> impl IntoView {
     }
 }
 
-/// The parts of the page in `html`, in the order of their first occurrence.
-fn parts_of(html: &str) -> Vec<&'static str> {
+/// The parts of the page in `body`, in the order of their first occurrence.
+fn parts_of(body: &[u8]) -> Vec<&'static str> {
     let mut found: Vec<(usize, &'static str)> = [
         BEFORE_SUSPENSE,
         FALLBACK_MARKER,
@@ -322,7 +328,11 @@ fn parts_of(html: &str) -> Vec<&'static str> {
         LATE_CONTENT,
     ]
     .into_iter()
-    .filter_map(|part| html.find(part).map(|at| (at, part)))
+    .filter_map(|part| {
+        body.windows(part.len())
+            .position(|window| window == part.as_bytes())
+            .map(|at| (at, part))
+    })
     .collect();
     found.sort_unstable();
     found.into_iter().map(|(_, part)| part).collect()
@@ -353,7 +363,8 @@ fn include_the_part(part: &'static str) -> impl Fn(&Vec<&'static str>) -> Assert
 #[derive(Default)]
 struct Received {
     head: Option<(StatusCode, Option<String>)>,
-    body: String,
+    /// The bytes of the body.
+    body: Vec<u8>,
     /// The task that waits for more of the page, woken once the client
     /// receives more.
     waiting: Option<std::task::Waker>,
@@ -597,10 +608,10 @@ async fn mounted_delivery_to(asks: Asks, mount: Mount, once: LoadsOnce) -> Deliv
 }
 
 /// Once the page reads the resource that `gate` holds, which `step` names,
-/// waits as `once` says, takes what the client received and lets the
-/// resource load.
-async fn lets_load(
-    mut gate: support::gate::Gate,
+/// waits as `once` says and takes what the client received, leaving the
+/// gate closed.
+async fn holds_the_load(
+    gate: &mut support::gate::Gate,
     step: &'static str,
     once: LoadsOnce,
     received: &RefCell<Received>,
@@ -612,17 +623,14 @@ async fn lets_load(
         }
         LoadsOnce::ThePageWaits => support::runtime::settle().await,
     }
-    let had = {
-        let received = received.borrow();
-        received.head.as_ref().map(|_| parts_of(&received.body))
-    };
-    gate.open();
-    had
+    let received = received.borrow();
+    received.head.as_ref().map(|_| parts_of(&received.body))
 }
 
-/// Takes the answer of `response` from a client task, lets each resource
-/// that `gates` hold load as [`lets_load`] does, the first one once `once`
-/// says, and reads the page to its end.
+/// Takes the answer of `response` from a client task, holds the load of
+/// each resource that `gates` hold as [`holds_the_load`] does, the first one
+/// once `once` says, before it lets the resource load, and reads the page
+/// to its end.
 async fn delivered(
     response: impl std::future::Future<Output = ntex::http::Response> + 'static,
     gates: Gates,
@@ -642,40 +650,53 @@ async fn delivered(
             // `received` holds what the body gave.
             while let Some(chunk) = std::future::poll_fn(|cx| body.poll_next_chunk(cx)).await {
                 let chunk = chunk.expect("the body of the page streams without an error");
-                received
-                    .borrow_mut()
-                    .body
-                    .push_str(std::str::from_utf8(&chunk).expect("the page is UTF-8"));
+                received.borrow_mut().body.extend_from_slice(&chunk);
                 wake_the_waiting(&received);
             }
         }
     });
-    let Gates { first, late } = gates;
+    let Gates { mut first, late } = gates;
     let mut while_loading =
-        vec![lets_load(first, "the page reads its resource", once, &received).await];
-    if let Some(late) = late {
-        // Nothing orders what follows the shell after this gate, so its
-        // absence is taken once the stand settled.
-        while_loading.push(
-            lets_load(
-                late,
-                "the page reads its late resource",
-                LoadsOnce::ThePageWaits,
-                &received,
-            )
-            .await,
-        );
-    }
+        vec![holds_the_load(&mut first, "the page reads its resource", once, &received).await];
+    let received_between_the_loads = match late {
+        None => {
+            first.open();
+            None
+        }
+        Some(mut late) => {
+            // Once the stand settled with the first resource held, the client
+            // has what the page sends before it creates the late resource.
+            support::runtime::settle().await;
+            let sent = received.borrow().body.len();
+            first.open();
+            // Nothing orders what follows the shell after this gate, so its
+            // absence is taken once the stand settled.
+            while_loading.push(
+                holds_the_load(
+                    &mut late,
+                    "the page reads its late resource",
+                    LoadsOnce::ThePageWaits,
+                    &received,
+                )
+                .await,
+            );
+            let between = Bytes::copy_from_slice(&received.borrow().body[sent..]);
+            late.open();
+            Some(between)
+        }
+    };
     support::runtime::within("the body of the page ends", client)
         .await
         .expect("the client reads the page to its end");
     let Received { head, body, .. } = received.take();
     let (status, content_type) = head.expect("the page answered");
+    let body = String::from_utf8(body).expect("the body of the page is UTF-8");
     Delivery {
         while_loading,
+        received_between_the_loads,
         status,
         content_type,
-        loaded: parts_of(&body),
+        loaded: parts_of(body.as_bytes()),
         titled: titled(&body),
     }
 }
@@ -692,7 +713,7 @@ lets_expect! {
         let loads = Loads::WithoutBlocking;
         let once = LoadsOnce::TheClientHas(SHELL_WITH_THE_FALLBACK);
         to sends_the_shell_with_the_fallback_then_the_loaded_content {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
         // How late the client takes the answer is opened where the
         // specification waits for what the client has; a page whose resource
@@ -700,7 +721,7 @@ lets_expect! {
         when the_client_takes_the_answer_late {
             let asks = Asks::DocumentLoadTakenLate;
             to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
             }
         }
         when the_resource_blocks_the_response {
@@ -718,6 +739,7 @@ lets_expect! {
             let loads = Loads::BlockingOnceAnotherIsLoaded;
             to sends_the_shell_then_holds_what_follows_until_the_late_resource_is_loaded {
                 have(while_loading) equal(vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE]), Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])]),
+                have(received_between_the_loads) equal(Some(Bytes::new())),
                 have(status) equal(StatusCode::OK),
                 have(loaded.clone()) include_the_part(LOADED_CONTENT),
                 have(loaded) include_the_part(LATE_CONTENT)
@@ -728,7 +750,7 @@ lets_expect! {
         when the_route_is_partially_blocked {
             let mode = SsrMode::PartiallyBlocked;
             to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
             }
             when the_resource_blocks_the_response {
                 let loads = Loads::Blocking;
@@ -746,25 +768,25 @@ lets_expect! {
             let mode = SsrMode::InOrder;
             let once = LoadsOnce::TheClientHas(UP_TO_THE_SUSPENSE);
             to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
             }
             when the_client_takes_the_answer_late {
                 let asks = Asks::DocumentLoadTakenLate;
                 to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
                 }
             }
             when the_resource_blocks_the_response {
                 let loads = Loads::Blocking;
                 let once = LoadsOnce::ThePageWaits;
                 to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                    equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                    equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
                 }
             }
             when the_page_creates_a_blocking_resource_once_another_is_loaded {
                 let loads = Loads::BlockingOnceAnotherIsLoaded;
                 to sends_the_page_up_to_the_suspense_then_holds_what_follows_until_the_late_resource_is_loaded {
-                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE]), Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, LATE_CONTENT, AFTER_SUSPENSE], titled: false })
+                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE]), Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: Some(Bytes::new()), status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, LATE_CONTENT, AFTER_SUSPENSE], titled: false })
                 }
             }
         }
@@ -774,12 +796,12 @@ lets_expect! {
             let mode = SsrMode::Async;
             let once = LoadsOnce::ThePageWaits;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
             when the_resource_blocks_the_response {
                 let loads = Loads::Blocking;
                 to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                    equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                    equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
                 }
             }
         }
@@ -799,22 +821,22 @@ lets_expect! {
         let mount = Mount::Stream;
         let once = LoadsOnce::TheClientHas(SHELL_WITH_THE_FALLBACK);
         to sends_the_shell_with_the_fallback_then_the_loaded_content {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
         when the_builder_takes_additional_context {
             let mount = Mount::StreamWithContext;
             to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
             }
             when it_also_takes_replace_blocks {
                 let mount = Mount::StreamWithContextAndReplaceBlocks { replace_blocks: false };
                 to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
                 }
                 when replace_blocks_is_set {
                     let mount = Mount::StreamWithContextAndReplaceBlocks { replace_blocks: true };
                     to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                        equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                        equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
                     }
                 }
             }
@@ -824,12 +846,12 @@ lets_expect! {
             let mount = Mount::InOrder;
             let once = LoadsOnce::TheClientHas(UP_TO_THE_SUSPENSE);
             to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
             }
             when the_builder_takes_additional_context {
                 let mount = Mount::InOrderWithContext;
                 to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                    equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
                 }
             }
         }
@@ -837,12 +859,12 @@ lets_expect! {
             let mount = Mount::Async;
             let once = LoadsOnce::ThePageWaits;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
             when the_builder_takes_additional_context {
                 let mount = Mount::AsyncWithContext;
                 to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                    equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                    equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
                 }
             }
         }
@@ -858,19 +880,19 @@ lets_expect! {
         let mount = Mount::InnerStreamingOutOfOrder;
         let once = LoadsOnce::TheClientHas(SHELL_WITH_THE_FALLBACK);
         to sends_the_shell_with_the_fallback_then_the_loaded_content {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
         when the_stream_builder_collects_the_page_before_it_answers {
             let mount = Mount::InnerCollectingThePage;
             let once = LoadsOnce::ThePageWaits;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
         }
         when the_stream_builder_streams_as_the_request_supports {
             let mount = Mount::InnerStreamingAsTheRequestSupports;
             to sends_the_shell_with_the_fallback_then_the_loaded_content {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
             }
         }
     }
@@ -889,7 +911,7 @@ lets_expect! {
         let loads = Loads::WithoutBlocking;
         let once = LoadsOnce::TheClientHas(UP_TO_THE_SUSPENSE);
         to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
         }
         // A late blocking resource is not opened: the route streams as an
         // in-order one, whose delivery above holds it.
@@ -897,7 +919,7 @@ lets_expect! {
             let loads = Loads::Blocking;
             let once = LoadsOnce::ThePageWaits;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
         }
         // The kinds of resource are not opened under the routes below: a
@@ -906,20 +928,20 @@ lets_expect! {
         when the_route_is_partially_blocked {
             let mode = SsrMode::PartiallyBlocked;
             to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
             }
         }
         when the_route_renders_in_order {
             let mode = SsrMode::InOrder;
             to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+                equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
             }
         }
         when the_route_renders_async {
             let mode = SsrMode::Async;
             let once = LoadsOnce::ThePageWaits;
             to sends_nothing_until_the_resource_is_loaded_and_answers_with_the_status_and_the_title_set_by_its_data {
-                equal(Delivery { while_loading: vec![None], status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
+                equal(Delivery { while_loading: vec![None], received_between_the_loads: None, status: StatusCode::NOT_FOUND, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: true })
             }
         }
     }
@@ -929,7 +951,7 @@ lets_expect! {
         let mount = Mount::InnerStreamingAsTheRequestSupports;
         let once = LoadsOnce::TheClientHas(UP_TO_THE_SUSPENSE);
         to sends_the_page_up_to_the_suspense_then_the_rest_in_place {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, LOADED_CONTENT, AFTER_SUSPENSE], titled: false })
         }
     }
 }
@@ -942,12 +964,12 @@ lets_expect! {
 lets_expect! {
     expect(support::runtime::run(move || delivery_to(Asks::NavigationOfTheIslandsRouter, SsrMode::OutOfOrder, Loads::WithoutBlocking, LoadsOnce::TheClientHas(SHELL_WITH_THE_FALLBACK)))) as the_delivery_of_a_page_to_a_request_that_names_the_islands_router_without_the_islands_router {
         to sends_the_shell_with_the_fallback_then_the_loaded_content {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
     }
     expect(support::runtime::run(move || mounted_delivery_to(Asks::NavigationOfTheIslandsRouter, Mount::InnerStreamingAsTheRequestSupports, LoadsOnce::TheClientHas(SHELL_WITH_THE_FALLBACK)))) as the_delivery_of_a_page_that_handle_response_inner_renders_to_a_request_that_names_the_islands_router_without_the_islands_router {
         to sends_the_shell_with_the_fallback_then_the_loaded_content {
-            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
+            equal(Delivery { while_loading: vec![Some(vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE])], received_between_the_loads: None, status: StatusCode::OK, content_type: Some(PAGE_CONTENT_TYPE.to_owned()), loaded: vec![BEFORE_SUSPENSE, FALLBACK_MARKER, AFTER_SUSPENSE, LOADED_CONTENT], titled: false })
         }
     }
 }
