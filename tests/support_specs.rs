@@ -774,23 +774,29 @@ enum HeldEnd {
     AfterItsKill,
     /// No look sees its end, even once it is killed.
     Never,
+    /// The look of that number, from 1, and each later look see its end,
+    /// with status 0.
+    AtItsLook(usize),
 }
 
-/// A stand-in for a held child that ends as `end` says and counts the
-/// times it is killed in `kills`.
+/// A stand-in for a held child that ends as `end` says, counts the times
+/// it is killed in `kills` and the looks for its end in `looks`.
 struct HeldStandIn {
     end: HeldEnd,
     kills: Rc<Cell<usize>>,
+    looks: usize,
 }
 
 impl process::Awaited for HeldStandIn {
     type End = std::process::ExitStatus;
 
     fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.looks += 1;
         let ended = match self.end {
             HeldEnd::ByItself => true,
             HeldEnd::AfterItsKill => self.kills.get() > 0,
             HeldEnd::Never => false,
+            HeldEnd::AtItsLook(look) => self.looks >= look,
         };
         ended.then(std::process::ExitStatus::default)
     }
@@ -819,10 +825,14 @@ fn a_held_stand_in(
 ) -> process::Holder<HeldStandIn> {
     let case = match end {
         HeldEnd::Never => ENDLESS,
-        HeldEnd::ByItself | HeldEnd::AfterItsKill => ENDING,
+        HeldEnd::ByItself | HeldEnd::AfterItsKill | HeldEnd::AtItsLook(_) => ENDING,
     };
     process::holder_of(
-        HeldStandIn { end, kills },
+        HeldStandIn {
+            end,
+            kills,
+            looks: 0,
+        },
         step,
         stdout,
         "process_role",
@@ -888,6 +898,10 @@ enum Deadline {
     /// Each read of the time comes a step deadline after the one before, from
     /// zero.
     PassesBetweenTwoReadsOfTheTime,
+    /// Each read of the time comes half a step deadline after the one before,
+    /// from zero, so the third, the first after a read counts the end of the
+    /// stdout without a line, gives the deadline.
+    PassesAtTheFirstLookForTheEndOfTheChild,
 }
 
 /// A clock whose time grows by `by` at each read of it, from zero, and by
@@ -909,19 +923,25 @@ impl process::Clock for Advancing {
     }
 }
 
-/// The first line that a holder of a [`HeldStandIn`] that ends by itself
-/// receives from `stdout` on a clock on which `deadline` passes as it says.
-fn the_first_line_on(deadline: Deadline, stdout: &'static [u8]) -> Ended<Result<String, String>> {
+/// The first line that a holder of a [`HeldStandIn`] that ends as `end`
+/// says receives from `stdout` on a clock on which `deadline` passes as it
+/// says.
+fn the_first_line_on(
+    deadline: Deadline,
+    end: HeldEnd,
+    stdout: &'static [u8],
+) -> Ended<Result<String, String>> {
     let by = match deadline {
         Deadline::NotPassed => Duration::ZERO,
         Deadline::PassesBetweenTwoReadsOfTheTime => UNSPENT_STEP,
+        Deadline::PassesAtTheFirstLookForTheEndOfTheChild => UNSPENT_STEP / 2,
     };
     let mut clock = Advancing {
         now: Duration::ZERO,
         by,
     };
     ended(|| {
-        a_held_stand_in(HeldEnd::ByItself, UNSPENT_STEP, Rc::default(), stdout)
+        a_held_stand_in(end, UNSPENT_STEP, Rc::default(), stdout)
             .received_on(&mut clock, "the first line")
     })
 }
@@ -2091,8 +2111,9 @@ lets_expect! {
     }
 
     // A stdout that stays open without a line is it_sends_nothing above.
-    expect(the_first_line_on(deadline, stdout)) as the_first_line_of_a_held_stand_in {
+    expect(the_first_line_on(deadline, end, stdout)) as the_first_line_of_a_held_stand_in {
         let deadline = Deadline::NotPassed;
+        let end = HeldEnd::ByItself;
         let stdout: &'static [u8] = b"SENT a\n";
         to is_what_it_sent { equal(Ended::Returned(Ok("a".to_owned()))) }
         when another_line_comes_first {
@@ -2103,6 +2124,29 @@ lets_expect! {
             let stdout: &'static [u8] = b"";
             to is_an_error_with_the_step_and_the_end_of_the_child {
                 equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: the child ended with status 0 without that line; its stderr: []"))))
+            }
+            when the_child_ends_at_a_later_look {
+                let end = HeldEnd::AtItsLook(3);
+                to is_an_error_with_the_step_and_the_end_of_the_child {
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: the child ended with status 0 without that line; its stderr: []"))))
+                }
+            }
+            when the_child_does_not_end {
+                let end = HeldEnd::AfterItsKill;
+                to is_an_error_with_the_step_without_the_end_of_the_child {
+                    equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 10s; its stderr: []"))))
+                }
+            }
+        }
+        // Once the deadline passes, no look counts: a child that ends at a
+        // later look or does not end gives the same refusal, and a line that
+        // came is counted by the second read of the time, as when the
+        // deadline has not passed; those are not opened here.
+        when the_deadline_passes_at_the_first_look_for_the_end_of_the_child {
+            let deadline = Deadline::PassesAtTheFirstLookForTheEndOfTheChild;
+            let stdout: &'static [u8] = b"";
+            to is_an_error_with_the_step_without_the_end_of_the_child {
+                equal(Ended::Returned(Err(format!("the child that plays {ENDING:?} in process_role the first line: no line within 10s; its stderr: []"))))
             }
         }
         when the_deadline_passes_between_two_reads_of_the_time {
@@ -2827,6 +2871,45 @@ lets_expect! {
         when its_path_is_longer_than_a_socket_address_holds {
             let name = "d".repeat(120);
             to is_a_socket_at_its_path { equal(Ok(true)) }
+        }
+    }
+}
+
+/// A name of a directory that is UTF-8.
+#[cfg(target_os = "linux")]
+const UTF_8_NAME: &[u8] = b"named_";
+/// A name of a directory that is not UTF-8.
+#[cfg(target_os = "linux")]
+const NOT_UTF_8_NAME: &[u8] = b"caf\xff_";
+
+/// How `support::root::TempRoot::of` ends for a new directory below a root
+/// whose name begins with `prefix`, with its path in `Debug` form replaced
+/// by `<path>`.
+#[cfg(target_os = "linux")]
+fn a_root_of_a_directory_named(prefix: &[u8]) -> Ended<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let parent = TempRoot::new("support_root");
+    let directory = tempfile::Builder::new()
+        .prefix(OsStr::from_bytes(prefix))
+        .tempdir_in(parent.path())
+        .expect("a directory with that name");
+    let path = format!("{:?}", directory.path());
+    match ended(move || drop(TempRoot::of(directory))) {
+        Ended::Failed(message) => Ended::Failed(message.replace(&path, "<path>")),
+        returned => returned,
+    }
+}
+
+#[cfg(target_os = "linux")]
+lets_expect! {
+    expect(a_root_of_a_directory_named(prefix)) as a_root_of_a_temporary_directory {
+        let prefix = UTF_8_NAME;
+        to is_made { equal(Ended::Returned(())) }
+        when its_path_is_not_utf_8 {
+            let prefix = NOT_UTF_8_NAME;
+            to fails_with_its_path {
+                equal(Ended::Failed("the temporary directory <path> has a path that is not UTF-8; a specification writes the path of its root as text".to_owned()))
+            }
         }
     }
 }

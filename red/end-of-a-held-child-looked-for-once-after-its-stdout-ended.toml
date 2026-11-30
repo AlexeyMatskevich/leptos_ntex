@@ -1,0 +1,12 @@
+about = "a read of a holder whose stdout ended without the line looks once for the end of its child instead of waiting for it within what is left of the step deadline"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_stand_in::when_its_stdout_ends_without_a_line::when_the_child_ends_at_a_later_look::to_is_an_error_with_the_step_and_the_end_of_the_child",
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_at_the_first_look_for_the_end_of_the_child::to_is_an_error_with_the_step_without_the_end_of_the_child",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "                    break seen_by(clock, limit, || process.ended().map(end));\n"
+replace = "                    break process.ended().map(end);\n"

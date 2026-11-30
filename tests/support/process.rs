@@ -639,8 +639,8 @@ impl<P: Awaited<End = ExitStatus>> Holder<P> {
     /// step deadline. `Err` with `{child} {step}: the child ended with {end}
     /// without that line; its stderr: {lines:?}`, `{child}` and `end` as in
     /// [`fresh`], when its stdout ended without it and the end of the child
-    /// is seen by then, and with `{child} {step}: no line within {limit:?};
-    /// its stderr: {lines:?}` otherwise.
+    /// is seen within what is left of the step deadline, and with `{child}
+    /// {step}: no line within {limit:?}; its stderr: {lines:?}` otherwise.
     pub fn received(&mut self, step: &str) -> Result<String, String> {
         self.received_on(&mut Elapsed::started(), step)
     }
