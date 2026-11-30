@@ -1310,8 +1310,10 @@ impl Future for WhileOpen {
         // Registered before the mark is cleared, so that a caller that leaves
         // on another thread in between finds the waker and wakes the task.
         work.task.register(cx.waker());
-        // The transition leaves nothing to the outbox.
-        let _ = work.visit((), |open, _, ()| open.left_since_poll = false);
+        let _ = work.step(|open, _| {
+            open.left_since_poll = false;
+            Step::Stay(())
+        });
         let polled = {
             let _panic = PanicOfThePoll::watch(work);
             task.as_mut().poll(cx)
@@ -1728,6 +1730,8 @@ pub(super) struct WorkSnapshot {
     /// The admitted callers the work holds for a result whose receiver of
     /// the result still exists.
     pub(super) callers: usize,
+    /// A caller left the work after the last poll of its task began.
+    pub(super) left_since_poll: bool,
 }
 
 /// How the static works of a runtime stand, as [`StaticRuntime::works`]
@@ -1753,6 +1757,8 @@ pub(crate) struct OpenWork {
     callers: usize,
     /// As [`WorkSnapshot::awaiting_slot`].
     awaiting_slot: bool,
+    /// As [`WorkSnapshot::left_since_poll`].
+    left_since_poll: bool,
 }
 
 #[cfg(test)]
@@ -1779,6 +1785,14 @@ impl Works {
                 .collect(),
             tasks: self.tasks,
         }
+    }
+
+    /// Whether one open work holds no admitted caller and no caller left it
+    /// after the last poll of its task began.
+    pub(crate) fn a_deserted_work_is_polled(&self) -> bool {
+        self.open
+            .iter()
+            .any(|work| work.callers == 0 && !work.left_since_poll)
     }
 
     /// Whether an open work waits for a render slot.
@@ -1832,6 +1846,7 @@ impl StaticRuntime {
                         keys: vec![row.key],
                         callers: row.callers,
                         awaiting_slot: row.awaiting_slot,
+                        left_since_poll: row.left_since_poll,
                     },
                 )),
             }
@@ -1896,21 +1911,24 @@ impl StaticRuntime {
         entries
             .into_iter()
             .map(|(key, entry)| {
-                let (awaiting_slot, callers) = entry.upgrade().map_or((false, 0), |work| {
-                    work.visit((), |open, _, ()| {
-                        (
-                            matches!(open.turn, Turn::AwaitingSlot { .. }),
-                            open.callers.reachable(),
-                        )
-                    })
-                    .0
-                    .unwrap_or((false, 0))
-                });
+                let (awaiting_slot, callers, left_since_poll) =
+                    entry.upgrade().map_or((false, 0, false), |work| {
+                        work.visit((), |open, _, ()| {
+                            (
+                                matches!(open.turn, Turn::AwaitingSlot { .. }),
+                                open.callers.reachable(),
+                                open.left_since_poll,
+                            )
+                        })
+                        .0
+                        .unwrap_or((false, 0, false))
+                    });
                 WorkSnapshot {
                     key: key.0.root().directory().canonical().join(key.1),
                     work: entry.as_ptr().addr(),
                     awaiting_slot,
                     callers,
+                    left_since_poll,
                 }
             })
             .collect()

@@ -1475,24 +1475,29 @@ fn remains_holding(
         *gate.releaser.lock().unwrap() = Some(release);
     }
     let (reached, reached_rx) = oneshot::channel();
-    let (resume, resumed) = std::sync::mpsc::channel::<()>();
     let (committed, committed_rx) = std::sync::mpsc::channel::<()>();
     let step = match stage {
         Stage::AwaitingTheWrite => Some(BlockingStep::DigestStarting),
         Stage::Publishing => Some(BlockingStep::MetadataCommitted),
         Stage::Rendering | Stage::Subscribed => None,
     };
-    let _held_step = step.map(|step| {
-        arm_blocking(
-            step,
-            Key::Path(file.clone()),
-            BlockingAction::Run(Box::new(move || {
-                let _ = reached.send(());
-                let _ = resumed.recv_timeout(crate::tests::step_deadline());
-                Ok(())
-            })),
-        )
-    });
+    // Dropping the gate of the publication on a way out releases it.
+    let (publication, _held_step) = match step {
+        Some(step) => {
+            let (publication, held_at_step) = crate::tests::support::gate::gate();
+            let held_step = arm_blocking(
+                step,
+                Key::Path(file.clone()),
+                BlockingAction::Run(Box::new(move || {
+                    let _ = reached.send(());
+                    held_at_step.through_blocking();
+                    Ok(())
+                })),
+            );
+            (Some(publication), Some(held_step))
+        }
+        None => (None, None),
+    };
     let _committed = (stage == Stage::AwaitingTheWrite).then(|| {
         arm_blocking(
             BlockingStep::MetadataCommitted,
@@ -1560,13 +1565,10 @@ fn remains_holding(
                     .await;
                     let _ = first_leaves.send(());
                     within(
-                        "the cache miss on this thread leaves",
-                        runtime.until(|works| works.callers() == 0),
+                        "the task of the generation is polled after its callers left",
+                        runtime.until(|works| works.a_deserted_work_is_polled()),
                     )
                     .await;
-                    // A task spawned after the leave runs after the task of
-                    // the generation, which the leave woke.
-                    let _ = within("a turn of this thread", ntex::rt::spawn(async {})).await;
                 }
                 let says = Arc::new(SaysWhenItsScopeCloses(Mutex::new(closed)));
                 let bound: Weak<dyn crate::request::ScopeBound> =
@@ -1580,12 +1582,21 @@ fn remains_holding(
     thread_end::on_a_thread(Box::new(move || {
         thread_end::ending_under(opener, end, bind);
     }));
-    let _ = closed_rx.recv_timeout(crate::tests::step_deadline());
+    crate::tests::support::blocking::bounded("the request scope of the thread closes", move || {
+        closed_rx.recv()
+    })
+    .expect("the thread binds to its request scope before it ends");
     let other = other.lock().unwrap().take().and_then(joined);
-    let _ = resume.send(());
+    if let Some(held) = publication {
+        held.open();
+    }
     if step.is_some() {
         if stage == Stage::AwaitingTheWrite {
-            let _ = committed_rx.recv_timeout(crate::tests::step_deadline());
+            crate::tests::support::blocking::bounded(
+                "the publication of the page commits its metadata",
+                move || committed_rx.recv(),
+            )
+            .expect("the step of the committed metadata stays armed until it passes");
         }
         let policy = site.policy.clone();
         crate::tests::support::runtime::run(move || async move {

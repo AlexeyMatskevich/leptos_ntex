@@ -4,6 +4,8 @@
 
 use std::{future::Future, pin::Pin};
 
+use super::blocking::bounded;
+
 /// What opens the request scope of a thread of a System.
 #[derive(Clone, Copy, Debug)]
 pub enum Opener {
@@ -198,9 +200,18 @@ pub fn ready() -> Run {
 }
 
 /// Runs `job` on a new thread and waits until that thread ended, also by a
-/// panic.
+/// panic, as the named step `the thread of the specification ends`; when the
+/// step deadline passes first, the thread is left behind.
+///
+/// # Panics
+///
+/// When that thread has not ended within the step deadline of the calling
+/// thread.
 pub fn on_a_thread(job: Job) {
-    let _ = std::thread::spawn(job).join();
+    let thread = std::thread::spawn(job);
+    let _ = bounded("the thread of the specification ends", move || {
+        thread.join()
+    });
 }
 
 /// Runs `run` on a new System of `runner` on this thread until it returns.

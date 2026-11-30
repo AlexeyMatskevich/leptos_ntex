@@ -44,7 +44,7 @@ use support::{
     blocking::{
         Attempt, Contention, answered, attempt_while_each_held, attempt_while_held, bounded,
     },
-    gate::gate,
+    gate::{Pass, gate},
     http::{self, Call, Head, Snapshot},
     process::{self, Ending, Report},
     root::TempRoot,
@@ -54,6 +54,7 @@ use support::{
         whether_a_step_whose_event_comes_with_its_deadline_happened, with_step_deadline_ms, within,
         worker,
     },
+    thread_end::on_a_thread,
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{self, Frame},
 };
@@ -259,6 +260,23 @@ enum Step {
     AnArrivalAtAGateAwaitedByBlocking,
     TheEndOfAWorker,
     BlockingWork,
+    TheEndOfAThreadOfTheSpecification,
+}
+
+/// Holds a pass and goes through it when it is dropped.
+struct WaitsAsItsThreadEnds(Option<Pass>);
+
+impl Drop for WaitsAsItsThreadEnds {
+    fn drop(&mut self) {
+        if let Some(pass) = self.0.take() {
+            pass.through_blocking();
+        }
+    }
+}
+
+thread_local! {
+    static LEFT_TO_THE_END_OF_THE_THREAD: RefCell<Option<WaitsAsItsThreadEnds>> =
+        const { RefCell::new(None) };
 }
 
 /// How a run with a step deadline of [`RUN_STEP_MS`] ends whose root future
@@ -299,6 +317,15 @@ fn awaiting(step: Step) -> Ended<u8> {
                             pass.through_blocking();
                             7
                         })
+                    }
+                    Step::TheEndOfAThreadOfTheSpecification => {
+                        let (_gate, pass) = gate();
+                        on_a_thread(Box::new(move || {
+                            LEFT_TO_THE_END_OF_THE_THREAD.with(|left| {
+                                *left.borrow_mut() = Some(WaitsAsItsThreadEnds(Some(pass)));
+                            });
+                        }));
+                        7
                     }
                 }
             })
@@ -1747,6 +1774,14 @@ lets_expect! {
             let step = Step::BlockingWork;
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the blocking work: no progress within 2s".to_owned()))
+            }
+        }
+        when it_is_the_end_of_a_thread_of_the_specification {
+            let step = Step::TheEndOfAThreadOfTheSpecification;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed(
+                    "the thread of the specification ends: no progress within 2s".to_owned(),
+                ))
             }
         }
     }

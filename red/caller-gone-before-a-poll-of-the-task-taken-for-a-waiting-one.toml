@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        let _ = work.visit((), |open, _, ()| open.left_since_poll = false);\n"
-replace = "        let _ = work.visit((), |_, _, ()| ());\n"
+find = "            open.left_since_poll = false;\n"
+replace = ""

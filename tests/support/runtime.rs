@@ -2,8 +2,9 @@
 //! scenario inside them.
 //!
 //! A named step ([`happened`], [`within`], [`Worker::finished`],
-//! `Gate::reached` and `Gate::reached_blocking` of `super::gate`, and
-//! `answered`, `bounded` and `attempt_while_each_held` of `super::blocking`)
+//! `Gate::reached` and `Gate::reached_blocking` of `super::gate`,
+//! `answered`, `bounded` and `attempt_while_each_held` of `super::blocking`,
+//! and `on_a_thread` of `super::thread_end`)
 //! waits with the step deadline and, when it reaches it, fails the leaf with
 //! a message that names the step; [`happened`] and `answered` return that
 //! message as `Err`. [`within`], through which the other async steps await,
