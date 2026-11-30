@@ -2209,7 +2209,7 @@ fn page_refused(error: PolicyErrorValue) -> Generated {
 mod start {
     use super::site_root::{Layout, Root};
     use super::*;
-    use crate::static_routes::work::Demand;
+    use crate::static_routes::render_fixture::render_case;
     use leptos::prelude::*;
     use leptos_router::{
         SsrMode,
@@ -2319,16 +2319,7 @@ mod start {
             Some(generator) => Generated::of(&generator.try_generate(&options(configured)).await),
             None => missed(
                 "/page",
-                runtime
-                    .render(
-                        Demand::Request,
-                        options(configured),
-                        "/page".into(),
-                        app_fn,
-                        crate::environment::AppContext::new(|| {}),
-                        Vec::new(),
-                    )
-                    .await,
+                render_case(configured, "/page", app_fn).on(&runtime).await,
             ),
         };
         let renders = renders.load(Ordering::SeqCst);
@@ -2597,7 +2588,7 @@ mod installation {
     use crate::checkpoint::{
         AsyncAction, AsyncStep, BlockingAction, BlockingStep, Key, arm_async, arm_blocking,
     };
-    use crate::static_routes::work::Demand;
+    use crate::static_routes::render_fixture::render_case;
     use crate::tests::support::gate::gate;
     use futures::future::BoxFuture;
     use leptos::prelude::*;
@@ -2772,17 +2763,13 @@ mod installation {
         async fn miss(&self, options: &leptos::config::LeptosOptions) -> Generated {
             missed(
                 "/page",
-                self.routes[0]
-                    .runtime
-                    .render(
-                        Demand::Request,
-                        options.clone(),
-                        "/page".into(),
-                        app(self.renders.clone(), self.params.clone()),
-                        crate::environment::AppContext::new(|| {}),
-                        Vec::new(),
-                    )
-                    .await,
+                render_case(
+                    Path::new(&*options.site_root),
+                    "/page",
+                    app(self.renders.clone(), self.params.clone()),
+                )
+                .on(&self.routes[0].runtime)
+                .await,
             )
         }
     }

@@ -1,10 +1,7 @@
+use super::render_fixture::{RenderStop, StoppedRender, stopped_render, until_stopped};
 use super::*;
 use crate::{LeptosRoutes, NtexRouteListing, Request};
-use futures::{
-    FutureExt, Stream,
-    channel::{mpsc, oneshot},
-    future::{Shared, poll_fn},
-};
+use futures::{Stream, channel::mpsc, future::poll_fn};
 use leptos::prelude::*;
 use leptos_router::{
     SsrMode,
@@ -54,8 +51,7 @@ enum NamespaceIdentity {
     SeparateEntries,
 }
 struct Signals {
-    release: Shared<oneshot::Receiver<()>>,
-    started: Mutex<Option<oneshot::Sender<()>>>,
+    stop: RenderStop,
     renders: AtomicUsize,
     factories: Mutex<Vec<String>>,
     senders: Mutex<Vec<mpsc::Sender<()>>>,
@@ -111,19 +107,6 @@ impl Drop for CloseSubscriptions {
         self.0.senders.lock().unwrap().clear();
     }
 }
-struct Release(Option<oneshot::Sender<()>>);
-impl Release {
-    fn now(&mut self) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(());
-        }
-    }
-}
-impl Drop for Release {
-    fn drop(&mut self) {
-        self.now();
-    }
-}
 
 fn shell() -> impl IntoView {
     view! {
@@ -141,13 +124,13 @@ fn shell() -> impl IntoView {
                         cleanup.cleanups.fetch_add(1, Ordering::SeqCst);
                         cleanup.closed.wake();
                     });
+                    let wait = signals.stop.each();
                     view! {
                         <Suspense fallback=|| "pending">
                             {Suspend::new(async move {
-                                if let Some(started) = signals.started.lock().unwrap().take() {
-                                    let _ = started.send(());
+                                if let Some(wait) = wait {
+                                    wait.pass().await;
                                 }
-                                let _ = signals.release.clone().await;
                                 format!("accepted-route:{path}")
                             })}
                         </Suspense>
@@ -313,12 +296,9 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
                 Ok(())
             })),
         );
-        let (release, released) = oneshot::channel();
-        let mut release = Release(Some(release));
-        let (started_tx, started) = oneshot::channel();
+        let (stop, StoppedRender { started, release }) = stopped_render();
         let signals = Arc::new(Signals {
-            release: released.shared(),
-            started: Mutex::new(Some(started_tx)),
+            stop,
             renders: AtomicUsize::new(0),
             factories: Mutex::new(Vec::new()),
             senders: Mutex::new(Vec::new()),
@@ -351,10 +331,12 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
             (response.status(), test::read_body(response).await.to_vec())
         };
         let mut first_response = Box::pin(first_response);
-        match futures::future::select(first_response.as_mut(), started).await {
-            futures::future::Either::Right((Ok(()), _)) => {}
-            _ => panic!("first SSR must reach its pending gate before publication"),
-        }
+        until_stopped(
+            "the first render reaches its pending gate before publication",
+            &mut first_response,
+            started,
+        )
+        .await;
         if matches!(kind, EntryKind::AdoptedPublishedSpelling)
             && identity == NamespaceIdentity::SameEntry
         {
@@ -414,7 +396,7 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
                 }
             }
         }
-        release.now();
+        let _ = release.send(());
         let ((first_status, first_body), (second_status, second_body)) = responses.await;
         let active_before_close = signals.active.load(Ordering::SeqCst);
         signals.close().await;

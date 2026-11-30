@@ -1,3 +1,4 @@
+use super::render_fixture::{StoppedRender, render_case, stopped_render, until_stopped};
 use super::report_specs::AtRead;
 use super::*;
 use crate::{LeptosRoutes, tests::support};
@@ -964,18 +965,13 @@ async fn abandoned_render() -> Abandoned {
     .unwrap();
     let runtime = Arc::new(StaticRuntime::default());
     policy.bind([&runtime]).unwrap();
-    let (started_tx, started_rx) = oneshot::channel();
-    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
-    let (release_tx, release_rx) = oneshot::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let (stop, StoppedRender { started, release }) = stopped_render();
     let (cleaned_tx, cleaned_rx) = oneshot::channel();
     let cleaned_tx = Arc::new(Mutex::new(Some(cleaned_tx)));
     let app_fn = move || {
-        let started = started_tx.lock().unwrap().take().unwrap();
-        let release = release_rx.lock().unwrap().take().unwrap();
+        let wait = stop.take().unwrap();
         Suspend::new(async move {
-            let _ = started.send(());
-            let _ = release.await;
+            wait.pass().await;
             "released"
         })
     };
@@ -985,25 +981,24 @@ async fn abandoned_render() -> Abandoned {
             let _ = cleaned.send(());
         });
     };
-    let mut pending = Box::pin(runtime.render(
-        Demand::Request,
-        options(&root),
-        "/pending".into(),
-        app_fn,
-        crate::environment::AppContext::new(context),
-        Vec::new(),
-    ));
-    match futures::future::select(pending.as_mut(), started_rx).await {
-        futures::future::Either::Right((Ok(()), _)) => {}
-        _ => panic!("render must reach its controlled suspension"),
-    }
+    let mut pending = Box::pin(
+        render_case(&root, "/pending", app_fn)
+            .context(context)
+            .on(&runtime),
+    );
+    until_stopped(
+        "the render reaches its controlled suspension",
+        &mut pending,
+        started,
+    )
+    .await;
     let render_slot_held = policy.render().is_err();
     let waiting_unit_held = policy.waiter().is_err();
     drop(pending);
     let waiting_unit_returned = policy.waiter().is_ok();
     cleaned_rx.await.unwrap();
     let render_slot_returned = policy.render().is_ok();
-    drop(release_tx);
+    drop(release);
     Abandoned {
         render_slot_held,
         waiting_unit_held,
@@ -1123,15 +1118,9 @@ async fn live() -> Live {
     policy.configure_routes(&routes).unwrap();
     let runtime = routes[0].runtime.clone();
     renders.store(0, Ordering::SeqCst);
-    runtime
-        .render(
-            Demand::Request,
-            options(&root),
-            "/pages/live".into(),
-            app_fn,
-            crate::environment::AppContext::new(|| {}),
-            routes[0].regenerate.clone(),
-        )
+    render_case(&root, "/pages/live", app_fn)
+        .regenerate(routes[0].regenerate.clone())
+        .on(&runtime)
         .await
         .unwrap();
     Live {
@@ -1172,14 +1161,8 @@ async fn pending_regeneration() -> (bool, usize, bool) {
         live.runtime.until(work::Works::awaiting_slot),
     )
     .await;
-    let mut new_waiter = Box::pin(live.runtime.render(
-        Demand::Request,
-        options(&live.root),
-        "/pages/live".into(),
-        || "unexpected",
-        crate::environment::AppContext::new(|| {}),
-        Vec::new(),
-    ));
+    let mut new_waiter =
+        Box::pin(render_case(&live.root, "/pages/live", || "unexpected").on(&live.runtime));
     let refused = match support::runtime::within(
         "the new waiter is answered or admitted",
         futures::future::select(
@@ -1483,15 +1466,8 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
         }
     };
     let refused = matches!(
-        live.runtime
-            .render(
-                Demand::Request,
-                options(&live.root),
-                "/pages/live".into(),
-                rejected_factory,
-                crate::environment::AppContext::new(|| {}),
-                Vec::new()
-            )
+        render_case(&live.root, "/pages/live", rejected_factory)
+            .on(&live.runtime)
             .await
             .map_err(|failure| failure.error),
         Err(StaticPolicyError::WorkCapacity {
@@ -1564,14 +1540,7 @@ async fn cancelled_miss() -> usize {
             "cancelled miss"
         }
     };
-    let miss = Box::pin(live.runtime.render(
-        Demand::Request,
-        options(&live.root),
-        "/pages/live".into(),
-        cancelled_app,
-        crate::environment::AppContext::new(|| {}),
-        Vec::new(),
-    ));
+    let miss = Box::pin(render_case(&live.root, "/pages/live", cancelled_app).on(&live.runtime));
     // The future is dropped in the poll that shows it admitted, before the
     // generation task can run again.
     match support::runtime::within(
@@ -1653,14 +1622,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
     )
     .await;
     let (root, route) = spelled(&live.root, joiner, "/pages/live");
-    let answered = live.runtime.render(
-        Demand::Request,
-        options(&root),
-        route.as_str().into(),
-        || "joiner",
-        crate::environment::AppContext::new(|| {}),
-        Vec::new(),
-    );
+    let answered = render_case(&root, &route, || "joiner").on(&live.runtime);
     let answer = match within("the joining caller is answered", answered)
         .await
         .map_err(|failure| failure.error)
@@ -1742,18 +1704,11 @@ async fn gated_page(waiters: u64) -> GatedPage {
     .unwrap();
     let runtime = Arc::new(StaticRuntime::default());
     policy.bind([&runtime]).unwrap();
-    let (started_tx, started) = oneshot::channel();
-    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
-    let (release, release_rx) = oneshot::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let (stop, StoppedRender { started, release }) = stopped_render();
     let app_fn = Arc::new(move || {
-        let started = started_tx.lock().unwrap().take();
-        let release = release_rx.lock().unwrap().take();
+        let stopped = stop.first();
         Suspend::new(async move {
-            if let (Some(started), Some(release)) = (started, release) {
-                let _ = started.send(());
-                let _ = release.await;
-            }
+            stopped.await;
             "released"
         })
         .into_any()
@@ -1776,15 +1731,8 @@ impl GatedPage {
         let app_fn = self.app_fn.clone();
         let runtime = self.runtime.clone();
         Box::pin(async move {
-            runtime
-                .render(
-                    Demand::Request,
-                    options(&site_root),
-                    route.as_str().into(),
-                    move || app_fn(),
-                    crate::environment::AppContext::new(|| {}),
-                    Vec::new(),
-                )
+            render_case(&site_root, &route, move || app_fn())
+                .on(&runtime)
                 .await
         })
     }
@@ -1862,10 +1810,12 @@ async fn forgotten_caller(forgotten: Forgotten) -> u64 {
         Forgotten::AJoinedCaller => {
             let mut creator = page.caller(RootSpelling::Bound);
             let started = page.started.take().unwrap();
-            match futures::future::select(creator.as_mut(), started).await {
-                futures::future::Either::Right((Ok(()), _)) => {}
-                _ => panic!("the render must reach its controlled suspension"),
-            }
+            until_stopped(
+                "the render reaches its controlled suspension",
+                &mut creator,
+                started,
+            )
+            .await;
             page.forget_once_admitted(page.caller(RootSpelling::Bound), 2)
                 .await;
             page.release();
@@ -1884,10 +1834,12 @@ async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
     let mut page = gated_page(1).await;
     let mut creator = page.caller(creator);
     let started = page.started.take().unwrap();
-    match futures::future::select(creator.as_mut(), started).await {
-        futures::future::Either::Right((Ok(()), _)) => {}
-        _ => panic!("the render must reach its controlled suspension"),
-    }
+    until_stopped(
+        "the render reaches its controlled suspension",
+        &mut creator,
+        started,
+    )
+    .await;
     let taken = std::iter::from_fn(|| page.policy.waiter().ok()).collect::<Vec<_>>();
     let mut second = page.caller(joiner);
     let admitted = page.runtime.until(|works| works.a_work_holds(2));

@@ -20,6 +20,8 @@ pub(crate) mod outcome_fixture;
 pub(crate) mod publication_fixture;
 #[cfg(test)]
 mod publication_specs;
+#[cfg(test)]
+mod render_fixture;
 
 use generation::Generation;
 #[cfg(test)]
@@ -2324,35 +2326,25 @@ mod tests {
     use ntex::http::header;
 
     async fn cancelled_initial_render(survivor: bool) -> Result<(usize, usize, bool), String> {
+        use super::render_fixture::{
+            StoppedRender, admission, render_case, stopped_render, until_stopped,
+        };
         use crate::tests::support::root::TempRoot;
         use leptos::prelude::{Suspend, on_cleanup};
         use std::sync::atomic::{AtomicBool, AtomicUsize};
         crate::entry::process();
         let root = TempRoot::new("static_cancellation");
-        let options = LeptosOptions::builder()
-            .output_name("static_cancellation")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let admitted = crate::checkpoint::Key::path(Path::new(&*options.site_root));
+        let admitted = admission(&root);
         let runtime = Arc::new(StaticRuntime::default());
         let cleanup = Arc::new(AtomicUsize::new(0));
         let retained = Arc::new(Mutex::new(None));
-        let (started_tx, started_rx) = futures::channel::oneshot::channel();
-        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
-        let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
-        let app_fn = {
-            let started_tx = started_tx.clone();
-            let release_rx = release_rx.clone();
-            move || {
-                let started = started_tx.lock().unwrap().take().unwrap();
-                let released = release_rx.lock().unwrap().take().unwrap();
-                Suspend::new(async move {
-                    let _ = started.send(());
-                    let _ = released.await;
-                    "released"
-                })
-            }
+        let (stop, StoppedRender { started, release }) = stopped_render();
+        let app_fn = move || {
+            let wait = stop.take().unwrap();
+            Suspend::new(async move {
+                wait.pass().await;
+                "released"
+            })
         };
         let context = {
             let cleanup = cleanup.clone();
@@ -2365,26 +2357,22 @@ mod tests {
                 });
             }
         };
-        let mut first = Box::pin(runtime.render(
-            Demand::Request,
-            options.clone(),
-            "/pending".into(),
-            app_fn.clone(),
-            crate::environment::AppContext::new(context.clone()),
-            Vec::new(),
-        ));
-        match futures::future::select(first.as_mut(), started_rx).await {
-            futures::future::Either::Right((Ok(()), _)) => {}
-            _ => panic!("renderer must suspend before cancellation"),
-        }
-        let mut second = Box::pin(runtime.render(
-            Demand::Request,
-            options,
-            "/pending".into(),
-            app_fn,
-            crate::environment::AppContext::new(context),
-            Vec::new(),
-        ));
+        let mut first = Box::pin(
+            render_case(&root, "/pending", app_fn.clone())
+                .context(context.clone())
+                .on(&runtime),
+        );
+        until_stopped(
+            "the first render stops before cancellation",
+            &mut first,
+            started,
+        )
+        .await;
+        let mut second = Box::pin(
+            render_case(&root, "/pending", app_fn)
+                .context(context)
+                .on(&runtime),
+        );
         if survivor {
             // The first caller passed this place before the render started;
             // the renderer stays suspended on the independent release channel.
@@ -2413,7 +2401,7 @@ mod tests {
         drop(first);
         let before = cleanup.load(Ordering::SeqCst);
         let completed = if survivor {
-            release_tx.send(()).unwrap();
+            release.send(()).unwrap();
             second.await.is_ok()
         } else {
             drop(second);
@@ -3384,6 +3372,9 @@ mod publication_process_specs {
 
 #[cfg(test)]
 mod waiter_registration_contract {
+    use super::render_fixture::{
+        StoppedRender, admission, render_case, stopped_render, until_stopped,
+    };
     use super::*;
     use crate::{
         checkpoint::{AsyncAction, arm_async},
@@ -3402,25 +3393,13 @@ mod waiter_registration_contract {
         After,
     }
 
-    /// The place that a caller of a page under `options` passes once it
-    /// started or joined the static work of the page.
-    fn admission(options: &LeptosOptions) -> crate::checkpoint::Key {
-        crate::checkpoint::Key::path(Path::new(&*options.site_root))
-    }
-
     async fn observe(arrival: Arrival) -> (bool, usize, bool) {
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("waiter_registration");
-        let options = LeptosOptions::builder()
-            .output_name("waiter_registration")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let admitted = admission(&options);
+        let admitted = admission(&root);
         let runtime = Arc::new(StaticRuntime::default());
         let count = Arc::new(AtomicUsize::new(0));
-        let (started_tx, started) = futures::channel::oneshot::channel();
-        let (release, released) = futures::channel::oneshot::channel();
-        let gates = Arc::new(Mutex::new(Some((started_tx, released))));
+        let (stop, StoppedRender { started, release }) = stopped_render();
         let (cleaned_tx, cleaned) = futures::channel::oneshot::channel();
         let cleaned_tx = Arc::new(Mutex::new(Some(cleaned_tx)));
         let context = move || {
@@ -3434,40 +3413,31 @@ mod waiter_registration_contract {
             let count = count.clone();
             move || {
                 count.fetch_add(1, Ordering::SeqCst);
-                let gate = gates.lock().unwrap().take();
+                let stopped = stop.first();
                 Suspend::new(async move {
-                    if let Some((started, released)) = gate {
-                        let _ = started.send(());
-                        let _ = released.await;
-                    }
+                    stopped.await;
                     "rendered successfully"
                 })
             }
         };
-        let mut first = Box::pin(runtime.render(
-            Demand::Request,
-            options.clone(),
-            "/waiter".into(),
-            app.clone(),
-            crate::environment::AppContext::new(context.clone()),
-            Vec::new(),
-        ));
-        match futures::future::select(first.as_mut(), started).await {
-            futures::future::Either::Right((Ok(()), _)) => {}
-            _ => panic!("first generation must wait for its release"),
-        }
+        let mut first = Box::pin(
+            render_case(&root, "/waiter", app.clone())
+                .context(context.clone())
+                .on(&runtime),
+        );
+        until_stopped(
+            "the first render waits for its release",
+            &mut first,
+            started,
+        )
+        .await;
         let second_runtime = runtime.clone();
+        let second_root = root.to_path_buf();
         let second = move || {
             worker(move || async move {
-                second_runtime
-                    .render(
-                        Demand::Request,
-                        options,
-                        "/waiter".into(),
-                        app,
-                        crate::environment::AppContext::new(context),
-                        Vec::new(),
-                    )
+                render_case(&second_root, "/waiter", app)
+                    .context(context)
+                    .on(&second_runtime)
                     .await
                     .is_ok()
             })
@@ -3528,11 +3498,7 @@ mod waiter_registration_contract {
             static_routes::StaticRoute,
         };
         let root = crate::tests::support::root::TempRoot::new("subscription_completion");
-        let options = LeptosOptions::builder()
-            .output_name("subscription_completion")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let admitted = admission(&options);
+        let admitted = admission(&root);
         // Dropping the gate on a way out ends the subscription.
         let (mut eof, at_eof) = crate::tests::support::gate::gate();
         let controls = Arc::new(Mutex::new(Some(at_eof)));
@@ -3554,9 +3520,7 @@ mod waiter_registration_contract {
         let runtime = routes[0].runtime.clone();
         let regenerate = routes[0].regenerate.clone();
         let second_runtime = runtime.clone();
-        let second_options = options.clone();
-        let second_app = app.clone();
-        let second_regenerate = regenerate.clone();
+        let second_case = render_case(&root, "/eof", app.clone()).regenerate(regenerate.clone());
         // The generation polls the end of its subscription on the thread of
         // this run, so the second caller opens the gate once it is admitted.
         let second = worker(move || async move {
@@ -3568,28 +3532,15 @@ mod waiter_registration_contract {
             );
             within(
                 "the caller that arrived during the end poll is answered",
-                second_runtime.render(
-                    Demand::Request,
-                    second_options,
-                    "/eof".into(),
-                    second_app,
-                    crate::environment::AppContext::new(|| {}),
-                    second_regenerate,
-                ),
+                second_case.on(&second_runtime),
             )
             .await
             .is_ok()
         });
         assert!(
-            runtime
-                .render(
-                    Demand::Request,
-                    options,
-                    "/eof".into(),
-                    app,
-                    crate::environment::AppContext::new(|| {}),
-                    regenerate
-                )
+            render_case(&root, "/eof", app)
+                .regenerate(regenerate)
+                .on(&runtime)
                 .await
                 .is_ok(),
             "first render completes"
@@ -3631,20 +3582,19 @@ mod waiter_registration_contract {
         use futures::FutureExt;
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("unused_static_template");
-        let options = LeptosOptions::builder()
-            .output_name("unused_static_template")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
         let runtime = Arc::new(StaticRuntime::default());
-        let (started_tx, started) = futures::channel::oneshot::channel();
         // The render stays suspended until the end of the scenario.
-        let (_release, released) = futures::channel::oneshot::channel::<()>();
-        let gate = Arc::new(Mutex::new(Some((started_tx, released))));
+        let (
+            stop,
+            StoppedRender {
+                started,
+                release: _release,
+            },
+        ) = stopped_render();
         let app = move || {
-            let (started, released) = gate.lock().unwrap().take().unwrap();
+            let wait = stop.take().unwrap();
             Suspend::new(async move {
-                let _ = started.send(());
-                let _ = released.await;
+                wait.pass().await;
                 "rendered successfully"
             })
         };
@@ -3657,37 +3607,27 @@ mod waiter_registration_contract {
                 });
             }
         };
-        let mut first = Box::pin(runtime.render(
-            Demand::Request,
-            options.clone(),
-            "/capture".into(),
-            app,
-            crate::environment::AppContext::new(context),
-            Vec::new(),
-        ));
-        match futures::future::select(first.as_mut(), started).await {
-            futures::future::Either::Right((Ok(()), _)) => {}
-            _ => panic!("first generation must remain suspended"),
-        }
+        let mut first = Box::pin(
+            render_case(&root, "/capture", app)
+                .context(context)
+                .on(&runtime),
+        );
+        until_stopped("the first render stays suspended", &mut first, started).await;
         // Dropping the gate on a way out lets the joined caller unwind.
         let (mut capture, destroyed) = crate::tests::support::gate::gate();
         let template = PanickingCapture(Arc::new(CaptureDrop {
             pass: Some(destroyed),
         }));
         let second_runtime = runtime.clone();
+        let second_root = root.to_path_buf();
         let joined = worker(move || async move {
             let app = move || {
                 template.touch();
                 "unused template"
             };
-            std::panic::AssertUnwindSafe(second_runtime.render(
-                Demand::Request,
-                options,
-                "/capture".into(),
-                app,
-                crate::environment::AppContext::new(|| {}),
-                Vec::new(),
-            ))
+            std::panic::AssertUnwindSafe(
+                render_case(&second_root, "/capture", app).on(&second_runtime),
+            )
             .catch_unwind()
             .await
             .is_err()
@@ -3737,11 +3677,7 @@ mod waiter_registration_contract {
     ) -> (Result<&'static str, String>, usize) {
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("abandoned_render_arrival");
-        let options = LeptosOptions::builder()
-            .output_name("abandoned_render_arrival")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let admitted = admission(&options);
+        let admitted = admission(&root);
         let runtime = Arc::new(StaticRuntime::default());
         let _policy = match slots {
             RenderSlots::Unlimited => None,
@@ -3757,16 +3693,17 @@ mod waiter_registration_contract {
                 Some(policy)
             }
         };
-        let (started_tx, started) = futures::channel::oneshot::channel();
-        let (_release, released) = futures::channel::oneshot::channel::<()>();
-        let gate = Arc::new(Mutex::new(Some((started_tx, released))));
+        let (
+            stop,
+            StoppedRender {
+                started,
+                release: _release,
+            },
+        ) = stopped_render();
         let first_app = move || {
-            let gate = gate.lock().unwrap().take();
+            let stopped = stop.first();
             Suspend::new(async move {
-                if let Some((started, released)) = gate {
-                    let _ = started.send(());
-                    let _ = released.await;
-                }
+                stopped.await;
                 "first caller"
             })
         };
@@ -3778,20 +3715,20 @@ mod waiter_registration_contract {
                 on_cleanup(move || pass.through_blocking());
             }
         };
-        let mut first = Box::pin(runtime.render(
-            Demand::Request,
-            options.clone(),
-            "/abandoned".into(),
-            first_app,
-            crate::environment::AppContext::new(first_context),
-            Vec::new(),
-        ));
-        match futures::future::select(first.as_mut(), started).await {
-            futures::future::Either::Right((Ok(()), _)) => {}
-            _ => panic!("first generation must wait for its release"),
-        }
+        let mut first = Box::pin(
+            render_case(&root, "/abandoned", first_app)
+                .context(first_context)
+                .on(&runtime),
+        );
+        until_stopped(
+            "the first render waits for its release",
+            &mut first,
+            started,
+        )
+        .await;
         let rendered = Arc::new(AtomicUsize::new(0));
         let second_runtime = runtime.clone();
+        let second_root = root.to_path_buf();
         let second_rendered = rendered.clone();
         // The destructor runs on the thread of this run, so the second
         // caller lets it go on once it is admitted.
@@ -3810,14 +3747,7 @@ mod waiter_registration_contract {
             };
             let answer = within(
                 "the caller that arrived during the destruction is answered",
-                second_runtime.render(
-                    Demand::Request,
-                    options,
-                    "/abandoned".into(),
-                    app,
-                    crate::environment::AppContext::new(|| {}),
-                    Vec::new(),
-                ),
+                render_case(&second_root, "/abandoned", app).on(&second_runtime),
             )
             .await;
             match answer {
@@ -3854,43 +3784,29 @@ mod waiter_registration_contract {
         };
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("joined_during_a_walk");
-        let options = LeptosOptions::builder()
-            .output_name("joined_during_a_walk")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let admitted = admission(&options);
+        let admitted = admission(&root);
         let runtime = Arc::new(StaticRuntime::default());
 
         let (rendering_tx, rendering) = futures::channel::oneshot::channel::<()>();
         let (end_first, first_ends) = futures::channel::oneshot::channel::<()>();
         let first_runtime = runtime.clone();
-        let first_options = options.clone();
+        let first_root = root.to_path_buf();
         let first = worker(move || async move {
-            let (started_tx, started) = futures::channel::oneshot::channel();
-            let (release, released) = futures::channel::oneshot::channel::<()>();
-            let gate = Arc::new(Mutex::new(Some((started_tx, released))));
+            let (stop, StoppedRender { started, release }) = stopped_render();
             let app = move || {
-                let gate = gate.lock().unwrap().take();
+                let stopped = stop.first();
                 Suspend::new(async move {
-                    if let Some((started, released)) = gate {
-                        let _ = started.send(());
-                        let _ = released.await;
-                    }
+                    stopped.await;
                     "first caller"
                 })
             };
-            let mut render = Box::pin(first_runtime.render(
-                Demand::Request,
-                first_options,
-                "/joined".into(),
-                app,
-                crate::environment::AppContext::new(|| {}),
-                Vec::new(),
-            ));
-            match futures::future::select(render.as_mut(), started).await {
-                futures::future::Either::Right((Ok(()), _)) => {}
-                _ => panic!("the first render waits for its release"),
-            }
+            let mut render = Box::pin(render_case(&first_root, "/joined", app).on(&first_runtime));
+            until_stopped(
+                "the first render waits for its release",
+                &mut render,
+                started,
+            )
+            .await;
             let _ = rendering_tx.send(());
             let _ = first_ends.await;
             drop(render);
@@ -3904,6 +3820,7 @@ mod waiter_registration_contract {
         let (go, going) = futures::channel::oneshot::channel::<()>();
         let (passed, mut events) = futures::channel::mpsc::unbounded::<Passed>();
         let second_passed = passed.clone();
+        let second_root = root.to_path_buf();
         let second = worker(move || async move {
             let _ = ready.send(std::thread::current().id());
             let _ = going.await;
@@ -3917,14 +3834,8 @@ mod waiter_registration_contract {
                     let _ = admitted_tx.send(());
                 })),
             );
-            let mut render = Box::pin(runtime.render(
-                Demand::Request,
-                options,
-                "/joined".into(),
-                || "second caller",
-                crate::environment::AppContext::new(|| {}),
-                Vec::new(),
-            ));
+            let mut render =
+                Box::pin(render_case(&second_root, "/joined", || "second caller").on(&runtime));
             match futures::future::select(render.as_mut(), admitted_rx).await {
                 futures::future::Either::Right((Ok(()), _)) => {}
                 _ => panic!("the second caller is admitted before the first render ends"),

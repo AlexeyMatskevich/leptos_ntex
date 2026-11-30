@@ -2,6 +2,7 @@
 //! runs it: each worker is a thread with its own ntex System, and the workers
 //! share the runtime of one route listing, as the workers of a server do.
 
+use super::render_fixture::{RenderStop, StoppedRender, render_case};
 use super::*;
 use crate::{
     LeptosRoutes, RequestAccessError,
@@ -227,12 +228,12 @@ impl Drop for CallbackCopy {
     }
 }
 
-/// The first render of the page waits until it is released, and says when it
-/// started and when it is gone, completed or destroyed.
+/// The render of the page that takes the armed `stop` waits until it is
+/// released, and the render that takes `gone` says when it is gone,
+/// completed or destroyed.
 #[derive(Default)]
 struct Gate {
-    started: Mutex<Option<oneshot::Sender<()>>>,
-    release: Mutex<Option<oneshot::Receiver<()>>>,
+    stop: RenderStop,
     gone: Mutex<Option<oneshot::Sender<()>>>,
     /// Releases the render; kept here so that a worker that stops does not
     /// release it by dropping it.
@@ -340,8 +341,7 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                     on_cleanup(move || {
                         cleaned.fetch_sub(1, Ordering::SeqCst);
                     });
-                    let started = gate.started.lock().unwrap().take();
-                    let release = gate.release.lock().unwrap().take();
+                    let wait = gate.stop.take();
                     let gone = GoneOnDrop(gate.gone.lock().unwrap().take());
                     let held_value = gate.held_value.lock().unwrap().take();
                     let resumed = gate.clone();
@@ -349,9 +349,8 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                     Suspend::new(async move {
                         let _gone = gone;
                         let _held_value = held_value;
-                        if let (Some(started), Some(release)) = (started, release) {
-                            let _ = started.send(());
-                            let _ = release.await;
+                        if let Some(wait) = wait {
+                            wait.pass().await;
                             resumed.resumed.store(true, Ordering::SeqCst);
                             *resumed.read.lock().unwrap() = request.map(|request| RequestRead {
                                 scope: request.scope(),
@@ -756,18 +755,16 @@ async fn owner(
     crate::request::bind_to_scope(crate::request::executor_scope().unwrap(), witness).unwrap();
     let app = app(site.clone()).await;
     SERVING.with(|serving| serving.set(true));
-    let (started, gone) = {
-        let (started, started_rx) = oneshot::channel();
+    let gone = {
         let (gone, gone_rx) = oneshot::channel();
-        *gate.started.lock().unwrap() = Some(started);
         *gate.gone.lock().unwrap() = Some(gone);
-        (started_rx, gone_rx)
+        gone_rx
     };
-    if standing == Standing::RenderingForACaller {
-        let (release, release_rx) = oneshot::channel::<()>();
-        *gate.release.lock().unwrap() = Some(release_rx);
+    let started = (standing == Standing::RenderingForACaller).then(|| {
+        let StoppedRender { started, release } = gate.stop.arm();
         *gate.releaser.lock().unwrap() = Some(release);
-    }
+        started
+    });
     let mut first = (standing != Standing::SubscribedAtStartup).then(|| miss(&app));
     let gone = match standing {
         Standing::IdleSubscribed => {
@@ -803,9 +800,12 @@ async fn owner(
             None
         }
         Standing::RenderingForACaller => {
-            within("the render of the page starts", started)
-                .await
-                .unwrap();
+            within(
+                "the render of the page starts",
+                started.expect("a rendering page has an armed stop"),
+            )
+            .await
+            .unwrap();
             let (go, admitted) = joiner.expect("a rendering page has a joiner");
             let _ = go.send(());
             within("a cache miss on another worker joins the render", admitted)
@@ -1114,15 +1114,9 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
             let mut answers = Vec::new();
             for _ in 0..3 {
                 let app_fn = site.app_fn.clone();
-                let answer = runtime
-                    .render(
-                        Demand::Request,
-                        options(&site),
-                        ArtifactPath::from(PAGE),
-                        move || app_fn(),
-                        crate::environment::AppContext::new(|| {}),
-                        regenerate.clone(),
-                    )
+                let answer = render_case(&site.root, PAGE, move || app_fn())
+                    .regenerate(regenerate.clone())
+                    .on(&runtime)
                     .await;
                 answers.push(answer.map(drop).map_err(|failure| failure.error));
             }
@@ -1223,15 +1217,9 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
                 let regenerate = regenerate.clone();
                 ntex::rt::spawn(async move {
                     let app_fn = site.app_fn.clone();
-                    runtime
-                        .render(
-                            Demand::Request,
-                            options(&site),
-                            ArtifactPath::from(PAGE),
-                            move || app_fn(),
-                            crate::environment::AppContext::new(|| {}),
-                            regenerate,
-                        )
+                    render_case(&site.root, PAGE, move || app_fn())
+                        .regenerate(regenerate)
+                        .on(&runtime)
                         .await
                         .map(drop)
                 })
@@ -1241,14 +1229,11 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
                 assert!(matches!(first, Some(Ok(()))), "the page is published");
             }
             let mut nested = (scopes != Scopes::OnlyItsOwner).then(crate::RequestScope::new);
-            let (started, release, gone) = {
-                let (started, started_rx) = oneshot::channel();
-                let (release, release_rx) = oneshot::channel::<()>();
+            let StoppedRender { started, release } = gate.stop.arm();
+            let gone = {
                 let (gone, gone_rx) = oneshot::channel();
-                *gate.started.lock().unwrap() = Some(started);
-                *gate.release.lock().unwrap() = Some(release_rx);
                 *gate.gone.lock().unwrap() = Some(gone);
-                (started_rx, release, gone_rx)
+                gone_rx
             };
             let held = match render {
                 Render::TheFirst => Some(miss()),
@@ -1429,19 +1414,11 @@ async fn unless_it_leaves<T>(
 fn render_of(site: &Site) -> impl Future<Output = Result<(), StaticPolicyError>> + use<> {
     let routes = site.routes();
     let runtime = routes[0].runtime.clone();
-    let regenerate = routes[0].regenerate.clone();
-    let options = options(site);
     let app_fn = site.app_fn.clone();
+    let case =
+        render_case(&site.root, PAGE, move || app_fn()).regenerate(routes[0].regenerate.clone());
     async move {
-        runtime
-            .render(
-                Demand::Request,
-                options,
-                ArtifactPath::from(PAGE),
-                move || app_fn(),
-                crate::environment::AppContext::new(|| {}),
-                regenerate,
-            )
+        case.on(&runtime)
             .await
             .map(drop)
             .map_err(|failure| failure.error)
@@ -1467,13 +1444,11 @@ fn remains_holding(
     *gate.held_value.lock().unwrap() = held_value;
     let site = Site::new(gate.clone());
     let file = site.root.join("pages/held.html");
-    let (started, started_rx) = oneshot::channel();
-    if stage == Stage::Rendering {
-        let (release, release_rx) = oneshot::channel::<()>();
-        *gate.started.lock().unwrap() = Some(started);
-        *gate.release.lock().unwrap() = Some(release_rx);
+    let started = (stage == Stage::Rendering).then(|| {
+        let StoppedRender { started, release } = gate.stop.arm();
         *gate.releaser.lock().unwrap() = Some(release);
-    }
+        started
+    });
     let (reached, reached_rx) = oneshot::channel();
     let (committed, committed_rx) = std::sync::mpsc::channel::<()>();
     let step = match stage {
@@ -1519,9 +1494,12 @@ fn remains_holding(
             let first = ntex::rt::spawn(unless_it_leaves(render_of(&site), leaves));
             Box::pin(async move {
                 match stage {
-                    Stage::Rendering => within("the render of the page starts", started_rx)
-                        .await
-                        .unwrap(),
+                    Stage::Rendering => within(
+                        "the render of the page starts",
+                        started.expect("a page held while rendering has an armed stop"),
+                    )
+                    .await
+                    .unwrap(),
                     Stage::AwaitingTheWrite | Stage::Publishing => {
                         within("the publication of the page reaches its step", reached_rx)
                             .await
