@@ -243,20 +243,20 @@ struct RenderCallbacks {
 struct Destination {
     frame: Frame,
     artifact: ArtifactPath,
-    /// The `site_root` of the options of the caller that registered the
-    /// work, as those options spell it: the path below which the
-    /// publication names the page file in its warnings.
+    /// The site root of the caller that registered the work, as the caller
+    /// spells it: the path below which the publication names the page file
+    /// in its warnings.
     site_root: PathBuf,
 }
 
 impl Destination {
-    /// The destination of a work registered with `options`, under `policy`
+    /// The destination of a work registered with `site_root`, under `policy`
     /// when one governs the work and in `root` otherwise.
     fn new(
         root: Arc<crate::fs_boundary::SiteRoot>,
         policy: Option<StaticRoutePolicy>,
         artifact: ArtifactPath,
-        options: &LeptosOptions,
+        site_root: PathBuf,
     ) -> Self {
         Self {
             frame: match policy {
@@ -264,7 +264,7 @@ impl Destination {
                 None => Frame::Unbound(root),
             },
             artifact,
-            site_root: PathBuf::from(&*options.site_root),
+            site_root,
         }
     }
 
@@ -671,13 +671,25 @@ fn case_witness(dir: &Listing<'_>, name: &std::ffi::OsStr) -> CaseRule {
     }
 }
 
+/// What a caller of [`StaticRuntime::render`] asks for.
+struct PageRender<A, C> {
+    demand: Demand,
+    /// The site root of the caller, as the caller spells it.
+    site_root: PathBuf,
+    artifact: ArtifactPath,
+    app_fn: A,
+    additional_context: AppContext<C>,
+    regenerate: Vec<RegenerationFn>,
+}
+
 impl StaticRuntime {
-    /// The static generation of `artifact` for `demand`, which the caller
-    /// joins or starts. Before the caller is admitted, a blocking task
-    /// takes the site root of the work: [`SiteRoot::of`] of the site root
-    /// of `options`, and, for [`Resolution::Missing`], [`Place::make`] of
-    /// that place, with `storage::unmanaged_above` refusing with
-    /// [`StaticStorageError::BindingRequired`] as its precheck. For
+    /// The static generation of the `artifact` of `page` for its `demand`,
+    /// which the caller joins or starts. Before the caller is admitted, a
+    /// blocking task takes the site root of the work: [`SiteRoot::of`] of
+    /// the `site_root` of `page`, and, for [`Resolution::Missing`],
+    /// [`Place::make`] of that place, with `storage::unmanaged_above`
+    /// refusing with [`StaticStorageError::BindingRequired`] as its
+    /// precheck. For
     /// [`Demand::Startup`] that task first takes [`unstorable`] of the page
     /// file in the root, or [`Place::unstorable`] of it in the place, and
     /// an error that it gives ends the call before the place is made and
@@ -689,17 +701,22 @@ impl StaticRuntime {
     /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
     /// [`Place::make`]: crate::fs_boundary::Place::make
     /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
-    async fn render<IV: IntoView + 'static>(
-        self: &Arc<Self>,
-        demand: Demand,
-        options: LeptosOptions,
-        artifact: ArtifactPath,
-        app_fn: impl Fn() -> IV + Clone + Send + 'static,
-        additional_context: AppContext<impl Fn() + Clone + Send + 'static>,
-        regenerate: Vec<RegenerationFn>,
-    ) -> StaticResult {
+    async fn render<IV, A, C>(self: &Arc<Self>, page: PageRender<A, C>) -> StaticResult
+    where
+        IV: IntoView + 'static,
+        A: Fn() -> IV + Clone + Send + 'static,
+        C: Fn() + Clone + Send + 'static,
+    {
+        let PageRender {
+            demand,
+            site_root: caller_root,
+            artifact,
+            app_fn,
+            additional_context,
+            regenerate,
+        } = page;
         let path: Arc<str> = artifact.route().as_str().into();
-        let site_root = PathBuf::from(&*options.site_root);
+        let site_root = caller_root.clone();
         let file = artifact.file().clone();
         let startup = demand == Demand::Startup;
         let found = blocking("static work key lookup", move || {
@@ -779,7 +796,7 @@ impl StaticRuntime {
         // work that this caller did not register, are destroyed here, after
         // `admit` returns and outside the locks of the work.
         #[cfg(test)]
-        let admitted_at = crate::checkpoint::Key::path(std::path::Path::new(&*options.site_root));
+        let admitted_at = crate::checkpoint::Key::path(&caller_root);
         let caller = match self.admit(entry) {
             Admission::Started {
                 caller,
@@ -791,7 +808,7 @@ impl StaticRuntime {
                 // task keeps the life in which it starts, such as the branch
                 // of a static route in the calls of `try_generate` into the
                 // application, and stops no life when it panics.
-                let destination = Destination::new(root, policy, artifact, &options);
+                let destination = Destination::new(root, policy, artifact, caller_root);
                 let task = WhileOpen::new(seat, |seat| {
                     let started_in = Life::current();
                     async move {
@@ -807,15 +824,15 @@ impl StaticRuntime {
                 caller
             }
             Admission::Joined { caller, unused } => {
-                drop((unused, root, policy, artifact, options));
+                drop((unused, root, policy, artifact, caller_root));
                 caller
             }
             Admission::Refused { refusal, unused } => {
-                drop((unused, root, policy, artifact, options));
+                drop((unused, root, policy, artifact, caller_root));
                 return Err(self.not_admitted(&path, refusal).into());
             }
             Admission::Unowned { error, unused } => {
-                drop((unused, root, policy, artifact, options));
+                drop((unused, root, policy, artifact, caller_root));
                 return Err(self.not_admitted(&path, NotAdmitted::NoScope(error)).into());
             }
         };
@@ -1091,17 +1108,14 @@ impl StaticRouteGenerator {
                 let runtime = runtime.clone();
                 let routes = routes.clone();
                 Box::new(move |options| {
-                    let options = options.clone();
-                    let mut start =
-                        match crate::fs_boundary::SiteRoot::of(Path::new(&*options.site_root)) {
-                            Err(_) => GenerationStart::Unresolved,
-                            Ok(crate::fs_boundary::Resolution::Open(root, ())) => {
-                                runtime.start_generation(&root)
-                            }
-                            Ok(crate::fs_boundary::Resolution::Missing(_)) => {
-                                GenerationStart::Pending
-                            }
-                        };
+                    let site_root = PathBuf::from(&*options.site_root);
+                    let mut start = match crate::fs_boundary::SiteRoot::of(&site_root) {
+                        Err(_) => GenerationStart::Unresolved,
+                        Ok(crate::fs_boundary::Resolution::Open(root, ())) => {
+                            runtime.start_generation(&root)
+                        }
+                        Ok(crate::fs_boundary::Resolution::Missing(_)) => GenerationStart::Pending,
+                    };
                     Box::pin(async move {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
@@ -1153,10 +1167,7 @@ impl StaticRouteGenerator {
                                 if let (Ok(artifact), GenerationStart::Pending) = (&parsed, &start)
                                 {
                                     start = runtime
-                                        .start_pending(
-                                            PathBuf::from(&*options.site_root),
-                                            artifact.file().clone(),
-                                        )
+                                        .start_pending(site_root.clone(), artifact.file().clone())
                                         .await;
                                 }
                                 let render = match (parsed, &start) {
@@ -1177,14 +1188,14 @@ impl StaticRouteGenerator {
                                         | GenerationStart::Started(_),
                                     ) => {
                                         // Its generation starts in the branch.
-                                        let render = route_life.work(runtime.render(
-                                            Demand::Startup,
-                                            options.clone(),
+                                        let render = route_life.work(runtime.render(PageRender {
+                                            demand: Demand::Startup,
+                                            site_root: site_root.clone(),
                                             artifact,
-                                            app_fn.clone(),
-                                            additional_context.clone(),
-                                            regenerate.clone(),
-                                        ));
+                                            app_fn: app_fn.clone(),
+                                            additional_context: additional_context.clone(),
+                                            regenerate: regenerate.clone(),
+                                        }));
                                         let path = path.clone();
                                         futures::future::Either::Left(async move {
                                             render.await.unwrap_or_else(|cause| {
@@ -2118,14 +2129,14 @@ where
                     #[cfg(test)]
                     crate::checkpoint::suspended(AsyncStep::CacheMissed, Key::path(&root)).await;
                     let rendered = runtime
-                        .render(
-                            Demand::Request,
-                            options,
+                        .render(PageRender {
+                            demand: Demand::Request,
+                            site_root: root.clone(),
                             artifact,
                             app_fn,
                             additional_context,
                             regenerate,
-                        )
+                        })
                         .await;
                     // The generation reports its outcome; the response only
                     // carries it.

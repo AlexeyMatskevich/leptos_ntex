@@ -2,7 +2,7 @@
 //! `StaticRuntime::render`, and the render that stops until the
 //! specification releases it.
 
-use super::{Demand, StaticResult, StaticRuntime};
+use super::{Demand, PageRender, StaticResult, StaticRuntime};
 use crate::environment::AppContext;
 use crate::path::ArtifactPath;
 use crate::tests::support::runtime::within;
@@ -11,20 +11,12 @@ use futures::{
     channel::oneshot,
     future::{Either, Shared},
 };
-use leptos::{IntoView, config::LeptosOptions};
+use leptos::IntoView;
 use leptos_router::static_routes::RegenerationFn;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-
-/// The options of a caller whose site root is `site_root`, spelled as given.
-fn options(site_root: &Path) -> LeptosOptions {
-    LeptosOptions::builder()
-        .output_name("static_render")
-        .site_root(site_root.to_string_lossy().into_owned())
-        .build()
-}
 
 /// A cache miss of a page, as a specification renders it.
 pub(super) struct RenderCase<A, C> {
@@ -72,14 +64,14 @@ impl<A, C> RenderCase<A, C> {
         C: Fn() + Clone + Send + 'static,
     {
         runtime
-            .render(
-                Demand::Request,
-                options(&self.site_root),
-                self.page,
-                self.app,
-                AppContext::new(self.context),
-                self.regenerate,
-            )
+            .render(PageRender {
+                demand: Demand::Request,
+                site_root: self.site_root,
+                artifact: self.page,
+                app_fn: self.app,
+                additional_context: AppContext::new(self.context),
+                regenerate: self.regenerate,
+            })
             .await
     }
 }
@@ -87,7 +79,7 @@ impl<A, C> RenderCase<A, C> {
 /// The place that a caller of a case under `site_root` passes once it
 /// started or joined the work of its page.
 pub(super) fn admission(site_root: &Path) -> crate::checkpoint::Key {
-    crate::checkpoint::Key::path(Path::new(&*options(site_root).site_root))
+    crate::checkpoint::Key::path(site_root)
 }
 
 /// The wait of one render: tells `started` when first polled, then waits

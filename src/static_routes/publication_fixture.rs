@@ -68,7 +68,8 @@ pub(super) async fn write_at_site_root(
             }
         },
     };
-    let destination = super::Destination::new(root, policy, artifact, options);
+    let destination =
+        super::Destination::new(root, policy, artifact, PathBuf::from(&*options.site_root));
     let parts = response_options
         .as_ref()
         .and_then(ResponseOptions::snapshot)

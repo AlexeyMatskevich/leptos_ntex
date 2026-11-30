@@ -8,12 +8,12 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = '''
-                            Ok(crate::fs_boundary::Resolution::Open(root, ())) => {
-                                runtime.start_generation(&root)
-                            }
+                        Ok(crate::fs_boundary::Resolution::Open(root, ())) => {
+                            runtime.start_generation(&root)
+                        }
 '''
 replace = '''
-                            Ok(crate::fs_boundary::Resolution::Open(..)) => {
-                                GenerationStart::Pending
-                            }
+                        Ok(crate::fs_boundary::Resolution::Open(..)) => {
+                            GenerationStart::Pending
+                        }
 '''
