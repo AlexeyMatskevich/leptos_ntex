@@ -9,4 +9,17 @@ fails = [
 [[edit]]
 file = "src/server_fn/handlers.rs"
 find = "            requirement: request.extensions().get::<Requirement>().copied(),\n"
-replace = "            requirement: request\n                .extensions()\n                .get::<Requirement>()\n                .copied()\n                .filter(|_| output.0.0.headers().contains_key(SERVER_FN_ERROR_HEADER)),\n"
+replace = """
+            requirement: request
+                .extensions()
+                .get::<Requirement>()
+                .copied()
+                .filter(|_| {
+                    output.as_ref().is_ok_and(|output| {
+                        output
+                            .0
+                            .headers()
+                            .contains_key(server_fn::error::SERVER_FN_ERROR_HEADER)
+                    })
+                }),
+"""

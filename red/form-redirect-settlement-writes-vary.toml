@@ -8,4 +8,4 @@ fails = [
 [[edit]]
 file = "src/server_fn/handlers.rs"
 find = "    let Some(Redirected { replaced }) = redirected else {\n"
-replace = "    response\n        .0\n        .headers_mut()\n        .append(header::VARY, HeaderValue::from_static(\"Accept\"));\n    let Some(Redirected { replaced }) = redirected else {\n"
+replace = "    response\n        .headers_mut()\n        .append(header::VARY, HeaderValue::from_static(\"Accept\"));\n    let Some(Redirected { replaced }) = redirected else {\n"

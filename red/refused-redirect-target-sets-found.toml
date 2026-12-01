@@ -11,6 +11,6 @@ fails = [
 file = "src/server_fn/response.rs"
 find = "        match HeaderValue::from_str(path) {\n"
 replace = """
-        *self.0.status_mut() = StatusCode::FOUND;
+        let _ = self.with_mut(|native| *native.status_mut() = StatusCode::FOUND);
         match HeaderValue::from_str(path) {
 """

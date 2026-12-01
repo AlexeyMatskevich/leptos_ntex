@@ -4963,8 +4963,8 @@ struct AClientFrame {
     /// The bytes between the first byte and the masking key.
     length_bytes: Vec<u8>,
     /// What the parser of ntex reads from the bytes as a server: the FIN
-    /// bit, the opcode and the payload.
-    read_by_a_server: (bool, OpCode, Vec<u8>),
+    /// bit, the opcode and the payload, or why it reads no frame from them.
+    read_by_a_server: Result<(bool, OpCode, Vec<u8>), String>,
     /// The bytes that the parser left.
     left: usize,
 }
@@ -4974,12 +4974,18 @@ fn a_client_frame_of(length: usize) -> AClientFrame {
     let bytes = ws::client_frame(0x82, &payload);
     let length_bytes = bytes[1..bytes.len() - payload.len() - 4].to_vec();
     let mut buffer = BytesMut::copy_from_slice(&bytes);
-    let (fin, opcode, payload) = Parser::parse(&mut buffer, true, usize::MAX)
-        .expect("a server reads the frame")
-        .expect("the frame is whole");
+    let read_by_a_server = match Parser::parse(&mut buffer, true, usize::MAX) {
+        Ok(Some((fin, opcode, read))) => Ok((
+            fin,
+            opcode,
+            read.map(|read| read.to_vec()).unwrap_or_default(),
+        )),
+        Ok(None) => Err("the bytes end before the frame does".to_owned()),
+        Err(error) => Err(error.to_string()),
+    };
     AClientFrame {
         length_bytes,
-        read_by_a_server: (fin, opcode, payload.map(|p| p.to_vec()).unwrap_or_default()),
+        read_by_a_server,
         left: buffer.len(),
     }
 }
@@ -5188,14 +5194,14 @@ lets_expect! {
         let length = 0;
         to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0x80]) }
         to is_read_whole_by_a_server {
-            have(read_by_a_server) equal((true, OpCode::Binary, vec![])),
+            have(read_by_a_server) equal(Ok((true, OpCode::Binary, vec![]))),
             have(left) equal(0)
         }
         when it_has_125_bytes {
             let length = 125;
             to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0xfd]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal((true, OpCode::Binary, pattern(125))),
+                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(125)))),
                 have(left) equal(0)
             }
         }
@@ -5203,7 +5209,7 @@ lets_expect! {
             let length = 126;
             to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0x00, 0x7e]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal((true, OpCode::Binary, pattern(126))),
+                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(126)))),
                 have(left) equal(0)
             }
         }
@@ -5211,7 +5217,7 @@ lets_expect! {
             let length = 65535;
             to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0xff, 0xff]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal((true, OpCode::Binary, pattern(65535))),
+                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(65535)))),
                 have(left) equal(0)
             }
         }
@@ -5221,7 +5227,7 @@ lets_expect! {
                 have(length_bytes) equal(vec![0xff, 0, 0, 0, 0, 0, 1, 0, 0])
             }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal((true, OpCode::Binary, pattern(65536))),
+                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(65536)))),
                 have(left) equal(0)
             }
         }

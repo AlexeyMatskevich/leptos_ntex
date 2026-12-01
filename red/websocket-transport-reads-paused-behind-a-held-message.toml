@@ -13,6 +13,6 @@ find = """
 """
 replace = """
             let read = if held.is_some() {
-                io.pause();
+                let _ = io.poll_read_pause(cx);
                 Read::Blocked
 """

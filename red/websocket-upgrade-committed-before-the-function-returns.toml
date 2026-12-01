@@ -2,10 +2,6 @@ about = "a WebSocket upgrade switches protocols in try_into_websocket, before th
 spec = "src/tests/websocket.rs"
 target = "lib"
 fails = [
-    "tests::websocket::expect_websocket_function_handshake::when_the_body_suspends_before_returning::when_twice::to_switches_protocols_and_echoes",
-    "tests::websocket::expect_websocket_function_handshake::when_the_body_suspends_before_returning::when_five_times::to_switches_protocols_and_echoes",
-    "tests::websocket::expect_websocket_function_handshake::when_the_function_is_registered_by_its_path::to_switches_protocols_and_echoes",
-    "tests::websocket::expect_websocket_function_handshake::when_the_service_is_run_by_the_applications_own_handler::to_switches_protocols_and_echoes",
     "tests::websocket::expect_websocket_function_handshake::when_the_body_fails::to_answers_the_handshake_with_the_function_error",
     "tests::websocket::expect_websocket_function_handshake::when_the_body_fails::when_a_layer_turns_the_error_into_a_success::to_answers_over_http_without_upgrading",
     "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_the_context_callback::to_sends_it_with_the_101",

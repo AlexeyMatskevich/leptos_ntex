@@ -11,6 +11,6 @@ fails = [
 file = "src/server_fn/response.rs"
 find = "        match HeaderValue::from_str(content_type) {\n"
 replace = """
-        self.0.headers_mut().remove(header::CONTENT_TYPE);
+        let _ = self.with_mut(|native| native.headers_mut().remove(header::CONTENT_TYPE));
         match HeaderValue::from_str(content_type) {
 """

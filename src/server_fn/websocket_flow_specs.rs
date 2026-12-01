@@ -4304,6 +4304,11 @@ struct Flood {
     read_buffer: usize,
     /// The number of bytes that the transport still held then.
     untaken: usize,
+    /// Whether ntex IO had read the end of the stream of the client, as
+    /// `IoRef::is_read_eof` tells, or had released the server half of the
+    /// transport, as `IoRef::is_closed` tells, once the client half was
+    /// dropped after that and the runtime settled.
+    end_seen_before_reading: bool,
     /// Whether the sender of [`Flow::ended`] was dropped once the client
     /// half was dropped after that and the runtime settled.
     ended_before_reading: bool,
@@ -4345,6 +4350,7 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
         let read_buffer = io.with_read_dst(|bytes| bytes.len());
         drop(peer);
         runtime::settle().await;
+        let end_seen_before_reading = io.is_read_eof() || io.is_closed();
         let ended_before_reading = !matches!(ended.try_recv(), Ok(None));
         while runtime::within("the next item of the input", input.next())
             .await
@@ -4356,6 +4362,7 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
         Flood {
             read_buffer,
             untaken,
+            end_seen_before_reading,
             ended_before_reading,
             ended_after_reading,
         }
@@ -4367,7 +4374,10 @@ lets_expect! {
         to reads_up_to_the_read_watermark_of_ntex_io { have(read_buffer) be_greater_or_equal_to(READ_WATERMARK) }
         to stops_reading_within_one_frame_past_that_watermark { have(read_buffer) be_less_than(READ_WATERMARK + FLOODED_FRAME) }
         to leaves_the_rest_in_the_transport { have(untaken) be_greater_than(0) }
-        to does_not_see_the_end_of_the_stream_before_the_input_is_read { have(ended_before_reading) be_false }
+        to does_not_see_the_end_of_the_stream_before_the_input_is_read {
+            have(end_seen_before_reading) be_false,
+            have(ended_before_reading) be_false
+        }
         to ends_once_the_input_is_read_to_its_end { have(ended_after_reading) be_true }
     }
 }
