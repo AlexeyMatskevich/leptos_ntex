@@ -1,12 +1,14 @@
-about = "a static runtime is not bound to the request scope of the works it registers, so closing that scope ends none of them"
+about = "a static runtime is not bound to the request scope of the works it registers, so a scope that closes ends none of them and reports none of the generations that ended with it"
 spec = "src/static_routes/work_owner_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_leaves_no_open_work",
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_returns_its_stream_capacity",
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_answers_the_caller_on_another_worker_with_500",
     "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_leaves_no_open_work",
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_publishes_nothing",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_awaiting_a_slot_for_a_refresh::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_reports_once_how_many_awaited_generations_ended",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_reports_once_how_many_awaited_generations_ended",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_reports_once_how_many_generations_ended",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_reports_once_how_many_generations_ended",
 ]
 
 [[edit]]

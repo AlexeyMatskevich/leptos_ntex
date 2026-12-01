@@ -8,4 +8,4 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = "status.is_client_error() || status.is_server_error()"
-replace = "status == StatusCode::NOT_FOUND || status.is_server_error()"
+replace = "*status == StatusCode::NOT_FOUND || status.is_server_error()"

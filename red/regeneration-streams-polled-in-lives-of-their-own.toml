@@ -9,4 +9,4 @@ fails = [
 [[edit]]
 file = "src/static_routes/generation.rs"
 find = "                life.work_pinned(\n"
-replace = "                Life::root(crate::owner::Tasks::Run, None).work_pinned(\n"
+replace = "                Life::root(crate::owner::Tasks::Run, None, None).work_pinned(\n"

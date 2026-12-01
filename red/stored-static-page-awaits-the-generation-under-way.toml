@@ -12,15 +12,14 @@ find = "                Stored::Page(..) => first,\n"
 replace = """
                 Stored::Page(..) => {
                     let _ = runtime
-                        .render(
-                            Demand::Request,
-                            method,
-                            options,
+                        .render(PageRender {
+                            demand: Demand::Request,
+                            site_root: root.clone(),
                             artifact,
                             app_fn,
                             additional_context,
                             regenerate,
-                        )
+                        })
                         .await;
                     first
                 }

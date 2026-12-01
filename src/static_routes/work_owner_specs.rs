@@ -106,12 +106,15 @@ struct Generations {
 const NO_GENERATION: Generations = Generations { open: 0, tasks: 0 };
 
 /// The state of the shared runtime once the fate of the worker has played
-/// out: after the thread of a worker that returned or panicked was joined,
-/// otherwise once the generation settled after the scope closed.
+/// out: after the thread of a worker that returned or panicked was joined;
+/// when its fate closes a scope and a caller awaits the render, once the
+/// render is gone and that caller answered; otherwise as soon as that scope
+/// closed, before the worker yields to its runtime.
 #[derive(Debug, Default, PartialEq)]
 struct Aftermath {
     /// The generations of the static runtime of the listing; `None` once
-    /// nothing holds that runtime.
+    /// nothing holds that runtime. When the fate closes a scope, what the
+    /// close left before the worker yields to its runtime.
     generations: Option<Generations>,
     /// Stream units of the policy in use.
     stream_units: u64,
@@ -282,12 +285,11 @@ impl Drop for GoneOnDrop {
 }
 
 /// Regeneration streams of the page: they fire only when told to, never
-/// end, and say when the last of them is dropped.
+/// end, and count themselves while they live.
 #[derive(Default)]
 struct Streams {
     created: AtomicUsize,
     live: AtomicUsize,
-    dropped: Mutex<Option<oneshot::Sender<()>>>,
     /// Tells each stream created so far to fire once.
     fire: Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>,
 }
@@ -313,11 +315,7 @@ impl futures::Stream for Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
-        if self.streams.live.fetch_sub(1, Ordering::SeqCst) == 1
-            && let Some(dropped) = self.streams.dropped.lock().unwrap().take()
-        {
-            let _ = dropped.send(());
-        }
+        self.streams.live.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -868,35 +866,29 @@ async fn owner(
                 drop(app);
                 site.release_the_listing();
             }
-            let streams_dropped = {
-                let (dropped, dropped_rx) = oneshot::channel();
-                *site.streams.dropped.lock().unwrap() = Some(dropped);
-                dropped_rx
-            };
             drop(scope.take());
             drop(nested.take());
+            let generations = site.generations();
             if let Some(release) = gate.releaser.lock().unwrap().take() {
                 let _ = release.send(());
             }
-            // The generation settles: the render is gone and its caller is
-            // answered, or the regeneration stream of the page is dropped.
-            match gone {
-                Some(gone) => {
-                    let _ = within_deadline(async {
-                        let _ = gone.await;
-                        if let Some(first) = first.take() {
-                            let _ = first.await;
-                        }
-                    })
-                    .await;
-                }
-                None => {
-                    if fate == Fate::ClosesItsScopeWhileRunning {
-                        let _ = within_deadline(streams_dropped).await;
+            // When a caller awaits the render, the rest of the aftermath
+            // waits until the render is gone and that caller answered;
+            // otherwise it is what the close left before this worker yields
+            // to its runtime.
+            if let Some(gone) = gone {
+                let _ = within_deadline(async {
+                    let _ = gone.await;
+                    if let Some(first) = first.take() {
+                        let _ = first.await;
                     }
-                }
+                })
+                .await;
             }
-            Some(site.aftermath())
+            Some(Aftermath {
+                generations,
+                ..site.aftermath()
+            })
         }
     }
 }
@@ -1054,25 +1046,43 @@ impl UsedUp {
 
 /// Three cache misses of a page on a thread without a System and without a
 /// request scope, at the point that cache misses and the pages of
-/// `try_generate` share.
+/// `try_generate` share. A child process of the leaf runs them for each
+/// field and observes that part of them, as `Debug` writes it; `Err` with why
+/// the child did not exit with status 0.
 #[derive(Debug)]
 struct Unowned {
     /// What each miss received.
-    answers: Vec<Result<(), StaticPolicyError>>,
+    answers: Result<String, String>,
     /// The generations the runtime started for them.
-    started: usize,
+    started: Result<String, String>,
     /// The diagnostic lines of the runtime.
-    reports: Vec<String>,
+    reports: Result<String, String>,
+}
+
+/// A part of what the misses of [`Unowned`] give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Answers,
+    Started,
+    Reports,
+}
+
+const PARTS: [Part; 3] = [Part::Answers, Part::Started, Part::Reports];
+
+/// The case of the child that observes `part` of the misses while
+/// `used_up` holds.
+fn unowned_case(used_up: UsedUp, part: Part) -> String {
+    format!("{part:?} while {used_up:?}")
 }
 
 /// [`Unowned`] for each pool of [`StaticRoutePolicy::work_pools`], observed
 /// while every unit of that pool is held, with the resource of the pool.
 #[derive(Debug, Default)]
 struct UnownedPerPool {
-    /// What each miss received.
-    answers: Vec<(&'static str, Result<(), StaticPolicyError>)>,
+    /// What the misses received.
+    answers: Vec<(&'static str, Result<String, String>)>,
     /// The generations the runtime started for the misses.
-    started: Vec<(&'static str, usize)>,
+    started: Vec<(&'static str, Result<String, String>)>,
 }
 
 fn misses_without_a_scope_per_used_up_pool() -> UnownedPerPool {
@@ -1085,49 +1095,87 @@ fn misses_without_a_scope_per_used_up_pool() -> UnownedPerPool {
     let mut per_pool = UnownedPerPool::default();
     for resource in resources {
         let unowned = misses_without_a_scope(UsedUp::Pool(resource));
-        per_pool
-            .answers
-            .extend(unowned.answers.into_iter().map(|answer| (resource, answer)));
+        per_pool.answers.push((resource, unowned.answers));
         per_pool.started.push((resource, unowned.started));
     }
     per_pool
 }
 
+/// The observation of the misses under each pool is `due`.
+fn observed_as(
+    due: &'static str,
+) -> impl Fn(&(&'static str, Result<String, String>)) -> AssertionResult {
+    move |(resource, seen)| {
+        equal(Ok::<String, String>(due.to_owned()))(seen).map_err(|error| {
+            AssertionError::new(vec![format!(
+                "the pool of {resource}: {}",
+                error.message.join(" ")
+            )])
+        })
+    }
+}
+
+/// The three refusals of [`Unowned::answers`], as `Debug` writes them.
+const THREE_MISSING_SCOPE_REFUSALS: &str =
+    "[Err(Request(MissingScope)), Err(Request(MissingScope)), Err(Request(MissingScope))]";
+
 fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
-    crate::entry::process();
-    let site = Site::new(Arc::new(Gate::default()));
-    let routes = site.routes();
-    let runtime = routes[0].runtime.clone();
-    let regenerate = routes[0].regenerate.clone();
-    assert_eq!(
-        regenerate.len(),
-        1,
-        "the page declares one regeneration stream"
-    );
-    let held = used_up.hold(&site.policy);
-    // Without a System, the timer of `within` does not run: the misses are
-    // awaited on an executor that is not ntex, on the thread of the leaf.
-    let answers = futures::executor::block_on({
-        let runtime = runtime.clone();
-        let site = site.clone();
-        async move {
-            let mut answers = Vec::new();
-            for _ in 0..3 {
-                let app_fn = site.app_fn.clone();
-                let answer = render_case(&site.root, PAGE, move || app_fn())
-                    .regenerate(regenerate.clone())
-                    .on(&runtime)
-                    .await;
-                answers.push(answer.map(drop).map_err(|failure| failure.error));
+    use crate::tests::support::process;
+    process::play(|case| {
+        crate::entry::process();
+        let site = Site::new(Arc::new(Gate::default()));
+        let (used_up, part) = std::iter::once(UsedUp::Nothing)
+            .chain(
+                site.policy
+                    .work_pools()
+                    .into_iter()
+                    .map(|(resource, _)| UsedUp::Pool(resource)),
+            )
+            .flat_map(|used_up| PARTS.map(|part| (used_up, part)))
+            .find(|&(used_up, part)| unowned_case(used_up, part) == case)
+            .expect("the case names a part and nothing or a pool of the policy");
+        let routes = site.routes();
+        let runtime = routes[0].runtime.clone();
+        let regenerate = routes[0].regenerate.clone();
+        assert_eq!(
+            regenerate.len(),
+            1,
+            "the page declares one regeneration stream"
+        );
+        let held = used_up.hold(&site.policy);
+        // Without a System, the timer of `within` does not run: the misses
+        // are awaited on an executor that is not ntex.
+        let answers = futures::executor::block_on({
+            let runtime = runtime.clone();
+            let site = site.clone();
+            async move {
+                let mut answers = Vec::new();
+                for _ in 0..3 {
+                    let app_fn = site.app_fn.clone();
+                    let answer = render_case(&site.root, PAGE, move || app_fn())
+                        .regenerate(regenerate.clone())
+                        .on(&runtime)
+                        .await;
+                    answers.push(answer.map(drop).map_err(|failure| failure.error));
+                }
+                answers
             }
-            answers
+        });
+        drop(held);
+        match part {
+            Part::Answers => process::observed(answers),
+            Part::Started => process::observed(runtime.works_started()),
+            Part::Reports => process::observed(site.reports()),
         }
     });
-    drop(held);
+    let part = |part| {
+        process::answered(&process::this_test(), &unowned_case(used_up, part))
+            .map(|report| report.observation)
+    };
     Unowned {
-        answers,
-        started: runtime.works_started(),
-        reports: site.reports(),
+        answers: part(Part::Answers),
+        started: part(Part::Started),
+        reports: part(Part::Reports),
     }
 }
 
@@ -1988,18 +2036,14 @@ lets_expect! {
     expect(misses_without_a_scope(used_up)) as cache_misses_without_a_request_scope {
         let used_up = UsedUp::Nothing;
 
-        to are_each_refused_for_the_missing_scope {
-            have(mut answers.iter()) all(match_pattern!(Err(StaticPolicyError::Request(RequestAccessError::MissingScope))))
-        }
-        to start_no_generation { have(started) equal(0) }
-        to adds_no_line_per_miss { have(reports) equal(Vec::<String>::new()) }
+        to are_each_refused_for_the_missing_scope { have(answers) equal(Ok(THREE_MISSING_SCOPE_REFUSALS.to_owned())) }
+        to start_no_generation { have(started) equal(Ok("0".to_owned())) }
+        to adds_no_line_per_miss { have(reports) equal(Ok("[]".to_owned())) }
     }
 
     expect(misses_without_a_scope_per_used_up_pool()) as cache_misses_without_a_request_scope_while_a_work_pool_is_used_up {
-        to are_each_refused_for_the_missing_scope {
-            have(mut answers.iter()) all(match_pattern!((_, Err(StaticPolicyError::Request(RequestAccessError::MissingScope)))))
-        }
-        to start_no_generation { have(mut started.iter()) all(match_pattern!((_, 0))) }
+        to are_each_refused_for_the_missing_scope { have(mut answers.iter()) all(observed_as(THREE_MISSING_SCOPE_REFUSALS)) }
+        to start_no_generation { have(mut started.iter()) all(observed_as("0")) }
     }
 }
 

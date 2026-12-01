@@ -2503,8 +2503,9 @@ lets_expect::lets_expect! {
         }
 
         when the_path_spells_otherwise_a_route_longer_than_the_uri_parser_accepts {
-            // The route writes each `%` as `%25`: 10 + 3 × 21842 = 65536 bytes.
-            let uri = format!("/files/xxx{}", "%".repeat(21_842));
+            // Each name is stored, and the route writes each `%` as `%25`:
+            // 7 + 324 × (3 × 67 + 1) + 3 × 27 = 65536 bytes.
+            let uri = format!("/files/{}{}", format!("{}/", "%".repeat(67)).repeat(324), "%".repeat(27));
             to is_refused_without_rendering {
                 equal(outcome(LongRouteRequest {
                     status: StatusCode::NOT_FOUND,
@@ -2514,9 +2515,9 @@ lets_expect::lets_expect! {
             }
 
             when it_grows_by_text_outside_ascii {
-                // The route writes each `é` as `%C3%A9`: 10 + 6 × 10921 = 65536
-                // bytes.
-                let uri = format!("/files/xxx{}", "é".repeat(10_921));
+                // Each name is stored, and the route writes each `é` as
+                // `%C3%A9`: 7 + 329 × (6 × 33 + 1) + 6 × 9 + 4 = 65536 bytes.
+                let uri = format!("/files/{}{}xxxx", format!("{}/", "é".repeat(33)).repeat(329), "é".repeat(9));
                 to is_refused_without_rendering {
                     equal(outcome(LongRouteRequest {
                         status: StatusCode::NOT_FOUND,
@@ -2647,7 +2648,8 @@ lets_expect::lets_expect! {
 }
 
 /// A static route `/t/:slug` whose only prerendered parameter is `slug`, and
-/// whose page shows the value of the parameter as `SLUG[<value>]`.
+/// whose page shows the value of the parameter as `SLUG[<value>]` and the
+/// path of the request its render reads as `PATH[<path>]`.
 #[component]
 fn StaticParamApp(slug: &'static str) -> impl IntoView {
     provide_meta_context();
@@ -2668,7 +2670,10 @@ fn StaticParamApp(slug: &'static str) -> impl IntoView {
                             let slug = leptos_router::hooks::use_params_map()
                                 .with_untracked(|params| params.get("slug"))
                                 .unwrap_or_default();
-                            view! { <p>{format!("SLUG[{slug}]")}</p> }
+                            let path = expect_context::<crate::Request>()
+                                .with(|native| native.path().to_owned())
+                                .unwrap_or_else(|error| format!("{error:?}"));
+                            view! { <p>{format!("SLUG[{slug}]")}</p> <p>{format!("PATH[{path}]")}</p> }
                         }
                     />
                 </Routes>
@@ -2677,11 +2682,17 @@ fn StaticParamApp(slug: &'static str) -> impl IntoView {
     }
 }
 
-/// The parameter value that a [`StaticParamApp`] page shows.
-fn shown_slug(body: &str) -> Option<String> {
-    let start = body.find("SLUG[")? + "SLUG[".len();
+/// The text that a [`StaticParamApp`] page shows as `<label>[<text>]`.
+fn shown(label: &str, body: &str) -> Option<String> {
+    let open = format!("{label}[");
+    let start = body.find(&open)? + open.len();
     let end = start + body[start..].find(']')?;
     Some(body[start..end].to_owned())
+}
+
+/// The parameter value that a [`StaticParamApp`] page shows.
+fn shown_slug(body: &str) -> Option<String> {
+    shown("SLUG", body)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2691,6 +2702,9 @@ struct ParamGeneration {
     generated: Result<usize, Vec<String>>,
     /// The value that the page stored as `file` under the site root shows.
     stored: Option<String>,
+    /// The path of its request that the render of the page stored as `file`
+    /// read.
+    rendered_at: Option<String>,
     /// The status of a request for `uri` after generation, the value its
     /// page shows, and how many times the app rendered for it.
     served: (StatusCode, Option<String>, usize),
@@ -2719,9 +2733,9 @@ fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -
                 .map(|(path, _)| path.clone())
                 .collect()),
         };
-        let stored = std::fs::read_to_string(root.join(file))
-            .ok()
-            .and_then(|body| shown_slug(&body));
+        let page = std::fs::read_to_string(root.join(file)).ok();
+        let stored = page.as_deref().and_then(shown_slug);
+        let rendered_at = page.as_deref().and_then(|body| shown("PATH", body));
         let app = test::init_service(
             NtexApp::new()
                 .with_config(ntex::web::WebAppConfig::new().set_value(options))
@@ -2737,6 +2751,7 @@ fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -
         ParamGeneration {
             generated,
             stored,
+            rendered_at,
             served: (status, shown_slug(&body), rendered),
         }
     })
@@ -2751,6 +2766,7 @@ lets_expect::lets_expect! {
             equal(ParamGeneration {
                 generated: Ok(1),
                 stored: Some("plain".to_owned()),
+                rendered_at: Some("/t/plain".to_owned()),
                 served: (StatusCode::OK, Some("plain".to_owned()), 0),
             })
         }
@@ -2762,6 +2778,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("hello world".to_owned()),
+                    rendered_at: Some("/t/hello%20world".to_owned()),
                     served: (StatusCode::OK, Some("hello world".to_owned()), 0),
                 })
             }
@@ -2774,6 +2791,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("x?y".to_owned()),
+                    rendered_at: Some("/t/x%3Fy".to_owned()),
                     served: (StatusCode::OK, Some("x?y".to_owned()), 0),
                 })
             }
@@ -2786,6 +2804,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("x#y".to_owned()),
+                    rendered_at: Some("/t/x%23y".to_owned()),
                     served: (StatusCode::OK, Some("x#y".to_owned()), 0),
                 })
             }
@@ -2798,6 +2817,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("été".to_owned()),
+                    rendered_at: Some("/t/%C3%A9t%C3%A9".to_owned()),
                     served: (StatusCode::OK, Some("été".to_owned()), 0),
                 })
             }
@@ -2810,6 +2830,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("aA".to_owned()),
+                    rendered_at: Some("/t/aA".to_owned()),
                     served: (StatusCode::OK, Some("aA".to_owned()), 0),
                 })
             }
@@ -2822,6 +2843,7 @@ lets_expect::lets_expect! {
                 equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("50%".to_owned()),
+                    rendered_at: Some("/t/50%25".to_owned()),
                     served: (StatusCode::OK, Some("50%".to_owned()), 0),
                 })
             }

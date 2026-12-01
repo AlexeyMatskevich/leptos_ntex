@@ -2,9 +2,11 @@ about = "a new static work is not recorded under the request scope that owns it,
 spec = "src/static_routes/work_owner_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_leaves_no_open_work",
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_answers_the_caller_on_another_worker_with_500",
-    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_subscribed_at_startup::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_awaiting_a_slot_for_a_refresh::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_reports_once_how_many_awaited_generations_ended",
 ]
 
 [[edit]]

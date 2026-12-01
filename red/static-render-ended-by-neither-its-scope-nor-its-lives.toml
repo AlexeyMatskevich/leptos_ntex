@@ -1,0 +1,17 @@
+about = "a static runtime is not bound to the request scope of the works it registers, and the render of a page of a static route creates its life in no request scope, so a render that a caller awaits runs on and publishes its page after the request scope that owns its generation closed"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_runs_no_more_of_the_render",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_publishes_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n"
+replace = "            if let Err(error) = Ok::<(), RequestAccessError>(()).map(|()| drop(bound)) {\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            false,\n            Some(scope),\n"
+replace = "            false,\n            None,\n"

@@ -1,0 +1,27 @@
+about = "a static runtime is not bound to the request scope of the works it registers, and the future that polls a generation task does not end the task when it is dropped, so a generation outlives the worker that started it when that worker returns or panics: its work stays open, it keeps the callbacks, the regeneration stream and the stream unit of its page, and a caller that awaits it on another worker is not answered"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_subscribed_at_startup::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_answers_the_caller_on_another_worker_with_500",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_awaiting_a_slot_for_a_refresh::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_answers_the_caller_on_another_worker_with_500",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_awaiting_a_slot_for_a_refresh::to_keeps_nothing_of_the_application",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n"
+replace = "            if let Err(error) = Ok::<(), RequestAccessError>(()).map(|()| drop(bound)) {\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "impl Drop for WhileOpen {\n    fn drop(&mut self) {\n        if let Some(slot) = self.slot.upgrade() {\n            slot.end();\n        }\n    }\n}\n"
+replace = ""

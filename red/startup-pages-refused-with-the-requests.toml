@@ -16,4 +16,4 @@ replace = "                            if !open.callers.is_empty() {\n"
 [[edit]]
 file = "src/static_routes/work.rs"
 find = "                                open.callers.refuse_requests(&refusal.error(), out);\n"
-replace = "                                open.callers.deliver(&Err(refusal.error()), out);\n"
+replace = "                                open.callers.deliver(&Err(refusal.error().into()), out);\n"

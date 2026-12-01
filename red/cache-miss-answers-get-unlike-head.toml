@@ -18,4 +18,4 @@ replace = "                            missed_get = req.method() == ntex::http::
 [[edit]]
 file = "src/static_routes.rs"
 find = "            crate::files::serve(file, req, parts)\n"
-replace = "            crate::files::serve(\n                file,\n                req,\n                Some({\n                    let mut parts = parts.unwrap_or_default();\n                    if missed_get {\n                        parts\n                            .headers\n                            .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n                    }\n                    parts\n                }),\n            )\n"
+replace = "            crate::files::serve(\n                file,\n                req,\n                Some({\n                    let mut parts = parts.unwrap_or_default();\n                    if missed_get {\n                        parts\n                            .headers\n                            .insert(ntex::http::header::VARY, ntex::http::header::HeaderValue::from_static(\"x-cache-miss\"));\n                    }\n                    parts\n                }),\n            )\n"

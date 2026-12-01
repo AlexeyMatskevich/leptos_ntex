@@ -27,3 +27,18 @@ replace = "        if unregister && let Some(runtime) = self.runtime.upgrade() {
 file = "src/static_routes/work.rs"
 find = "            self.runtime.emit(report);\n"
 replace = "            if let Some(runtime) = self.runtime.upgrade() {\n                runtime.emit(report);\n            }\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        #[cfg(test)]\n        self.runtime.transitioned();\n"
+replace = "        #[cfg(test)]\n        if let Some(runtime) = self.runtime.upgrade() {\n            runtime.transitioned();\n        }\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            let task = task.inspect(|_| work.runtime.task_over());\n"
+replace = "            let task = task.inspect(|_| {\n                if let Some(runtime) = work.runtime.upgrade() {\n                    runtime.task_over();\n                }\n            });\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let task = CountedTask::boxed(&work.runtime, task);\n"
+replace = "        let task = match work.runtime.upgrade() {\n            Some(runtime) => CountedTask::boxed(&runtime, task),\n            None => task,\n        };\n"
