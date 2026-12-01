@@ -9,10 +9,20 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        let size = body.measure()?;\n"
-replace = "        let size = BodySize::None;\n"
+find = "    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>>;\n"
+replace = "    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>>;\n    fn asked(&self) -> Option<BodySize> {\n        None\n    }\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "impl<B: MessageBody + Unpin + ?Sized> Chunks for InLife<B> {\n"
+replace = "impl<B: MessageBody + Unpin + ?Sized> Chunks for InLife<B> {\n    fn asked(&self) -> Option<BodySize> {\n        self.inner.as_ref().map(|body| body.size())\n    }\n"
 
 [[edit]]
 file = "src/owner.rs"
 find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
-replace = "    fn size(&self) -> BodySize {\n        let _ = self.size;\n        self.body.inner.as_ref().map_or(BodySize::None, |body| body.size())\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        self.body.asked().unwrap_or(self.size)\n    }\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let size = body.measure()?;\n"
+replace = "        let size = BodySize::None;\n"

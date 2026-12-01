@@ -351,13 +351,13 @@ enum Form {
 }
 
 /// What a child observed of the routes of the surface on a System without
-/// `RequestRuntime`.
+/// `RequestRuntime`, or, in each field, why the child gave no report.
 #[derive(Debug, PartialEq)]
 struct Served {
     /// [`unserved`] over the names of [`routes_of_the_surface`].
-    unserved: String,
+    unserved: Result<String, String>,
     /// The lines on the stderr of the child that report a missing scope.
-    reports: usize,
+    reports: Result<usize, String>,
 }
 
 /// The lines on the stderr of `report` that report a missing scope.
@@ -371,12 +371,15 @@ fn missing_scope_reports(report: &process::Report) -> usize {
 
 fn served(form: Form) -> Served {
     let report = match form {
-        Form::NtexTest => process::fresh("served_under_ntex_test", "NtexTest"),
-        other => process::fresh("process_role", &format!("{other:?}")),
+        Form::NtexTest => process::answered("served_under_ntex_test", "NtexTest"),
+        other => process::answered("process_role", &format!("{other:?}")),
     };
     Served {
-        reports: missing_scope_reports(&report),
-        unserved: report.observation,
+        reports: report
+            .as_ref()
+            .map(missing_scope_reports)
+            .map_err(Clone::clone),
+        unserved: report.map(|report| report.observation),
     }
 }
 
@@ -1100,21 +1103,15 @@ fn scenario(case: &str) {
     match case.split_once(' ') {
         Some((generation, routes)) => process::observed(generate(generation, routes)),
         None if case == "WithoutASystem" => process::observed(answer_without_a_system()),
+        None if case == "ServerFnValues" => process::observed(server_fn_values()),
         None => process::observed(serve_in(case)),
     }
-}
-
-/// What `attempt` gives, as text: `panicked`, or its result.
-fn caught<T: std::fmt::Debug>(attempt: impl FnOnce() -> T) -> String {
-    support::panics::quiet(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt)))
-        .map(|result| format!("{result:?}"))
-        .unwrap_or_else(|_| "panicked".to_owned())
 }
 
 /// What the constructors of the request and the response of a server
 /// function give, each then taken, on the thread of an ntex System without
 /// `RequestRuntime` and without a route of the adapter.
-fn server_fn_values_on_a_system() -> Vec<String> {
+fn server_fn_values() -> Vec<String> {
     support::runtime::run_with(ntex::rt::DefaultRuntime, || async {
         let parts = || {
             let (req, payload, ()) = test::TestRequest::with_uri("/plain").to_http_parts();
@@ -1122,30 +1119,31 @@ fn server_fn_values_on_a_system() -> Vec<String> {
         };
         vec![
             format!(
-                "NtexRequest::from {}",
-                caught(|| adapter::NtexRequest::from(parts())
+                "NtexRequest::from {:?}",
+                adapter::NtexRequest::from(parts())
                     .try_take()
-                    .map(|(req, _)| req.path().to_owned()))
+                    .map(|(req, _)| req.path().to_owned())
             ),
             format!(
-                "NtexServerResponse::from {}",
-                caught(
-                    || adapter::NtexServerResponse::from(web::HttpResponse::Ok().build())
-                        .try_take()
-                        .map(|response| response.status().as_u16())
-                )
+                "NtexServerResponse::from {:?}",
+                adapter::NtexServerResponse::from(web::HttpResponse::Ok().build())
+                    .try_take()
+                    .map(|response| response.status().as_u16())
             ),
-            format!(
-                "generate_request_and_parts {}",
-                caught(|| {
-                    let (req, payload) = parts();
-                    adapter::generate_request_and_parts(req, payload)
-                        .and_then(|(request, _)| request.try_take())
-                        .map(|(req, _)| req.path().to_owned())
-                })
-            ),
+            format!("generate_request_and_parts {:?}", {
+                let (req, payload) = parts();
+                adapter::generate_request_and_parts(req, payload)
+                    .and_then(|(request, _)| request.try_take())
+                    .map(|(req, _)| req.path().to_owned())
+            }),
         ]
     })
+}
+
+/// [`server_fn_values`] in a child process, in its `Debug` form, or why
+/// the child gave no report.
+fn server_fn_values_on_a_system() -> Result<String, String> {
+    process::answered("process_role", "ServerFnValues").map(|report| report.observation)
 }
 
 /// The role of a child process.
@@ -1158,25 +1156,25 @@ lets_expect! {
     expect(served(form)) as the_routes_of_the_surface_on_a_system_without_request_runtime {
         let form = Form::BlockOnInitService;
 
-        to answer_each_request { have(unserved) equal("[]".to_owned()) }
-        to report_no_missing_scope { have(reports) equal(0) }
+        to answer_each_request { have(unserved) equal(Ok("[]".to_owned())) }
+        to report_no_missing_scope { have(reports) equal(Ok(0)) }
 
         when a_worker_of_web_server_serves_them_under_ntex_main {
             let form = Form::NtexMain;
-            to answer_each_request { have(unserved) equal("[]".to_owned()) }
-            to report_no_missing_scope { have(reports) equal(0) }
+            to answer_each_request { have(unserved) equal(Ok("[]".to_owned())) }
+            to report_no_missing_scope { have(reports) equal(Ok(0)) }
         }
 
         when a_worker_of_web_server_serves_them_under_run {
             let form = Form::RunServer;
-            to answer_each_request { have(unserved) equal("[]".to_owned()) }
-            to report_no_missing_scope { have(reports) equal(0) }
+            to answer_each_request { have(unserved) equal(Ok("[]".to_owned())) }
+            to report_no_missing_scope { have(reports) equal(Ok(0)) }
         }
 
         when a_test_under_ntex_test_serves_them {
             let form = Form::NtexTest;
-            to answer_each_request { have(unserved) equal("[]".to_owned()) }
-            to report_no_missing_scope { have(reports) equal(0) }
+            to answer_each_request { have(unserved) equal(Ok("[]".to_owned())) }
+            to report_no_missing_scope { have(reports) equal(Ok(0)) }
         }
     }
 
@@ -1209,11 +1207,11 @@ lets_expect! {
 
     expect(server_fn_values_on_a_system()) as the_values_of_a_server_function_created_on_a_system_without_request_runtime {
         to are_registered_in_the_scope_that_the_adapter_opens {
-            equal(vec![
-                r#"NtexRequest::from Ok("/plain")"#.to_owned(),
-                "NtexServerResponse::from Ok(200)".to_owned(),
-                r#"generate_request_and_parts Ok("/plain")"#.to_owned(),
-            ])
+            equal(Ok(format!("{:?}", [
+                r#"NtexRequest::from Ok("/plain")"#,
+                "NtexServerResponse::from Ok(200)",
+                r#"generate_request_and_parts Ok("/plain")"#,
+            ])))
         }
     }
 

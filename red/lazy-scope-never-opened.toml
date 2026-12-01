@@ -1,4 +1,4 @@
-about = "the adapter opens no request scope on a thread of a running ntex System, so on a System without RequestRuntime its handlers answer the requests that they register in a scope with 500 and static generation publishes nothing"
+about = "the adapter opens no request scope on a thread of a running ntex System, so on a System without RequestRuntime the registration of a route that runs the application panics and static generation publishes nothing"
 spec = "tests/request_runtime_absent.rs"
 target = "request_runtime_absent"
 fails = [

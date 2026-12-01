@@ -11,4 +11,4 @@ fails = [
 [[edit]]
 file = "src/owner.rs"
 find = "            life: Life(self.0.clone()),\n"
-replace = "            life: Life::root(self.0.tasks, None),\n"
+replace = "            life: Life::root(self.0.tasks, None, self.0.scope.clone()),\n"

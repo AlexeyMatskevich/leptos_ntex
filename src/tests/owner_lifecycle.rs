@@ -1627,13 +1627,17 @@ impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
 /// The status of the response to a request of `closed_by_its_middleware`
 /// that `handle_server_fns_with_context` dispatches in a `RequestScope`
 /// opened by hand in the future that a System of `runner` polls, which the
-/// middleware of the function drops, whether its body is empty, and how
-/// many times the body of the function ran. The application registers a
-/// `PanicResponse` that answers `418`.
-fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16, bool, usize) {
+/// middleware of the function drops, whether its body is empty, how many
+/// times the context callback of the handler ran, and how many times the
+/// body of the function ran. The application registers a `PanicResponse`
+/// that answers `418`.
+fn dispatched_after_its_middleware_closed_its_scope(
+    runner: SystemRuns,
+) -> (u16, bool, usize, usize) {
     runner.run(move || async move {
         CLOSED_BY_THE_MIDDLEWARE
             .with(|scope| *scope.borrow_mut() = Some(crate::RequestScope::new()));
+        let context_runs = Runs::default();
         let runs = Runs::default();
         let app = test::init_service(
             ntex::web::App::new()
@@ -1646,8 +1650,12 @@ fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16,
                 .service(
                     ntex::web::resource("/scope_close/closed_by_its_middleware").route(
                         crate::handle_server_fns_with_context({
+                            let context_runs = context_runs.clone();
                             let runs = runs.clone();
-                            move || provide_context(runs.clone())
+                            move || {
+                                context_runs.0.fetch_add(1, Ordering::SeqCst);
+                                provide_context(runs.clone());
+                            }
                         }),
                     ),
                 ),
@@ -1663,7 +1671,12 @@ fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16,
         let status = response.status().as_u16();
         let body = test::read_body(response).await;
         drop(CLOSED_BY_THE_MIDDLEWARE.with(|scope| scope.borrow_mut().take()));
-        (status, body.is_empty(), runs.0.load(Ordering::SeqCst))
+        (
+            status,
+            body.is_empty(),
+            context_runs.0.load(Ordering::SeqCst),
+            runs.0.load(Ordering::SeqCst),
+        )
     })
 }
 
@@ -1679,10 +1692,14 @@ lets_expect! {
 
     expect(dispatched_after_its_middleware_closed_its_scope(runner)) as a_server_function_whose_middleware_closes_its_request_scope {
         let runner = SystemRuns::WithARequestRuntime;
-        to answers_500_with_an_empty_body_without_running_its_body { equal((500, true, 0)) }
+        to answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body {
+            equal((500, true, 0, 0))
+        }
         when the_system_runs_without_a_request_runtime {
             let runner = SystemRuns::WithoutARequestRuntime;
-            to answers_500_with_an_empty_body_without_running_its_body { equal((500, true, 0)) }
+            to answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body {
+                equal((500, true, 0, 0))
+            }
         }
     }
 }

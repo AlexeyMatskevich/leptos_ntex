@@ -13,7 +13,7 @@ fails = [
 [[edit]]
 file = "src/owner.rs"
 find = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.stop(Boundary::Life, payload);\n        Stopped::Panicked\n    }\n"
-replace = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.halt();\n        payload.resume()\n    }\n"
+replace = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.halt(Stopped::Panicked);\n        payload.resume()\n    }\n"
 
 [[edit]]
 file = "src/owner.rs"

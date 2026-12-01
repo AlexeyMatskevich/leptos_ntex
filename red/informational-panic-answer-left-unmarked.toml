@@ -10,4 +10,9 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = "                    .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));\n"
-replace = "                    ;\n                if registered.as_ref().is_some_and(|response| reply::informational(response.status(), &INFORMATIONAL)) {\n                    drop(registered);\n                    return HttpResponse::InternalServerError().finish();\n                }\n"
+replace = "                    ;\n                let informational = registered\n                    .as_ref()\n                    .is_some_and(|response| reply::informational(response.status(), &INFORMATIONAL));\n                let registered = registered.filter(|_| !informational);\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "                response.extensions_mut().insert(PanicAnswer);\n"
+replace = "                if !informational {\n                    response.extensions_mut().insert(PanicAnswer);\n                }\n"

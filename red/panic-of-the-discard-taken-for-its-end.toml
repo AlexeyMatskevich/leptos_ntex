@@ -26,7 +26,7 @@ find = """
 """
 replace = """
                 Some(Err(caught)) => {
-                    let Stopped::Panicked = caught.stop(Boundary::Handler);
+                    let _stopped: Stopped = caught.stop(Boundary::Handler);
                     Ok(())
                 }
 """

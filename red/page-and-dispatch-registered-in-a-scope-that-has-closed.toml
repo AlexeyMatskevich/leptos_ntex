@@ -1,11 +1,11 @@
-about = "Life::install registers a life whose constructor is given a request scope that recorded Teardown::Destroy as one of that scope, as for a scope that has not closed, so a page that handle_response_inner, called from an on_cleanup hook that the drop of a RequestScope runs, renders for a request that it registers in that scope renders the app, and a server function whose middleware closes its request scope runs its body"
+about = "Life::install registers a life whose constructor is given a request scope that recorded Teardown::Destroy as one of that scope, as for a scope that has not closed, so a page that handle_response_inner, called from an on_cleanup hook that the drop of a RequestScope runs, renders for a request that it registers in that scope renders the app, and a server function whose middleware closes its request scope runs the additional_context callback of its handler"
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
 fails = [
     "tests::owner_lifecycle::expect_a_page_that_a_cleanup_hook_renders_while_its_request_scope_closes::to_answers_500_with_an_empty_body_without_running_its_app",
     "tests::owner_lifecycle::expect_a_page_that_a_cleanup_hook_renders_while_its_request_scope_closes::when_the_system_runs_without_a_request_runtime::to_answers_500_with_an_empty_body_without_running_its_app",
-    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::to_answers_500_with_an_empty_body_without_running_its_body",
-    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::when_the_system_runs_without_a_request_runtime::to_answers_500_with_an_empty_body_without_running_its_body",
+    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::to_answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body",
+    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::when_the_system_runs_without_a_request_runtime::to_answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body",
 ]
 
 [[edit]]
