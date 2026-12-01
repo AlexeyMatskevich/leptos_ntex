@@ -11,6 +11,15 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
+        fn traced(&self, path: &Path) -> io::Result<(PathBuf, End)> {
+"""
+replace = """
+        fn traced(&self, path: &Path) -> io::Result<(PathBuf, OsString)> {
+"""
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
             let mut end = End::of(path);
 """
 replace = """
@@ -35,8 +44,17 @@ replace = """
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
+            Ok((resolved, end))
+"""
+replace = """
+            Ok((resolved, ends))
+"""
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
             resolved.push(end.text());
 """
 replace = """
-            resolved.push(&ends);
+            resolved.push(&end);
 """

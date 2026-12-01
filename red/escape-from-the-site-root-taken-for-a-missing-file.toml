@@ -1,10 +1,9 @@
-about = "a path that resolves outside the site root is refused with NotFound in place of PermissionDenied, so a publication or a read through an escaping symlink fails with NotFound"
+about = "an absolute symlink target that no spelling of the site root is a prefix of is refused with NotFound in place of PermissionDenied, so a publication or a read through a symlink to a directory outside the root fails with NotFound"
 spec = "src/static_routes/publication_specs.rs"
 target = "lib"
 fails = [
     "static_routes::publication_specs::unix::expect_a_page_behind_a_symlink_that_leaves_the_root::to_refuses_the_publication_as_denied",
     "static_routes::publication_specs::unix::expect_a_page_behind_a_symlink_that_leaves_the_root::to_refuses_the_read_as_denied",
-    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_a_relative_symlink_out_of_the_root_and_back::to_refuses_as_denied_and_writes_nothing",
 ]
 
 [[edit]]

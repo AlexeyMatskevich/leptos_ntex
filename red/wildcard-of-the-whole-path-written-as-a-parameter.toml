@@ -8,4 +8,4 @@ fails = [
 [[edit]]
 file = "src/routes.rs"
 find = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n"
-replace = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n        if pieces(&segments[..at]).is_empty() {\n            return Ok(Self {\n                primary: written(&pieces(&segments[..=at])).replace(\"}*\", \"}\"),\n                alias: None,\n            });\n        }\n"
+replace = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n        if pieces(&segments[..at]).is_empty() {\n            return Ok(Self {\n                primary: written(&pieces(&segments[..=at])).replace(\"}*\", \"}\"),\n                alias: None,\n                percent_parts: Vec::new(),\n                tail: false,\n            });\n        }\n"

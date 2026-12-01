@@ -27,7 +27,8 @@ replace = """
                 let raw_path = req
                     .uri()
                     .path()
-                    .strip_prefix(&prefix)
+                    .as_str()
+                    .strip_prefix(prefix.as_str())
                     .unwrap_or("/")
                     .to_owned();
 """

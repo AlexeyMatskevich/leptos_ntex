@@ -23,8 +23,7 @@ replace = """
                             rest.push("/");
                             rest.push(name.as_path());
                         }
-                        rest.push(end.text());
-                        return Ok(rest.into());
+                        return Ok((rest.into(), end));
                     }
                     metadata => metadata?,
                 };

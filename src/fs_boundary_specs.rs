@@ -3828,6 +3828,10 @@ enum Locking {
     /// What the lock gave once the other thread released the file, after it
     /// announced that it found the file held.
     AfterTheRelease(Box<Locking>),
+    /// The lock found the file held and went on to wait for it while no
+    /// other thread held it: a wait that would not end, which the stand
+    /// ends where the lock finds the file held.
+    WaitsWithNoOtherHolder,
 }
 
 /// The side of the locking thread of [`another_holder`]: it has the other
@@ -3928,7 +3932,9 @@ fn observed(_lock: &FileLock, beside: Option<&OtherThread>, probe: &fs::File) ->
 /// while another thread holds `lock` as `beside` says. The other thread
 /// takes the file after the locking thread took and released what `held`
 /// names, and releases it once the lock announces that it found the file
-/// held, or before the file is probed.
+/// held, or before the file is probed. Without another thread, a lock that
+/// finds the file held ends there and gives
+/// [`Locking::WaitsWithNoOtherHolder`].
 fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
     let dir = TempRoot::new("file_lock");
     fs::write(dir.join("lock"), "").unwrap();
@@ -3949,8 +3955,23 @@ fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode)
     });
     let lock = dir.join("lock");
     let releasing = holder.clone();
+    let alone = holder.is_none();
+    let waits = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waited = waits.clone();
     let (attempt, locking) = support::blocking::attempt_while_held(holder, move |contention| {
-        let _announces = crate::tests::contention_at(&lock, contention);
+        let _announces = if alone {
+            crate::tests::lock_contention_at(
+                &lock,
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
+                    waits.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(io::Error::other(
+                        "the lock waits for a file that no other thread holds",
+                    ))
+                })),
+            )
+        } else {
+            crate::tests::contention_at(&lock, contention)
+        };
         let _held = match held {
             Held::TheFile(mode) => Some(FileLock::acquire(own, mode).unwrap()),
             Held::TheFileReleased => {
@@ -3969,6 +3990,9 @@ fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode)
                 .map(|lock| lock.map_or(Locking::Contended, observe)),
             Wait::With => FileLock::acquire(attempted, mode).map(observe),
         };
+        if waited.load(std::sync::atomic::Ordering::SeqCst) {
+            return Locking::WaitsWithNoOtherHolder;
+        }
         locked.unwrap_or_else(|error| Locking::Refused(error.kind(), error.to_string()))
     });
     match attempt {
