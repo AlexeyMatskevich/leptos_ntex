@@ -213,9 +213,7 @@ impl Held {
             state.walkers += 1;
             if state.running {
                 #[cfg(test)]
-                waits::waiting();
-                #[cfg(test)]
-                waits::waiting_for(gate);
+                let _waiting = waits::waiting_for(gate);
                 state = gate.wait_while(state, |state| state.running);
             }
             drop(state);
@@ -239,10 +237,13 @@ impl Drop for Held {
     }
 }
 
-/// The waits of threads at the gate, for the specifications of the crate.
+/// The waits at the gate, for the specifications of the crate: a thread
+/// waits for walks or for [`super::GATES`] ([`on_wait`]), and a walk waits
+/// for the mark of a gate to clear ([`on_walk_waiting_for_this_thread`],
+/// [`a_walk_waits_for_this_thread`]).
 #[cfg(test)]
 pub(crate) mod waits {
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
     use std::thread::ThreadId;
 
     type Call = Box<dyn FnOnce() + Send>;
@@ -271,8 +272,7 @@ pub(crate) mod waits {
 
     /// Makes `call` once, when `thread` next waits at the gate: in
     /// [`super::app_run`] for a walk that holds the gate of `thread` or for
-    /// [`super::GATES`], and in [`super::exclusive`] for [`super::GATES`] or
-    /// for a gate whose mark is set.
+    /// [`super::GATES`], and in [`super::exclusive`] for [`super::GATES`].
     pub(crate) fn on_wait(thread: ThreadId, call: impl FnOnce() + Send + 'static) {
         WATCHED
             .lock()
@@ -280,48 +280,110 @@ pub(crate) mod waits {
             .push((thread, Box::new(call)));
     }
 
-    /// The calls to make when a walk first waits for the mark of a gate to
-    /// clear, each with that gate.
-    static HELD_UP: Mutex<Vec<(Weak<super::ThreadGate>, Call)>> = Mutex::new(Vec::new());
+    /// The walks that have entered a wait for the mark of a gate to clear,
+    /// one entry per wait, and the calls to make when a walk next waits for the mark of a
+    /// gate.
+    struct HeldUp {
+        waiting: Vec<Weak<super::ThreadGate>>,
+        calls: Vec<(Weak<super::ThreadGate>, Call)>,
+    }
 
-    /// A walk is about to wait in [`super::exclusive`] for the mark of `gate`
-    /// to clear: the calls that [`on_walk_waiting_for_this_thread`]
-    /// registered for that gate are made.
-    pub(super) fn waiting_for(gate: &Arc<super::ThreadGate>) {
+    static HELD_UP: Mutex<HeldUp> = Mutex::new(HeldUp {
+        waiting: Vec::new(),
+        calls: Vec::new(),
+    });
+
+    fn held_up() -> MutexGuard<'static, HeldUp> {
+        HELD_UP.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is(watched: &Weak<super::ThreadGate>, gate: &Arc<super::ThreadGate>) -> bool {
+        std::ptr::eq(watched.as_ptr(), Arc::as_ptr(gate))
+    }
+
+    /// A walk has entered its wait for the mark of a gate to clear until
+    /// this drops, under the lock of the state of that gate.
+    #[must_use]
+    pub(super) struct WaitingFor(Arc<super::ThreadGate>);
+
+    impl Drop for WaitingFor {
+        fn drop(&mut self) {
+            let mut held_up = held_up();
+            if let Some(at) = held_up
+                .waiting
+                .iter()
+                .position(|watched| is(watched, &self.0))
+            {
+                held_up.waiting.swap_remove(at);
+            }
+        }
+    }
+
+    /// A walk enters its wait in [`super::exclusive`] for the mark of `gate`
+    /// to clear, holding the lock of the state of `gate`, which it holds
+    /// again as the result drops: the calls that
+    /// [`on_walk_waiting_for_this_thread`] registered for that gate are made.
+    pub(super) fn waiting_for(gate: &Arc<super::ThreadGate>) -> WaitingFor {
         let calls: Vec<Call> = {
-            let mut held_up = HELD_UP
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (mine, others) = std::mem::take(&mut *held_up)
+            let mut held_up = held_up();
+            held_up.waiting.push(Arc::downgrade(gate));
+            let (mine, others) = std::mem::take(&mut held_up.calls)
                 .into_iter()
                 .filter(|(watched, _)| watched.strong_count() > 0)
-                .partition(|(watched, _)| std::ptr::eq(watched.as_ptr(), Arc::as_ptr(gate)));
-            *held_up = others;
+                .partition(|(watched, _)| is(watched, gate));
+            held_up.calls = others;
             mine.into_iter().map(|(_, call)| call).collect()
         };
         for call in calls {
             call();
         }
+        WaitingFor(gate.clone())
+    }
+
+    /// The gate of the calling thread, without registering one.
+    fn this_gate() -> Option<Arc<super::ThreadGate>> {
+        super::LOCAL
+            .try_with(|local| local.gate.get().cloned())
+            .ok()
+            .flatten()
+    }
+
+    /// `then` with whether a walk waits for the mark of `gate` to clear now:
+    /// a wait of a walk is recorded and the mark is set, both read under the
+    /// lock of the state of `gate` and then [`HELD_UP`], which a walk takes
+    /// in that order. `then` runs with both locks held.
+    fn reading<R>(gate: &Arc<super::ThreadGate>, then: impl FnOnce(bool, &mut HeldUp) -> R) -> R {
+        let state = gate.state();
+        let mut held_up = held_up();
+        let waits = state.running && held_up.waiting.iter().any(|watched| is(watched, gate));
+        then(waits, &mut held_up)
     }
 
     /// Makes `call` once, when a walk waits in [`super::exclusive`] for the
     /// mark of the gate of the calling thread to clear: at once when one
-    /// already does, and otherwise when one next does.
+    /// waits now, as [`a_walk_waits_for_this_thread`] says, and otherwise
+    /// when one next starts to. A thread without a gate drops `call`.
     pub(crate) fn on_walk_waiting_for_this_thread(call: impl FnOnce() + Send + 'static) {
-        let gate = super::LOCAL.with(|local| local.gate().clone());
-        // A mark is set only while no walk holds the gate, so a walk that
-        // holds it while it is set waits for it. The state is locked before
-        // `HELD_UP`, as a walk locks them.
-        let state = gate.state();
-        if state.running && state.walkers > 0 {
-            drop(state);
-            call();
+        let Some(gate) = this_gate() else {
             return;
+        };
+        let now = reading(&gate, |waits, held_up| {
+            if waits {
+                Some(call)
+            } else {
+                held_up.calls.push((Arc::downgrade(&gate), Box::new(call)));
+                None
+            }
+        });
+        if let Some(call) = now {
+            call();
         }
-        HELD_UP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((Arc::downgrade(&gate), Box::new(call)));
-        drop(state);
+    }
+
+    /// Whether a walk waits in [`super::exclusive`] for the mark of the gate
+    /// of the calling thread to clear now: it has entered that wait and the
+    /// mark is still set. `false` on a thread without a gate.
+    pub(crate) fn a_walk_waits_for_this_thread() -> bool {
+        this_gate().is_some_and(|gate| reading(&gate, |waits, _| waits))
     }
 }

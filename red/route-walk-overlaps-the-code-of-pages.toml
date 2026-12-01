@@ -14,6 +14,8 @@ fails = [
     "tests::route_walks::expect_a_page_rendered_while_a_route_walk_runs::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
     "tests::route_walks::expect_a_page_rendered_while_a_route_walk_runs::when_the_walk_runs_in_the_page_of_another_route::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
     "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_that_walks_routes_after_a_step_as_a_route_walk_starts::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_that_walks_routes_after_a_step_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
 ]
 
 [[edit]]

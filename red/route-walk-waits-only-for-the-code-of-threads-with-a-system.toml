@@ -1,0 +1,49 @@
+about = "only a route walk on a thread with an ntex System waits for application code that runs on another thread, so a walk on a plain thread overlaps that code"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_page_that_walks_routes_after_a_step_as_a_route_walk_starts::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_that_walks_routes_after_a_step_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_renders_in_order::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_streams_out_of_order::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_is_partially_blocked::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_renders_in_order::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_streams_out_of_order::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_is_partially_blocked::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_batch_of_destructor_steps_as_a_route_walk_starts_inside_its_first_step::to_runs_its_second_step_before_the_walk",
+    "tests::route_walks::expect_a_batch_of_destructor_steps_as_a_route_walk_starts_inside_its_first_step::when_the_batch_reports_its_panics::to_runs_its_second_step_before_the_walk",
+    "tests::route_walks::expect_the_payload_of_a_panic_of_a_task_as_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_the_payload_of_a_panic_of_a_task_as_a_route_walk_starts::when_the_task_runs_in_a_life_of_the_adapter::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_app_panics_during_the_generation::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_before_its_first_poll::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_pending_after_its_first_poll::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_holder_is_the_service_of_a_server_function::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_argument_is_an_excluded_listing::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::when_the_argument_is_an_excluded_listing::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_handles_server_functions_with_additional_context::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_is_the_file_and_error_handler::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_is_the_file_and_error_handler_with_additional_context::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_renders_async::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_renders_async_with_additional_context::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_renders_in_order::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_renders_in_order_with_additional_context::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_serves_a_static_listing_of_leptos_routes::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_serves_a_static_listing_of_leptos_routes::when_the_routes_are_registered_on_a_service_config::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_streams_with_additional_context::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_route_streams_with_additional_context_and_replaced_blocks::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_worker_of_a_server_with_the_route_stops::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "            if state.running {\n"
+replace = "            if state.running && ntex::rt::System::try_current().is_some() {\n"

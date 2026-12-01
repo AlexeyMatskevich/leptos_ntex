@@ -5,6 +5,8 @@ fails = [
     "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_several_steps::to_waits_until_the_walk_ends",
     "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_the_batch_has_several_steps::when_the_batch_reports_its_panics::to_waits_until_the_walk_ends",
     "tests::route_walks::expect_a_call_of_the_adapter_on_another_thread_while_a_route_walk_runs::when_it_collects_a_request_scope::when_that_holds_two_values_dropped_on_another_thread::to_waits_until_the_walk_ends",
+    "tests::route_walks::expect_a_batch_of_destructor_steps_as_a_route_walk_starts_inside_its_first_step::to_runs_its_second_step_before_the_walk",
+    "tests::route_walks::expect_a_batch_of_destructor_steps_as_a_route_walk_starts_inside_its_first_step::when_the_batch_reports_its_panics::to_runs_its_second_step_before_the_walk",
 ]
 
 [[edit]]

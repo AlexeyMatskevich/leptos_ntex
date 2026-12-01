@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/routes/walk_gate.rs"
-find = "            if state.running {\n                #[cfg(test)]\n                waits::waiting();\n                #[cfg(test)]\n                waits::waiting_for(gate);\n                state = gate.wait_while(state, |state| state.running);\n            }\n"
+find = "            if state.running {\n                #[cfg(test)]\n                let _waiting = waits::waiting_for(gate);\n                state = gate.wait_while(state, |state| state.running);\n            }\n"
 replace = ""
