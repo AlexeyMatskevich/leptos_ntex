@@ -1,4 +1,4 @@
-about = "the scope of site_pkg_dir_service has no resource for the path of its directory without a trailing slash, so ntex hands that path to the default service of the application"
+about = "the scope of site_pkg_dir_service has no resource for the path of its directory without a trailing slash, so the fallback of the scope answers a request of any method for that path with 404, and no method gets the 405 that allows GET and HEAD"
 spec = "src/tests/method_ownership.rs"
 target = "lib"
 fails = [

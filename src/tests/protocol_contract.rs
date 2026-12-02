@@ -462,18 +462,38 @@ enum Received {
     /// `upgrade` lines.
     DecodedPlain,
     /// The test request builder of ntex built `GET /` with `connection:
-    /// upgrade`.
+    /// upgrade` and no peer address.
     Built,
+    /// The test request builder of ntex built `GET /` with `connection:
+    /// upgrade` and a peer address.
+    BuiltWithAPeerAddress,
 }
 
 /// What a handler finds in a request: whether ntex flagged it as an
-/// upgrade, whether it has a connection, and whether `take_io` returned a
-/// connection.
+/// upgrade, whether it has a connection, whether `take_io` returned a
+/// connection, and whether it has a connection after that `take_io`.
 #[derive(Clone, Debug, PartialEq)]
 struct Handed {
     upgrade: bool,
     connection: bool,
     taken: bool,
+    connection_after_take_io: bool,
+}
+
+impl Handed {
+    /// What a handler finds in `request`, read in the order of the fields.
+    fn of(request: &web::HttpRequest) -> Self {
+        let upgrade = request.head().upgrade();
+        let connection = request.io().is_some();
+        let taken = request.head().take_io().is_some();
+        let connection_after_take_io = request.io().is_some();
+        Self {
+            upgrade,
+            connection,
+            taken,
+            connection_after_take_io,
+        }
+    }
 }
 
 /// What a handler finds in `received`. A decoded request reaches the
@@ -496,11 +516,16 @@ fn handed(received: Received) -> Handed {
             let request = test::TestRequest::default()
                 .header(ntex::http::header::CONNECTION, "upgrade")
                 .to_http_request();
-            return Handed {
-                upgrade: request.head().upgrade(),
-                connection: request.io().is_some(),
-                taken: request.head().take_io().is_some(),
-            };
+            return Handed::of(&request);
+        }
+        Received::BuiltWithAPeerAddress => {
+            return support::runtime::run(move || async move {
+                let request = test::TestRequest::default()
+                    .peer_addr("203.0.113.7:40000".parse().unwrap())
+                    .header(ntex::http::header::CONNECTION, "upgrade")
+                    .to_http_request();
+                Handed::of(&request)
+            });
         }
     };
     support::runtime::run(move || async move {
@@ -510,11 +535,7 @@ fn handed(received: Received) -> Handed {
             web::get().to(move |request: web::HttpRequest| {
                 let record = record.clone();
                 async move {
-                    let _ = record.unbounded_send(Handed {
-                        upgrade: request.head().upgrade(),
-                        connection: request.io().is_some(),
-                        taken: request.head().take_io().is_some(),
-                    });
+                    let _ = record.unbounded_send(Handed::of(&request));
                     web::HttpResponse::Ok().build()
                 }
             }),
@@ -679,47 +700,53 @@ lets_expect! {
     }
     expect(handed(received)) as a_request_that_a_handler_receives_from_ntex {
         let received = Received::Decoded(Shape::of(Handshake::Valid));
-        to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
-            equal(Handed { upgrade: true, connection: true, taken: true })
+        to carries_the_upgrade_flag_and_a_connection_that_take_io_returns_and_then_withholds {
+            equal(Handed { upgrade: true, connection: true, taken: true, connection_after_take_io: false })
         }
         when it_asks_for_an_upgrade_in_its_connection_line_only {
             let received = Received::DecodedWithAConnectionUpgradeLineOnly;
-            to carries_a_connection_that_take_io_does_not_return {
-                equal(Handed { upgrade: false, connection: true, taken: false })
+            to carries_a_connection_that_take_io_does_not_return_and_leaves_in_place {
+                equal(Handed { upgrade: false, connection: true, taken: false, connection_after_take_io: true })
             }
         }
         when it_does_not_ask_for_an_upgrade {
             let received = Received::DecodedPlain;
-            to carries_a_connection_that_take_io_does_not_return {
-                equal(Handed { upgrade: false, connection: true, taken: false })
+            to carries_a_connection_that_take_io_does_not_return_and_leaves_in_place {
+                equal(Handed { upgrade: false, connection: true, taken: false, connection_after_take_io: true })
             }
         }
-        when the_test_request_builder_built_it {
+        when the_test_request_builder_built_it_without_a_peer_address {
             let received = Received::Built;
             to carries_the_upgrade_flag_without_a_connection {
-                equal(Handed { upgrade: true, connection: false, taken: false })
+                equal(Handed { upgrade: true, connection: false, taken: false, connection_after_take_io: false })
+            }
+        }
+        when the_test_request_builder_built_it_with_a_peer_address {
+            let received = Received::BuiltWithAPeerAddress;
+            to carries_the_upgrade_flag_and_a_connection_that_take_io_does_not_return_and_leaves_in_place {
+                equal(Handed { upgrade: true, connection: true, taken: false, connection_after_take_io: true })
             }
         }
     }
     expect(handed_otherwise(&versions, &connections, expected)) as the_handshakes_that_a_handler_receives_from_ntex_by_version_connection_line_and_declared_body {
         let versions = [Version::Http11];
         let connections = ConnectionLine::ASKING_FOR_AN_UPGRADE;
-        let expected = Handed { upgrade: true, connection: true, taken: true };
-        to carry_the_upgrade_flag_and_a_connection_that_take_io_returns {
+        let expected = Handed { upgrade: true, connection: true, taken: true, connection_after_take_io: false };
+        to carry_the_upgrade_flag_and_a_connection_that_take_io_returns_and_then_withholds {
             equal(Vec::<(Shape, Handed)>::new())
         }
         when the_connection_line_does_not_ask_for_an_upgrade {
             let connections = [ConnectionLine::KeepAlive];
-            let expected = Handed { upgrade: false, connection: true, taken: false };
-            to carry_a_connection_that_take_io_does_not_return {
+            let expected = Handed { upgrade: false, connection: true, taken: false, connection_after_take_io: true };
+            to carry_a_connection_that_take_io_does_not_return_and_leaves_in_place {
                 equal(Vec::<(Shape, Handed)>::new())
             }
         }
         when the_request_is_http_1_0 {
             let versions = [Version::Http10];
             let connections = ConnectionLine::ALL;
-            let expected = Handed { upgrade: false, connection: true, taken: false };
-            to carry_a_connection_that_take_io_does_not_return {
+            let expected = Handed { upgrade: false, connection: true, taken: false, connection_after_take_io: true };
+            to carry_a_connection_that_take_io_does_not_return_and_leaves_in_place {
                 equal(Vec::<(Shape, Handed)>::new())
             }
         }

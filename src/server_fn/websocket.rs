@@ -223,12 +223,10 @@ impl Requirement {
 }
 
 /// The connection of `request` when [`carries_connection`] holds for
-/// `request`, ntex attached its connection to it, and no [`Upgrade`] has
-/// taken that connection, which [`take_connection`] marks [`Taken`].
+/// `request` and ntex attached its connection to it. ntex gives no
+/// connection of a request after `take_io` returned it.
 fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
-    request
-        .io()
-        .filter(|_| carries_connection(request) && !request.extensions().contains::<Taken>())
+    request.io().filter(|_| carries_connection(request))
 }
 
 /// Marks a request whose connection an [`Upgrade`] has taken from ntex.
