@@ -23,31 +23,18 @@ states the form of an entry and `classify` the states of a run; only
 
 Usage:
 
-    scripts/red SELECTION              run the selected entries
-    scripts/red --share K/N SELECTION  run the share K of N of them
-    scripts/red --names [--share K/N] SELECTION
-                                       print their names, one a line, and
-                                       run nothing
-    scripts/red --shares SIZE SELECTION
-                                       print, as JSON, the shares that
-                                       hold at most SIZE of them
-    scripts/red --self-test            the tables of this script
-
-    SELECTION is one of
-    NAME...          the entries red/NAME.toml
-    --all            every entry
-    --changed BASE   the entries that the differences between the commit
-                     BASE and the tracked files of the working tree touch
-                     (`selected`)
-
-The share K/N holds the selected entries at the positions K, K + N,
-K + 2N, ..., counted from 1 (`share`).
+    scripts/red NAME...          the entries red/NAME.toml
+    scripts/red --all            every entry
+    scripts/red --changed BASE   the entries that the differences between
+                                 the commit BASE and the tracked files of
+                                 the working tree touch (`selected`)
+    scripts/red --self-test      the tables of this script
 
 Exit status: 0 when each entry that runs is `Red` or `Skipped`; 1 when one
 is in another state, or a check of `--self-test` fails; 2 when the
-arguments are not of a form of the usage or name an unknown entry, or when
-the script fails with an error, which it reports on a line that begins
-with `scripts/red:` (`exit_status`).
+arguments name no mode or an unknown entry, or when the script fails with
+an error, which it reports on a line that begins with `scripts/red:`
+(`exit_status`).
 
 The entries run in a copy of the tracked files of the working tree as the
 run read them once, before its first build (`Run.prepare`),
@@ -388,61 +375,6 @@ def selected(entries, changed):
     return sorted(name for name, (path, entry) in entries.items() if files(path, entry) & changed)
 
 
-# A part `K/N` of `--share` and the `SIZE` of `--shares`: ASCII digits
-# without a leading zero, since `\d` and `str.isdigit` also take the digits
-# of other scripts.
-SHARE = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
-SIZE = re.compile(r"[1-9][0-9]*")
-
-
-def share(names, part, parts):
-    """The share `part` of `parts` of `names`: the names at the positions
-    part, part + parts, part + 2 * parts, ..., counted from 1."""
-    return names[part - 1 :: parts]
-
-
-def shares(count, size):
-    """The shares "K/N", K = 1..N, of `count` names with at most `size`
-    names each: N = max(1, ceil(count / size))."""
-    parts = max(1, -(-count // size))
-    return [f"{part}/{parts}" for part in range(1, parts + 1)]
-
-
-def choice(arguments, entries, changed):
-    """What `arguments`, those of the usage other than `--self-test`, ask
-    for over `entries` (as `load` returns them), with `changed` giving the
-    changed paths for a base (`changed_paths`): ("run", names),
-    ("names", names), ("shares", the list of "K/N"), ("unknown", name) for
-    a NAME without an entry, or ("usage", None) for arguments of no form of
-    the usage. The names of a selection pass through `share`, 1/1 when
-    `--share` is absent."""
-    rest = list(arguments)
-    action = "run"
-    if rest[:1] == ["--names"]:
-        action, rest = "names", rest[1:]
-    part, parts, size = 1, 1, None
-    if rest[:1] == ["--share"] and len(rest) > 1 and (found := SHARE.fullmatch(rest[1])):
-        part, parts, rest = int(found[1]), int(found[2]), rest[2:]
-        if part > parts:
-            return "usage", None
-    elif action == "run" and rest[:1] == ["--shares"] and len(rest) > 1 and SIZE.fullmatch(rest[1]):
-        action, size, rest = "shares", int(rest[1]), rest[2:]
-    if rest == ["--all"]:
-        names = list(entries)
-    elif len(rest) == 2 and rest[0] == "--changed":
-        names = selected(entries, changed(rest[1]))
-    elif rest and not any(argument.startswith("-") for argument in rest):
-        unknown = [name for name in rest if name not in entries]
-        if unknown:
-            return "unknown", unknown[0]
-        names = rest
-    else:
-        return "usage", None
-    if action == "shares":
-        return action, shares(len(names), size)
-    return action, share(names, part, parts)
-
-
 class OutOfScope(Exception):
     """An input outside what the reader is written for."""
 
@@ -740,30 +672,6 @@ EVERY_ENTRY = [
     ("the lockfile", "Cargo.lock", True),
     ("the manifest of another package", "ci/consumer/Cargo.toml", False),
     ("a copy of the script elsewhere", "ci/red", False),
-]
-# Arguments over `SELECTION` and `CHANGED`, and what `choice` returns.
-ALL = "own spec edited untouched edit-table spec-list edit-strings not-toml untouched-not-toml".split()
-BASE = "edit-table edited not-toml own spec spec-list".split()
-CHOICES = [
-    *[(f"{flag}{form}", (action, names)) for flag, action in [("", "run"), ("--names ", "names")]
-      for form, names in [("own spec edited", ["own", "spec", "edited"]), ("--all", ALL), ("--changed base", BASE)]],
-    ("--shares 2 own spec edited", ("shares", ["1/2", "2/2"])),
-    ("--shares 2 --all", ("shares", ["1/5", "2/5", "3/5", "4/5", "5/5"])),
-    ("--shares 2 --changed base", ("shares", ["1/3", "2/3", "3/3"])),
-    ("--share 1/4 --all", ("run", ["own", "edit-table", "untouched-not-toml"])),
-    ("--share 2/4 --all", ("run", ["spec", "spec-list"])),
-    ("--share 2/3 --changed base", ("run", ["edited", "spec"])),
-    ("--share 2/2 own spec edited", ("run", ["spec"])),
-    ("--names --share 2/3 --changed base", ("names", ["edited", "spec"])),
-]
-# Arguments of no form of the usage, separated by "|".
-REFUSED = [[], ["--share", "1/3\n", "--all"]] + [
-    words.split()
-    for words in """--share 0/3 --all | --share 4/3 --all | --share 1/0 --all | --share a/b --all
-    | --share 1/3/5 --all | --share -1/3 --all | --share 01/3 --all | --share １/３ --all | --share 1/1３ --all
-    | --share --all | --share | --share 1/2 --share 1/2 --all | --share 1/2 --names --all | --shares 0 --all
-    | --shares ２ --all | --shares 1２ --all | --shares --all | --shares 2 --share 1/2 --all | --names --shares 2 --all
-    | --names --names --all | --names | --names --self-test | --all own | --changed | --changed a b""".split("|")
 ]
 
 # The tracked files of a repository whose working tree `changed_paths`
@@ -1408,33 +1316,6 @@ def self_test():
                 raised = "KeyboardInterrupt"
             check(f"measure: {name}", (raised, stdout.getvalue()), expected)
 
-    for item, expected in [("1/1", "abcdefg"), ("1/3", "adg"), ("2/3", "be"), ("3/3", "cf"), ("7/7", "g"), ("8/8", "")]:
-        check(f"share {item} of a..g", share(list("abcdefg"), *map(int, item.split("/"))), list(expected))
-    for count, size, expected in [(0, 3, 1), (3, 3, 1), (4, 3, 2), (7, 3, 3), (3, 1, 3)]:
-        check(f"shares({count}, {size})", shares(count, size), [f"{part}/{expected}" for part in range(1, expected + 1)])
-    # The shares of distinct names hold each of them once, at most `size` each.
-    for size in range(1, 6):
-        for count in range(3 * size + 2):
-            names = [f"entry-{index}" for index in range(count)]
-            taken = [share(names, *map(int, item.split("/"))) for item in shares(count, size)]
-            check(f"shares of {count} by {size}: the names", sorted(sum(taken, [])), sorted(names))
-            check(f"shares of {count} by {size}: at most {size} each", all(len(part) <= size for part in taken), True)
-    for arguments, expected in CHOICES:
-        check(f"choice: {arguments}", choice(arguments.split(), SELECTION, lambda base: CHANGED), expected)
-    for arguments in REFUSED:
-        check(f"choice: {arguments}", choice(arguments, SELECTION, lambda base: CHANGED), ("usage", None))
-    for flags in ["", "--names", "--share 1/2", "--names --share 1/2", "--shares 1"]:
-        arguments = [*flags.split(), "own", "missing"]
-        check(f"choice: {arguments}", choice(arguments, SELECTION, lambda base: CHANGED), ("unknown", "missing"))
-    for arguments, expected in [
-        (["--names", "--all"], "".join(f"{Path(path).stem}\n" for path in sorted(entry_files()))),
-        (["--shares", "100000", "--all"], '["1/1"]\n'),
-    ]:
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            status = main(arguments)
-        check(f"main {arguments}", (status, stdout.getvalue()), (0, expected))
-
     for failure in failures:
         print(f"FAILED {failure}")
     print(f"self-test: {len(failures)} failed of {checks[0]} checks")
@@ -1882,24 +1763,23 @@ def mode(arguments):
 
 def run_mode(arguments):
     entries = load(entry_files())
-    match choice(arguments, entries, changed_paths):
-        case ("usage", None):
-            print(__doc__.split("Usage:")[1].split("Exit status:")[0], file=sys.stderr)
+    if arguments == ["--all"]:
+        names = list(entries)
+    elif len(arguments) == 2 and arguments[0] == "--changed":
+        names = selected(entries, changed_paths(arguments[1]))
+    elif arguments and not any(argument.startswith("-") for argument in arguments):
+        names = arguments
+        unknown = [name for name in names if name not in entries]
+        if unknown:
+            print(f"no entry red/{unknown[0]}.toml among the tracked files", file=sys.stderr)
             return 2
-        case ("unknown", name):
-            print(f"no entry red/{name}.toml among the tracked files", file=sys.stderr)
-            return 2
-        case ("shares", listed):
-            print(json.dumps(listed))
-        case ("names", names):
-            print("".join(f"{name}\n" for name in names), end="")
-        case ("run", []):
-            print("no entries to run")
-        case ("run", names):
-            return run(names, entries)
-        case other:
-            raise OutOfScope(f"choice returned {other!r}; revisit run_mode")
-    return 0
+    else:
+        print(__doc__.split("Usage:")[1].split("Exit status:")[0], file=sys.stderr)
+        return 2
+    if not names:
+        print("no entries to run")
+        return 0
+    return run(names, entries)
 
 
 if __name__ == "__main__":

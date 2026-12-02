@@ -25,7 +25,8 @@ scripts/red --self-test
 scripts/red --changed master
 ```
 
-`scripts/red` needs Python 3.11 or later.
+`scripts/red` needs Python 3.11 or later. No CI job runs it: the author of a
+change runs the self-test and the entries that the change touches.
 
 `cargo fmt --all -- --check` and
 `cargo fmt --manifest-path ci/consumer/Cargo.toml -- --check` are also expected
