@@ -323,6 +323,36 @@ requests and check cookie/CSRF and WebSocket Origin policy in ntex middleware,
 in server-function middleware or in the function. The adapter does not provide
 an application Origin allowlist or authorization policy.
 
+The adapter has two time limits of its own on a request, of 5 seconds and of
+one second: the rustdoc of `LeptosServerFnConfig::payload_limit` says which
+wait for a request body the first ends and what follows, and the rustdoc of
+`try_into_websocket` of `NtexRequest` says which waits of a WebSocket
+connection the second ends. It sets no time limit on the work of a handler
+before its answer, such as the wait of a page for a resource or the run of a
+server function, and none on the wait of a response body for its next chunk,
+such as that of a streamed page or of a stream that a server function returns:
+bound such work in the application, for example with a timeout around the wait
+for a resource. The rustdoc of `NtexExecutor` says what of that work ends when
+a client ends or resets the connection of a request over HTTP/1.
+
+The HTTP/1 service of ntex 4.8 bounds by default the read of the head of a
+request (`HttpServiceConfig::set_headers_read_rate`). Two more of its time
+limits are off by default: `HttpServiceConfig::set_payload_read_rate`, for a
+request body that arrives slower than the setting allows, and
+`HttpServiceConfig::set_write_timeout`, for a connection whose client does not
+read enough of the response to end the write backpressure of the connection.
+Both are set in the `SharedCfg` of the listener, and the rustdoc of each says
+what ntex does when it expires. None of these settings changes HTTP/2. There,
+ntex-h2 4.5 has a capacity timeout, 5 seconds by default, for a stream that
+waits for flow-control send capacity; the rustdoc of
+`Http2ServiceConfig::set_capacity_timeout` of `ntex::http::h2` says when it
+resets the stream.
+
+A request for a static route can also wait for a task of the blocking thread
+pool, for a lock on a lock file of static pages and, at a cache miss, for the
+render of its page; the section "Static routes and deployment" says whether
+and by what each of these waits is bounded.
+
 ### Static routes and deployment
 
 Generated static HTML is shared by requests for a static route.
