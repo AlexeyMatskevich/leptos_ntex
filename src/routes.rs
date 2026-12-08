@@ -970,8 +970,23 @@ where
     walk(app_fn, None, || {})
 }
 
-/// Like [`generate_route_list`] but lets you mark certain paths as excluded
-/// so a custom handler can be mounted at that route.
+/// Like [`generate_route_list`], but leaves out of the list the listings
+/// that `excluded_routes` names, so that the application can register a
+/// handler of its own at the path of such a route.
+///
+/// A string of `excluded_routes` names each listing whose
+/// [`path`](NtexRouteListing::path) is equal to it: `/p/{post_id}` names the
+/// listing of the route `/p/:post-id`, and `/files/{rest}*` that of the
+/// route `/files/*rest`. A string that is equal to the path of no listing
+/// leaves every listing in the list: `/p/:post-id` and `/files/*rest`, these
+/// routes as Leptos writes them, and `/p` and `/files`, parts of the paths of
+/// their listings, name neither of these listings.
+///
+/// For each string of `excluded_routes`, whether or not it names a listing,
+/// the list has an excluded listing: a listing whose
+/// [`path`](NtexRouteListing::path) is that string, with the default mode
+/// and no methods. The rustdoc of [`LeptosRoutes`](crate::LeptosRoutes) says
+/// what the registration of the routes does with an excluded listing.
 pub fn generate_route_list_with_exclusions<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
     excluded_routes: Option<Vec<String>>,
@@ -982,12 +997,10 @@ where
     walk(app_fn, excluded_routes, || {})
 }
 
-/// Combines [`generate_route_list_with_exclusions`] and
-/// [`generate_route_list_with_ssg`].
+/// Combines [`generate_route_list_with_exclusions`], which says what
+/// `excluded_routes` names, and [`generate_route_list_with_ssg`].
 ///
-/// Exclusions affect only the returned route **listings** (which paths get
-/// registered as handlers): an excluded path is marked `exclude` so you can
-/// mount a custom handler there. They do **not** narrow the
+/// The exclusions do **not** narrow the
 /// [`StaticRouteGenerator`]: it prerenders excluded `SsrMode::Static`
 /// routes too. This mirrors the
 /// reference `leptos_axum`/`leptos_actix` adapters; build the generator from a
@@ -1071,6 +1084,9 @@ pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {
 
 /// Most general form of route list generation — lets you inject additional
 /// values into the reactive context while the routes are being walked.
+///
+/// Its `excluded_routes` and its generator are as
+/// [`generate_route_list_with_exclusions_and_ssg`] says.
 pub fn generate_route_list_with_exclusions_and_ssg_and_context<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
     excluded_routes: Option<Vec<String>>,

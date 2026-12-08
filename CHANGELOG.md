@@ -515,6 +515,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and in the rustdoc of `Request::try_new` its error; the rustdoc of
   `try_into_inner` refers to `with`, and that of `into_inner` to
   `try_into_inner`. In 0.8.0, none of these rustdocs had an errors section.
+- State in the rustdoc of `generate_route_list_with_exclusions` that a string
+  of `excluded_routes` names a listing by its `NtexRouteListing::path`, and
+  which listing the list has for each string; the rustdoc of
+  `generate_route_list_with_exclusions_and_ssg` refers to it, and that of
+  `generate_route_list_with_exclusions_and_ssg_and_context` to
+  `generate_route_list_with_exclusions_and_ssg`. In 0.8.0, none of the three
+  said how an exclusion is written, and that of
+  `generate_route_list_with_exclusions_and_ssg` named the private field
+  `exclude`.
 - Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the
   path that the Leptos router matches, and publish its page from
   `try_generate` in `blog/post.html`; the rustdoc of `NtexRouteListing::path`
