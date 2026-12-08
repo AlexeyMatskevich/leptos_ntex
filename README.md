@@ -891,8 +891,10 @@ including its thread and destruction.
 
 Executor installation and server-function registration are process-wide.
 `try_init_executor()` detects an already selected executor; it does not validate
-that the calling thread is currently running a compatible runtime. Register
-server functions consistently across apps sharing a process. Name
+that the calling thread is currently running a compatible runtime. The
+rustdoc of `LeptosRoutes` says for which server functions of the process a
+call that registers the routes of Leptos makes a route, and what an excluded
+listing of that call changes. Name
 `server = leptos_ntex_unofficial::NtexServerFnBackend` on every `#[server]`
 function of the binary, and do not link another Leptos server integration
 into it; the documentation of `NtexServerFnBackend` says why.

@@ -985,8 +985,11 @@ where
 /// For each string of `excluded_routes`, whether or not it names a listing,
 /// the list has an excluded listing: a listing whose
 /// [`path`](NtexRouteListing::path) is that string, with the default mode
-/// and no methods. The rustdoc of [`LeptosRoutes`](crate::LeptosRoutes) says
-/// what the registration of the routes does with an excluded listing.
+/// and no methods. A string of `excluded_routes` can also be the path of a
+/// server function, as [`server_fn_paths`](crate::server_fn_paths) returns
+/// it: the rustdoc of [`LeptosRoutes`](crate::LeptosRoutes) says what the
+/// registration of the routes does with an excluded listing, for the route
+/// of a listing and for the route of a server function.
 pub fn generate_route_list_with_exclusions<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
     excluded_routes: Option<Vec<String>>,

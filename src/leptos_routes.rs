@@ -62,9 +62,20 @@ use crate::static_routes::handle_static_route;
 /// request, so it also serves that path below the prefix of a scope. Each
 /// path of these routes is a path that [`server_fn_paths`] returned when the
 /// routes were registered: a function registered later at another path has
-/// no route of these. A path that is equal to the
-/// [`path`](NtexRouteListing::path) of an excluded listing has no route of
-/// these: an exclusion names a function by its path as [`server_fn_paths`]
+/// no route of these. [`server_fn_paths`] reads the one registry of the
+/// process, which belongs to no `App` and to no scope: each call that
+/// registers these routes, through a method of this trait,
+/// [`leptos_routes_service`], [`leptos_routes_service_with_context`] or
+/// [`register_leptos_routes`], makes them from the paths of all the server
+/// functions registered with the adapter in the process, whether or not the
+/// `app_fn` of the call uses them. A path that is equal to the
+/// [`path`](NtexRouteListing::path) of an excluded listing among the `paths`
+/// of a call has no route of these among the routes of that call, and the
+/// exclusion has no effect on the routes of another call: a path of a
+/// function given in the `excluded_routes` of
+/// [`generate_route_list_with_exclusions`](crate::generate_route_list_with_exclusions)
+/// leaves that function without a route in the call that takes the returned
+/// list. An exclusion names a function by its path as [`server_fn_paths`]
 /// returns it, `/api/a%20b`, and not by the pattern of its route. The
 /// pattern of such a route is its path, with a `/`
 /// before a non-empty path that does not begin with one, in which each part
@@ -204,6 +215,7 @@ where
 /// The routes that [`LeptosRoutes::leptos_routes`] registers, as one
 /// service that the application registers with the `service` method of an
 /// `App`, a `ServiceConfig` or a scope, before or after their first service.
+/// The rustdoc of [`LeptosRoutes`] says which routes these are.
 /// Here the scope has `file_and_error_handler` as its default service:
 ///
 /// ```no_run
@@ -372,9 +384,9 @@ fn registration<R>(register: impl FnOnce() -> R) -> R {
 /// Convenience function that calls [`LeptosRoutes::leptos_routes`] on a
 /// configuration object, for use from inside an [`App::configure`] closure.
 /// It hides the verbose `App<St, In, Out, M, F>` bounds, so this is the
-/// registration path most applications should copy. In `Scope::configure`,
-/// the scope holds the routes in the sense of the rustdoc of
-/// [`LeptosRoutes`].
+/// registration path most applications should copy. The rustdoc of
+/// [`LeptosRoutes`] says which routes these are, and in `Scope::configure`
+/// the scope holds them in the sense of that rustdoc.
 ///
 /// ```no_run
 /// use leptos::prelude::*;
