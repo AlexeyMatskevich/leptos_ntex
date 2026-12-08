@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![deny(clippy::missing_errors_doc)]
 #![doc = include_str!("../README.md")]
 
 pub mod config;

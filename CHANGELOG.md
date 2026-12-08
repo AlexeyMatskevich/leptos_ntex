@@ -511,6 +511,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rustdoc of `try_init_executor` named the rendering helpers and the
   server-function handlers at their first run, and said that such access
   panics.
+- Name in the rustdoc of `Request::with` the errors that it returns and when,
+  and in the rustdoc of `Request::try_new` its error; the rustdoc of
+  `try_into_inner` refers to `with`, and that of `into_inner` to
+  `try_into_inner`. In 0.8.0, none of these rustdocs had an errors section.
 - Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the
   path that the Leptos router matches, and publish its page from
   `try_generate` in `blog/post.html`; the rustdoc of `NtexRouteListing::path`

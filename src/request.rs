@@ -258,6 +258,11 @@ impl Request {
     }
 
     /// Registers a clone of a native request in the current local scope.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::MissingScope`] when no [`RequestScope`] is open
+    /// on this thread.
     #[allow(
         clippy::disallowed_methods,
         reason = "one constructor of Request delegates to another"
@@ -289,7 +294,14 @@ impl Request {
     ///
     /// No registry borrow is held while the callback runs. Nested reads are
     /// allowed. If it closes the scope, this invocation pins its native handle
-    /// until the callback returns or unwinds; subsequent access reports Closed.
+    /// until the callback returns or unwinds.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::WrongThread`] away from the origin thread,
+    /// whether the scope is open or has closed, and
+    /// [`RequestAccessError::Closed`] on the origin thread after the scope
+    /// has closed.
     pub fn with<R>(
         &self,
         work: impl for<'a> FnOnce(&'a HttpRequest) -> R,
@@ -300,6 +312,10 @@ impl Request {
     /// Consumes this handle and returns an owned native clone.
     /// Other Request clones keep their own access until the scope closes.
     /// The returned native request must be used and destroyed on its origin.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::with`].
     pub fn try_into_inner(self) -> Result<HttpRequest, RequestAccessError> {
         self.with(HttpRequest::clone)
     }
@@ -307,8 +323,8 @@ impl Request {
     /// Consumes this handle and returns an owned native clone.
     ///
     /// # Panics
-    /// Panics on another thread or after the scope has closed. Use
-    /// [`Self::try_into_inner`] for fallible access.
+    ///
+    /// Where [`Self::try_into_inner`] returns an error.
     pub fn into_inner(self) -> HttpRequest {
         self.try_into_inner()
             .expect("Request::into_inner requires its live origin scope")

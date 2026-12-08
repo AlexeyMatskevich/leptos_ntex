@@ -310,15 +310,18 @@ impl StaticRoutePolicy {
     }
 
     /// Binds this policy for its site root on every runtime behind `routes`,
-    /// or on none of them when one refuses it. A runtime where another handle
-    /// is bound for that root refuses with
+    /// or on none of them when one refuses it. An empty `routes` names no
+    /// runtime: the call binds nothing and returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// A runtime where another handle is bound for that root refuses with
     /// [`StaticPolicyError::ConflictingPolicy`], and a runtime that started
     /// generating into that root without a policy refuses with
     /// [`StaticPolicyError::AlreadyStarted`]; the handle that is bound is not
     /// refused, also after the runtime has started generating into the root.
     /// When runtimes behind `routes` refuse it with different errors, the call
-    /// returns one of those errors, and which one is unspecified. An empty
-    /// `routes` names no runtime: the call binds nothing and returns `Ok`.
+    /// returns one of those errors, and which one is unspecified.
     pub fn configure_routes(
         &self,
         routes: &[crate::routes::NtexRouteListing],
@@ -329,6 +332,11 @@ impl StaticRoutePolicy {
     /// Binds this policy for its site root on the runtime of `generator`,
     /// with the outcome that [`configure_routes`](Self::configure_routes)
     /// has for a listing of that runtime.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`configure_routes`](Self::configure_routes) for a listing of
+    /// that runtime.
     pub fn configure_generator(
         &self,
         generator: &super::StaticRouteGenerator,
