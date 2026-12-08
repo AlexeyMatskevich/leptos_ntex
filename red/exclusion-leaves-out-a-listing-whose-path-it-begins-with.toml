@@ -1,0 +1,11 @@
+about = "an exclusion leaves out each listing whose path it begins with"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_it_names_a_path_that_begins_with_the_path_of_the_listing::to_keep_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "e == p.pattern.primary()"
+replace = "e.starts_with(p.pattern.primary())"

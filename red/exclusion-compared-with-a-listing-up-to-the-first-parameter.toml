@@ -1,0 +1,12 @@
+about = "an exclusion leaves out each listing whose path has the same text before its first parameter, in the syntax of Leptos or of ntex-router"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_it_names_the_name_of_the_route_unchanged::to_keep_the_listing",
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_it_names_the_route_as_leptos_writes_it::to_keep_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "e == p.pattern.primary()"
+replace = "e.split(|c| c == ':' || c == '{').next() == p.pattern.primary().split('{').next()"

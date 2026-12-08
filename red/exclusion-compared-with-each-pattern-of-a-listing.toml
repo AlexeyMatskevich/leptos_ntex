@@ -1,0 +1,11 @@
+about = "an exclusion leaves out each listing that has it among its patterns, also the listing of a wildcard that it names by the path before the wildcard"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_the_route_ends_with_a_wildcard::when_it_names_the_path_before_the_wildcard::to_keep_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "e == p.pattern.primary()"
+replace = "p.pattern.patterns().contains(e)"

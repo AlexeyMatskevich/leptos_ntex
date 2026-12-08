@@ -1,0 +1,12 @@
+about = "an exclusion also leaves out the listing of the route that it writes as Leptos does, with the name of the parameter or wildcard as the route has it"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_the_listing_has_the_name_of_the_parameter_as_the_route_writes_it::when_it_names_the_route_as_leptos_writes_it::to_keep_the_listing",
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_the_route_ends_with_a_wildcard::when_it_names_the_route_as_leptos_writes_it::to_keep_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "e == p.pattern.primary()"
+replace = "e == p.pattern.primary() || e.replace(\"/:\", \"/{\") + \"}\" == p.pattern.primary() || e.replace(\"/*\", \"/{\") + \"}*\" == p.pattern.primary()"

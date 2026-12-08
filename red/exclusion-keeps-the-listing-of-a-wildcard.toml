@@ -1,0 +1,11 @@
+about = "an exclusion leaves out no listing that ends with a tail match, also when it names the path of that listing"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_the_route_ends_with_a_wildcard::when_it_names_the_path_of_the_listing::to_drop_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "e == p.pattern.primary()"
+replace = "e == p.pattern.primary() && !p.pattern.tail"

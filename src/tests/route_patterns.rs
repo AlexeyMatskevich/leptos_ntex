@@ -671,7 +671,8 @@ lets_expect! {
         }
     }
 
-    expect(active_paths(Form::Param("post-id"), excluded)) as the_listings_left_by_an_exclusion {
+    expect(active_paths(form, excluded)) as the_listings_left_by_an_exclusion {
+        let form = Form::Param("post-id");
         let excluded = "/posts/none";
 
         to keep_the_listing_of_another_path { equal(vec!["/p/{post_id}".to_owned()]) }
@@ -683,6 +684,40 @@ lets_expect! {
         when it_names_the_name_of_the_route_unchanged {
             let excluded = "/p/{post-id}";
             to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+        when it_names_the_route_as_leptos_writes_it {
+            let excluded = "/p/:post-id";
+            to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+        when it_names_the_path_of_the_listing_without_its_last_segment {
+            let excluded = "/p";
+            to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+        when it_names_a_path_that_begins_with_the_path_of_the_listing {
+            let excluded = "/p/{post_id}/edit";
+            to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+        when the_listing_has_the_name_of_the_parameter_as_the_route_writes_it {
+            let form = Form::Param("post_id");
+            when it_names_the_route_as_leptos_writes_it {
+                let excluded = "/p/:post_id";
+                to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+            }
+        }
+        when the_route_ends_with_a_wildcard {
+            let form = Form::FilesWildcard;
+            when it_names_the_path_of_the_listing {
+                let excluded = "/files/{rest}*";
+                to drop_the_listing { equal(Vec::<String>::new()) }
+            }
+            when it_names_the_path_before_the_wildcard {
+                let excluded = "/files";
+                to keep_the_listing { equal(vec!["/files/{rest}*".to_owned()]) }
+            }
+            when it_names_the_route_as_leptos_writes_it {
+                let excluded = "/files/*rest";
+                to keep_the_listing { equal(vec!["/files/{rest}*".to_owned()]) }
+            }
         }
     }
 
