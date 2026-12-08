@@ -315,8 +315,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HEAD` alone. The section "Methods" of the
   rustdoc of `file_and_error_handler_with_context` gives how the route
   answers a request of another method, and the rustdoc of
-  `LeptosServerFnConfig::payload_limit` what it does with the body of an
-  HTTP/1 request that nothing reads. Such a request no longer passes the
+  `LeptosServerFnConfig::payload_limit` what it does with the body of a
+  request that nothing reads. Such a request no longer passes the
   route by. With the route of `file_and_error_handler*` registered at
   `/{tail}*`, a route that
   the application registers with `App::route` after it receives a request
@@ -1136,7 +1136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other than `GET` and `HEAD`" of the rustdoc of `site_pkg_dir_service`
   gives the paths that the route takes and how it answers such a request,
   and the rustdoc of `LeptosServerFnConfig::payload_limit` what it does with
-  the body of an HTTP/1 request that nothing reads.
+  the body of a request that nothing reads.
 - Answer in the scope of `site_pkg_dir_service` a request for the path of
   the served directory without a trailing `/`: `/pkg` or `/pkg?x=1` with the
   `site_pkg_dir` `pkg`, `/pkg`, `pkg/` or `/pkg/`, and `/a/pkg` or
@@ -1156,20 +1156,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET`, so the `400` or `405` came only after the body ended, yielded an
   error or exceeded the payload limit.
 - Read and drop, in the routes that this crate builds and as the rustdoc of
-  `LeptosServerFnConfig::payload_limit` gives, the body of a request over
-  HTTP/1 whose head does not have the upgrade flag that
-  `RequestHead::upgrade` reads, when nothing else reads it. In 0.8.0 only
-  the route of `handle_server_fns_with_context` read such a body, for a
-  request that no server function at its path took by its method, as far
-  as the payload limit and with no bound on the wait for its next piece.
+  `LeptosServerFnConfig::payload_limit` gives, the body of a request whose
+  head does not have the upgrade flag that `RequestHead::upgrade` reads,
+  when nothing else reads it, except the body that the HTTP/2 service of
+  ntex 4.8 makes for a request (`Payload::H2`): the body of a request over
+  HTTP/1, or a stream that a middleware of the application put in place of
+  the body of a request over HTTP/1 or HTTP/2. In 0.8.0 only
+  the route of `handle_server_fns_with_context` read such a body, before
+  the `400` or the `405` that it gave a request that no server function at
+  its path took by its method, as far as the payload limit and with no
+  bound on the wait for its next piece.
 - Drop the work of a handler and answer `400 Bad Request` with an empty body
   when the body of its request yields an error to the read of the route
   before the handler answered, such as when the client ends the connection
-  before the end of that body, in the routes that the functions of this
-  crate build and in the future of `handle_response_inner`, for a request
-  over HTTP/1 whose head does not have the upgrade flag and whose body no
-  reader holds, as the rustdoc of `LeptosServerFnConfig::payload_limit`
-  gives; the rustdoc of `ResponseOptions` gives what that `400` takes of it.
+  before the end of a body that the HTTP/1 service of ntex 4.8 handed to
+  the route, in the routes that the functions of this crate build and in
+  the future of `handle_response_inner`, for a request whose head does not
+  have the upgrade flag, whose body is not the one that the HTTP/2 service
+  of ntex 4.8 makes (`Payload::H2`) and whose body no reader holds, as the
+  rustdoc of `LeptosServerFnConfig::payload_limit` gives; the rustdoc of
+  `ResponseOptions` gives what that `400` takes of it.
   In 0.8.0 the routes of `render_app_*`, `file_and_error_handler*` and
   `site_pkg_dir_service`, and the pages and static routes of `LeptosRoutes`,
   did not read the body of their request, so an error of that body did not
@@ -1962,6 +1968,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `try_init_executor` for what follows from another executor. In
   0.8.0, it ended by pointing to the docs of `Request` for cross-thread-drop
   caveats.
+- Leave unread, in the route of `handle_server_fns` and
+  `handle_server_fns_with_context`, the body that the HTTP/2 service of
+  ntex 4.8 makes for a request (`Payload::H2`) when the route gives the
+  request the `400` or the `405` that the rustdoc of
+  `handle_server_fns_with_context` names for a request with no server
+  function at its path and its method: the route drops that body without
+  a poll of it. The rustdoc of `LeptosServerFnConfig::payload_limit` gives
+  what the routes do with each body. 0.8.0 read the body of such a
+  request, whichever service had made it, as far as the payload limit
+  before the route gave either answer.
 
 ### Removed
 
