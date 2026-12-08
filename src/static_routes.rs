@@ -867,9 +867,10 @@ impl StaticRuntime {
     /// [`Place::make`] of the place, with `storage::unmanaged_above`
     /// refusing with [`StaticStorageError::BindingRequired`] as its
     /// precheck, and the start of generation into the root that it makes.
-    /// An error of that precheck is [`GenerationStart::Refused`] with it;
-    /// another error of the task, and a task that does not complete, is
-    /// [`GenerationStart::Unresolved`].
+    /// An error of the task that is [`StaticStorageError::Io`], and a task
+    /// that does not complete, are [`GenerationStart::Unresolved`]; another
+    /// error of the task, such as the refusal of that precheck, is
+    /// [`GenerationStart::Refused`] with it.
     ///
     /// [`SiteRoot::of`]: crate::fs_boundary::SiteRoot::of
     /// [`Resolution::Open`]: crate::fs_boundary::Resolution::Open
@@ -1389,10 +1390,10 @@ pub struct GenerationFuture;
 #[cfg(doctest)]
 pub struct PolicyBinding;
 
-/// The status of a static render when it is an ERROR status, which must NOT
-/// be cached to disk: when it returns `Some`, the rendered HTML is sent back
-/// instead of written, so the dynamic handler can re-render the live error
-/// on demand.
+/// The status of `parts` when it is a client error (`4xx`) or a server
+/// error (`5xx`), and `None` otherwise and when `parts` has no status. A
+/// render for which this is `Some` is not written to disk:
+/// [`Generation::write`] says what becomes of it.
 ///
 /// leptos's own contract is "404, 500, etc." (see the `was_error` comment in
 /// leptos_router's static generation), so this skips EVERY 4xx/5xx render —
@@ -1795,17 +1796,24 @@ impl Unread {
 /// the page has metadata. `now` is the moment that the read passes to the
 /// memory of verified pairs.
 ///
-/// Each step of the read that fails ends it with an [`Unread`]:
+/// A read that takes no lock of the directory of the page and finds a
+/// metadata record looks for that lock again once [`parse_static_snapshot`]
+/// has parsed the pair, whatever that parse gave; when the lock is there,
+/// it opens and parses the pair again under it, and the read gives what
+/// the second parse gives.
+///
+/// These steps end the read with an [`Unread`] when they fail:
 /// - [`Unread::of_fault`] of the fault of [`Directory::read`] of `file`,
 ///   and of the open of the HTML;
 /// - the error of [`Located::beside`] with [`open_static_metadata`], and
-///   of [`parse_static_snapshot`];
+///   of the last [`parse_static_snapshot`] of the pair;
 /// - [`Unread::Failed`] with an error of the lock of the directory of the
-///   page other than one of the kind `NotFound`, and the error of
-///   [`Located::beside`].
+///   page other than one of the kind `NotFound`, the error of
+///   [`Located::beside`], and an error of [`Representation::of_page`].
 ///
 /// A failed open of the HTML or of the metadata record calls
-/// [`Located::look_again`] and ends the read before the recheck of the lock.
+/// [`Located::look_again`] and ends the read; when the pair is opened
+/// without the lock, it ends the read before the lock is looked for again.
 ///
 /// [`Directory::read`]: crate::fs_boundary::Directory::read
 /// [`Located::beside`]: crate::fs_boundary::Located::beside
@@ -1931,10 +1939,13 @@ fn read_page_at(
 
 /// The HTML of the pinned pair of `opened` and `metadata`, the page at
 /// `path`, with the response parts and the [`RecordTag`] of its metadata
-/// record when `metadata` is set. Each step of the read of the pair that
-/// fails ends it with an [`Unread`]:
+/// record when `metadata` is set. When [`verified::lookup`] gives the parts
+/// and the tag of the pair at `now`, those are returned, and the record is
+/// neither read nor checked against the HTML. Otherwise these steps end the
+/// read of the pair with an [`Unread`] when they fail:
 /// - the error of [`MetadataRecord::read`] and of
 ///   [`MetadataRecord::decode`] of the record;
+/// - [`Unread::Failed`] with an error of [`body_digest`] of the HTML;
 /// - [`Unread::Damaged`] when the digest that the record holds is not the
 ///   digest of the HTML.
 ///

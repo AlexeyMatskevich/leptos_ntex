@@ -174,8 +174,9 @@ pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
 pub(crate) enum Refusal {
     /// The application registered no `LeptosOptions`.
     MissingOptions,
-    /// The thread of the handler has no open `RequestScope`, or
-    /// [`Refusal::stopped`] gives it for [`Stopped::ScopeClosed`].
+    /// The thread of the handler has no open `RequestScope`, or the request
+    /// scope of a [`Life`] whose work the handler waited for closed, as
+    /// [`Stopped::ScopeClosed`] says.
     ///
     /// [`Stopped::ScopeClosed`]: crate::owner::Stopped::ScopeClosed
     MissingScope,
@@ -807,8 +808,8 @@ pub(crate) enum Unlisted {
 /// with the guard of [`Bound::into_route`], in their order, and which does
 /// with a request whose method no route takes what `unlisted` says. When a
 /// route of `routes` is of [`Methods::Any`], the resource takes a request of
-/// every method, whatever `unlisted` says. It has the guard
-/// [`ReadAsWritten::Resource`].
+/// every method, whatever `unlisted` says. It has the guard that
+/// [`ReadAsWritten::resource`] gives for `pattern`, when it gives one.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn resource<St: State, In: 'static>(
     pattern: &NtexPattern,
@@ -846,8 +847,8 @@ pub(crate) fn resource<St: State, In: 'static>(
     resource.route(routes)
 }
 
-/// A scope of the patterns of `pattern` with the guard
-/// [`ReadAsWritten::Prefix`].
+/// A scope of the patterns of `pattern`, with the guard that
+/// [`ReadAsWritten::prefix`] gives for it, when it gives one.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn scope<St: State, In: 'static>(pattern: &NtexPattern) -> Scope<St, In> {
     let scope = Scope::new(pattern.patterns());

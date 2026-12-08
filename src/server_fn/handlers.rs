@@ -178,7 +178,9 @@ fn unavailable_reply(path: &str, error: RequestAccessError) -> Reply {
 /// body, to application code, then runs the service of [`dispatched`] for
 /// `server_fn` for it, setting up the reactive Owner, provided contexts and
 /// `ResponseOptions`, and answers as [`Marks::tail`] says; when the admission
-/// is refused, answers with the reply of that refusal. The service is built
+/// is refused, answers with the reply of that refusal, and when that work
+/// stops, with the refusal that [`Refusal::stopped`] gives for the cause of
+/// the stop. The service is built
 /// after the admission, so the middleware factory of the function runs only
 /// for an admitted request.
 async fn dispatch_server_fn(

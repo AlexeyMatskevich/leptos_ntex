@@ -282,11 +282,12 @@ where
 #[cfg(doctest)]
 pub struct ResponseFutureSend;
 
-/// The reply of the page that `app_fn` renders for the request that
-/// `entered` admitted, in the [`Environment::Page`] of that request with
-/// `method` and options that start empty, with the status that `status`
-/// makes of the status set there; or the reply of the refusal of its
-/// admission or of its URL by `Entered::url`.
+/// The reply that [`render_page`](crate::response::render_page) gives for
+/// the page that `app_fn` renders for the request that `entered` admitted,
+/// in the [`Environment::Page`] of that request with `method` and options
+/// that start empty, with the status that `status` makes of the status set
+/// there; or the reply of the refusal of its admission or of its URL by
+/// `Entered::url`.
 #[allow(clippy::type_complexity)]
 pub(crate) async fn page<IV>(
     entered: Result<Entered, Refusal>,

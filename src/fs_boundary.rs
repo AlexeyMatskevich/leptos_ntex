@@ -1197,8 +1197,8 @@ pub(crate) enum Anchor<'a> {
 /// A lock entry could not be opened as a regular file.
 #[derive(Debug)]
 pub(crate) enum LockEntryError {
-    /// The entry is refused as not a regular file: [`open_lock_entry`]
-    /// says when.
+    /// The entry is refused as not a regular file: [`open_existing`] and
+    /// [`Anchor::accept`] say when.
     NotRegular,
     /// Any other filesystem failure, including a missing entry.
     Io(io::Error),
@@ -1225,15 +1225,10 @@ impl LockEntryError {
     }
 }
 
-/// Opens the regular file `name` used as a lock or control record,
-/// creating it when `create` is set. When `create` is not set, or when the
-/// creation finds the name taken, the entry is looked up by its name before
-/// it is opened: an error of the lookup is returned as
-/// [`LockEntryError::Io`], and an entry that is not a regular file as
-/// [`LockEntryError::NotRegular`]. Otherwise the function returns what
-/// [`Anchor::accept`] returns for the result of the open or of the creation.
-/// The descriptor is nonblocking so that a planted special file cannot
-/// stall the opener.
+/// Opens the regular file `name` used as a lock or control record: with
+/// `create`, the file of [`open_or_make_lock_entry`]; without it,
+/// [`open_existing`] of `name` for reading. On Unix, the descriptor is
+/// nonblocking so that a planted special file cannot stall the opener.
 pub(crate) fn open_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
@@ -1245,9 +1240,10 @@ pub(crate) fn open_lock_entry(
     open_existing(anchor, name, false)
 }
 
-/// [`open_lock_entry`] without `create`, opened for reading and writing;
-/// `None` when the entry is not found in a directory that still has a name.
-/// In a directory that has been removed, the `NotFound` error is returned.
+/// [`open_existing`] of `name` for reading and writing; `None` when the
+/// entry is not found in a directory that still has a name. In a directory
+/// that has been removed, the `NotFound` error is returned, and an error of
+/// [`Anchor::named`] is returned as [`LockEntryError::Io`].
 pub(crate) fn open_existing_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
@@ -1258,8 +1254,9 @@ pub(crate) fn open_existing_lock_entry(
     }
 }
 
-/// [`open_lock_entry`] that creates the entry when it is not there, and
-/// whether it created it.
+/// The lock entry `name`, opened for reading and writing, and whether this
+/// created it: what [`Anchor::accept`] gives for its creation, or, when the
+/// creation finds the name taken, [`open_existing`] of `name`.
 pub(crate) fn open_or_make_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
@@ -1272,7 +1269,12 @@ pub(crate) fn open_or_make_lock_entry(
     }
 }
 
-/// [`open_lock_entry`] of an entry that is not created.
+/// The lock entry `name`, opened for reading, and for writing when `write`
+/// is set, without being created. The entry is looked up by its name
+/// before it is opened: an error of the lookup is returned as
+/// [`LockEntryError::Io`], and an entry that is not a regular file as
+/// [`LockEntryError::NotRegular`]. Otherwise this returns what
+/// [`Anchor::accept`] returns for the result of the open.
 fn open_existing(anchor: Anchor<'_>, name: &Path, write: bool) -> Result<fs::File, LockEntryError> {
     if !anchor.entry(name)?.regular {
         return Err(LockEntryError::NotRegular);

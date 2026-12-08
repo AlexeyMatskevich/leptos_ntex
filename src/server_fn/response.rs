@@ -126,7 +126,8 @@ impl NtexServerResponse {
     }
 
     /// Changes the native response on its origin thread; when it cannot be
-    /// reached, records the error beside the handle and returns `None`.
+    /// reached, records the error beside the handle and returns `None`. A
+    /// value that is unavailable already is left as it is, with `None`.
     pub(crate) fn with_mut<R>(&mut self, work: impl FnOnce(&mut HttpResponse) -> R) -> Option<R> {
         let Repr::Native { handle, refused } = &mut self.0 else {
             return None;

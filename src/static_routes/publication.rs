@@ -133,10 +133,10 @@ impl<'a> Tracked<'a> {
             .record(self.dir.rename(from, self.dir, to), |()| replaced)
     }
 
-    /// Opens the lock entry `name` as [`open_lock_entry`] opens it when it
-    /// creates it: one entry when it made it.
+    /// Opens the lock entry `name` as [`open_or_make_lock_entry`] opens it:
+    /// one entry when it made it.
     ///
-    /// [`open_lock_entry`]: crate::fs_boundary::open_lock_entry
+    /// [`open_or_make_lock_entry`]: crate::fs_boundary::open_or_make_lock_entry
     pub(super) fn lock_entry(&self, name: &Path) -> io::Result<std::fs::File> {
         let opened = crate::fs_boundary::open_or_make_lock_entry(
             crate::fs_boundary::Anchor::Capability(self.dir),

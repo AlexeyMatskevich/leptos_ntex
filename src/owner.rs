@@ -668,9 +668,8 @@ fn wake(holders: &RefCell<Vec<Weak<Holder>>>) {
 /// that scope before this call, as `teardown` says:
 ///
 /// - With [`Teardown::Destroy`], from the last created to the first, each
-///   life that is not stopped is stopped with [`Stopped::ScopeClosed`], and
-///   the cleanup of each runs then, whatever still holds it. While this
-///   runs, [`spawn`] destroys the tasks that it is given at once.
+///   life is ended by [`LifeInner::close`]. While this runs, [`spawn`]
+///   destroys the tasks that it is given at once.
 /// - With [`Teardown::Forget`], it ends none of them; [`Teardown::Forget`]
 ///   says what becomes of them.
 pub(crate) fn end_lives(scope: ScopeOfLives, teardown: Teardown) {

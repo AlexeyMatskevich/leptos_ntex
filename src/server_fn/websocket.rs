@@ -441,7 +441,9 @@ impl Upgrade {
 /// For a request that [`Upgrading`] marked [`Deferred`], the [`Upgrade`]
 /// goes into the extensions of the returned response, and [`settle`]
 /// finishes it. Otherwise, it is committed here, before this function
-/// returns.
+/// returns. A requirement that the preparation or that commit misses goes
+/// into the extensions of `request`, and the error of `E` with its
+/// [`Requirement::reason`] is returned.
 pub(crate) fn upgrade<E, I>(
     request: HttpRequest,
     connection: Payload,
@@ -489,7 +491,9 @@ where
 /// service returns and the watch is still read, the future of the inner
 /// service is dropped, with the [`Upgrade`] that its response may already
 /// carry, and the connection is closed. Otherwise the response of the inner
-/// service goes to [`settle`].
+/// service goes to [`settle`]. A read of the request that fails, before the
+/// inner service runs or once its future has returned or been dropped, gives
+/// the unavailable response of the error of that read in place of these.
 pub(crate) struct Upgrading(BoxedService<NtexRequest, NtexServerResponse>);
 
 /// What an [`Upgrading`] watches of the connection of its request.

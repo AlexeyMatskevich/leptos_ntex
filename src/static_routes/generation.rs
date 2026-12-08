@@ -195,7 +195,9 @@ impl Generation {
     /// the page is on disk after it. True when the streams could not be
     /// installed: the render provided no route parameters, and the stream
     /// units of the work return. The parameters are read in a branch of
-    /// `life`, and the streams installed as [`Self::subscribe`] says.
+    /// `life`, and the streams installed as [`Self::subscribe`] says; when
+    /// that read gives the cause of a stop, nothing is installed, and the
+    /// streams are left to a later render.
     fn install_regeneration(
         &mut self,
         life: &Life,
@@ -250,7 +252,10 @@ impl Generation {
         Ok(false)
     }
 
-    /// Writes a successful render, or returns an error render inline.
+    /// Writes the render of `life`, `html`, to disk, or returns it inline,
+    /// unpublished, when [`error_status`] of the parts that it set is
+    /// `Some`; the failure of [`render_stopped`] when [`Life::enter`] of
+    /// `life` gives the cause of a stop.
     async fn write(
         destination: &Destination,
         life: &Life,

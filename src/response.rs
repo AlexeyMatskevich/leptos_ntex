@@ -410,7 +410,9 @@ impl PageBody {
 /// Renders a page of `app_fn` for `selection` into a reply whose body
 /// streams its HTML, with the parts of `res_options`, which it commits once
 /// the first chunk of the page was rendered or the life of the page stopped,
-/// and with the status that `status` makes of the status set there.
+/// and with the status that `status` makes of the status set there. When
+/// the life stops before that chunk, the reply is the refusal that
+/// [`Refusal::stopped`] gives for the cause of the stop, without those parts.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
 /// `leptos_integration_utils` 0.8.8 in a [`Life`] of `scope`. The

@@ -372,9 +372,9 @@ pub(crate) enum Asset {
     /// The lookup finds no file to serve at the path: [`look_up`] and
     /// [`open_asset`] say when.
     Missing,
-    /// What [`chosen_sibling`] gives for a file at the path whose `identity`
-    /// coding the request refuses and none of whose precompressed siblings
-    /// it chooses, when [`open_asset`] keeps it.
+    /// The request refuses the `identity` coding of the file at the path,
+    /// and none of its precompressed siblings is chosen:
+    /// [`chosen_sibling`] and [`open_asset`] say when.
     NotAcceptable,
     /// The lookup failed with this error.
     Failed(io::Error),
@@ -631,8 +631,8 @@ fn opened_for_response(entry: &crate::fs_boundary::Located) -> Result<Opened, Un
 pub(crate) enum FileRefusal {
     /// A precondition of the request fails.
     PreconditionFailed,
-    /// What [`respond`] gives for [`Decision::Unsatisfiable`], with the
-    /// length of the representation of the file, `size` bytes.
+    /// The decision for the request is [`Decision::Unsatisfiable`]; `size`
+    /// is the length of the representation of the file, in bytes.
     ///
     /// [`Decision::Unsatisfiable`]: crate::representation::Decision::Unsatisfiable
     RangeNotSatisfiable { size: u64 },

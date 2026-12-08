@@ -482,8 +482,9 @@ pub(crate) enum ScopeEnd {
     /// unwound, or after the runner of [`RequestRuntime`] returned the panic
     /// of its thread; a scope of [`ensure_scope`] whose thread's runner
     /// returned a panic or unwound, that was open when its thread
-    /// destroyed its thread-local values, or that [`close_left_scope`]
-    /// closed.
+    /// destroyed its thread-local values, or that was open under another
+    /// arbiter than the current one when ntex cleared the storage of its
+    /// thread, as [`close_left_scope`] says.
     Unwound,
 }
 

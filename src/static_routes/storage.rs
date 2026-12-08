@@ -650,8 +650,8 @@ pub(super) enum Publisher<'a> {
 /// publication step.
 ///
 /// An unlimited publisher is refused with
-/// [`StaticStorageError::BindingRequired`] when a directory above its site
-/// root carries a policy. A bound publisher is refused with
+/// [`StaticStorageError::BindingRequired`] when its site root or a directory
+/// above it carries a policy. A bound publisher is refused with
 /// [`StaticStorageError::PolicyMismatch`] when the record of its site root
 /// carries another policy, and with
 /// [`StaticStorageError::PolicyNotInstalled`] when [`installed_record`]
