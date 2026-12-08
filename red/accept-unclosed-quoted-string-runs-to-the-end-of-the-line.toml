@@ -1,0 +1,12 @@
+about = "a quoted string that an Accept field line does not close runs to the end of the line"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::when_a_quoted_string_is_not_closed_before_html::to_accepts_html",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_a_member_with_a_stray_quote_precedes_it_on_its_field_line::to_sets_302_for_each_of_the_480_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "            character => value.push(character),\n        }\n    }\n    None\n"
+replace = "            character => value.push(character),\n        }\n    }\n    Some((value, text.len()))\n"

@@ -1,0 +1,11 @@
+about = "redirect() reads the field lines of Accept joined with a comma as one line"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_a_member_with_a_stray_quote_is_on_the_field_line_before::to_sets_302_for_each_of_the_1040_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "                if http.headers().get_all(header::ACCEPT).any(|line| {\n                    accept_header_includes_html(&String::from_utf8_lossy(line.as_bytes()))\n                }) {\n"
+replace = "                if accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value)) {\n"

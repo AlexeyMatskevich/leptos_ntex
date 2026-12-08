@@ -10,6 +10,14 @@ pub(crate) fn text(value: &HeaderValue) -> Option<&str> {
         .filter(|text| text.is_ascii())
 }
 
+/// Whether `value` is a `token` of RFC 9110 §5.6.2.
+pub(crate) fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 #[cfg(test)]
 #[path = "field_specs.rs"]
 mod specs;

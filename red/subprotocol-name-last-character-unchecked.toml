@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
+file = "src/field.rs"
 find = "            .bytes()\n            .all(|b| b.is_ascii_alphanumeric()"
 replace = "            .bytes()\n            .take(value.len() - 1)\n            .all(|b| b.is_ascii_alphanumeric()"

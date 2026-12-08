@@ -1,0 +1,18 @@
+about = "the members of a field line of Accept end at every comma, inside a quoted string too"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::to_reads_a_comma_in_a_quoted_parameter_inside_the_html_range",
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::when_a_quoted_pair_escapes_a_quote_before_the_comma::to_reads_the_comma_inside_the_html_range",
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::when_html_stands_inside_a_quoted_parameter_of_another_range::to_does_not_accept_html",
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::when_a_quoted_pair_escapes_a_quote_before_html_inside_a_quoted_parameter::to_does_not_accept_html",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::to_sets_302_for_each_of_the_910_requests",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_a_member_with_a_stray_quote_is_on_the_field_line_before::to_sets_302_for_each_of_the_1040_requests",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_the_member_is_not_text_html::to_writes_serverfnredirect_for_each_of_the_1190_requests",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_the_member_is_not_text_html::when_the_weight_is_zero::to_writes_serverfnredirect_for_each_of_the_714_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    let mut rest = Some(line);\n    std::iter::from_fn(|| {\n        let (html, after) = names_html(rest?);\n        rest = after;\n        Some(html)\n    })\n    .any(|html| html)\n"
+replace = "    line.split(',').any(|member| names_html(member).0)\n"

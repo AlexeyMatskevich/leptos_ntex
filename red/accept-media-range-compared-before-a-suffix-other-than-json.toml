@@ -1,0 +1,11 @@
+about = "the media range of a member of an Accept field line with a nonempty suffix other than +json is compared with text/html up to its +"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_the_member_is_not_text_html::to_writes_serverfnredirect_for_each_of_the_1190_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    let html = text[..at]\n        .trim_matches([' ', '\\t'])\n        .eq_ignore_ascii_case(\"text/html\");\n"
+replace = "    let range = text[..at].trim_matches([' ', '\\t']);\n    let html = match range.split_once('+') {\n        Some((range, suffix)) if !suffix.is_empty() && suffix != \"json\" => range,\n        _ => range,\n    }\n    .eq_ignore_ascii_case(\"text/html\");\n"

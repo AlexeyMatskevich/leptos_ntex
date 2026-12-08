@@ -555,29 +555,115 @@ pub(crate) fn accept(headers: &HeaderMap) -> Option<Cow<'_, str>> {
     }))
 }
 
-/// Returns whether an `Accept` header value indicates the client will accept
-/// an HTML response — an ordinary browser navigation or a plain `<form>`
-/// submission, as opposed to a programmatic client expecting structured data.
-///
-/// Unlike a naive `contains("text/html")` check, each comma-separated media
-/// range is parsed with the `mime` crate and an explicit `q=0` refusal is
-/// honoured, so `text/html;q=0` (the client refusing HTML) and
-/// `application/x-text/html-fake` (an unrelated, unparseable range) are both
-/// correctly treated as *not* accepting HTML.
-pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
-    accept.split(',').any(|range| {
-        let Ok(media) = range.trim().parse::<mime::Mime>() else {
-            return false;
-        };
-        if media.type_() != mime::TEXT || media.subtype() != mime::HTML {
-            return false;
-        }
-        // A `q` in which `Qvalue::parse` reads no weight counts as no `q`.
-        match media.get_param("q") {
-            Some(q) => crate::config::Qvalue::parse(q.as_str()).is_none_or(|q| !q.refuses()),
-            None => true,
-        }
+/// Whether the field line `line` of `Accept` has a member that
+/// [`names_html`].
+pub(crate) fn accept_header_includes_html(line: &str) -> bool {
+    let mut rest = Some(line);
+    std::iter::from_fn(|| {
+        let (html, after) = names_html(rest?);
+        rest = after;
+        Some(html)
     })
+    .any(|html| html)
+}
+
+/// Whether the member of a field line of `Accept` at the start of `text` is
+/// the media range `text/html` in any case, with parameters of the grammar
+/// of RFC 9110 §5.6.6, whose first `q` parameter, if any, is not a weight of
+/// zero; and the text after the comma that ends the member, if any: the
+/// first comma outside the quoted strings of its parameters, or, where the
+/// member leaves that grammar, the first comma from that place on.
+fn names_html(text: &str) -> (bool, Option<&str>) {
+    let bytes = text.as_bytes();
+    let mut at = text.find([';', ',']).unwrap_or(text.len());
+    let html = text[..at]
+        .trim_matches([' ', '\t'])
+        .eq_ignore_ascii_case("text/html");
+    let mut weight = None;
+    while bytes.get(at) == Some(&b';') {
+        at = after_whitespace(text, at + 1);
+        if matches!(bytes.get(at), None | Some(b';' | b',')) {
+            continue;
+        }
+        match parameter(&text[at..]) {
+            Ok((name, value, length)) => {
+                if weight.is_none() && name.eq_ignore_ascii_case("q") {
+                    weight = Some(value);
+                }
+                at += length;
+            }
+            Err(error) => return (false, after_comma(text, at + error)),
+        }
+    }
+    // A `q` in which `Qvalue::parse` reads no weight counts as no `q`.
+    let html = html
+        && weight.is_none_or(|weight| {
+            crate::config::Qvalue::parse(&weight).is_none_or(|q| !q.refuses())
+        });
+    (html, after_comma(text, at))
+}
+
+/// The name and the value of the parameter at the start of `text`, a token,
+/// `=`, and a token or a quoted string, and the length of the parameter with
+/// the whitespace after it up to the `;` or `,` or end of `text` that follows;
+/// otherwise the place in `text` where it leaves that grammar.
+fn parameter(text: &str) -> Result<(&str, Cow<'_, str>, usize), usize> {
+    let name = token_length(text);
+    if name == 0 || text.as_bytes().get(name) != Some(&b'=') {
+        return Err(name);
+    }
+    let start = name + 1;
+    let (value, end) = if text[start..].starts_with('"') {
+        let (value, length) = quoted_string(&text[start..]).ok_or(start)?;
+        (Cow::Owned(value), start + length)
+    } else {
+        match token_length(&text[start..]) {
+            0 => return Err(start),
+            length => (Cow::Borrowed(&text[start..start + length]), start + length),
+        }
+    };
+    let end = after_whitespace(text, end);
+    match text.as_bytes().get(end) {
+        None | Some(b';' | b',') => Ok((&text[..name], value, end)),
+        Some(_) => Err(end),
+    }
+}
+
+/// The text of the quoted string of RFC 9110 §5.6.4 at the start of `text`,
+/// with each quoted pair replaced by the character that it escapes, and its
+/// length; `None` when `text` does not close it.
+fn quoted_string(text: &str) -> Option<(String, usize)> {
+    let mut value = String::new();
+    let mut characters = text.char_indices().skip(1);
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '\\' => value.push(characters.next()?.1),
+            '"' => return Some((value, at + 1)),
+            character => value.push(character),
+        }
+    }
+    None
+}
+
+/// The length of the longest prefix of `text` that is a token of RFC 9110
+/// §5.6.2.
+fn token_length(text: &str) -> usize {
+    text.char_indices()
+        .find(|&(at, character)| !crate::field::is_token(&text[at..at + character.len_utf8()]))
+        .map_or(text.len(), |(at, _)| at)
+}
+
+/// The place of the first character of `text` at or after `at` that is not
+/// a space or a horizontal tab.
+fn after_whitespace(text: &str, at: usize) -> usize {
+    text[at..]
+        .find(|character| character != ' ' && character != '\t')
+        .map_or(text.len(), |offset| at + offset)
+}
+
+/// The text after the first comma of `text` at or after `at`, if any.
+fn after_comma(text: &str, at: usize) -> Option<&str> {
+    text[at..].find(',').map(|offset| &text[at + offset + 1..])
 }
 
 /// What a call of [`redirect`] writes besides the `Location`, by its context
@@ -614,13 +700,19 @@ enum Redirection {
 ///   already has `Accept`, in any case, or `*` among its comma-separated
 ///   members;
 /// - the status `302 Found`, when the `Accept` of the request, read over
-///   each of its field lines and split at every comma, has a member that
-///   the `mime` crate parses as a media type of the type `text` and the
-///   subtype `html`, and that a weight of zero does not refuse; otherwise
-///   no status, and the field [`REDIRECT_HEADER`], `serverfnredirect`,
-///   with an empty value.
+///   each of its field lines, has a member whose media range is
+///   `text/html`, in any case, and that a weight of zero does not refuse;
+///   otherwise no status, and the field [`REDIRECT_HEADER`],
+///   `serverfnredirect`, with an empty value.
 ///
-/// `*/*` is not such a member, and a request without `Accept` has none.
+/// On each field line, a member whose parameters keep to the grammar of
+/// RFC 9110 §5.6.6 ends at the first comma outside the quoted strings that
+/// are their values, or at the end of the line; a member that leaves that
+/// grammar, as at a quote that its line does not close, has no media range
+/// and ends at the first comma from the place where it leaves the grammar,
+/// or at the end of the line.
+/// `text/html+json`, `text/*` and `*/*` are not `text/html`, and a request
+/// without `Accept` has no member.
 ///
 /// The sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give the responses that carry what a call wrote, and
@@ -651,7 +743,9 @@ pub fn redirect(path: &str) {
         let redirection = match use_context::<PageRender>() {
             Some(_) => req.with(|_| Redirection::Page),
             None => req.with(|http| {
-                if accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value)) {
+                if http.headers().get_all(header::ACCEPT).any(|line| {
+                    accept_header_includes_html(&String::from_utf8_lossy(line.as_bytes()))
+                }) {
                     Redirection::Html
                 } else {
                     Redirection::NotHtml
@@ -694,13 +788,8 @@ mod tests {
     use leptos::prelude::Owner;
     use lets_expect::lets_expect;
 
-    // ----- HTML-navigation heuristic: selected characteristic states ----
-    // Domain-walk of a type-poor `&str -> bool`: the media range parses or
-    // not, its type/subtype is text/html or not, the `q` weight is absent
-    // or zero (the spellings of a weight are the table of
-    // `response_specs.rs`), and HTML may appear among several
-    // comma-separated ranges. Every leaf below is the behaviour
-    // derived from this helper's navigation contract, not full content negotiation.
+    // Whether a field line of `Accept` names `text/html`; the leaves of the
+    // grammar of its members are in `response_specs.rs`.
     lets_expect! {
         expect(accept_header_includes_html(accept)) as html_acceptance {
             let accept = "text/html";

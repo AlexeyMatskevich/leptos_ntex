@@ -33,6 +33,7 @@ use crate::{
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
     entry::{Refusal, switching_fields},
+    field::is_token,
     owner::Stopped,
     response::ResponseOptions,
     server_fn::{
@@ -263,13 +264,6 @@ fn has_token(req: &HttpRequest, name: header::HeaderName, token: &str) -> bool {
                 .any(|part| part.trim().eq_ignore_ascii_case(token))
         })
     })
-}
-
-fn is_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// The subprotocols that the `Sec-WebSocket-Protocol` fields of `req`

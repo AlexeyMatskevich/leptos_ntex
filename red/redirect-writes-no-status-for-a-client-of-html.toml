@@ -1,0 +1,11 @@
+about = "redirect() outside a page writes no status for a request that accepts HTML"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_explicit_redirect::when_a_quoted_parameter_of_html_holds_a_comma::to_redirect_html_client",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "            Redirection::Page | Redirection::Html => res.set_status(StatusCode::FOUND),\n"
+replace = "            Redirection::Page => res.set_status(StatusCode::FOUND),\n            Redirection::Html => {}\n"

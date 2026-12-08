@@ -9,6 +9,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
+file = "src/field.rs"
 find = "b\"!#$%&'*+-.^_`|~\".contains(&b)"
 replace = "b\"!#$%&'*+-^_`|~\".contains(&b)"

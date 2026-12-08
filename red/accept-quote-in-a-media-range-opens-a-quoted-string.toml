@@ -1,0 +1,11 @@
+about = "a quote in the media range of a member of an Accept field line opens a quoted string in which a comma does not end the member"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_a_member_with_a_stray_quote_precedes_it_on_its_field_line::to_sets_302_for_each_of_the_480_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    let mut at = text.find([';', ',']).unwrap_or(text.len());\n"
+replace = "    let mut quoted = false;\n    let mut at = text\n        .char_indices()\n        .find(|&(_, character)| {\n            quoted ^= character == '\"';\n            !quoted && (character == ';' || character == ',')\n        })\n        .map_or(text.len(), |(at, _)| at);\n"

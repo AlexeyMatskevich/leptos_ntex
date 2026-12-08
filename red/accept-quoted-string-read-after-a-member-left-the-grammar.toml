@@ -1,0 +1,11 @@
+about = "a member of an Accept field line that left the grammar still ends only at a comma outside the quoted strings after that place"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_html_acceptance_by_the_grammar_of_accept::when_a_member_leaves_the_grammar_before_a_quoted_parameter_that_holds_html::to_accepts_html",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "            Err(error) => return (false, after_comma(text, at + error)),\n"
+replace = "            Err(error) => {\n                let mut at = at + error;\n                return (\n                    false,\n                    loop {\n                        match text[at..].find([',', '\"']).map(|offset| at + offset) {\n                            None => break None,\n                            Some(found) if bytes[found] == b',' => break Some(&text[found + 1..]),\n                            Some(found) => {\n                                at = found + quoted_string(&text[found..]).map_or(1, |(_, length)| length);\n                            }\n                        }\n                    },\n                );\n            }\n"
