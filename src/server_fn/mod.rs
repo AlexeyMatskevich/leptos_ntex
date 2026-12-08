@@ -38,9 +38,10 @@ pub use response::NtexServerResponse;
 /// the same arbiter as the request that triggered them instead of bouncing
 /// onto a separate thread pool.
 ///
-/// Installed automatically from [`generate_route_list`](crate::generate_route_list)
-/// and friends. Installation itself does not require a running arbiter;
-/// spawning a task on `ntex::rt` does require an active ntex runtime.
+/// The rustdoc of [`try_init_executor`](crate::try_init_executor) says what
+/// installs this executor, and when. Installation itself does not require a
+/// running arbiter; spawning a task on `ntex::rt` does require an active
+/// ntex runtime.
 ///
 /// A task that it spawns on `ntex::rt` is not tied to the request that
 /// spawned it and may run after the response of that request ended.

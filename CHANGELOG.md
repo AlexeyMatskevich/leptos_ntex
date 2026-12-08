@@ -504,6 +504,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead.
 - Name no ntex runtime in the rustdoc of `NtexExecutor`. In 0.8.0, it
   named compio, on which no test of the adapter runs.
+- Name in the rustdoc of `try_init_executor` each function of the adapter
+  that makes the installation attempt of the process, with the moment of the
+  attempt, and refer for access to a `Request` on another thread to the
+  rustdoc of `Request`; the rustdoc of `NtexExecutor` refers to it. In 0.8.0,
+  the rustdoc of `try_init_executor` named the rendering helpers and the
+  server-function handlers at their first run, and said that such access
+  panics.
 - Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the
   path that the Leptos router matches, and publish its page from
   `try_generate` in `blog/post.html`; the rustdoc of `NtexRouteListing::path`

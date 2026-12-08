@@ -1002,13 +1002,40 @@ where
     walk(app_fn, excluded_routes, || {})
 }
 
-/// Attempts to install the ntex-backed executor with [`any_spawner`].
+/// Attempts to install [`NtexExecutor`](crate::NtexExecutor), the executor
+/// of the adapter, with [`any_spawner`].
 ///
-/// Most apps never need to call this — every rendering helper and
-/// server-function handler in this crate performs the install lazily the
-/// first time it runs. Call this explicitly when the app mixes multiple
-/// runtimes (e.g. tokio + ntex, or two Leptos integrations) and you want
-/// to fail fast at startup rather than discover the conflict under load.
+/// The adapter makes one installation attempt per process, in whichever of
+/// the following comes first:
+///
+/// - a call of this function;
+/// - a route walk of one of the `generate_route_list*` functions, such as
+///   [`generate_route_list`], before the walk calls the application;
+/// - the building of a route whose handler runs application code, in the
+///   call that returns or registers the route and not at its first request:
+///   the route of one of the `render_app_*` functions, such as
+///   [`render_app_to_stream`](crate::render_app_to_stream), of
+///   [`handle_server_fns`](crate::handle_server_fns), of
+///   [`handle_server_fns_with_context`](crate::handle_server_fns_with_context),
+///   of [`file_and_error_handler`](crate::file_and_error_handler) or of
+///   [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
+///   and each route that a method of [`LeptosRoutes`](crate::LeptosRoutes),
+///   [`register_leptos_routes`](crate::register_leptos_routes),
+///   [`leptos_routes_service`](crate::leptos_routes_service) or
+///   [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context)
+///   builds for a server function or for the page of a listing;
+/// - a call of [`handle_response_inner`](crate::handle_response_inner),
+///   before the future that it returns is polled;
+/// - a call of [`get_server_fn_service`](crate::get_server_fn_service);
+/// - the first poll of the future that
+///   [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
+///   returns.
+///
+/// No other function of this crate makes the attempt,
+/// [`site_pkg_dir_service`](crate::site_pkg_dir_service) included. The
+/// attempts other than a call of this function are the lazy installations
+/// below. An application need not call this function; called before the
+/// others at startup, it makes the attempt itself and returns its outcome.
 ///
 /// Safe to call repeatedly: once this crate has installed its own
 /// executor, later calls return `Ok(())` without touching
@@ -1016,14 +1043,14 @@ where
 /// installation writes a warning about it only when it, and not a call of
 /// this function, made the one installation attempt of the process.
 ///
-/// # Errors
-///
-/// Returns [`ExecutorError`](any_spawner::ExecutorError)'s `AlreadySet` variant
-/// if an executor was installed outside this crate's initialization path.
-/// Async work uses whichever
-/// executor won the process-global installation. If it moves request work to
-/// another thread, access to [`Request`](crate::Request) panics and its final
-/// drop retains request state; see its thread-affinity contract.
+/// When another executor was installed first, the adapter does not replace
+/// it, and `any_spawner` hands the tasks spawned through it, such as those
+/// of `leptos::task::spawn`, to that executor and not to
+/// [`NtexExecutor`](crate::NtexExecutor). For a task that such an executor
+/// polls on a thread other than the one of a request, access to the
+/// [`Request`](crate::Request) of that request is access away from its
+/// origin thread, which the rustdoc of [`Request`](crate::Request) and of
+/// [`Request::with`](crate::Request::with) describes.
 ///
 /// A task that `any_spawner` hands to an executor other than
 /// [`NtexExecutor`](crate::NtexExecutor), polled by that executor outside the
@@ -1031,6 +1058,13 @@ where
 /// can run while a route walk of [`generate_route_list`] on another thread
 /// suppresses the loading of resources, and a resource that it creates then
 /// does not load.
+///
+/// # Errors
+///
+/// Returns the `AlreadySet` variant of
+/// [`ExecutorError`](any_spawner::ExecutorError) when the installation
+/// attempt of the process found an executor already installed with
+/// `any_spawner`; each later call then returns it as well.
 pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {
     crate::entry::install()
 }
