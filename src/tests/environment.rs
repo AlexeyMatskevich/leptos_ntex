@@ -5,8 +5,15 @@
 //! application of each row records what the probe finds in its
 //! `additional_context` callback, in its `app_fn` (the view of a page), and
 //! in the `prerender_params` of its static route.
+//!
+//! [`redirected`] observes which function the server redirect of a page is,
+//! by the response to a page that renders a `<Redirect/>` of the router.
 
-use crate::tests::support::{self, root::TempRoot};
+use crate::tests::support::{
+    self,
+    http::{Call, Snapshot, have_header, have_status},
+    root::TempRoot,
+};
 use crate::{LeptosRoutes, NtexRouteListing};
 use futures::{StreamExt, channel::mpsc};
 use leptos::config::LeptosOptions;
@@ -14,14 +21,14 @@ use leptos::prelude::*;
 use leptos_meta::ServerMetaContext;
 use leptos_router::{
     Method, SsrMode,
-    components::{Route, Router, Routes, ServerRedirectFunction},
+    components::{Redirect, Route, Router, Routes, ServerRedirectFunction},
     location::RequestUrl,
     path,
     static_routes::{StaticParamsMap, StaticRoute},
 };
 use lets_expect::lets_expect;
 use ntex::web::{App, test};
-use server_fn::ServerFnError;
+use server_fn::{ServerFnError, redirect::REDIRECT_HEADER};
 use std::sync::{Arc, Mutex};
 
 /// A context of the adapter that application code can see.
@@ -734,6 +741,47 @@ lets_expect! {
                     have(callback(0)) equal(Some(vec![Seen::Options, Seen::Req, Seen::Connection]))
                 }
             }
+        }
+    }
+}
+
+/// The application of [`redirected`]: the route `/page`, whose view is a
+/// `<Redirect/>` of the router to `/target`.
+fn redirecting_app() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/page") view=|| view! { <Redirect path="/target"/> } />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The response to a `GET /page` of [`redirecting_app`] under
+/// `leptos_routes`, with `Accept: text/html`.
+fn redirected() -> Snapshot {
+    support::runtime::run(|| async {
+        let listing = NtexRouteListing::new(
+            "/page".to_owned(),
+            SsrMode::OutOfOrder,
+            [Method::Get],
+            vec![],
+        );
+        let app =
+            test::init_service(App::new().leptos_routes(vec![listing], redirecting_app)).await;
+        support::http::call(&app, Call::get("/page").header("accept", "text/html")).await
+    })
+}
+
+// The server redirect of a page is `redirect`: the response to a request
+// with `Accept: text/html` is the one that the rustdoc of `redirect` gives
+// for such a request.
+lets_expect! {
+    expect(redirected()) as a_page_that_renders_a_redirect_of_the_router {
+        to answers_found_with_the_location {
+            have_status(302),
+            have_header("location", Some("/target")),
+            have_header(REDIRECT_HEADER, None)
         }
     }
 }

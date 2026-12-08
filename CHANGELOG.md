@@ -524,6 +524,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   said how an exclusion is written, and that of
   `generate_route_list_with_exclusions_and_ssg` named the private field
   `exclude`.
+- State in the rustdoc of `redirect` the condition of each write that it
+  makes to `ResponseOptions`, `Vary` among them, and that the adapter
+  provides it as the server redirect of each page that it renders. In
+  0.8.0, that rustdoc described the `Accept` rule for a server function and
+  did not name the server redirect of a page.
 - Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the
   path that the Leptos router matches, and publish its page from
   `try_generate` in `blog/post.html`; the rustdoc of `NtexRouteListing::path`

@@ -577,20 +577,39 @@ pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
     })
 }
 
-/// Redirects the browser from within a server function.
+/// Asks for a redirect to `path` through the [`ResponseOptions`] of the
+/// current reactive context.
 ///
-/// Depending on the `Accept` header on the current request the function
-/// either sets a `302 Found` (for plain `<form>` submissions) or emits a
-/// custom [`REDIRECT_HEADER`] that the Leptos client picks up to perform a
-/// client-side navigation while still letting the server fn return its
-/// payload. The `Location` header is set whenever `path` is a valid HTTP
-/// header value; a `path` carrying bytes that are illegal in a header value
-/// (CR, LF, NUL, other control bytes) is logged and ignored — no `Location`,
-/// no status change — rather than panicking.
+/// A call needs a [`Request`] and a [`ResponseOptions`] in that context. It
+/// writes to the options:
 ///
-/// Must be called while a [`Request`] and a [`ResponseOptions`] are present
-/// in the current reactive context — i.e. from inside a route handler or a
-/// server function.
+/// - `path` as their `Location`, in place of a `Location` set there;
+/// - `Accept` in their `Vary`, unless an ASCII line of `Vary` set there
+///   already has `Accept`, in any case, or `*` among its comma-separated
+///   members;
+/// - the status `302 Found`, when the `Accept` of the request, read over
+///   each of its field lines and split at every comma, has a member that
+///   the `mime` crate parses as a media type of the type `text` and the
+///   subtype `html`, and that a weight of zero does not refuse; otherwise
+///   no status, and the field [`REDIRECT_HEADER`], `serverfnredirect`,
+///   with an empty value.
+///
+/// `*/*` is not such a member, and a request without `Accept` has none.
+///
+/// The adapter provides this function to each page that it renders as the
+/// server redirect of `leptos_router`, the function of its
+/// [`provide_server_redirect`](leptos_router::components::provide_server_redirect).
+///
+/// The sections "Status" and "Header fields" of the rustdoc of
+/// [`ResponseOptions`] give the responses that carry what a call wrote, and
+/// its section "Commit" what becomes of a call once the adapter took the
+/// options.
+///
+/// A call reports a warning and writes nothing when the context lacks the
+/// [`Request`] or the [`ResponseOptions`], when `path` is not a valid value
+/// of a header field, as with a line break in it, or when
+/// [`Request::with`] returns an error for the request, as the section
+/// "Errors" of its rustdoc gives.
 pub fn redirect(path: &str) {
     if let (Some(req), Some(res)) = (use_context::<Request>(), use_context::<ResponseOptions>()) {
         // The path is app-controlled (e.g. `<Redirect>` or a `?next=`
