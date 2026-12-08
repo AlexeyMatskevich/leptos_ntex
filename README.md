@@ -762,9 +762,8 @@ arbitrary memory allocations made by application rendering. Cached reads do not
 scan storage. Managed publications take an exclusive root lock and wait for one
 another, and a publication generation in the control record tells cooperating
 processes when their cached inventory is stale. Installing a policy does not
-wait for the root control file while another holder has it and returns `Busy`
-instead. The render permit remains held until blocking I/O actually ends, even
-after request cancellation.
+wait for the root control file while another holder has it. The render permit
+remains held until blocking I/O actually ends, even after request cancellation.
 Unlimited publishers use the same root control file, without the inventory
 scan, and refuse writing into a managed root unless they bind its policy.
 
@@ -773,7 +772,8 @@ The adapter takes each lock on a lock file of static pages, that is on the
 page and on the `.leptos-static-publish.lock` of the directory of a page, with
 a wait and without a time limit, with two exceptions: `StaticRoutePolicy::open`
 does not wait for the `.leptos-static-policy.lock` of the root that it
-installs a policy in, and returns `Busy` while another holder has that lock;
+installs a policy in, and can refuse the installation before it looks at
+that lock (the section "Errors" of its rustdoc gives what it returns);
 and the locks that the rustdoc of `FileLock` in `src/fs_boundary.rs` names
 are refused at once.
 The `.leptos-static-policy.lock` of a directory above the site root or under

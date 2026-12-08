@@ -291,6 +291,13 @@ impl StaticRoutePolicy {
     /// installation did not complete: its blocking task panicked or its thread
     /// pool stopped` when a panic unwinds out of the installation, inside a
     /// running ntex System and where no ntex System runs.
+    ///
+    /// The installation does not wait for the `.leptos-static-policy.lock` of
+    /// the site root: when it comes to take that lock while another holder
+    /// has it, the error of the storage is [`StaticStorageError::Busy`]. It
+    /// comes to that lock only after it has found no such runtime, so
+    /// `AlreadyStarted` is returned whether or not another holder has the
+    /// lock, and so is the error of a step that precedes the lock.
     pub async fn open(
         root: impl AsRef<Path>,
         storage: StaticStorageLimits,
