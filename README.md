@@ -928,9 +928,10 @@ switching the crate name and the `server = ...` backend:
 | `actix-web` types (`HttpRequest`, `HttpResponse`) | `ntex::web::HttpRequest`, `ntex::web::HttpResponse` |
 | `actix-files::Files` | `ntex-files::NamedFile` behind `site_pkg_dir_service` / `file_and_error_handler` |
 
-A detailed port log is kept in
 [`ACTIX_TO_NTEX_NOTES.md`](https://github.com/AlexeyMatskevich/leptos_ntex/blob/master/ACTIX_TO_NTEX_NOTES.md)
-in the repository.
+in the repository maps the API of `leptos_actix` and `leptos_axum` to this
+crate, compares this crate with the releases of them that it names, and names,
+for the topics that it lists, where the behaviour of this crate is documented.
 
 ## License
 

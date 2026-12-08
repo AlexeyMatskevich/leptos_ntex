@@ -1,17 +1,15 @@
 # leptos_actix → leptos_ntex
 
-This document describes what this adapter changes relative to
-`leptos_actix`, and why. It is aimed at readers who already know the
-actix integration and want to understand the ntex-specific pieces.
-
-Baseline: `integrations/actix/src/lib.rs` from the `leptos` repository.
-Several additions are lifted from `integrations/axum/src/lib.rs` when
-axum solves a problem more cleanly than actix does.
+This file is for readers who know `leptos_actix` or `leptos_axum` and port an
+application to ntex. It maps their API to this crate, says what ntex made
+different, compares this crate with them and names, for the topics of its last
+table, where the behaviour of this crate is documented. The comparisons are
+with `leptos_actix` 0.8.8 and `leptos_axum` 0.8.10, called the reference
+adapters below.
 
 ## Ported from actix
 
-Core public API mirrors `leptos_actix` so that porting an existing
-actix app is close to a crate-rename:
+Items of this crate with the name of an item of `leptos_actix`, on ntex types:
 
 - `ResponseParts`, `ResponseOptions`, `Request`, `redirect()`
 - `handle_server_fns()` / `handle_server_fns_with_context()`
@@ -25,65 +23,29 @@ actix app is close to a crate-rename:
 - `extract()` helper (for ntex extractors that operate on the request
   head)
 
-Not a 1:1 copy — ntex-specific additions listed below have no actix
-or axum counterpart.
-
-Crate-root attributes match too: `#![forbid(unsafe_code)]`,
-`#![deny(missing_docs)]`, doc comments on every public item.
-
 ## Borrowed from axum
 
-Places where the axum integration has a better primitive than actix
-does; all of them adapted to ntex types:
+Items of this crate with the name of an item of `leptos_axum` that
+`leptos_actix` does not have, on ntex types:
 
-- **`file_and_error_handler` / `file_and_error_handler_with_context`.** A route
-  that serves a file from `options.site_root`, renders the shell or answers
-  otherwise, as the documentation of `file_and_error_handler_with_context`
-  gives for each request; the
-  documentation of `file_and_error_handler` names the methods that it takes. Serves the hit path with
-  `ntex_files::NamedFile`; the sections "Status" and "Header fields" of the
-  rustdoc of `ResponseOptions` say what the context of
-  `file_and_error_handler_with_context` changes in that response. Actix's SSR
-  integration doesn't ship an equivalent helper.
-- **`site_pkg_dir_service(options)`.** Ready-to-use ntex scope for
-  `options.site_pkg_dir` under `options.site_root`, analogous to
-  axum's `ServeDir` wrapper. Both this helper and the catch-all
-  `file_and_error_handler` look for adjacent `.br` / `.gz` variants as the
-  rustdoc of `site_pkg_dir_service` gives, while delegating the streaming of
-  the bytes to `ntex-files`. The adapter evaluates the conditional and range
-  header fields and gives `ETag` and `Last-Modified`.
-- **`PinnedHtmlStream`.** Public type alias
-  `Pin<Box<dyn Stream<Item = io::Result<NBytes>> + Send>>`.
+- **`file_and_error_handler` / `file_and_error_handler_with_context`.** A
+  catch-all route; the section "Methods" of the rustdoc of
+  `file_and_error_handler_with_context` gives to which request it answers
+  with a file, to which with the shell and to which otherwise.
+- **`site_pkg_dir_service(options)`.** An ntex scope that serves
+  `options.site_pkg_dir` under `options.site_root`.
+- **`PinnedHtmlStream`.** The type of a stream of HTML bytes.
 - **`extract_with_state(&state)`.** Runs an ntex extractor with an
-  application state that the application passes, as the helper of the same
-  name in `leptos_axum` does; `extract` runs its extractor with the state
-  `()`.
-- **`generate_request_and_parts(req, payload) -> Result<(NtexRequest,
-  HttpRequest), RequestAccessError>`.** Symmetric to the axum helper for decomposing a
-  request into its server-fn form plus a cloned head.
-- **`handle_response_inner(...)`.** Public low-level entry point for
-  running the SSR pipeline on a single request (returns
-  `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
-  where leptos_axum returns a `PinnedFuture`), so it can be embedded in
+  application state that the application passes; `extract` runs its
+  extractor with the state `()`.
+- **`generate_request_and_parts(req, payload)`.** Splits a request into its
+  server-fn form and a clone of its `HttpRequest`.
+- **`handle_response_inner(...)`.** Runs the SSR pipeline on one request, for
   custom route handlers.
-- **Filesystem I/O on the static path.** Lookup, digest verification and
-  publication run on `ntex::rt::spawn_blocking`; ntex-files streams file contents
-  through its blocking executor.
-  Open directory capabilities anchor lookup and
-  publication. A temporary file is named after the file it replaces and is
-  created exclusively while its publisher holds the scratch lock of the page;
-  a later publication of the page removes a temporary file of that page that a
-  publisher left when its process ended. Static HTML and durable response
-  metadata use a digest and an advisory lock shared by cooperating processes.
-  Each file replacement is atomic, but the pair is not a power-loss
-  transaction: an interrupted pair with a mismatching digest is rejected until
-  regeneration. Identical old/new HTML bytes can match new metadata even before
-  the HTML replacement.
 
 ## Original to this crate
 
-The public API of this crate that has no counterpart in either `leptos_actix` or
-`leptos_axum` includes:
+Some of the public items of this crate that neither reference adapter has:
 
 - **`register_leptos_routes(cfg, ...)`.**  Free-function shortcut for
   `LeptosRoutes` that avoids repeating the bounds of
@@ -113,12 +75,10 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
   runtimes and want to fail fast at startup.
 - **`StaticRoutePolicy`.** Opt-in limits for one static site root, built from
   `StaticStorageLimits` and `StaticWorkLimits`, which `configure_generator`
-  binds to the runtime of a generator; "Optional static admission" below
-  describes them.
+  binds to the runtime of a generator; its rustdoc describes them.
 - **`RequestScope` and `RequestRuntime`.**  The scope that owns the native
   requests of a thread for a bounded lifetime, and the optional ntex runner that
-  adds such a scope to a runtime backend; "Managed request lifetime" below
-  describes them.
+  adds such a scope to a runtime backend; their rustdoc describes them.
 
 ## What had to change for ntex
 
@@ -130,7 +90,7 @@ not stylistic:
   `HttpServer::new(...).run().await` → `ntex::web::server(...)` with
   an async factory.
 - **Application state and verbose bounds on `LeptosRoutes for App<...>`.**
-  Actix has a tighter `App<T>` type; ntex 4.8 parametrises it as
+  ntex 4.8 parametrises the application as
   `App<St: State, In, Out, M, F>`, where `St` is the one state type of the
   application and its `State::Error` selects the error domain of the
   application. The functions of the adapter that build a route take the
@@ -143,38 +103,28 @@ not stylistic:
   values.
 - **`HttpRequest` / `HttpResponse` are `!Send`.** This drives most of
   the adapter's plumbing:
-  - `Request` stores a transferable token; a local `RequestScope` owns the native request.
+  - `Request` stores a transferable token; a local `RequestScope` owns the
+    native request, and `Request::with` reads it in a callback. The rustdoc
+    of `RequestScope` gives the lifetime of the native request.
   - `NtexRequest` and `NtexServerResponse` hold a handle to a value of the
     request scope, as `Request` does.
   - `handle_response_inner()` returns a future that is not `Send`.
-- **Managed request lifetime.** Inside a running ntex System the adapter opens
-  a local request scope on a thread itself, as the rustdoc of `RequestScope`
-  says; `RequestRuntime<DefaultRuntime>` opens one outside each worker's runtime
-  execution instead. Origin final-token drops release entries immediately;
-  foreign drops wake the runtime of `RequestRuntime` to collect retired
-  entries, and the adapter collects those of its own scope when it next uses
-  that scope. Closing a scope
-  invalidates its tokens even if a backend retains pending tasks; the rustdoc of
-  `RequestScope` says which closes leave its remaining native handles instead
-  of releasing them. The scope of `RequestRuntime` does not rely on TLS
-  destructor order or a keeper task being destroyed.
-  Callback access replaces `Deref`/`DerefMut`, and constructing request contexts
-  requires a live scope. This is an intentional public compatibility change;
-  the README explains access migration. A manually managed scope
-  needs explicit collection of foreign retirements while it remains open.
-  Native clones deliberately extracted by the application retain their own
-  origin-thread lifetime requirements.
 - **Executor bridge.** `NtexExecutor` is the `any_spawner::CustomExecutor` of
   the adapter: its rustdoc describes it, the rustdoc of `try_init_executor`
   says what installing it returns, and the section "Runtime and context" of
   the README says what the installation does not check.
+- **HEAD.** A route of ntex 4.8 that `web::get()` builds takes only `GET`, so
+  the adapter registers the route of a `GET` listing for `GET` and `HEAD`.
+- **Server-fn mount.** Mount `handle_server_fns()` /
+  `handle_server_fns_with_context()` at the tail pattern `/api/{tail}*`. In
+  ntex-router 2.3, a tail segment matches the rest of the path, `/` included,
+  and a dynamic segment with a custom regular expression, such as
+  `{tail:.*}`, is not a tail segment.
 
-## State threading
+### State threading
 
-Like axum, which attaches a single type parameter `S` to the whole
-`Router`, ntex 4.8 gives an `App` one application state type `St: State`,
-which handlers registered with `Route::to_with_state` receive, and filters,
-middleware and services through their service context. Typed values are
+ntex 4.8 gives an `App` one application state type `St: State`, which
+handlers registered with `Route::to_with_state` receive. Typed values are
 kept apart from `St`: `WebAppConfig::set_value` stores one value per type,
 and `HttpRequest::app_value` reads it. `ntex::web::types` has no `State`
 extractor. The adapter reads `LeptosOptions`, `LeptosServerFnConfig` and
@@ -193,285 +143,65 @@ three idioms:
 - **Propagating state into SSR components:** via
   `leptos_routes_with_context`, the user supplies an
   `additional_context` closure that calls
-  `provide_context(state.clone())`. Identical to actix.
+  `provide_context(state.clone())`.
 
-## HEAD routing (RFC 9110 §9.3.2)
+## Compared with the reference adapters
 
-Dynamic and statically pre-rendered routes for GET also take HEAD and
-answer it with the GET handler. The section "Streaming and connection
-lifetime" of [README.md](README.md) says what becomes of the body of that
-response. The response describes the selected representation without sending its
-body. File responses ignore `Range` on HEAD, as required by RFC 9110 §14.2:
-a HEAD can therefore return the full representation's `200` and metadata where
-the corresponding ranged GET returns `206` and `Content-Range`. This is not a
-promise of byte-for-byte identical GET and HEAD headers.
-
-A HEAD to a path that no service takes goes where any request that no
-service takes goes, as the section "Recommended ntex wiring" of
-[README.md](README.md) says.
-
-## Server-fn dispatch
-
-`handle_server_fns()` / `handle_server_fns_with_context()` mount at a single
-wildcard route and look the target up in the registry of server functions per
-request. Mount it at the ntex tail pattern `/api/{tail}*` — **not** actix's
-`/api/{tail:.*}`, which matches only a single segment in ntex-router and would
-404 any server-fn endpoint containing a slash. Useful for prefix-style mounting
-and migration from the actix shape. The rustdoc of `LeptosRoutes` gives how the
-route that `LeptosRoutes::leptos_routes*` and `register_leptos_routes` register
-for the path of a server function relates to this route.
-
-The redirect that `server_fn` gives an HTML form post is settled inside
-the service of the function, in a service that sits directly around the
-function and inside its middleware; the section "Form redirect" of the
-rustdoc of `get_server_fn_service` gives the rule. The service leaves a
-`Location` that a server-fn middleware sets as it is. `leptos_axum` 0.8.10 and
-`leptos_actix` 0.8.8 answer a request whose `Accept` contains
-`text/html` and that carries a `Referer` with a `302` to that `Referer`
-when the response of the service has no `Location`; the handlers of this
-crate do not.
-
-## Payload limits and 413
-
-`server_fn` 0.8 has no dedicated "request too large" error variant, so
-translating overflow into a proper `413 Payload Too Large` needs a
-crate-specific path:
-
-- Tunables live in `LeptosServerFnConfig` (register it as a value of the
-  `WebAppConfig` of the application). Defaults: `payload_limit = 2 MiB`,
-  `ws_channel_buffer = 2048`, `ws_subprotocol = None`.
-- **Preflight.** If the request declares `Content-Length` and it
-  exceeds the limit, the handler returns 413 without reading any of
-  the body.
-- **Streaming / chunked overflow.** The body reader of `NtexRequest`, which
-  `try_into_bytes`, `try_into_string` and `try_into_stream` use, enforces the
-  limit as bytes arrive. On overflow it stashes a request-scoped
-  `PayloadTooLarge` marker into `req.extensions_mut()` and surfaces the
-  underlying error as
-  `ServerFnErrorErr::Args` (semantically "error reading arguments
-  from the request"). The outer handler observes the marker after the
-  `server_fn` pipeline returns and rewrites the response to 413 with
-  a human-readable body that states the limit. A lazy streaming input may be
-  read only after the function returned its response. Such a later error stays
-  a body error even before the first response bytes reach the client. Once the
-  response has committed, its status cannot be replaced. A propagated body error aborts
-  an HTTP/1 connection; HTTP/2 retains ntex's native stream-error handling.
-  Unconditional 413 would require buffering before dispatch and
-  would change streaming and duplex behavior.
+| This crate | The reference adapters |
+|---|---|
+| `StaticRouteGenerator` has no `generate`; `try_generate` returns its report or its failures. | `StaticRouteGenerator::generate` returns `()`. |
+| The feature `islands-router` enables `leptos/islands-router`, which in `leptos` 0.8.20 enables `tachys/mark_branches`, and `tachys/islands`. | The feature `islands-router` enables only `tachys/islands`. |
+| `render_app_to_stream_with_context_and_replace_blocks` builds the same route for either value of `replace_blocks`. | `render_app_to_stream_with_context_and_replace_blocks` discards `replace_blocks` (`_ = replace_blocks;`). |
+| Static generation does not write a render whose status is `4xx` or `5xx`. | Static generation gives `leptos_router` the function `was_404`, which is true only for the status `404`. |
+| `excluded_routes` do not narrow the `StaticRouteGenerator` of `generate_route_list_with_exclusions_and_ssg`. | `generate_route_list_with_exclusions_and_ssg_and_context` builds its `StaticRouteGenerator` before it removes the excluded listings, so the exclusions do not narrow it either. |
+| `generate_request_and_parts` takes an `HttpRequest` and a `Payload` and returns `Result<(NtexRequest, HttpRequest), RequestAccessError>`. | `generate_request_and_parts` of `leptos_axum` takes a `Request<Body>` and returns `(Request<Body>, Parts)`; `leptos_actix` has no such function. |
+| `PinnedHtmlStream` is `Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>`, with the `Bytes` of ntex. | `leptos_axum` has an alias of the same name and form; `leptos_actix` has none. |
+| `handle_response_inner` returns `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`. | `handle_response_inner` of `leptos_axum` returns a `PinnedFuture<Response<Body>>`, which is `Send`; `leptos_actix` has no such function. |
+| `site_pkg_dir_service` is an ntex scope for `options.site_pkg_dir`; its rustdoc gives the requests for which the adapter looks for a `.br` or `.gz` sibling of a file. | `site_pkg_dir_service` of `leptos_axum` returns a `ServeDir` of `tower_http` for `options.site_root` with `precompressed_gzip()` and `precompressed_br()`; `leptos_actix` has neither it nor `file_and_error_handler`. |
+| The arm of the route registration for an `SsrMode` that has no route builder, which no mode of `leptos_router` 0.8.15 reaches, reports an error and registers a route that answers `500`. | The same arm of `leptos_routes_with_context` is `_ => unreachable!()`. |
+| After the service of a server function returns, its handler does not set a `Location` from the `Referer` of the request; the section "Form redirect" of the rustdoc of `get_server_fn_service` gives what the service does with the `Location` of a form post. | `handle_server_fns_with_context` sets the status `302` and the `Referer` of the request as `Location` on the response of the service when `HeaderValue::to_str` gives the first `Accept` field of the request as a string that contains `text/html`, the request has a `Referer` and the response of the service has no `Location`. |
+| The route of a `GET` listing answers `HEAD` with the handler of `GET`. | `leptos_routes_with_context` of `LeptosRoutes for actix_web::App` in `leptos_actix` registers `web::head().to(HttpResponse::Ok)` on the path of each listing that is neither excluded nor static; the impl for `&mut ServiceConfig` does not. |
+| `Request` gives the native request to the callback of `Request::with` and does not implement `Deref`. | `Request` of `leptos_actix` implements `Deref` and `DerefMut` to `HttpRequest`; `leptos_axum` has no `Request` type and provides the `Parts` of the request as a context. |
+| The section "Static routes and deployment" of the README gives the path that the Leptos router of a page reads and the requests for which no page is rendered. | `leptos_actix` builds the URL of the `RequestUrl` context from `HttpRequest::path` and the query string (`leptos_corrected_path`); `handle_response_inner` of `leptos_axum` builds it from the `path_and_query` of the URI of the request. |
+| A static route answers `/x/index` with `404` without rendering it, and `try_generate` lists such a path among its failures; the page of `/x/` is stored in `x/index.html`. | `static_path` adds `index` to a path that ends with `/`, so `/x/` and `/x/index` name one file, and refuses neither. |
+| A static route renders a page only when the path that ntex hands to it is in the canonical spelling, which the section "Static routes and deployment" of the README gives, and answers a path in another spelling with `404`. | `handle_static_route` passes `req.uri().path()` unchanged to `static_path` and to `ResolvedStaticPath::new`. |
 
 ## WebSocket bridge
 
-`NtexRequest::try_into_websocket` checks the handshake and gives `server_fn`
-its incoming stream, outgoing sink and a response that carries the prepared
-upgrade. When the connection switches protocols, the outermost
+`try_into_websocket` of `NtexRequest` checks the handshake and gives
+`server_fn` its incoming stream, outgoing sink and a response that carries
+the prepared upgrade. When the connection switches protocols, the outermost
 server-function service of the request takes it with `take_io` and writes the
 `101`, built with ntex's public handshake builder, after the function and its
-middleware have returned; the rustdoc of `NtexRequest::try_into_websocket`
-states which response decides. The axum and actix requests of `server_fn`
-0.8.13 return their upgrade as the response of the handler as well, so the
-function runs before the `101` there too. `ntex::ws::Codec` checks the
-frames of the client, with `payload_limit` as its message limit, the larger
-of `payload_limit` and 125 bytes as its frame limit, and its check of UTF-8
-on.
+middleware have returned.
 
 One pump polls both directions, and ntex IO wakes it when it reads the end
 of the stream of the client and at a failure of the transport. It owns
 one incoming sender and polls transport flushing before taking another outgoing
-message; the rustdoc of `NtexRequest::try_into_websocket` states when it reads
-the client. This avoids both per-frame pending tasks and an ever-growing encoded
-output buffer. Channel
-capacity is a message count plus futures' sender reservations; fragment
-assembly, the incoming message that the pump holds for the input channel, one
-current output message, ntex watermarks and OS buffers are extra.
-Application-created sender clones and arbitrarily large outgoing messages are
-not bounded by the incoming message limit.
-
-Fragment assembly is private to the pump. Text is validated as its fragments
-arrive, and a Unicode scalar may span fragments. The rustdoc of
-`NtexRequest::try_into_websocket` states the close code of a frame that the
-exchange of a connection refuses, what a connection reads and sends after its
-exchange ends, and what it gives the input stream of the function then and how
-long it waits for the function. A blocked input or transport can delay
-a control frame behind queued data; the adapter does not create another
-unbounded control queue to bypass backpressure.
-
-The rustdoc of `NtexRequest::try_into_websocket` states when the end of the
-stream of the client or a disconnect drops the future of the function and its
-middleware. The rustdoc of
-`NtexServerFnBackend` states when tasks spawned through `Server::spawn` in an
-adapter dispatch are cancelled, and that detecting a transport disconnect can be
-delayed while the input of the function stays full. The adapter currently has no
-inactivity deadline that ends such a connection. The rustdoc of
-`NtexExecutor` states how long the reactive scope of the dispatch exists; when
-it ends, it is cleaned up even if application code retained an Owner clone.
-Direct callers of `Req::try_into_websocket` own their own spawned application
-tasks and must manage them themselves.
+message. This avoids both per-frame pending tasks and an ever-growing encoded
+output buffer. Fragment assembly is private to the pump. A blocked input or
+transport can delay a control frame behind queued data; the adapter does not
+create another unbounded control queue to bypass backpressure.
 
 What a handshake must satisfy, in the order it is checked, and the protocol
 version it accepts are declared once, by `Requirement` and
 `SUPPORTED_VERSION` in `src/server_fn/websocket.rs`, and the reason phrase of
-the refusal of each requirement by `Requirement::reason`. The configured
-subprotocol is echoed only when offered.
+the refusal of each requirement by `Requirement::reason`.
 
-Origin policy, authentication and CSRF checks can run in middleware or in the
-function: the WebSocket server-function body executes before the 101 response.
-The rustdoc of `NtexRequest::try_into_websocket` states when the service of the
-function switches the connection and which header fields go with the 101.
+## Where behaviour is documented
 
-## File serving and static publication
-
-The segments of a request path by which the adapter names a file are decoded
-once and reject `..`, hidden names, separators and control characters;
-`.well-known` is allowed only as the directory in the first segment below the
-site root. The actual opens are relative to directory capabilities:
-canonicalization alone is not an authorization check across a concurrent path
-replacement. On Unix, a file is opened nonblocking and accepted only when the
-opened descriptor is a regular file, and the path that a symlink below the site
-root stands for is read from the status of names and the contents of links,
-so a FIFO at the requested name or behind a symlink does not park a blocking
-worker.
-
-The adapter, not `NamedFile`, evaluates the conditional and range fields of a
-request for a stored file; the rustdoc of `decide` in `src/representation.rs`
-gives the rules.
-Asset serving, the files of `file_and_error_handler` and generated static
-routes serve a stored file through one function, so repeated validators are
-handled consistently by all three; the first two also negotiate the encoding.
-Identity rejection can yield 406; the rustdoc of `site_pkg_dir_service` gives
-the `Vary` of the negotiated file responses and of that 406.
-
-Generated HTML is accompanied by hidden digest/status/header metadata. Readers
-use the publication lock when present. If it is absent, they verify a pinned
-snapshot and check again for a newly created lock before accepting the result;
-a new lock requires reopening the pair under its shared lock. Writers create
-the lock before publishing and never delete it. Deploy HTML and metadata
-together; immutable/read-only deployment need not include the lock files.
-The digest binds metadata to HTML bytes, not to an inode generation. Preparation
-uses 32 lock buckets per physical directory to retain one active metadata
-serialization buffer and temporary pair per bucket. SHA happens before that
-lock. A separate `.leptos-static-publish.lock` coordinates the commit within
-each physical parent, including case and Unicode aliases that can choose
-different preparation buckets. Its exclusive section covers metadata destination
-selection, both replacements and directory synchronization; hashing and staging
-are already complete. Readers hold the shared publication lock only while
-opening both files and validate the pinned contents after releasing it.
-Legacy HTML without metadata keeps plain-file behavior.
-The section "Static routes and deployment" of [README.md](README.md) gives
-the directory through which the file routes and static routes read their
-files.
-`NamedFile` receives the original request when it carries none of
-`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` and
-`Range`, and otherwise a request whose only header field is the range that
-the adapter selected, or a request without header fields when the adapter
-selected no range.
-
-On-demand work and regeneration are owned by the route listing's shared runtime.
-A persisted HTML hit does not recreate a regeneration callback or its reactive
-Owner after restart. Call `try_generate` in the serving process at startup to
-resume the regeneration of the pages for which its rustdoc says it installs
-regeneration subscriptions; running a generator in a separate pre-build process
-does not move its live subscriptions into the server.
-The `isr_startup` example shows both startup paths. Skipping startup generation
-does not disable on-demand rendering for a missing or inconsistent artifact;
-read-only deployment requires complete artifacts and filesystem permissions.
-Concurrent misses share generation; cancellation of the last waiter can cancel
-unused pending work. Under `RequestRuntime`, a regeneration stream that ends
-at its first poll is dropped before the reactive Owner of the render of its
-page is cleaned up, also when another regeneration function of that page
-panics. The rustdoc of
-`RequestScope` says when the close of the scope that owns the generation
-cleans up that Owner, and when that close drops the streams that wait then.
-Default path cardinality and disk usage
-remain unlimited; applications
-can opt into `StaticRoutePolicy` for named storage and process work budgets.
-Static responses are shared
-representations, including their captured headers, and must not contain
-request-specific private data or nonce values.
-
-Response-body I/O errors preserve their original error and terminate an HTTP/1
-connection, so the client sees a reset and not the orderly close with which
-ntex 4.8 also ends a whole body that the close of the connection delimits.
-HTTP/2 retains ntex's native stream-error handling.
-
-## Feature flags
-
-```toml
-[features]
-default = []
-cookie = ["ntex/cookie"]
-tracing = ["dep:tracing"]
-islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
-```
-
-- `cookie` enables ntex's cookie support (`ntex/cookie`), giving
-  `HttpRequest::cookie(...)` for cookie-reading `FromRequest` extractors.
-  Required to build `examples/auth_extractor.rs`.
-- `tracing` adds the `tracing` dependency and compiles the code that the
-  sources condition on `feature = "tracing"`, including code that opens
-  `tracing` spans and records `tracing` events; the code under
-  `cfg(not(feature = "tracing"))` is compiled only without it. Where the
-  diagnostics of the adapter go is said by the header of `src/diag.rs`.
-- `islands-router` switches the stream builders to the
-  `*_branching()` variants and activates header-based
-  island-navigation detection. It forwards to `leptos/islands-router`,
-  which in `leptos` 0.8.20 enables `tachys/mark_branches`, and enables
-  `tachys/islands`.
-  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable only
-  `tachys/islands` under their `islands-router` feature.
-
-## Known remaining divergences
-
-- `LeptosRoutes for App<...>` carries more verbose type bounds than
-  actix; the `register_leptos_routes(cfg, ...)` shortcut is the
-  ergonomic escape hatch.
-- The managed `Request` context uses scoped callback access instead of the
-  native request's `Deref` API. Inside a running ntex System the adapter manages
-  that lifetime and retirement collection itself, and `RequestRuntime` is
-  optional; manual scopes cover threads without a System.
-- `leptos_server` 0.8.7 keeps the flag that suppresses the loading of
-  resources during a route walk in one static of the process. The rustdoc of
-  `generate_route_list` says which calls, polls and destructions of
-  application code that this adapter makes a walk of the
-  `generate_route_list*` functions does not overlap.
-- The `replace_blocks` argument on
-  `render_app_to_stream_with_context_and_replace_blocks` is accepted
-  for API parity with `leptos_actix` / `leptos_axum` but is currently
-  a no-op — the Leptos HTML-stream APIs don't yet expose a toggle
-  for retrojecting blocking `<Suspense/>` fragments into the initial
-  payload. This means
-  `SsrMode::PartiallyBlocked` produces the same stream as
-  `SsrMode::OutOfOrder` across all three integrations today.
-- `StaticRouteGenerator` has no `generate` method: static generation runs
-  through `try_generate`, which returns its report or its failures, where
-  `generate` of `leptos_actix` 0.8.8 and `leptos_axum` 0.8.9 returns `()`.
-- The section Static routes and deployment of [README.md](README.md) gives
-  the path that the Leptos router of a page reads in the routes that render a
-  page for each request, and names requests for which these routes render
-  no page. `leptos_actix` 0.8.8 hands the Leptos router the path of the request
-  as it was spelled.
-- Static page paths: a static route answers a path whose last segment is
-  `index`, a path with a segment ending in `.html` before its last segment,
-  and a path with an empty segment before its last segment with 404 without
-  rendering, and `try_generate` returns such a resolved path among its
-  failures without publishing it. `leptos_actix` 0.8.8 names the file of such
-  a path without refusing it and stores the page of `/x/index` in
-  `x/index.html`, the file of `/x/`.
-- A static page is rendered for its path percent-encoded in one way, which
-  the section Static routes and deployment of [README.md](README.md) gives,
-  so spellings of a path whose segments decode to the same text name one page
-  and one file, which is named by the decoded segments, and a static route
-  answers a request that spells the path in another way with 404 without
-  rendering. `leptos_actix` 0.8.8 renders a static page for the path as it was
-  requested or resolved and names its file by that spelling.
-
-
-### Optional static admission
-
-`StaticRoutePolicy` adds opt-in logical file-byte and namespace-entry budgets
-for cooperating processes using one non-overlapping Unix site root, plus shared
-process-local render, regeneration-stream and waiter counters. Default operation
-is unlimited. Storage admission counts the publication peak and never evicts
-existing artifacts. A root control lock coordinates installation and publication;
-its persisted policy must not be removed while writers run. Managed publication
-can return 503 on capacity refusal. Cache hits remain readable.
-`try_generate` exposes typed partial failures.
+| Topic | Where |
+|---|---|
+| Body limit of a server function and `413` | README "Configuring server-fn limits"; rustdoc of `LeptosServerFnConfig::payload_limit` |
+| WebSocket handshake, frames, close and cancellation | rustdoc of `try_into_websocket` of `NtexRequest`, of `LeptosServerFnConfig::ws_channel_buffer` and `LeptosServerFnConfig::ws_subprotocol`, and of `NtexServerFnBackend` |
+| Files, encodings, conditional requests and ranges | rustdoc of `site_pkg_dir_service` and `file_and_error_handler_with_context`; sections "Status" and "Header fields" of the rustdoc of `ResponseOptions` |
+| Static routes, publication files, locks, deployment and regeneration | README "Static routes and deployment"; rustdoc of `StaticRouteGenerator::try_generate` |
+| Limits of static work and storage | rustdoc of `StaticRoutePolicy`, `StaticStorageLimits` and `StaticWorkLimits` |
+| Features | README "Feature flags" |
+| `HEAD`, response bodies and connection errors | README "Streaming and connection lifetime" |
+| Lifetime of a request | README "Runtime and context"; rustdoc of `RequestScope` and `RequestRuntime` |
+| Executor | rustdoc of `NtexExecutor` and `try_init_executor` |
+| Form redirect and `redirect` | section "Form redirect" of the rustdoc of `get_server_fn_service`; rustdoc of `redirect` |
+| What a walk of the route list does not overlap | rustdoc of `generate_route_list` |
+| Proxy headers | README "Proxy headers" |
+| Wiring an application | README "Recommended ntex wiring" |
