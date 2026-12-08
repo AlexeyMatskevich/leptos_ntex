@@ -43,16 +43,6 @@ separate from behavior changes when practical.
 - Keep MIME detection and file streaming delegated to `ntex-files`; the
   evaluation of conditional and range requests and the validators of a file
   belong to `src/representation.rs`.
-  Integration workarounds must name the affected dependency version and carry
-  a regression test for the observable HTTP contract. Remove them only when
-  that test passes with the corrected dependency.
-- In the text that `tests/source_claims.rs` walks, it compares with
-  `Cargo.lock` a version written after the name of a crate of `Cargo.lock` or
-  of its list `CRATES`, in the forms that `mentions` there reads, so a change
-  of `Cargo.lock` also revises each sentence whose version it no longer
-  holds. Write the version of another release, such as a past one or a
-  bound, as a requirement, `ntex =3.12.3` or `ntex-rt >=4.9`, which is not
-  compared. A crate whose version is compared is declared in `CRATES`.
 - Server-function payload limits and WebSocket knobs belong in
   `LeptosServerFnConfig`, registered as a value of the `WebAppConfig` of the
   application, as its rustdoc says.
@@ -90,8 +80,45 @@ separate from behavior changes when practical.
   an import or a statement that is only a call of `crate::checkpoint`. No
   row names a `cfg!(test)` call, a `cfg_attr(test, ..)` or a
   `#![cfg(test)]`; give the reason for one in review.
+
+## Statements about behaviour
+
+A fact about the behaviour of this crate is written in one place. A text that
+needs the fact elsewhere names that place and does not repeat it. For the
+kinds of statement below, the place is:
+
+| Statement | Where it is written |
+|---|---|
+| What one public item returns, when it returns an error and when it panics | The rustdoc of the item, with the errors under `# Errors` and the panics under `# Panics` |
+| What an operator of an application observes and no single public item answers for, such as the files of a deployment or the order of a start | `README.md`, in the section of the topic |
+| A difference from `leptos_actix` or `leptos_axum`, and its reason | `ACTIX_TO_NTEX_NOTES.md`, for the releases of them that its first paragraph names |
+| Why the code is built as it is | A comment at the code |
+| A defect of a dependency that the code works around | A comment at the workaround, which names the crate and the version that has the defect |
+| A change since the last release | `CHANGELOG.md`, under `[Unreleased]` |
+| What a leaf of a specification pins | The name of the leaf and of the contexts above it |
+
+A status or a limit that one public item produces is the behaviour of that
+item: its rustdoc states it, and the README refers to that rustdoc.
+
+Comments and rustdoc:
+
+- A comment says why the code is as it is. It does not list the callers of the
+  code and does not retell an earlier version of it.
+- Write a statement about another crate after reading the release that the
+  statement names.
+- In a doc comment, name an item that rustdoc can resolve with an intra-doc
+  link, ``[`Request::with`]``, not with a code span alone.
+- Integration workarounds must name the affected dependency version and carry
+  a regression test for the observable HTTP contract. Remove them only when
+  that test passes with the corrected dependency.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
+
+`tests/source_claims.rs` reads some of these statements in the text of the
+repository. Its module documentation says what it reads and what is outside
+its rules; the rustdoc of `unconfirmed_versions` there gives how to write the
+version of a release other than the one in `Cargo.lock`, such as a past one or
+a bound, and the rustdoc of `CRATES` which crates it is written for.
 
 ## Optional MCP development tools
 

@@ -18,11 +18,10 @@
 //! which runs `cargo`).
 //!
 //! The lines of the tracked files under `src/` name no reference adapter
-//! ([`reference_adapters_in_the_sources`]); a comparison with `leptos_actix`
-//! or `leptos_axum` belongs in `ACTIX_TO_NTEX_NOTES.md`. A line names one
-//! when, in ASCII lower case and with `-` for `_`, it contains `leptos-actix`,
-//! `leptos-axum`, `integrations/actix` or `integrations/axum`, inside a longer
-//! word too ([`names_a_reference_adapter`]).
+//! ([`reference_adapters_in_the_sources`]). A line names one when, in ASCII
+//! lower case and with `-` for `_`, it contains `leptos-actix`, `leptos-axum`,
+//! `integrations/actix` or `integrations/axum`, inside a longer word too
+//! ([`names_a_reference_adapter`]).
 //!
 //! The walk ([`tracked_files`], [`walked`]) reads the tracked files of the
 //! working tree ([`tracked_paths`]), so the specifications over it need a
