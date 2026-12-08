@@ -174,7 +174,7 @@ fn package_tail(req: &HttpRequest) -> &str {
 /// documentation](crate) says, and the shell that it renders is `shell`, with
 /// a `404 Not Found` status unless the application sets a status other than
 /// `200`, which then applies as the section "Status" of the documentation of
-/// [`ResponseOptions`](crate::ResponseOptions) gives, other than to a request
+/// [`ResponseOptions`] gives, other than to a request
 /// to which the section "Static routes and deployment" gives the answer
 /// without the shell. That section also gives the path that
 /// the Leptos router of the shell reads. The section "Methods" of the
