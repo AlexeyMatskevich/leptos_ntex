@@ -191,7 +191,7 @@ is, whatever the length of the part.
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
 | `extract` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
 | `extract_with_state` | Same, for an extractor that needs an application state the application passes |
-| `redirect(path)` | Issue a redirect from inside a server function |
+| `redirect(path)` | Ask for a redirect from inside a server function or, where `<Redirect/>` calls it, the server render of a page, before the adapter takes the response options; its rustdoc says how the response carries it |
 | `ResponseOptions` | Mutate response headers/status from inside a server function |
 | `LeptosServerFnConfig` | Configure payload limit, WebSocket buffer, WS subprotocol |
 | `PanicResponse` | Set the response to a request whose application code panicked before the adapter returned its response |
@@ -289,10 +289,10 @@ states what the function still receives from its input stream once the
 exchange of the connection ends, and how long the connection waits for the
 function then.
 `ws_channel_buffer` is a message count, not a connection memory quota:
-`futures` channels also reserve one slot per sender, and memory includes
-fragment assembly, the incoming message that the bridge holds for the input
-channel, the current output message, ntex buffers and socket buffers.
-Application-created sender clones add reservations. If input stays full and the
+each of the two channels of a connection holds up to one message more than
+that count, and memory includes fragment assembly, the incoming message that
+the bridge holds for the input channel, the current output message, ntex
+buffers and socket buffers. If input stays full and the
 application retains its receiver without reading it, ntex may also delay
 observing a transport close until reading resumes; there is no automatic
 application inactivity timeout. The incoming payload limit
@@ -422,20 +422,31 @@ the two replacements, including paths that differ only in case or Unicode form
 on filesystems that treat them as aliases. Readers hold it shared only while
 opening the two files, then validate their pinned contents after releasing it.
 Rendering, digest computation and temporary-file preparation happen outside
-this publication lock. Preparation still uses 32 lock buckets per directory
-to retain one active metadata serialization buffer and temporary pair per bucket
-across cooperating publishers. Unrelated publishers in one bucket can wait for
-each other's preparation; completed preparations serialize their commits within
-the parent directory.
-This adds one publication lock per directory and creates the metadata directory
-only when needed. Migrating an existing route to that directory leaves its old
-adjacent sidecar in place; readers use the directory entry once it exists. The
-adapter does not delete older artifacts automatically.
+this publication lock. Preparation takes the scratch bucket lock of the page,
+one of 32 per directory, before it writes the temporary pair, so the
+cooperating publishers of a directory write their temporary pairs one at a time
+per bucket. The lock bounds no memory: a publisher holds the rendered HTML and
+the encoded metadata record of its page before it takes the lock. Unrelated
+publishers in one bucket can wait for each other's preparation; completed
+preparations serialize their commits within the parent directory.
+Besides the pair, a publication leaves the `.leptos-static-policy.lock` of the
+site root, the directories of the path of the page that it creates, and, in the
+directory of the page, the `.leptos-static-publish.lock`, the scratch bucket
+lock file of the page, one of `.leptos-static-00.lock` to
+`.leptos-static-31.lock`, and `.leptos-static-metadata`, which it creates when
+the directory has none. The adapter removes none of these, and does not remove
+the pair of a page that is no longer generated.
 
 On-demand generation shares pending work and a regeneration subscription per
 entry that the path of the page names below the directory of `site_root` when
-the work starts, as described below, not per route listing. A
-persisted HTML hit after restart does not restore a live subscription: call
+the work starts, as described below, and not per route listing: the paths of a
+parameterized listing that name different entries are separate work. The
+sharing holds among the listings and generators that share a runtime, as the
+binding of a policy below describes: those of one `generate_route_list*` call,
+and all of those composed by hand. The lists of two `generate_route_list*` calls
+in one process share neither: the work that each starts for an entry that both
+name, and its regeneration subscription, are its own. A persisted HTML hit
+after restart does not restore a live subscription: call
 `generator.try_generate(&options).await` on the serving process's ntex runtime
 before accepting requests, on every startup, and decide what a failed path
 means for the process. Keep that runtime alive while serving. The
@@ -483,9 +494,19 @@ regenerations of that entry under the policy. A missing entry keeps its
 requested spelling. Where the existing directory that holds the entry
 demonstrably folds ASCII case, the spellings of the name of the entry fold, so
 that aliases of one future or replaced entry that differ only in the ASCII case
-of that name share one generation and one regeneration subscription. Distinct
-symlinks to one target, including hard-linked symlink entries, are separate
-work.
+of that name share one generation and one regeneration subscription. On Unix,
+the adapter reads that rule from an existing entry that shows it (the rustdoc of
+`case_witness` in `src/static_routes.rs` says which entries do): the entry
+itself, otherwise another entry of that directory, otherwise, while the
+directories stay on one volume, an entry of the nearest directory above it that
+has one, up to the site root and then above it; where it finds none, as for an
+empty directory at the root of a volume, the name does not fold and such aliases
+are separate work. A name in an empty directory follows the
+rule found above that directory, even where the directory's own rule differs.
+Spellings that differ outside ASCII case, such as non-ASCII case or Unicode
+normalization of a missing entry, and the names of missing directories of the
+path, do not fold. Distinct symlinks to one target, including hard-linked
+symlink entries, are separate work.
 
 The page of `/x` is stored in `x.html` and the page of `/x/` in `x/index.html`,
 the file names being the percent-decoded segments of the path. Static routes
@@ -698,7 +719,7 @@ arbitrary memory allocations made by application rendering. Cached reads do not
 scan storage. Managed publications take an exclusive root lock and wait for one
 another, and a publication generation in the control record tells cooperating
 processes when their cached inventory is stale. Installing a policy does not
-wait for the root control file while another holder has it and reports `Busy`
+wait for the root control file while another holder has it and returns `Busy`
 instead. The render permit remains held until blocking I/O actually ends, even
 after request cancellation.
 Unlimited publishers use the same root control file, without the inventory
@@ -709,7 +730,7 @@ The adapter takes each lock on a lock file of static pages, that is on the
 page and on the `.leptos-static-publish.lock` of the directory of a page, with
 a wait and without a time limit, with two exceptions: `StaticRoutePolicy::open`
 does not wait for the `.leptos-static-policy.lock` of the root that it
-installs a policy in, and reports `Busy` while another holder has that lock;
+installs a policy in, and returns `Busy` while another holder has that lock;
 and the locks that the rustdoc of `FileLock` in `src/fs_boundary.rs` names
 are refused at once.
 The `.leptos-static-policy.lock` of a directory above the site root or under
@@ -729,7 +750,7 @@ that file while publishers are running. Independent managed roots must not
 overlap; install only while no publisher uses an overlapping, different root.
 Installation coordinates publishers using exactly the same root. External
 writers and overlapping roots cannot be used to obtain a global disk quota.
-Opening a policy may create the root and control file before reporting an error.
+Opening a policy may create the root and control file before returning an error.
 The default serving path continues to support prebuilt read-only artifacts.
 The serving helpers do not expose hidden metadata files.
 
@@ -849,10 +870,11 @@ drop(scope);
 assert!(request.with(|http| http.path().to_owned()).is_err());
 ```
 
-`Request::new` requires an active scope; `Request::try_new` reports its absence
-without panicking. `into_inner` returns an owned native request on the origin
-thread, and `try_into_inner` reports unavailable access. The application assumes
-responsibility for that native value, including its thread and destruction.
+`Request::new` requires an active scope; `Request::try_new` returns an error
+without one, and does not panic. `into_inner` returns an owned native request on
+the origin thread, and `try_into_inner` returns an error when access is
+unavailable. The application assumes responsibility for that native value,
+including its thread and destruction.
 
 Executor installation and server-function registration are process-wide.
 `try_init_executor()` detects an already selected executor; it does not validate
