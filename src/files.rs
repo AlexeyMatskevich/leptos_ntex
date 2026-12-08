@@ -23,8 +23,8 @@ use crate::representation::{Conditions, Representation, decide, respond};
 use crate::response::{ResponseOptions, ResponseParts};
 use crate::routes::NtexPattern;
 
-/// Creates a file-serving ntex scope for the
-/// `options.site_pkg_dir` directory under `options.site_root`, which it
+/// Creates a file-serving ntex scope for the directory that
+/// `options.site_pkg_dir` names from `options.site_root`, which it
 /// opens as the section "Static routes and deployment" of
 /// [the crate documentation](crate) says.
 ///

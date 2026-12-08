@@ -387,8 +387,9 @@ so `site/missing/..` names `site` and `site/missing` is not made. The handlers
 and static routes hold it from their first read of a file or a stored page, a
 runtime that started generating into it from that start, a generation and an
 installation of a policy while they run, and a policy while the policy lives.
-`site_pkg_dir_service` opens its
-directory `site_pkg_dir` under `site_root` when it first reads a file. The
+`site_pkg_dir_service` opens the
+directory that `site_pkg_dir` names from `site_root` when it first reads a
+file. The
 later reads of the handlers, static routes and `site_pkg_dir_service` open
 files and stored pages through the directory taken then; while no directory
 could be opened, each read tries to open it again. When one of these reads
@@ -407,6 +408,37 @@ no regular file is at the path that it reads in the served directory, or
 whose blocking task panics, is answered with `500` and an empty body, and the
 error is reported.
 
+A site root trusts whoever can write into its directory or open one of the
+lock files of its static pages, and the configuration of the operator; it does
+not trust remote clients or other local users, and the directories above it
+must not be writable by them. Whoever writes into the site root writes the
+files and the metadata records that the responses from it are built from: a
+reader checks a metadata record against the digest of its HTML (see below), not
+against who wrote it. `file_and_error_handler`,
+`file_and_error_handler_with_context` and `site_pkg_dir_service` look for the
+metadata record of a file beside the file that their lookup reaches, under the
+name of that file, so they can serve as a file without metadata a hard link to
+the HTML of a page under another name, a metadata record that a request reaches
+through a symlink, since the adapter does not check the target of a symlink for
+hidden names, and the HTML of a page between the two steps in which a
+publication replaces a directory at the name of its record with the record.
+Whoever can open a lock file of static pages can hold a lock on it; the
+paragraph about these locks below says what waits for it. A
+`.leptos-static-policy.lock` in a directory above the site root that holds a
+record, that another holder has locked exclusively, or that cannot be read as a
+control file makes each publication into the site root without a policy fail,
+and refuses the installation of a policy into it.
+
+`site_root` and `site_pkg_dir` are part of that trusted configuration, and
+where they lead is not validated: `site_pkg_dir_service` opens `site_root`
+joined with `site_pkg_dir` without a `/` at either end as the operating system
+resolves that path, so a `..` or a symlink in `site_pkg_dir` can name a
+directory outside the directory of `site_root`. In leptos_config 0.8.10, a
+`LeptosOptions` built with its builder has the `site_root` `.`, the working
+directory of the process, unless the builder sets it, and
+`get_configuration(None)` gives the `site_root` `target/site` when
+`LEPTOS_SITE_ROOT` is not set.
+
 Deploy each generated HTML file together with its hidden metadata, stored as
 `.leptos-static-metadata/<HTML filename>` in the same parent directory. The
 metadata entry follows the same filename limits and case/Unicode equivalence
@@ -418,28 +450,43 @@ permits neither guessed metadata nor serving as a metadata-free file. A link
 with a missing or unrepresentable target is damaged metadata, even when its own
 filename is short. Regeneration can replace a damaged final metadata entry; an
 unusable metadata directory, including an ordinary file at that name, cannot be
-published into and is never removed or replaced by the adapter. Valid internal
-symlinks remain usable.
-The directory form preserves the captured status and response
-headers, including an explicitly selected media type, across process restarts
-in a metadata record of at most 1 MiB, the limit that the rustdoc of
-`MetadataRecord` in `src/static_routes/record.rs` gives.
-The section "Header fields" of the rustdoc of `ResponseOptions` gives which of
-the captured header fields a static route sends with the file of its page, and
-the media type that it gives that file.
-The per-directory publication and scratch bucket lock files may be omitted
-from an immutable deployment. The root's `.leptos-static-policy.lock` stores
-an installed budget and must be retained if publication may resume. Readers also support complete pairs on read-only storage without
-creating lock files; if a concurrent publisher creates a lock, they reopen the
-pair under that lock. Existing lock files must remain readable and must never
-be removed while cooperating processes are serving or publishing.
-Before applying metadata, a reader verifies the HTML digest, or may skip the
-check when its process published or verified the same pair before and each
-file of the pair keeps the stamp that the process read of it then
-(`verified::Stamp` in `src/static_routes.rs`).
-Present but unreadable or inconsistent metadata is not replaced with a guessed
-status. HTML without metadata is treated as a legacy plain file, so omitting all
-hidden files loses the captured status and headers.
+published into and is never removed or replaced by the adapter. A metadata
+symlink to a regular file or a metadata-directory symlink to a directory is
+usable only when its target is a relative path that stays inside the directory
+that holds the HTML file; one whose target leads out of that directory, also
+into another directory of the site root, or is an absolute path, is a damaged
+artifact. The directory form preserves the captured status and response headers,
+including an explicitly selected media type, across process restarts in a
+metadata record of at most 1 MiB, the limit that the rustdoc of `MetadataRecord`
+in `src/static_routes/record.rs` gives. The section "Header fields" of the
+rustdoc of `ResponseOptions` gives which of the captured header fields a static
+route sends with the file of its page, and the media type that it gives that
+file. The per-directory publication and scratch bucket lock files may be omitted
+from an immutable deployment. The root's `.leptos-static-policy.lock` stores an
+installed budget and must be retained if publication may resume. The adapter
+does not repair a `.leptos-static-policy.lock` that is not empty and holds no
+policy record in the form that it writes: each publication into the root and
+each installation of a policy into it fails with
+`StaticStorageError::InvalidPolicy`. To recover, stop the processes that serve
+from the root or publish into it, remove the file, and start them again; a
+process that opens a `StaticRoutePolicy` for the root then writes the record
+again. Readers also support complete pairs on read-only storage without creating
+lock files; if a concurrent publisher creates a lock, they reopen the pair under
+that lock. Existing lock files must remain readable and must never be removed
+while cooperating processes are serving or publishing. Before applying metadata,
+a reader verifies the HTML digest, or may skip the check when its process
+published or verified the same pair before and each file of the pair keeps the
+stamp that the process read of it then (`verified::Stamp` in
+`src/static_routes.rs`). Present but unreadable or inconsistent metadata is not
+replaced with a guessed status. HTML without metadata is treated as a legacy
+plain file, so omitting all hidden files loses the captured status and headers.
+
+A precompressed `.br` or `.gz` sibling of a file is the file of the same name
+with that extension added, in the same directory. For a path at which a
+symlink stands, the serving helpers look for the sibling next to the file that
+the symlink resolves to, under the name of that file, and they do not compare a
+sibling with the file; the rustdoc of `site_pkg_dir_service` says when they
+look for one.
 
 Generation uses capability-relative file operations, exclusive temporary-file
 creation, and advisory locks shared by cooperating adapter processes. A
@@ -718,6 +765,13 @@ that the queue handed it and its render has not started, a cache miss of its
 page is not refused for a render slot. Filesystem admission failures are
 reported and require a later trigger or cache miss after the condition has been
 resolved.
+When the publication of the page of a cache miss fails for a reason other than
+a refused capacity, the cache miss is answered with `500`, and while the page
+stays unpublished, each later request of that path is a cache miss; in a site
+root that the process cannot write into, such a cache miss renders the page
+again unless a limit refuses it. A page whose metadata record
+is over the limit given above is the exception: it is not published, and the
+cache miss is answered with the rendered page.
 The documentation of `try_generate` says, with and without a policy, after which
 outcomes of the publication of a page it installs regeneration subscriptions.
 
@@ -761,7 +815,18 @@ entries, not physical disk blocks, unlinked files still open by readers, or
 arbitrary memory allocations made by application rendering. Cached reads do not
 scan storage. Managed publications take an exclusive root lock and wait for one
 another, and a publication generation in the control record tells cooperating
-processes when their cached inventory is stale. Installing a policy does not
+processes when their cached inventory is stale. A process takes the inventory
+of the site root when it installs the policy, and again, at a publication,
+only when the generation in the record is not the one at which it kept its
+inventory, as after another process began or ended a managed publication, or
+when it cannot account for the changes of one of its own publications.
+Otherwise it checks the limits against the inventory that it kept, so it does
+not see what was added to the root or removed from it other than by a managed
+publication: after files are removed from a root that reached a limit, a
+process that kept its inventory before the removal still refuses the
+publications that the removal made room for, until it takes the inventory
+again. To have it taken again, restart the processes that publish into the
+root. Installing a policy does not
 wait for the root control file while another holder has it. The render permit
 remains held until blocking I/O actually ends, even after request cancellation.
 Unlimited publishers use the same root control file, without the inventory
@@ -795,7 +860,10 @@ Installation coordinates publishers using exactly the same root. External
 writers and overlapping roots cannot be used to obtain a global disk quota.
 Opening a policy may create the root and control file before returning an error.
 The default serving path continues to support prebuilt read-only artifacts.
-The serving helpers do not expose hidden metadata files.
+The serving helpers do not open a file when a name of the request path below
+the directory that they serve is `.leptos-static-metadata`; the paragraph about
+whom a site root trusts above says how they can still serve a metadata record as
+a file.
 
 Outside Unix, only the library for `x86_64-pc-windows-gnu` is checked to
 compile; the test suite does not run there.
