@@ -1938,6 +1938,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the line precedes, as ntex-files 4.4 reads it: `"a,b", "e"` is the tags
   `a,b` and `e`, and `"x, "e"` no tag. With 0.8.0 and ntex-files =3.2, both
   were the tag `e`.
+- Point the warning about an executor installed outside the adapter, which
+  still starts with
+  `leptos_ntex_unofficial: an async executor was installed outside`, to the
+  rustdoc of `try_init_executor` for what follows from another executor. In
+  0.8.0, it ended by pointing to the docs of `Request` for cross-thread-drop
+  caveats.
 
 ### Removed
 

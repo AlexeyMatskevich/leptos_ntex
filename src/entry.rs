@@ -120,11 +120,13 @@ pub(crate) fn process() {
                 let err = any_spawner::ExecutorError::AlreadySet;
                 format!(
                     "leptos_ntex_unofficial: an async executor was installed outside this \
-                     adapter's initialization path via `any_spawner` (error: {err}). \
-                     Leptos async tasks will use that installed executor. Call \
-                     `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
-                     this error deterministically. See the `Request` wrapper docs for \
-                     cross-thread-drop caveats."
+                     adapter with `any_spawner`, and the attempt of the adapter to install \
+                     its own failed (error: {err}). The adapter does not replace that \
+                     executor. `leptos_ntex_unofficial::try_init_executor()` returns this \
+                     conflict as an `Err`, and the adapter writes this warning only when \
+                     another of its calls, not `try_init_executor()`, made the installation \
+                     attempt. The rustdoc of `try_init_executor` lists the calls that make \
+                     the attempt and describes what follows from another executor."
                 )
             });
         }
