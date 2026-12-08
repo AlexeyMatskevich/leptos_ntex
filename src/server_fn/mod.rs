@@ -347,9 +347,9 @@ where
 /// the request head for your own inspection (headers, method, URI, app
 /// state, etc.).
 ///
-/// Mirrors the `leptos_axum::generate_request_and_parts` helper. Because
-/// ntex's [`HttpRequest`] already represents the head and is cheap to clone
-/// (it is internally reference-counted), this is a simple convenience.
+/// Because ntex's [`HttpRequest`] already represents the head and is cheap
+/// to clone (it is internally reference-counted), this is a simple
+/// convenience.
 ///
 /// # Errors
 ///

@@ -29,8 +29,8 @@ use crate::owner::{Life, StreamBuilder};
 use crate::render::PageSelection;
 use crate::request::Request;
 
-/// A boxed stream of HTML chunks, as used for progressive streaming of SSR
-/// responses. Mirrors the equivalent type alias in `leptos_axum`.
+/// A pinned, boxed `Send` stream of HTML chunks, each an `io::Result` of
+/// bytes, for application code that names such a stream.
 pub type PinnedHtmlStream = std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>> + Send>>;
 
 /// Describes overrides for the HTTP response headers and status code.

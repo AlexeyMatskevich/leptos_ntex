@@ -1399,8 +1399,7 @@ pub struct PolicyBinding;
 /// leptos_router's static generation), so this skips EVERY 4xx/5xx render —
 /// not only 404. A 500 (or any error) render cached as a bare static file
 /// would otherwise be served from disk indefinitely, even after the cause
-/// cleared. This is a deliberate divergence from `leptos_axum` /
-/// `leptos_actix`, whose `was_404` callbacks check only `== NOT_FOUND`.
+/// cleared.
 fn error_status(parts: &ResponseParts) -> Option<StatusCode> {
     let status = parts.status;
     status.filter(|status| status.is_client_error() || status.is_server_error())

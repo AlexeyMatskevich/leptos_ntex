@@ -1002,9 +1002,8 @@ where
 ///
 /// The exclusions do **not** narrow the
 /// [`StaticRouteGenerator`]: it prerenders excluded `SsrMode::Static`
-/// routes too. This mirrors the
-/// reference `leptos_axum`/`leptos_actix` adapters; build the generator from a
-/// filtered app if you need SSG to skip a route.
+/// routes too. Build the generator from a filtered app if you need SSG to
+/// skip a route.
 pub fn generate_route_list_with_exclusions_and_ssg<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
     excluded_routes: Option<Vec<String>>,

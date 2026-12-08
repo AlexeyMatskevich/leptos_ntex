@@ -89,12 +89,11 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
 /// reaches this route. Its catch-all arm still calls this builder, so that a `leptos_router`
 /// release that adds a mode is logged and served a typed 500 rather than silently rendered as
 /// out-of-order — which could emit subtly wrong output — or panicking the worker with
-/// `unreachable!()`. Upstream reference: leptos-rs/leptos#4755.
+/// `unreachable!()`.
 ///
 /// The route takes the methods of [`Methods::of`] for `method`, as the
-/// render routes do, so a HEAD to such a route for `GET` also 500s rather
-/// than passing the route by — a small, intentional divergence from the PR's
-/// GET-only registration.
+/// render routes do, so for `GET` it takes `HEAD` too, and its one handler
+/// answers both with the refusal.
 pub(crate) fn unsupported_ssr_mode_route<St, In>(method: Method, mode: &SsrMode) -> Bound<St, In>
 where
     St: State,
@@ -491,17 +490,19 @@ where
     stream_route_replacing_blocks(additional_context, app_fn, method, false, provided)
 }
 
-/// Variant of [`render_app_to_stream_with_context`] that additionally
-/// controls whether `<Suspense/>` fragments reading blocking resources are
-/// retrojected into the initially served HTML instead of being inserted by
-/// client-side JavaScript.
+/// Variant of [`render_app_to_stream_with_context`] that takes
+/// `replace_blocks`, which asks for `<Suspense/>` fragments that read
+/// blocking resources to be put into the initially served HTML instead of
+/// being inserted by client-side JavaScript.
 ///
-/// ⚠ **Currently a no-op:** Leptos's HTML streaming APIs do not yet expose
-/// a `replace_blocks` toggle, so this argument is accepted for API parity
-/// with `leptos_actix` / `leptos_axum` but has no effect. This means
-/// [`SsrMode::PartiallyBlocked`](leptos_router::SsrMode) produces the same
-/// HTML stream as [`SsrMode::OutOfOrder`](leptos_router::SsrMode) across
-/// all three integrations until upstream Leptos wires this through.
+/// ⚠ **`replace_blocks` has no effect:** for either value this function
+/// builds the route that [`render_app_to_stream_with_context`] builds.
+/// [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context)
+/// builds the route of a
+/// [`SsrMode::PartiallyBlocked`](leptos_router::SsrMode) listing with
+/// `replace_blocks` set and the route of a
+/// [`SsrMode::OutOfOrder`](leptos_router::SsrMode) listing with it unset, so
+/// it builds the two alike.
 ///
 /// # Panics
 ///
@@ -541,14 +542,8 @@ where
     In: 'static,
     IV: IntoView + 'static,
 {
-    // TODO(upstream): Leptos's HTML stream APIs (`to_html_stream_out_of_order`,
-    // `to_html_stream_in_order`, etc.) do not currently expose a flag to
-    // retroject blocking `<Suspense/>` fragments into the initial payload.
-    // This argument is accepted for API parity with `leptos_actix` and
-    // `leptos_axum` (both of which have the same `_ = replace_blocks;`
-    // placeholder) but has no effect here or there until upstream wires it
-    // through. Track: https://github.com/leptos-rs/leptos (no dedicated
-    // issue — search for "replace_blocks" / "PartiallyBlocked").
+    // `replace_blocks` has no effect: the route takes
+    // `out_of_order_stream_builder` for either value.
     _ = replace_blocks;
     handle_response(
         method,
