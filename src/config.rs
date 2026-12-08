@@ -68,18 +68,23 @@ pub struct LeptosServerFnConfig {
     /// that the exchange refuses.
     ///
     /// The routes that the functions of this crate build, and the future that
-    /// [`handle_response_inner`](crate::handle_response_inner) returns, use the
-    /// same limit for the body of a request over HTTP/1 whose head does not
-    /// have the upgrade flag that
-    /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. The
-    /// route of `handle_server_fns`, of `handle_server_fns_with_context` or of
-    /// the path of a server function among the routes of
-    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
-    /// hands the reader of that body to the service of the function, with
-    /// what that service makes of it; the other routes and that future hand
-    /// it to no handler. While a reader holds the body, the body is not read for the
-    /// route. Otherwise the route, or that future, reads what is left of the
-    /// body and drops it:
+    /// [`handle_response_inner`](crate::handle_response_inner) returns, leave
+    /// two bodies as they are, as the last paragraph gives: the body that the
+    /// HTTP/2 service of ntex 4.8 makes for a request
+    /// ([`Payload::H2`](ntex::http::Payload::H2)), and the body of a request
+    /// whose head has the upgrade flag that
+    /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. They
+    /// read every other body as this paragraph gives, under the same limit,
+    /// such as the body of a request over HTTP/1 without that flag, or a
+    /// stream that a middleware of the application put in place of the body
+    /// of a request without that flag, over HTTP/1 or HTTP/2. The route of
+    /// `handle_server_fns`, of `handle_server_fns_with_context` or of the path
+    /// of a server function among the routes of `leptos_routes_service*`,
+    /// `LeptosRoutes` and `register_leptos_routes` hands the reader of that
+    /// body to the service of the function, with what that service makes of
+    /// it; the other routes and that future hand it to no handler. While a
+    /// reader holds the body, the body is not read for the route. Otherwise
+    /// the route, or that future, reads what is left of the body and drops it:
     ///
     /// - while its handler works;
     /// - before it hands the head of its response to ntex, when no reader
@@ -89,15 +94,16 @@ pub struct LeptosServerFnConfig {
     ///
     /// It stops at the end of the body or at an error of it; once the bytes of
     /// the body that the reader and the route took exceed this limit; and once
-    /// no piece of the body has reached the connection for 5 seconds after the
-    /// route found none waiting. It does not read a body whose declared
-    /// `Content-Length` exceeds this limit. When it stops at an error of the
-    /// body before the handler answered, it drops the work of the handler and
-    /// answers `400 Bad Request` with an empty body; the sections "Status"
-    /// and "Header fields" of the rustdoc of
+    /// the body has given no piece for 5 seconds after the route found none
+    /// waiting. It does not read a body whose declared `Content-Length`
+    /// exceeds this limit. When it stops at an error of the body before the
+    /// handler answered, it drops the work of the handler and answers
+    /// `400 Bad Request` with an empty body; the sections "Status" and
+    /// "Header fields" of the rustdoc of
     /// [`ResponseOptions`](crate::ResponseOptions) give what that answer
     /// takes of them.
-    /// The end or a reset of the connection before the end of the body is
+    /// For the body that the HTTP/1 service of ntex 4.8 handed to the route,
+    /// the end or a reset of the connection before the end of the body is
     /// such an error while the route reads the body; at any other point it
     /// does not drop the work, as the rustdoc of
     /// [`NtexExecutor`](crate::NtexExecutor) says.
@@ -113,10 +119,12 @@ pub struct LeptosServerFnConfig {
     /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
     /// or of the path of a server function among the routes of
     /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
-    /// hands out the body of a request over HTTP/1 whose head has the upgrade
-    /// flag as its reader, as it is. The
-    /// routes that the functions of this crate build, and that future, drop
-    /// that body without a poll of it when no reader took it.
+    /// hands out each of the two bodies that the routes leave as they are,
+    /// unchanged, as its reader. The routes that the functions of this crate
+    /// build, and that future, drop such a body without a poll of it when no
+    /// reader took it. No route and no future of this crate reads what a
+    /// reader left of such a body, and none of them drops the work of its
+    /// handler for an error of it.
     pub payload_limit: usize,
     /// Buffer size for the WebSocket mpsc channels used by streaming
     /// server functions. Larger values allow bursts at the cost of

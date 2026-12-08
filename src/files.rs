@@ -90,9 +90,9 @@ use crate::routes::NtexPattern;
 /// with `405 Method Not Allowed` and the field `Allow: GET, HEAD`. The
 /// rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
-/// says what each route does with the body of an HTTP/1 request that nothing
-/// reads, and what it answers when that body fails before its handler
-/// answered, and the section "Runtime and context" of the documentation of
+/// says what each route does with the body of a request that nothing reads,
+/// and what it answers when that body fails before its handler answered, and
+/// the section "Runtime and context" of the documentation of
 /// the crate what a panic of that body does.
 pub fn site_pkg_dir_service<St, In>(
     options: &LeptosOptions,
@@ -742,9 +742,8 @@ pub(crate) fn serve(
 ///
 /// The route takes a request of every method. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
-/// says what the route does with the body of an HTTP/1 request that nothing
-/// reads, and what it answers when that body fails before its handler
-/// answered.
+/// says what the route does with the body of a request that nothing reads,
+/// and what it answers when that body fails before its handler answered.
 /// Without `LeptosOptions` in the application configuration, it answers as
 /// the section "Application configuration" of the documentation of
 /// [`file_and_error_handler`] says. Otherwise, unless that body fails before
