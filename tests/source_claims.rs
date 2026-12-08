@@ -17,6 +17,13 @@
 //! compared with the files of the package ([`targets_outside_the_package`],
 //! which runs `cargo`).
 //!
+//! The lines of the tracked files under `src/` name no reference adapter
+//! ([`reference_adapters_in_the_sources`]); a comparison with `leptos_actix`
+//! or `leptos_axum` belongs in `ACTIX_TO_NTEX_NOTES.md`. A line names one
+//! when, in ASCII lower case and with `-` for `_`, it contains `leptos-actix`,
+//! `leptos-axum`, `integrations/actix` or `integrations/axum`, inside a longer
+//! word too ([`names_a_reference_adapter`]).
+//!
 //! The walk ([`tracked_files`], [`walked`]) reads the tracked files of the
 //! working tree ([`tracked_paths`]), so the specifications over it need a
 //! git checkout.
@@ -26,8 +33,9 @@
 //! kind of file; a code span with whitespace, such as a path followed by
 //! arguments; a link target that is a URL and does not name this repository;
 //! in rustdoc, a link target that is a Rust path, the form of an intra-doc
-//! link; a line named in words; and the text of a `doc` attribute whose value
-//! is not a string literal.
+//! link; a line named in words; a reference adapter named otherwise, such as
+//! by the bare `actix` or `axum` or by a name divided between two lines; and
+//! the text of a `doc` attribute whose value is not a string literal.
 
 mod support;
 
@@ -519,6 +527,37 @@ fn numbered_positions(root: &Path) -> Vec<String> {
         .filter(|line| names_a_position(&line.text))
         .map(|line| format!("{}:{}", line.path, line.number))
         .collect()
+}
+
+/// The reference adapters, the official Leptos adapters `leptos_actix` and
+/// `leptos_axum`, by the name that follows `leptos_` in their crates.
+const REFERENCE_ADAPTERS: [&str; 2] = ["actix", "axum"];
+
+/// Whether [`crate_key`] of `text` contains `leptos-<name>` or
+/// `integrations/<name>` for a `<name>` of [`REFERENCE_ADAPTERS`], inside a
+/// longer word too.
+fn names_a_reference_adapter(text: &str) -> bool {
+    let text = crate_key(text);
+    REFERENCE_ADAPTERS.iter().any(|adapter| {
+        text.contains(&format!("leptos-{adapter}"))
+            || text.contains(&format!("integrations/{adapter}"))
+    })
+}
+
+/// `<path>:<number>` for each of `lines` whose path begins with `src/` and
+/// whose text names a reference adapter ([`names_a_reference_adapter`]).
+fn named_reference_adapters(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line.path.starts_with("src/") && names_a_reference_adapter(&line.text))
+        .map(|line| format!("{}:{}", line.path, line.number))
+        .collect()
+}
+
+/// [`named_reference_adapters`] of the lines of the text under `root`
+/// ([`tracked_lines`]).
+fn reference_adapters_in_the_sources(root: &Path) -> Vec<String> {
+    named_reference_adapters(&tracked_lines(root))
 }
 
 /// The crates that the walked text names with a version that is not written
@@ -1818,6 +1857,48 @@ fn versions_in(text: &str, locked: &[(&str, &str)], declared: &[&str]) -> Vec<St
     unconfirmed_versions(&lines("README.md", text), locked, declared)
 }
 
+/// [`named_reference_adapters`] of the file `path` with the contents `text`.
+fn adapters_named_in(path: &str, text: &str) -> Vec<String> {
+    named_reference_adapters(&lines(path, text))
+}
+
+/// The texts `<before><name><after>` that [`adapters_named_in`] does not
+/// report as line 1 of `src/render.rs`, for each `name` that writes the
+/// crate or the directory of a reference adapter and each `before` and
+/// `after` among nothing, whitespace, punctuation, a letter, a digit, `_`
+/// and `-`.
+fn names_not_reported_between_neighbours() -> Vec<String> {
+    const NAMES: [&str; 12] = [
+        "leptos_actix",
+        "leptos-actix",
+        "LEPTOS_ACTIX",
+        "Leptos-Actix",
+        "leptos_axum",
+        "leptos-axum",
+        "LEPTOS_AXUM",
+        "Leptos-Axum",
+        "integrations/actix",
+        "Integrations/Actix",
+        "integrations/axum",
+        "INTEGRATIONS/AXUM",
+    ];
+    const NEIGHBOURS: [&str; 16] = [
+        "", " ", "\t", "`", "(", ")", ",", ".", ":", "/", "\"", "x", "Z", "7", "_", "-",
+    ];
+    let mut missed = Vec::new();
+    for name in NAMES {
+        for before in NEIGHBOURS {
+            for after in NEIGHBOURS {
+                let text = format!("{before}{name}{after}");
+                if adapters_named_in("src/render.rs", &text) != ["src/render.rs:1"] {
+                    missed.push(text);
+                }
+            }
+        }
+    }
+    missed
+}
+
 /// [`unconfirmed_versions`] of the lines of a `README.md` whose text is
 /// `readme` followed by those of a `NOTES.md` whose text is `notes`, for the
 /// lock of `ntex` 4.8.0.
@@ -1852,6 +1933,126 @@ lets_expect! {
 
     expect(unconfirmed_dependency_versions(root())) as dependency_versions {
         to are_the_locked_ones { equal(Vec::<String>::new()) }
+    }
+
+    expect(reference_adapters_in_the_sources(root())) as the_reference_adapters {
+        to are_not_named_in_the_sources { equal(Vec::<String>::new()) }
+    }
+
+    // Which line of a file names a reference adapter. The adapter is crossed
+    // with each spelling; the path is read apart from the text, so its states
+    // keep the default text.
+    expect(adapters_named_in(path, text)) as a_line_of_a_file {
+        let path = "src/render.rs";
+        let text = "// streams the shell as leptos_axum does";
+
+        to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+        when it_names_the_other_adapter {
+            let text = "// streams the shell as leptos_actix does";
+            to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+        }
+        when the_name_has_a_hyphen {
+            let text = "// as leptos-axum does";
+            to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+            when it_names_the_other_adapter {
+                let text = "// as leptos-actix does";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+            }
+        }
+        when the_name_is_in_another_case {
+            let text = "// as Leptos_Axum does";
+            to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+            when it_names_the_other_adapter {
+                let text = "// as LEPTOS_ACTIX does";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+            }
+            when the_name_has_a_hyphen {
+                let text = "// as Leptos-Axum does";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+            }
+        }
+        when the_name_begins_a_longer_word {
+            let text = "/// See leptos_axum::render_app_to_stream.";
+            to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+            when it_names_the_other_adapter {
+                let text = "/// See leptos_actix::render_app_to_stream.";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+            }
+        }
+        when it_names_the_directory_of_an_adapter {
+            let text = "// see integrations/axum";
+            to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+            when it_names_the_other_adapter {
+                let text = "// see integrations/actix";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+            }
+            when the_directory_is_in_another_case {
+                let text = "// see Integrations/Axum";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+                when it_names_the_other_adapter {
+                    let text = "// see INTEGRATIONS/ACTIX";
+                    to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+                }
+            }
+            when the_directory_is_in_a_url {
+                let text = "// https://github.com/leptos-rs/leptos/blob/main/integrations/axum/src/lib.rs";
+                to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+
+                when it_names_the_other_adapter {
+                    let text = "// https://github.com/leptos-rs/leptos/blob/main/integrations/actix/src/lib.rs";
+                    to is_reported_by_its_position { equal(strings(&["src/render.rs:1"])) }
+                }
+            }
+        }
+        when it_names_actix_and_axum_without_the_crate_of_an_adapter {
+            let text = "// server_fn::axum, actix-web and the `{tail}*` of actix";
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+        when it_names_other_crates_and_directories_of_leptos {
+            let text = "// leptos_ntex, leptos-router and integrations/utils";
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+        when the_name_is_divided_between_two_lines {
+            let text = "// as leptos-\n// axum does";
+            to is_not_reported { equal(Vec::<String>::new()) }
+        }
+        when the_file_has_several_lines {
+            let text = "// one\n// leptos_axum\n// three\n// integrations/actix and leptos_actix";
+            to reports_each_line_that_names_one_once { equal(strings(&["src/render.rs:2", "src/render.rs:4"])) }
+        }
+        when the_file_is_a_specification_under_src {
+            let path = "src/tests/answer_destruction.rs";
+            to is_reported_by_its_position { equal(strings(&["src/tests/answer_destruction.rs:1"])) }
+        }
+        when the_file_is_outside_src {
+            let path = "README.md";
+            to is_not_reported { equal(Vec::<String>::new()) }
+
+            when it_is_a_test_target {
+                let path = "tests/routes.rs";
+                to is_not_reported { equal(Vec::<String>::new()) }
+            }
+            when its_path_has_src_after_another_directory {
+                let path = "examples/src/main.rs";
+                to is_not_reported { equal(Vec::<String>::new()) }
+            }
+            when its_top_directory_begins_with_src {
+                let path = "srcs/lib.rs";
+                to is_not_reported { equal(Vec::<String>::new()) }
+            }
+        }
+    }
+
+    // The name of a reference adapter is read wherever it stands in its
+    // word: each spelling is crossed with what precedes and what follows it.
+    expect(names_not_reported_between_neighbours()) as a_reference_adapter_between_any_neighbours {
+        to is_reported { equal(Vec::<String>::new()) }
     }
 
     expect(versions_in(text, locked, declared)) as a_version_after_the_name_of_a_crate {
