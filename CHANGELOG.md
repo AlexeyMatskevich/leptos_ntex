@@ -1328,8 +1328,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `get_server_fn_service` names, when a server-function handler
   of the adapter sends that response, and `Referer` too when that service
   settled a redirect of `Res::redirect` on it; and `Accept` in the
-  `ResponseOptions` whose `Location` `redirect` sets. 0.8.0 named none of
-  them.
+  `ResponseOptions` whose `Location` `redirect` sets outside the contexts of a
+  page that the adapter renders. 0.8.0 named none of them.
 - Upgrade the connection of a server-function WebSocket handshake whose
   `Connection` field is `keep-alive, Upgrade` and whose `Content-Length: 0`
   line follows its `Upgrade` line by the rules for any other handshake, which
@@ -1362,6 +1362,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Set `302 Found` in `redirect` called in the contexts of a page that the
+  adapter renders, whatever the `Accept` of the request is, and write there
+  no `serverfnredirect`; the rustdoc of `redirect` gives the rule of each
+  context. In 0.8.0, a `GET` with `Accept: */*` or without `Accept` of a
+  page that renders `<Redirect/>` got `200`, the page, its `Location` and
+  `serverfnredirect`.
 - Send the part of a file that the `Range` of a request selects with the
   `Content-Length` of that part, as `NamedFile` of ntex-files 4.4 builds it:
   to `GET` of a file of six bytes with `Range: bytes=1-2`, the `206` carries

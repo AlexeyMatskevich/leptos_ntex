@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/response.rs"
-find = "        res.write(Write::Header, |parts| {\n            vary(&mut parts.headers, Selector::Accept)\n        });\n"
+find = "                res.write(Write::Header, |parts| {\n                    vary(&mut parts.headers, Selector::Accept)\n                });\n"
 replace = ""

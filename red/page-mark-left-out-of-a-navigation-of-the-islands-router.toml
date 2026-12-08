@@ -1,0 +1,14 @@
+about = "Environment::provide does not mark the contexts of a page for a navigation of the islands router"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_callback_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_give_the_callback_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_give_the_shell_the_navigation_of_the_islands_router",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "                provide_context(PageRender(()));\n"
+replace = "                if !islands_navigation {\n                    provide_context(PageRender(()));\n                }\n"

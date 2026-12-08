@@ -6,14 +6,11 @@
 //! `additional_context` callback, in its `app_fn` (the view of a page), and
 //! in the `prerender_params` of its static route.
 //!
-//! [`redirected`] observes which function the server redirect of a page is,
-//! by the response to a page that renders a `<Redirect/>` of the router.
+//! [`redirected`] observes the response to a page that asks for a redirect,
+//! by a `<Redirect/>` of the router or by a call of `redirect`, for each
+//! `Accept` of [`ACCEPTS`].
 
-use crate::tests::support::{
-    self,
-    http::{Call, Snapshot, have_header, have_status},
-    root::TempRoot,
-};
+use crate::tests::support::{self, root::TempRoot};
 use crate::{LeptosRoutes, NtexRouteListing};
 use futures::{StreamExt, channel::mpsc};
 use leptos::config::LeptosOptions;
@@ -27,6 +24,7 @@ use leptos_router::{
     static_routes::{StaticParamsMap, StaticRoute},
 };
 use lets_expect::lets_expect;
+use ntex::http::{HeaderMap, StatusCode, header, header::HeaderValue};
 use ntex::web::{App, test};
 use server_fn::{ServerFnError, redirect::REDIRECT_HEADER};
 use std::sync::{Arc, Mutex};
@@ -44,6 +42,8 @@ enum Seen {
     Req,
     /// The server redirect of the router, `ServerRedirectFunction`.
     Redirect,
+    /// The mark of the contexts of a page, `PageRender`.
+    Page,
     /// The nonce that `use_nonce` reads.
     Nonce,
     /// The `Method` with its value.
@@ -73,6 +73,9 @@ fn seen() -> Vec<Seen> {
     }
     if use_context::<ServerRedirectFunction>().is_some() {
         seen.push(Seen::Redirect);
+    }
+    if use_context::<crate::environment::PageRender>().is_some() {
+        seen.push(Seen::Page);
     }
     if leptos::nonce::use_nonce().is_some() {
         seen.push(Seen::Nonce);
@@ -327,28 +330,35 @@ fn observe(entry: Entry, islands: Option<&'static str>) -> Observations {
     support::runtime::run(move || observed(entry, islands))
 }
 
-async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
-    let log = Log::default();
-    let callback = {
-        let log = log.clone();
-        move || log.record(Point::Callback)
-    };
-    let page = {
-        let log = log.clone();
-        move || {
-            log.record(Point::View);
-            "page"
-        }
-    };
+/// The status and the header fields of the response to the request of
+/// `entry`, with the header line `line` when it is there, from the
+/// application of `entry` with `callback` and `page`, once its body is read.
+///
+/// # Panics
+///
+/// For an entry whose rows do not make one request to an application of
+/// `page`: the static entries, the walk and the server functions.
+async fn answer<IV: IntoView + 'static>(
+    entry: Entry,
+    line: Option<(&'static str, &'static [u8])>,
+    callback: impl Fn() + Clone + Send + 'static,
+    page: impl Fn() -> IV + Clone + Send + 'static,
+) -> (StatusCode, HeaderMap) {
     let request = |method: ntex::http::Method, uri: &str| {
         let request = test::TestRequest::default().method(method).uri(uri);
-        if let Some(value) = islands {
-            request.header("Islands-Router", value)
+        if let Some((name, value)) = line {
+            request.header(name, value)
         } else {
             request
         }
     };
-    let regeneration = match entry {
+    async fn head(response: ntex::web::HttpResponse) -> (StatusCode, HeaderMap) {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let _ = test::read_body(response).await;
+        (status, headers)
+    }
+    match entry {
         Entry::ListedRoute(mode, method) => {
             let listing =
                 NtexRouteListing::new("/page".to_owned(), mode.ssr_mode(), [method], vec![]);
@@ -359,11 +369,7 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
             ))
             .await;
             let method = crate::render::ntex_method(method);
-            let _ = test::read_body(
-                test::call_service(&app, request(method, "/page").to_request()).await,
-            )
-            .await;
-            Ok(())
+            head(test::call_service(&app, request(method, "/page").to_request()).await).await
         }
         Entry::BuilderRoute(builder) => {
             let route = match builder {
@@ -390,24 +396,24 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 }
             };
             let app = test::init_service(App::new().route("/page", route)).await;
-            let _ = test::read_body(
+            head(
                 test::call_service(&app, request(ntex::http::Method::GET, "/page").to_request())
                     .await,
             )
-            .await;
-            Ok(())
+            .await
         }
         Entry::HandleResponseInner => {
-            let response = crate::handle_response_inner(
-                callback,
-                page,
-                request(ntex::http::Method::GET, "/page").to_http_request(),
-                ntex::http::Payload::None,
-                crate::render::async_stream_builder,
+            head(
+                crate::handle_response_inner(
+                    callback,
+                    page,
+                    request(ntex::http::Method::GET, "/page").to_http_request(),
+                    ntex::http::Payload::None,
+                    crate::render::async_stream_builder,
+                )
+                .await,
             )
-            .await;
-            drop(response);
-            Ok(())
+            .await
         }
         Entry::Shell | Entry::FoundFile | Entry::NotAcceptableFile => {
             let root = TempRoot::new("environment_files");
@@ -430,7 +436,48 @@ async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
                 _ => request(ntex::http::Method::GET, "/file.txt")
                     .header("Accept-Encoding", "identity;q=0,*;q=0"),
             };
-            let _ = test::read_body(test::call_service(&app, request.to_request()).await).await;
+            head(test::call_service(&app, request.to_request()).await).await
+        }
+        Entry::StaticStartup
+        | Entry::StaticMiss(_)
+        | Entry::Walk
+        | Entry::ServerFnAtRequestPath
+        | Entry::ServerFnAtRegisteredPath => {
+            unreachable!("the rows of {entry:?} make no single request to an application of a page")
+        }
+    }
+}
+
+async fn observed(entry: Entry, islands: Option<&'static str>) -> Observations {
+    let log = Log::default();
+    let callback = {
+        let log = log.clone();
+        move || log.record(Point::Callback)
+    };
+    let page = {
+        let log = log.clone();
+        move || {
+            log.record(Point::View);
+            "page"
+        }
+    };
+    let request = |method: ntex::http::Method, uri: &str| {
+        let request = test::TestRequest::default().method(method).uri(uri);
+        if let Some(value) = islands {
+            request.header("Islands-Router", value)
+        } else {
+            request
+        }
+    };
+    let regeneration = match entry {
+        Entry::ListedRoute(..)
+        | Entry::BuilderRoute(_)
+        | Entry::HandleResponseInner
+        | Entry::Shell
+        | Entry::FoundFile
+        | Entry::NotAcceptableFile => {
+            let line = islands.map(|value| ("Islands-Router", value.as_bytes()));
+            let _ = answer(entry, line, callback, page).await;
             Ok(())
         }
         Entry::StaticStartup | Entry::StaticMiss(_) => {
@@ -546,149 +593,149 @@ lets_expect! {
             when it_is_a_route_of_leptos_routes_for_get {
                 let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Get);
                 to give_the_callback_the_contexts_of_a_page_with_get {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
             }
             when it_is_a_route_of_leptos_routes_for_post {
                 let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Post);
                 to give_the_callback_the_contexts_of_a_page_with_post {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Post), Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Post), Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_with_post {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Post), Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Post), Seen::Prefetch]))
                 }
             }
             when it_is_a_partially_blocked_route_of_leptos_routes_for_get {
                 let entry = Entry::ListedRoute(Mode::PartiallyBlocked, Method::Get);
                 to give_the_callback_the_contexts_of_a_page_with_get {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
             }
             when it_is_an_in_order_route_of_leptos_routes_for_get {
                 let entry = Entry::ListedRoute(Mode::InOrder, Method::Get);
                 to give_the_callback_the_contexts_of_a_page_with_get {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
             }
             when it_is_an_async_route_of_leptos_routes_for_get {
                 let entry = Entry::ListedRoute(Mode::Async, Method::Get);
                 to give_the_callback_the_contexts_of_a_page_with_get {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
                 }
             }
             when it_is_a_route_of_a_builder_registered_with_app_route {
                 let entry = Entry::BuilderRoute(Builder::Stream);
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_a_route_of_the_builder_that_replaces_blocks {
                 let entry = Entry::BuilderRoute(Builder::StreamReplacingBlocks);
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_a_route_of_the_in_order_builder {
                 let entry = Entry::BuilderRoute(Builder::InOrder);
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_a_route_of_the_async_builder {
                 let entry = Entry::BuilderRoute(Builder::Async);
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_handle_response_inner {
                 let entry = Entry::HandleResponseInner;
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_page_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_the_shell_of_the_file_fallback {
                 let entry = Entry::Shell;
                 to give_the_callback_the_contexts_of_a_page_without_a_method {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
                 to give_the_shell_the_contexts_of_a_page_without_a_method {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
                 }
             }
             when it_is_the_static_generation_at_startup {
                 let entry = Entry::StaticStartup;
                 to give_the_callback_of_the_render_the_contexts_of_a_static_page_with_get {
-                    have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(callback(1)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 to give_the_page_the_contexts_of_a_static_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                        have(regenerated_callback(2)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                        have(regenerated_callback(2)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                     to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
             }
             when it_is_a_static_route_without_a_stored_page {
                 let entry = Entry::StaticMiss(Method::Get);
                 to give_the_callback_the_contexts_of_a_static_page_with_get {
-                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 to give_the_page_the_contexts_of_a_static_page_with_get {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                        have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                        have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                     to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
                 when the_route_is_listed_for_post {
                     let entry = Entry::StaticMiss(Method::Post);
                     to give_the_callback_the_contexts_of_a_static_page_with_get {
-                        have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                     }
                     to give_the_page_the_contexts_of_a_static_page_with_get {
-                        have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                        have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                     }
                     when it_regenerates_the_page_that_it_started {
                         to give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get {
-                            have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                            have(regenerated_callback(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                         }
                         to give_the_regenerated_page_the_contexts_of_a_static_page_with_get {
-                            have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                            have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                         }
                     }
                 }
@@ -745,43 +792,185 @@ lets_expect! {
     }
 }
 
-/// The application of [`redirected`]: the route `/page`, whose view is a
-/// `<Redirect/>` of the router to `/target`.
-fn redirecting_app() -> impl IntoView {
-    view! {
-        <Router>
-            <Routes fallback=|| "missing">
-                <Route path=path!("/page") view=|| view! { <Redirect path="/target"/> } />
-            </Routes>
-        </Router>
+/// How the page of [`redirected`] asks for a redirect to `/target`.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// A `<Redirect/>` of the router, at `/page` and at `/missing`.
+    Router,
+    /// A call of `redirect` in the view.
+    Call,
+}
+
+/// The page of [`redirected`], which asks for a redirect to `/target` in the
+/// way `way`.
+fn redirecting_page(way: Way) -> AnyView {
+    match way {
+        Way::Router => view! {
+            <Router>
+                <Routes fallback=|| "missing">
+                    <Route path=path!("/page") view=|| view! { <Redirect path="/target"/> } />
+                    <Route path=path!("/missing") view=|| view! { <Redirect path="/target"/> } />
+                </Routes>
+            </Router>
+        }
+        .into_any(),
+        Way::Call => {
+            crate::redirect("/target");
+            "page".into_any()
+        }
     }
 }
 
-/// The response to a `GET /page` of [`redirecting_app`] under
-/// `leptos_routes`, with `Accept: text/html`.
-fn redirected() -> Snapshot {
-    support::runtime::run(|| async {
-        let listing = NtexRouteListing::new(
-            "/page".to_owned(),
-            SsrMode::OutOfOrder,
-            [Method::Get],
-            vec![],
-        );
-        let app =
-            test::init_service(App::new().leptos_routes(vec![listing], redirecting_app)).await;
-        support::http::call(&app, Call::get("/page").header("accept", "text/html")).await
+/// The `Accept` of each request of [`redirected`], in their order: a name,
+/// and the bytes of its one line, if any.
+const ACCEPTS: [(&str, Option<&[u8]>); 6] = [
+    ("no Accept", None),
+    ("*/*", Some(b"*/*")),
+    ("text/html", Some(b"text/html")),
+    ("text/html;q=0", Some(b"text/html;q=0")),
+    ("application/json", Some(b"application/json")),
+    ("bytes that are not UTF-8", Some(b"\xff\xfe")),
+];
+
+/// What a response tells of a redirect.
+#[derive(Clone, Debug, PartialEq)]
+struct Redirection {
+    status: u16,
+    location: Option<String>,
+    /// Whether the response has the field `serverfnredirect`.
+    client_redirect: bool,
+    /// Whether a member of its `Vary` is `Accept`, in any case.
+    varied_by_accept: bool,
+}
+
+/// What the response to the request of `entry` tells of the redirect that
+/// its page asks for in the way `way`, for each `Accept` of [`ACCEPTS`].
+/// Its `additional_context` sets the `Location` `/old` before the render.
+fn redirected(entry: Entry, way: Way) -> Vec<(&'static str, Redirection)> {
+    support::runtime::run(move || async move {
+        let mut redirections = Vec::new();
+        for (name, accept) in ACCEPTS {
+            let line = accept.map(|value| ("accept", value));
+            let located_at_old = || {
+                if let Some(options) = use_context::<crate::ResponseOptions>() {
+                    options.insert_header(header::LOCATION, HeaderValue::from_static("/old"));
+                }
+            };
+            let (status, headers) =
+                answer(entry, line, located_at_old, move || redirecting_page(way)).await;
+            redirections.push((
+                name,
+                Redirection {
+                    status: status.as_u16(),
+                    location: support::http::field(&headers, header::LOCATION),
+                    client_redirect: support::http::field(&headers, REDIRECT_HEADER).is_some(),
+                    varied_by_accept: support::http::field_members(&headers, header::VARY)
+                        .iter()
+                        .any(|member| member.eq_ignore_ascii_case("accept")),
+                },
+            ));
+        }
+        redirections
     })
 }
 
-// The server redirect of a page is `redirect`: the response to a request
-// with `Accept: text/html` is the one that the rustdoc of `redirect` gives
-// for such a request.
+/// Each `Accept` of [`ACCEPTS`] with `302 Found` to `/target`, without
+/// `serverfnredirect` and without `Accept` in `Vary`.
+fn found_at_the_target() -> Vec<(&'static str, Redirection)> {
+    ACCEPTS
+        .iter()
+        .map(|(name, _)| {
+            let found = Redirection {
+                status: 302,
+                location: Some("/target".to_owned()),
+                client_redirect: false,
+                varied_by_accept: false,
+            };
+            (*name, found)
+        })
+        .collect()
+}
+
+// A page that the adapter renders asks for a redirect, by each way, through
+// each entry point that renders a page on a request; every `Accept` of
+// `ACCEPTS` gets `302 Found` with the `Location`, as the rustdoc of
+// `redirect` gives for a page. The static render has its leaves in
+// `static_routes.rs`.
 lets_expect! {
-    expect(redirected()) as a_page_that_renders_a_redirect_of_the_router {
-        to answers_found_with_the_location {
-            have_status(302),
-            have_header("location", Some("/target")),
-            have_header(REDIRECT_HEADER, None)
+    expect(redirected(entry, way)) as a_page_that_asks_for_a_redirect {
+        let way = Way::Router;
+
+        when it_is_a_route_of_leptos_routes_for_get {
+            let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Get);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_an_async_route_of_leptos_routes_for_get {
+            let entry = Entry::ListedRoute(Mode::Async, Method::Get);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_a_route_of_leptos_routes_for_post {
+            let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Post);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_a_route_of_a_builder_registered_with_app_route {
+            let entry = Entry::BuilderRoute(Builder::Stream);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_a_route_of_the_builder_that_replaces_blocks {
+            let entry = Entry::BuilderRoute(Builder::StreamReplacingBlocks);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_a_route_of_the_in_order_builder {
+            let entry = Entry::BuilderRoute(Builder::InOrder);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_a_route_of_the_async_builder {
+            let entry = Entry::BuilderRoute(Builder::Async);
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_handle_response_inner {
+            let entry = Entry::HandleResponseInner;
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
+        }
+        when it_is_the_shell_of_the_file_fallback {
+            let entry = Entry::Shell;
+            to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            when the_view_calls_redirect {
+                let way = Way::Call;
+                to answer_found_whatever_the_accept { equal(found_at_the_target()) }
+            }
         }
     }
 }
@@ -794,40 +983,40 @@ lets_expect! {
         when it_is_a_route_of_leptos_routes_for_get {
             let entry = Entry::ListedRoute(Mode::OutOfOrder, Method::Get);
             to give_the_callback_no_navigation_of_the_islands_router {
-                have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
+                have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Prefetch]))
             }
             to give_the_page_the_navigation_of_the_islands_router {
-                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get), Seen::Islands, Seen::Prefetch]))
+                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get), Seen::Islands, Seen::Prefetch]))
             }
         }
         when it_is_the_shell_of_the_file_fallback {
             let entry = Entry::Shell;
             to give_the_callback_no_navigation_of_the_islands_router {
-                have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Prefetch]))
+                have(callback(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Prefetch]))
             }
             to give_the_shell_the_navigation_of_the_islands_router {
-                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Islands, Seen::Prefetch]))
+                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Islands, Seen::Prefetch]))
             }
         }
         when it_is_a_static_route_without_a_stored_page {
             let entry = Entry::StaticMiss(Method::Get);
             let islands = Some("true");
             to give_the_page_no_navigation_of_the_islands_router {
-                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
             }
             when it_regenerates_the_page_that_it_started {
                 to give_the_regenerated_page_no_navigation_of_the_islands_router {
-                    have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                    have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                 }
             }
             when the_value_is_not_the_one_that_the_client_sends {
                 let islands = Some("1");
                 to give_the_page_no_navigation_of_the_islands_router {
-                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)]))
+                    have(view(0)) equal(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)]))
                 }
                 when it_regenerates_the_page_that_it_started {
                     to give_the_regenerated_page_no_navigation_of_the_islands_router {
-                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Nonce, Seen::Method(Method::Get)])))
+                        have(regenerated_view(1)) equal(Ok(Some(vec![Seen::Url, Seen::Meta, Seen::Options, Seen::Req, Seen::Redirect, Seen::Page, Seen::Nonce, Seen::Method(Method::Get)])))
                     }
                 }
             }

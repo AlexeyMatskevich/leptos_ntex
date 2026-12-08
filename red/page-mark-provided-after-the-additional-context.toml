@@ -1,0 +1,34 @@
+about = "Environment::provide marks the contexts of a page only after it runs the additional context"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_callback_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_give_the_callback_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_partially_blocked_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_a_builder_registered_with_app_route::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_post::to_give_the_callback_the_contexts_of_a_page_with_post",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_the_async_builder::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_the_builder_that_replaces_blocks::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_the_in_order_builder::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::to_give_the_callback_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::to_give_the_callback_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::when_the_route_is_listed_for_post::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_async_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_in_order_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_handle_response_inner::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_shell_of_the_file_fallback::to_give_the_callback_the_contexts_of_a_page_without_a_method",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::to_give_the_callback_of_the_render_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "                provide_context(PageRender(()));\n                leptos::nonce::provide_nonce();\n"
+replace = "                leptos::nonce::provide_nonce();\n"
+
+[[edit]]
+file = "src/environment.rs"
+find = "                (callback.0)();\n                if islands_navigation {\n"
+replace = "                (callback.0)();\n                provide_context(PageRender(()));\n                if islands_navigation {\n"

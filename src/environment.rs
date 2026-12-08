@@ -71,6 +71,11 @@ impl PageMethod {
     pub(crate) const UNROUTED: PageMethod = PageMethod(None);
 }
 
+/// The mark of the contexts of a page, which [`redirect`] reads. Only
+/// [`Environment::provide`] makes one, for [`Environment::Page`].
+#[derive(Clone)]
+pub(crate) struct PageRender(());
+
 /// The kind of entry point that runs application code, with the values of
 /// the contexts that it provides there.
 pub(crate) enum Environment {
@@ -121,9 +126,9 @@ impl Environment {
     ///
     /// - [`Environment::Page`]: [`RequestUrl`] of its URL, its
     ///   [`ServerMetaContext`], its [`ResponseOptions`], its [`Request`],
-    ///   the server redirect of [`redirect`], a nonce, its [`Method`] when
-    ///   it has one, then `callback`, then [`IslandsRouterNavigation`] when
-    ///   `islands_navigation`;
+    ///   the server redirect of [`redirect`], a [`PageRender`], a nonce, its
+    ///   [`Method`] when it has one, then `callback`, then
+    ///   [`IslandsRouterNavigation`] when `islands_navigation`;
     /// - [`Environment::File`]: its [`Request`], its [`ResponseOptions`],
     ///   then `callback`;
     /// - [`Environment::Discovery`]: a [`RequestUrl`], a
@@ -153,6 +158,7 @@ impl Environment {
                 provide_context(options);
                 provide_context(request);
                 provide_server_redirect(redirect);
+                provide_context(PageRender(()));
                 leptos::nonce::provide_nonce();
                 if let Some(method) = method.0 {
                     provide_context(method);

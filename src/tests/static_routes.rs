@@ -11,6 +11,7 @@ use leptos_router::{
 };
 use ntex::http::{StatusCode, header};
 use ntex::web::{App as NtexApp, test};
+use server_fn::redirect::REDIRECT_HEADER;
 
 /// A static render with incorrect framing/validator overrides, a valid
 /// application-selected media type other than the media types of a page for
@@ -164,6 +165,8 @@ struct StaticRequest {
     /// The value of the field `Islands-Router` of the request, when it has
     /// one.
     islands_router: Option<&'static str>,
+    /// The value of the field `Accept` of the request, when it has one.
+    accept: Option<&'static str>,
 }
 impl Default for StaticRequest {
     fn default() -> Self {
@@ -175,6 +178,7 @@ impl Default for StaticRequest {
             constraint: Constraint::None,
             artifact: ArtifactState::Paired,
             islands_router: None,
+            accept: None,
         }
     }
 }
@@ -195,6 +199,8 @@ struct StaticObservation {
     unknown_content: Option<String>,
     location: Option<String>,
     vary: Option<String>,
+    /// The field `serverfnredirect`.
+    client_redirect: Option<String>,
     /// Each field of the response with each of its values, as
     /// `(name, value)` with the name in lower case, in the order of the
     /// names and, for one name, in the order of the response.
@@ -444,6 +450,9 @@ async fn static_requests(
         if let Some(value) = islands_router {
             req = req.header("Islands-Router", value);
         }
+        if let Some(value) = request.accept {
+            req = req.header(header::ACCEPT, value);
+        }
         let before = count.load(std::sync::atomic::Ordering::Relaxed);
         let response = test::call_service(app, req.to_request()).await;
         let rendered_on_request = count.load(std::sync::atomic::Ordering::Relaxed) - before;
@@ -467,6 +476,7 @@ async fn static_requests(
         );
         let location = support::http::field(headers, header::LOCATION);
         let vary = support::http::field(headers, header::VARY);
+        let client_redirect = support::http::field(headers, REDIRECT_HEADER);
         let unknown_content = support::http::field(
             headers,
             header::HeaderName::from_static("content-x-unknown"),
@@ -488,6 +498,7 @@ async fn static_requests(
             unknown_content,
             location,
             vary,
+            client_redirect,
             fields,
             stored: stored.clone(),
             published: std::fs::read_to_string(&file).ok(),
@@ -860,7 +871,8 @@ lets_expect::lets_expect! {
     expect(support::runtime::run(move || static_request(request))) as the_static_redirect {
         let constraint = Constraint::None;
         let pregenerate = true;
-        let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", pregenerate, constraint, ..Default::default() };
+        let accept = None;
+        let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", pregenerate, constraint, accept, ..Default::default() };
         to preserves_the_redirect { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())) }
         to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         when generation_is_on_demand {
@@ -875,6 +887,16 @@ lets_expect::lets_expect! {
         when a_range_is_sent {
             let constraint = Constraint::Range("bytes=0-3");
             to does_not_emit_range_artifacts { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())), have(content_range) be_none, have(body) equal(String::new()) }
+        }
+        // The render reads its own request, whose `Accept` names HTML; the
+        // request that reads the page names anything.
+        when the_reader_accepts_anything {
+            let accept = Some("*/*");
+            to redirects_without_a_client_redirect_or_a_vary { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())), have(client_redirect) be_none, have(vary) be_none }
+            when generation_is_on_demand {
+                let pregenerate = false;
+                to redirects_without_a_client_redirect_or_a_vary { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())), have(client_redirect) be_none, have(vary) be_none }
+            }
         }
     }
 }

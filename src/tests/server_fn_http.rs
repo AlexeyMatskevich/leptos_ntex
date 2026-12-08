@@ -712,6 +712,22 @@ async fn answers_to_a_body_failing_after(
     }
     answers
 }
+/// The response to the call of [`RedirectToAbout`] from the catch-all mount,
+/// with an `Accept` field line for each of `accept`, in their order.
+async fn redirected_to_about(accept: &'static [&'static [u8]]) -> Snapshot {
+    let spec = RequestSpec {
+        uri: RedirectToAbout::PATH.into(),
+        body: String::new(),
+        accept: Vec::new(),
+        ..Default::default()
+    };
+    let limit = spec.limit;
+    let mut call = spec.call();
+    for line in accept {
+        call = call.header("accept", line);
+    }
+    served_call(call, limit, Registration::Mounted(Mount::CatchAll)).await
+}
 fn have_client_redirect(response: &Snapshot) -> AssertionResult {
     equal(true)(&!response.head.values(REDIRECT_HEADER).is_empty())
 }
@@ -1936,14 +1952,20 @@ lets_expect! {
         to accept_small_actual_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Bob\"")) }
         when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(413)) } }
     }
-    expect(support::runtime::run(move || response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept, ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
-        let accept = vec!["text/html"];
-        to redirect_html_client { have_status(302), have_header("location", Some("/about")) }
-        when client_accepts_json { let accept = vec!["application/json"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
+    expect(support::runtime::run(move || redirected_to_about(accept))) as explicit_redirect {
+        let accept: &'static [&'static [u8]] = &[b"text/html"];
+        to redirect_html_client { have_status(302), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
+        when client_accepts_json { let accept: &'static [&'static [u8]] = &[b"application/json"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
         when html_is_on_the_second_accept_line {
-            let accept = vec!["application/json", "text/html"];
+            let accept: &'static [&'static [u8]] = &[b"application/json", b"text/html"];
             to redirect_html_client { have_status(302), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
         }
+        when the_request_has_no_accept { let accept: &'static [&'static [u8]] = &[]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
+        when client_accepts_anything { let accept: &'static [&'static [u8]] = &[b"*/*"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
+        // server_fn 0.8.13 reads `Accept` by `contains("text/html")`, so its
+        // form redirect sets 302 under q=0 too.
+        when html_has_zero_quality { let accept: &'static [&'static [u8]] = &[b"text/html;q=0"]; to keep_the_form_redirect_of_the_dependency { have_status(302), have_header("location", Some("/about")), have_client_redirect } }
+        when the_accept_is_not_utf8 { let accept: &'static [&'static [u8]] = &[b"\xff\xfe"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
     }
     expect(support::runtime::run(move || response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";

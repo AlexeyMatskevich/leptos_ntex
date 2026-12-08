@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/response.rs"
-find = "        if accepts_html {\n            res.set_status(StatusCode::FOUND);\n"
-replace = "        if !accepts_html {\n            res.set_status(StatusCode::FOUND);\n"
+find = "            Redirection::Page | Redirection::Html => res.set_status(StatusCode::FOUND),\n            Redirection::NotHtml => res.insert_header(\n"
+replace = "            Redirection::Page | Redirection::NotHtml => res.set_status(StatusCode::FOUND),\n            Redirection::Html => res.insert_header(\n"

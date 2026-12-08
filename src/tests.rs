@@ -77,8 +77,9 @@ fn StaticHeaderApp() -> impl IntoView {
     }
 }
 
-/// A `SsrMode::Static` route whose render captures a `302 Found` redirect
-/// (status + `Location`) instead of a success status. `error_status` does
+/// A `SsrMode::Static` route whose render calls `redirect` to `/elsewhere`,
+/// so it captures a `302 Found` redirect instead of a success status.
+/// `error_status` does
 /// not skip 3xx, so the route is written to disk and its redirect snapshot is
 /// cached — a conditional / range request to it must still redirect (`302`),
 /// not be turned into a `304` / `206`.
@@ -94,13 +95,7 @@ fn StaticRedirectApp() -> impl IntoView {
                         path=path!("/go")
                         ssr=SsrMode::Static(StaticRoute::new())
                         view=|| {
-                            if let Some(res) = use_context::<crate::ResponseOptions>() {
-                                res.set_status(ntex::http::StatusCode::FOUND);
-                                res.insert_header(
-                                    ntex::http::header::LOCATION,
-                                    ntex::http::header::HeaderValue::from_static("/elsewhere"),
-                                );
-                            }
+                            crate::redirect("/elsewhere");
                             view! { <h1>"Redirecting"</h1> }
                         }
                     />

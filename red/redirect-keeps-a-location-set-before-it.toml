@@ -1,0 +1,28 @@
+about = "redirect() writes its Location only when the options have none"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_a_builder_registered_with_app_route::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_a_builder_registered_with_app_route::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_leptos_routes_for_get::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_leptos_routes_for_get::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_leptos_routes_for_post::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_leptos_routes_for_post::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_async_builder::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_async_builder::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_builder_that_replaces_blocks::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_builder_that_replaces_blocks::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_in_order_builder::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_a_route_of_the_in_order_builder::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_an_async_route_of_leptos_routes_for_get::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_an_async_route_of_leptos_routes_for_get::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_handle_response_inner::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_handle_response_inner::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_the_shell_of_the_file_fallback::to_answer_found_whatever_the_accept",
+    "tests::environment::expect_a_page_that_asks_for_a_redirect::when_it_is_the_shell_of_the_file_fallback::when_the_view_calls_redirect::to_answer_found_whatever_the_accept",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        res.insert_header(header::LOCATION, location);\n"
+replace = "        if !res.snapshot().is_some_and(|parts| parts.headers.contains_key(header::LOCATION)) {\n            res.insert_header(header::LOCATION, location);\n        }\n"

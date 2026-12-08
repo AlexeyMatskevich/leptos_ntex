@@ -1,0 +1,12 @@
+about = "redirect() in the render of a static page writes what it writes elsewhere, by the Accept of the request of the render"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_redirect::when_the_reader_accepts_anything::to_redirects_without_a_client_redirect_or_a_vary",
+    "tests::static_routes::expect_the_static_redirect::when_the_reader_accepts_anything::when_generation_is_on_demand::to_redirects_without_a_client_redirect_or_a_vary",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        let redirection = match use_context::<PageRender>() {\n"
+replace = "        let redirection = match None::<PageRender> {\n"

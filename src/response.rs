@@ -25,6 +25,7 @@ use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
 use crate::entry::{Refusal, Reply, Selector, vary};
+use crate::environment::PageRender;
 use crate::owner::{Life, StreamBuilder};
 use crate::render::PageSelection;
 use crate::request::Request;
@@ -579,11 +580,34 @@ pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
     })
 }
 
+/// What a call of [`redirect`] writes besides the `Location`, by its context
+/// and the request.
+#[derive(Clone, Copy)]
+enum Redirection {
+    /// The status `302 Found`, in the contexts of a page.
+    Page,
+    /// `Accept` in the `Vary` and the status `302 Found`, for a request that
+    /// accepts HTML.
+    Html,
+    /// `Accept` in the `Vary` and [`REDIRECT_HEADER`], for another request.
+    NotHtml,
+}
+
 /// Asks for a redirect to `path` through the [`ResponseOptions`] of the
 /// current reactive context.
 ///
-/// A call needs a [`Request`] and a [`ResponseOptions`] in that context. It
-/// writes to the options:
+/// A call needs a [`Request`] and a [`ResponseOptions`] in that context.
+///
+/// In the contexts of a page that the adapter renders, a call writes to the
+/// options `path` as their `Location`, in place of a `Location` set there,
+/// and the status `302 Found`, whatever the `Accept` of the request is; it
+/// writes no `Vary` and no [`REDIRECT_HEADER`]. The adapter provides this
+/// function to each such page as the server redirect of `leptos_router`, the
+/// function of its
+/// [`provide_server_redirect`](leptos_router::components::provide_server_redirect).
+///
+/// In any other context, as in a server function that a server-function
+/// handler of the adapter runs, a call writes to the options:
 ///
 /// - `path` as their `Location`, in place of a `Location` set there;
 /// - `Accept` in their `Vary`, unless an ASCII line of `Vary` set there
@@ -597,10 +621,6 @@ pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
 ///   with an empty value.
 ///
 /// `*/*` is not such a member, and a request without `Accept` has none.
-///
-/// The adapter provides this function to each page that it renders as the
-/// server redirect of `leptos_router`, the function of its
-/// [`provide_server_redirect`](leptos_router::components::provide_server_redirect).
 ///
 /// The sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give the responses that carry what a call wrote, and
@@ -628,27 +648,37 @@ pub fn redirect(path: &str) {
             });
             return;
         };
-        let accepts_html = req.with(|http| {
-            accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value))
-        });
-        let Ok(accepts_html) = accepts_html else {
+        let redirection = match use_context::<PageRender>() {
+            Some(_) => req.with(|_| Redirection::Page),
+            None => req.with(|http| {
+                if accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value)) {
+                    Redirection::Html
+                } else {
+                    Redirection::NotHtml
+                }
+            }),
+        };
+        let Ok(redirection) = redirection else {
             crate::diag::report(crate::diag::Level::Warn, || {
                 "redirect() could not access the current request scope".to_owned()
             });
             return;
         };
-        res.write(Write::Header, |parts| {
-            vary(&mut parts.headers, Selector::Accept)
-        });
+        match redirection {
+            Redirection::Page => {}
+            Redirection::Html | Redirection::NotHtml => {
+                res.write(Write::Header, |parts| {
+                    vary(&mut parts.headers, Selector::Accept)
+                });
+            }
+        }
         res.insert_header(header::LOCATION, location);
-
-        if accepts_html {
-            res.set_status(StatusCode::FOUND);
-        } else {
-            res.insert_header(
+        match redirection {
+            Redirection::Page | Redirection::Html => res.set_status(StatusCode::FOUND),
+            Redirection::NotHtml => res.insert_header(
                 HeaderName::from_static(REDIRECT_HEADER),
                 HeaderValue::from_static(""),
-            );
+            ),
         }
     } else {
         crate::diag::report(crate::diag::Level::Warn, || {
