@@ -275,6 +275,19 @@ carry and how a header set through it joins a response.
 Rejections before context setup, including an oversized declared
 `Content-Length`, do not run the context callback.
 
+For a request over HTTP/1.1 whose `Expect` field lists `100-continue`, the
+HTTP/1 service of ntex 4.8 writes `100 Continue` to the connection before it
+calls the application, unless a control service given to
+`HttpService::h1_control` answers the expectation itself
+(`h1::Control::Expect`); `web::server` gives none. The HTTP/2 service does the same on the stream of a
+request that does not end with its head (`HttpService::h2_control`). An answer
+that the adapter gives from the head of a request alone, such as the `413` for
+a declared `Content-Length` above `payload_limit`, therefore reaches a client
+that ntex has already told to send the body; for a request over HTTP/1, the
+rustdoc of `LeptosServerFnConfig::payload_limit` says what becomes of that body
+and of the connection. ntex acts on no other expectation, and on none in a
+request over HTTP/1.0, which it hands on without a `100 Continue`.
+
 HEAD still constructs the response, including SSR setup and any required
 prefetch, and the adapter hands out its body as it hands out the body of any
 other response. The HTTP/1 and HTTP/2 services of ntex 4.8 write no byte of
@@ -900,6 +913,16 @@ which it does not by default. Behind a reverse proxy, call
 the adapter, and have the proxy overwrite these fields. The section "Form
 redirect" of the rustdoc of `get_server_fn_service` gives the origin against
 which the service of a server function reads a form redirect.
+
+The HTTP/1 service of ntex 4.8 does not check the `Host` field by default: it
+hands to the application a request over HTTP/1.1 that has no `Host`, more than
+one, or one that is not a host with an optional port. With
+`HttpServiceConfig::set_host_validation(true)` in the `SharedCfg` of the
+listener, it answers `400 Bad Request` to a request over HTTP/1 with more than
+one `Host` field line or with a `Host` that is not a host with an optional
+port, and to a request over HTTP/1.1 without `Host`; it takes an empty `Host`
+value, and a request over HTTP/1.0 without `Host`. The setting does not change
+HTTP/2.
 
 ## Development
 
