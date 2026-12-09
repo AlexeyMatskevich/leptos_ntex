@@ -994,8 +994,11 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// executor that runs them stops.
 ///
 /// Origin-thread final token drops retire immediately. In a manual scope,
-/// foreign-thread retirements are reclaimed by [`Self::collect`] or scope Drop.
-/// [`RequestRuntime`] also collects them when the runtime's root future is polled.
+/// foreign-thread retirements are reclaimed by [`Self::collect`] or scope
+/// Drop, and by nothing else, on a thread of [`RequestRuntime`] too.
+/// [`RequestRuntime`] collects those of its own scope alone: while its root
+/// future is pending, that future is woken for them, and a poll of it
+/// collects them.
 /// Cleanup invokes native destructors outside this crate's locks/borrows; it
 /// does not change reentrancy restrictions inside ntex or user extensions.
 /// [`Self::collect`] and the Drop of the scope complete the cleanup batch
@@ -1004,8 +1007,8 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// of a value on its origin thread resumes a panic of the destructor that it
 /// runs once the scope has released the value, and suppresses that panic
 /// during an existing unwind. When [`RequestRuntime`]
-/// collects them in its root future, a destructor panic does not leave that
-/// root future.
+/// collects those of its scope in its root future, a destructor panic does
+/// not leave that root future.
 ///
 /// A scope stays on the thread that opened it. Its type can be named where
 /// nothing is required of it:

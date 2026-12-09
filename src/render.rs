@@ -401,9 +401,10 @@ impl PageSelection {
 /// a `405 Method Not Allowed` that has no `Allow` field. The route is one
 /// that the application registers itself in the sense of the rustdoc of
 /// [`LeptosRoutes`](crate::LeptosRoutes), which says to which default
-/// service a request goes that no service takes, what ntex answers without
-/// one and what [`file_and_error_handler`](crate::file_and_error_handler)
-/// answers as that default service.
+/// service a request goes that no service takes, what an `App` or a scope
+/// answers without one and what
+/// [`file_and_error_handler`](crate::file_and_error_handler) as that default
+/// service answers a request that such a route does not take by its method.
 ///
 /// # Panics
 ///

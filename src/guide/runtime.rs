@@ -63,9 +63,10 @@
 //! `Server::spawn` stops such a scope, and what the stop of the reactive scope of a
 //! request does to the tasks that keep it.
 //!
-//! The final handle of a [`Request`] registered in the scope of
-//! [`RequestRuntime`], dropped on another thread, wakes the root future of that
-//! Runner to collect its native entry. Scope shutdown releases remaining entries
+//! The rustdoc of [`RequestScope`] says what reclaims the native entry of a
+//! [`Request`] whose final handle is dropped on another thread: in the scope of
+//! [`RequestRuntime`], in a scope opened by hand and in the scope that the
+//! adapter opens. Scope shutdown releases remaining entries
 //! even if an application retained handles or the runtime retained a pending
 //! task, except where the scope that the adapter opens leaves them, as the
 //! documentation of [`RequestScope`] says.

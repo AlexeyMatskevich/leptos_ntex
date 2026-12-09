@@ -36,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Give a scope that holds the routes
     `.default_service(file_and_error_handler(shell))`: a scope without a
     `default_service` answers a request that it took and none of its services
-    takes with an empty `404`, as an `App` without one does, and no longer
-    hands it to the `default_service` of the `App`, as the rustdoc of
+    takes with an empty `404`, as an `App` without one does, and does not
+    hand it to the `default_service` of the `App`, as the rustdoc of
     `LeptosRoutes` says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
     scope `/app` went to the `default_service` of the `App`.
   - From a `Cargo.lock` written with 0.7.1, run
@@ -526,6 +526,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and in the rustdoc of `Request::try_new` its error; the rustdoc of
   `try_into_inner` refers to `with`, and that of `into_inner` to
   `try_into_inner`. In 0.8.0, none of these rustdocs had an errors section.
+- State in the rustdoc of `RequestScope` that `RequestRuntime` collects the
+  entries whose final handle was dropped on another thread for its own scope
+  alone, and that such entries of a scope opened by hand, on a thread of
+  `RequestRuntime` too, stay until `RequestScope::collect` or the drop of
+  that scope. In 0.8.0, the sentence on `RequestRuntime` followed the one on
+  a scope opened by hand and read as a statement about its entries.
 - State in the rustdoc of `generate_route_list_with_exclusions` that a string
   of `excluded_routes` names a listing by its `NtexRouteListing::path`, and
   which listing the list has for each string; the rustdoc of
