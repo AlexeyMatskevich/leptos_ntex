@@ -141,19 +141,21 @@ Comments and rustdoc:
   code and does not retell an earlier version of it.
 - Write a statement about another crate after reading the release that the
   statement names.
-- In a doc comment, name an item that rustdoc can resolve with an intra-doc
-  link, ``[`Request::with`]``, not with a code span alone.
+- In a doc comment, name an item with an intra-doc link,
+  ``[`Request::with`]``, not with a code span alone, when rustdoc takes a
+  link to that item there without a warning.
 - Integration workarounds must name the affected dependency version and carry
   a regression test for the observable HTTP contract. Remove them only when
   that test passes with the corrected dependency.
-- Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
-  the README as crate-level docs.
+- Keep the two `cargo doc` commands of "Local Checks" passing; they read the
+  README too, which is the crate-level documentation.
 
 `tests/source_claims.rs` reads some of these statements in the text of the
-repository. Its module documentation says what it reads and what is outside
-its rules; the rustdoc of `unconfirmed_versions` there gives how to write the
-version of a release other than the one in `Cargo.lock`, such as a past one or
-a bound, and the rustdoc of `CRATES` which crates it is written for.
+repository. Its rules are written in that file, in its module documentation
+and in the rustdoc of its items; the rustdoc of `unconfirmed_versions` there
+gives how to write the version of a release other than the one in
+`Cargo.lock`, such as a past one or a bound, and the rustdoc of `CRATES`
+which crates it is written for.
 
 ## Optional MCP development tools
 

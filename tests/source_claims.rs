@@ -17,6 +17,9 @@
 //! compared with the files of the package ([`targets_outside_the_package`],
 //! which runs `cargo`).
 //!
+//! [`unexecuted_declarations`] and [`shell_hook_problems`] read `flake.nix`,
+//! and the second runs its shell hook in `bash`.
+//!
 //! The lines of the tracked files under `src/` name no reference adapter
 //! ([`reference_adapters_in_the_sources`]). A line names one when, in ASCII
 //! lower case and with `-` for `_`, it contains `leptos-actix`, `leptos-axum`,
