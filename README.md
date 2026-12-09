@@ -31,21 +31,6 @@ The manifest of this crate requires `ntex` and each other ntex crate in its
 the examples on this page are for the releases of this crate after 0.8.0,
 which depended on an earlier major release of `ntex`.
 
-Of the crates that the `[dependencies]` table of the manifest of this crate
-names, these define or re-export an item that the public API of this crate
-holds in a signature, in a public field or as a trait that a public type
-implements: `any_spawner`, `bytes`, `futures`, `http`, `leptos`,
-`leptos_integration_utils`, `leptos_router`, `ntex` and `server_fn`. The API
-names some of these items by a path of another crate: `ntex::http::StatusCode`
-is a type of `http`, and `ntex` re-exports items of the other ntex crates. A
-release of this crate that moves its requirement on one of the listed crates,
-or on an ntex crate whose items the API names under `ntex`, to a new major
-release of that crate, or to a new minor release while its major number is 0,
-is a breaking release of this crate, and the
-[changelog](https://github.com/AlexeyMatskevich/leptos_ntex/blob/master/CHANGELOG.md)
-names the new release line under `Breaking`. For the release lines of the ntex
-crates that the manifest requires, see the paragraph above.
-
 Define an `App`, a `shell`, and wire them up through `register_leptos_routes`:
 
 ```rust,no_run
@@ -146,56 +131,28 @@ safe file hit from `site_root`, to which it renders the Leptos shell, with
 `404 Not Found` unless the application sets a status other than `200`
 through `ResponseOptions`, and to which it answers otherwise.
 
-The documentation of `file_and_error_handler` names the methods that its
-route takes. In ntex 4.8.0, a request that no service of an `App` takes goes
-to the `default_service` of the `App`, and an `App` without one answers it
-with an empty `404` (`AppFactory::new`, `WebServiceRouter::call`). A scope
-that takes a request by its path while no service of the scope takes it
-hands it to the `default_service` of the scope; a scope without one answers
-it with an empty `404` and does not hand it to the `default_service` of the
-`App` (`ScopeServices::register`). A resource that takes a request by its
-path and has no route for its method answers it as the documentation of
-`Resource::default_service` says.
-
-The rustdoc of `LeptosRoutes` gives which service answers a request of a
-method that a listing does not take. Give a scope that holds the routes
-`.default_service(file_and_error_handler(shell))`: without it, `PUT /app/page`
-to a page of `GET` in the scope `/app` gets an empty `404`, as `PUT /page` to
-such a page on an `App` without a `default_service` does; with it,
-`405 Method Not Allowed` with `Allow: GET, HEAD`. Either way, `PUT /app/x` to
-a route of `GET` that the application registers itself at `/x` in that scope
-gets an empty `404` when no page and no file of the site is at `/app/x`.
+In ntex 4.8.0, a request that no service of an `App` takes goes to the
+`default_service` of the `App`, and an `App` without one answers it with an
+empty `404`. A scope that takes a request by its path while no service of
+the scope takes it hands it to the `default_service` of the scope; a scope
+without one answers it with an empty `404` and does not hand it to the
+`default_service` of the `App`. Give a scope that holds the routes
+`.default_service(file_and_error_handler(shell))`, as the example of
+`leptos_routes_service` does. The rustdoc of `LeptosRoutes` gives which
+service answers a request of a method that a listing does not take.
 
 No route and no service of this crate authenticates a request, checks a CSRF
 token or checks the `Origin` field: the rustdoc of `LeptosRoutes` in the
 [API docs](https://docs.rs/leptos-ntex-unofficial) says where the application
 makes these checks. `redirect` does not check its target, which can name
 another origin: an application that takes the target from a request, such as
-from a `?next=` parameter, checks it, as the rustdoc of `redirect` says.
+from a `?next=` parameter, checks it, as the rustdoc of `redirect` says. The
+rustdoc of `NtexServerFnBackend` says on which `#[server]` functions of a
+binary to name it.
 
 ntex 4.8 passes a response through the middleware of an `App` in the reverse
 of the order in which they were added, so a middleware that is to see what
-`Compress` made of a response is added before `Compress`. The page
-[`guide::compress`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/compress/index.html)
-of the API docs says which responses of this crate `Compress` encodes, and what
-an encoding means for the `ETag` of a file, for a `Range` and for a conditional
-request.
-
-A request that this crate answers with `206` or `416` for its `Range` when
-it has no `If-Range` field gets the whole file with `200` instead when it has
-an `If-Range` that does not select the range and the base status of its
-response is `200`; the section "Status" of the documentation of
-`ResponseOptions` says what sets that status. An `If-Range` selects the
-range only when its first line is the `ETag` that the adapter writes for the
-file, as a strong tag, or an HTTP-date of the same second as the
-`Last-Modified` that the adapter writes for the file. That `Last-Modified`
-is the time of modification of the file whose bytes the response sends, cut
-to the second. A client that resumes a download by the date can therefore
-get a `206` with a part of the new content of the file when the file changed
-while its time of modification stayed in that second, such as after two
-writes within one second or after a deployment that gives a new file the
-time of modification of the old one. The `ETag` that the adapter writes for
-a file does not depend on that second alone.
+`Compress` made of a response is added before `Compress`.
 
 ## Public API at a glance
 
@@ -268,16 +225,7 @@ The rustdoc of `LeptosServerFnConfig` says which values apply when none is
 registered, and the rustdoc of its field `ws_subprotocol` when the configured
 subprotocol is echoed and how to choose one per request.
 
-### Streaming and connection lifetime
-
-The page
-[`guide::connections`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/connections/index.html)
-of the API docs is the reference on what a client receives of a response whose
-body fails, on what ntex does with `Expect: 100-continue` and with a request
-for `HEAD`, and on the waits of a request and of a WebSocket connection: what
-bounds each of them, in the adapter and in ntex, and what bounds none.
-
-### Static routes and deployment
+## Static routes and deployment
 
 Generated static HTML is shared by requests for a static route.
 Use it only for public representations: request-specific cookies, headers,
@@ -299,11 +247,7 @@ must not be writable by them.
 
 The default has no automatic disk quota or eviction. The page
 [`guide::static_routes`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/static_routes/index.html)
-of the API docs is the reference for the rest: what the render of a static
-page sees, the files and locks of a site root, the spelling of paths,
-regeneration and what a serving process calls at each start, the limits of a
-`StaticRoutePolicy`, and what bounds each wait of a request for a static
-route.
+of the API docs is the reference for the rest.
 
 Outside Unix, one target is checked, `x86_64-pc-windows-gnu`, and only by
 `cargo check`, which a workflow of this repository runs over the library,
@@ -312,16 +256,7 @@ without its tests, with no feature and with all features of this crate.
 error that the compiler emits only during that step; no test is built or run
 for that target.
 
-### Runtime and context
-
-The page
-[`guide::runtime`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/runtime/index.html)
-of the API docs is the reference on the runtime and the request context: when
-the adapter opens and closes the request scope of a thread, what
-`RequestRuntime` adds to an ntex runner, what a panic of application code does
-to the answer of a request, what releases the native entry of a `Request`, and
-what is process-wide. The rustdoc of `NtexServerFnBackend` says on which
-`#[server]` functions of a binary to name it.
+## Runtime and context
 
 `RequestRuntime` supports ntex's default Neon backend and its Tokio backend;
 enable `features = ["tokio"]` on the application's `ntex` dependency to select
@@ -346,12 +281,40 @@ drop(scope);
 assert!(request.with(|http| http.path().to_owned()).is_err());
 ```
 
-### Proxy headers
+## Reference
 
-The page
-[`guide::proxy_headers`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/proxy_headers/index.html)
-of the API docs says which forwarded fields ntex trusts, and what ntex checks
-of the `Host` field and with which setting.
+The pages of the module `guide` of the
+[API docs](https://docs.rs/leptos-ntex-unofficial) are the reference for an
+operator, by topic:
+
+- [`guide::static_routes`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/static_routes/index.html):
+  what the render of a static page sees, the files and locks of a site root,
+  the spelling of paths, regeneration and what a serving process calls at each
+  start, the limits of a `StaticRoutePolicy`, and what bounds each wait of a
+  request for a static route.
+- [`guide::connections`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/connections/index.html):
+  what a client receives of a response whose body fails, what ntex does with
+  `Expect: 100-continue` and with a request for `HEAD`, and the waits of a
+  request and of a WebSocket connection: what bounds each of them, in the
+  adapter and in ntex, and what bounds none.
+- [`guide::runtime`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/runtime/index.html):
+  when the adapter opens and closes the request scope of a thread, what
+  `RequestRuntime` adds to an ntex runner, what a panic of application code
+  does to the answer of a request, what releases the native entry of a
+  `Request`, and what is process-wide.
+- [`guide::compress`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/compress/index.html):
+  which responses of this crate `Compress` encodes, and what an encoding means
+  for the `ETag` of a file, for a `Range` and for a conditional request.
+- [`guide::range_requests`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/range_requests/index.html):
+  when an `If-Range` selects the range of a request for a file, and what a
+  client that resumes a download by a date can get.
+- [`guide::proxy_headers`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/proxy_headers/index.html):
+  which forwarded fields ntex trusts, and what ntex checks of the `Host` field
+  and with which setting.
+- [`guide::dependencies`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/dependencies/index.html):
+  which dependencies of this crate define or re-export an item that its public
+  API holds, and which new release of one of them makes a release of this
+  crate a breaking one.
 
 ## Development
 

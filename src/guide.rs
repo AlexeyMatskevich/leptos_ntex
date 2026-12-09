@@ -4,6 +4,8 @@
 
 pub mod compress;
 pub mod connections;
+pub mod dependencies;
 pub mod proxy_headers;
+pub mod range_requests;
 pub mod runtime;
 pub mod static_routes;

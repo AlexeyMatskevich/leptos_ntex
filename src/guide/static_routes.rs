@@ -93,7 +93,11 @@
 //! usable only when its target is a relative path that stays inside the directory
 //! that holds the HTML file; one whose target leads out of that directory, also
 //! into another directory of the site root, or is an absolute path, is a damaged
-//! artifact. The directory form preserves the captured status and response headers,
+//! artifact. Give a metadata-directory symlink a target that holds only metadata
+//! records: a publication writes the record of a page into that directory under
+//! the file name of the page, over a file of the site that has that name there,
+//! and with the target `.` that file is the HTML of the page itself. The
+//! directory form preserves the captured status and response headers,
 //! including an explicitly selected media type, across process restarts in a
 //! metadata record of at most 1 MiB, the limit that the rustdoc of `MetadataRecord`
 //! in `src/static_routes/record.rs` gives. The section "Header fields" of the

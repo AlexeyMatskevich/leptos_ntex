@@ -195,7 +195,7 @@ the refusal of each requirement by `Requirement::reason`.
 |---|---|
 | Body limit of a server function and `413` | README "Configuring server-fn limits"; rustdoc of `LeptosServerFnConfig::payload_limit` |
 | WebSocket handshake, frames, close and cancellation | rustdoc of `try_into_websocket` of `NtexRequest`, of `LeptosServerFnConfig::ws_channel_buffer` and `LeptosServerFnConfig::ws_subprotocol`, and of `NtexServerFnBackend` |
-| Files, encodings, conditional requests and ranges | rustdoc of `site_pkg_dir_service` and `file_and_error_handler_with_context`; sections "Status" and "Header fields" of the rustdoc of `ResponseOptions` |
+| Files, encodings, conditional requests and ranges | rustdoc of `site_pkg_dir_service` and `file_and_error_handler_with_context`; sections "Status" and "Header fields" of the rustdoc of `ResponseOptions`; the guide `src/guide/range_requests.rs` |
 | Static routes, publication files, locks, deployment and regeneration | README "Static routes and deployment" for a first deployment; the guide `src/guide/static_routes.rs`; rustdoc of `StaticRouteGenerator::try_generate` |
 | Limits of static work and storage | rustdoc of `StaticRoutePolicy`, `StaticStorageLimits` and `StaticWorkLimits` |
 | Features | README "Feature flags" |

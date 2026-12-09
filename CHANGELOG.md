@@ -461,13 +461,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add the module `guide` with five pages of the API docs that are the
+- Add the module `guide` with seven pages of the API docs that are the
   reference for an operator: `guide::static_routes` on static routes and
   deployment, `guide::compress` on the `Compress` middleware of ntex,
   `guide::connections` on streaming and connection lifetime, `guide::runtime`
-  on the runtime and the request context, and `guide::proxy_headers` on proxy
-  headers. The README keeps what a first deployment needs and links to the
-  pages. 0.8.0 had no `guide` module.
+  on the runtime and the request context, `guide::range_requests` on a `Range`
+  with `If-Range`, `guide::proxy_headers` on proxy headers, and
+  `guide::dependencies` on the dependencies whose items the public API holds.
+  The README keeps what a first deployment needs and links to the pages. 0.8.0
+  had no `guide` module.
 - Add `PanicResponse`. An application registers it with `App::with_config` to set
   the response to a request whose application code panicked before the
   adapter returned the response of that request; without it, that response
