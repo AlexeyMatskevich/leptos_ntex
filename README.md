@@ -912,8 +912,12 @@ the directory that they serve is `.leptos-static-metadata`; the paragraph about
 whom a site root trusts above says how they can still serve a metadata record as
 a file.
 
-Outside Unix, only the library for `x86_64-pc-windows-gnu` is checked to
-compile; the test suite does not run there.
+Outside Unix, one target is checked, `x86_64-pc-windows-gnu`, and only by
+`cargo check`, which a workflow of this repository runs over the library,
+without its tests, with no feature and with all features of this crate.
+`cargo check` skips the final step of code generation, so it does not report an
+error that the compiler emits only during that step; no test is built or run
+for that target.
 
 ### Runtime and context
 

@@ -131,9 +131,9 @@ item: its rustdoc states it, and the README refers to that rustdoc.
 A platform, a runtime of ntex, a toolchain or a feature that `README.md`
 calls supported has a job of a workflow under `.github/workflows/` that runs
 the tests with it, and the README does not call a value without such a job
-supported. Of a value that a job only compiles, the README says that. A
-change that makes the README name such a value adds the job, or the value to
-the matrix of a job, in the same change.
+supported. Of a value for which a job only runs `cargo check`, the README
+says that. A change that makes the README name such a value adds the job, or
+the value to the matrix of a job, in the same change.
 
 Comments and rustdoc:
 
