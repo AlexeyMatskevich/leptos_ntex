@@ -1,0 +1,13 @@
+about = "a staged file of a publication that its drop cannot remove is left without a report"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_directory_of_the_page_refuses_changes_from_that_step_on::to_fails_and_reports_each_staged_file_that_it_cannot_remove",
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_directory_of_the_page_refuses_changes_from_that_step_on::when_the_step_panics::to_stops_and_reports_each_staged_file_that_it_cannot_remove",
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_directory_of_the_page_refuses_changes_from_that_step_on::when_the_step_takes_its_action::to_fails_with_the_refusal_of_its_operation_and_reports_each_staged_file_that_it_cannot_remove",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "        if let Some(staging) = self.staging.take()\n            && let Err(error) = self.at.remove_file(&staging, self.len)\n        {\n            crate::diag::report(crate::diag::Level::Warn, || {\n                format!(\n                    \"cannot remove {} beside the static page {}, a temporary file that its publication staged: {error}\",\n                    staging.display(),\n                    self.file_path.display(),\n                )\n            });\n        }\n"
+replace = "        if let Some(staging) = self.staging.take() {\n            let _ = self.at.remove_file(&staging, self.len);\n        }\n"

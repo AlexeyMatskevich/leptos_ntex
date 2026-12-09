@@ -3039,3 +3039,227 @@ mod steps {
         }
     }
 }
+
+/// What a publication that one of its steps after the staging ends reports
+/// of the files that it staged and does not rename into place, by whether the
+/// directory of the page lets it remove them.
+#[cfg(all(test, unix))]
+mod staged_files_left {
+    use super::*;
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    use crate::static_routes::PublicationStep as Step;
+    use crate::tests::diagnostic_sites::{Reached, diagnosed};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The staging name of the HTML of `page.html`: the SHA-256 digest of
+    /// `page.html` between `.leptos-` and `.tmp`.
+    const HTML_STAGING: &str =
+        ".leptos-f2df9ef3a841d0bedc8043a847f93d51c2130ff2ab46f9d4c3750ebea994d365.tmp";
+    /// The staging name of the metadata of `page.html`: the SHA-256 digest of
+    /// `.leptos-static-metadata/page.html` between `.leptos-` and `.tmp`.
+    const METADATA_STAGING: &str =
+        ".leptos-e6a6c17930d925dad81e0f4ab83a672fee9be1e3421d58c7d0dcfaf54c32ad33.tmp";
+
+    /// The steps after the staging, in the order the publication takes them
+    /// in a site root without a metadata directory.
+    const STEPS: [Step; 5] = [
+        Step::LockAndMetadataDirectory,
+        Step::MetadataDirectoryMade,
+        Step::MetadataRename,
+        Step::MetadataSync,
+        Step::HtmlRename,
+    ];
+
+    /// What the directory of the page lets the publication do from the
+    /// start of the step on.
+    #[derive(Clone, Copy, Debug)]
+    enum Directory {
+        /// Make, rename and remove entries.
+        AcceptsChanges,
+        /// None of these: its mode is `0o555`.
+        RefusesChanges,
+    }
+
+    /// How the step ends.
+    #[derive(Clone, Copy, Debug)]
+    enum Ends {
+        /// With an I/O error of the kind `Other`, before its action.
+        WithAnError,
+        /// With a panic, before its action.
+        WithAPanic,
+        /// As its own action ends.
+        ThroughItsAction,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Case {
+        step: Step,
+        ends: Ends,
+        directory: Directory,
+    }
+
+    /// In a fresh site root, the publication of `/pages/page` without a
+    /// policy whose `step` ends as `ends` says, with `pages` as `directory`
+    /// says from that step on: how it ended and the staged files in `pages`
+    /// once `pages` accepts changes again, with the site root as the varying
+    /// text of its diagnostics.
+    fn publication_at(case: Case) -> Reached {
+        let Case {
+            step,
+            ends,
+            directory,
+        } = case;
+        let root = TempRoot::new("staged_files_left");
+        let pages = root.join("pages");
+        let file = pages.join("page.html");
+        let site = crate::fs_boundary::SiteRoot::existing(&root).expect("the site root resolves");
+        let artifact = ArtifactPath::parse("/pages/page").expect("the fixture names a page");
+        let refused = pages.clone();
+        let action = BlockingAction::Run(Box::new(move || {
+            if let Directory::RefusesChanges = directory {
+                fs::set_permissions(&refused, fs::Permissions::from_mode(0o555))?;
+            }
+            match ends {
+                Ends::WithAnError => Err(io::ErrorKind::Other.into()),
+                Ends::WithAPanic => std::panic::resume_unwind(Box::new("the step panics")),
+                Ends::ThroughItsAction => Ok(()),
+            }
+        }));
+        let armed = arm_blocking(BlockingStep::Publication(step), Key::path(&file), action);
+        let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::static_routes::publication::publish(
+                crate::static_routes::storage::Publisher::Unbound(&site),
+                &artifact,
+                &file,
+                "body",
+                &crate::response::ResponseParts::default(),
+            )
+        }));
+        drop(armed);
+        fs::set_permissions(&pages, fs::Permissions::from_mode(0o755))
+            .expect("the directory of the page accepts changes again");
+        let outcome = match published {
+            Ok(Ok(())) => "published".to_owned(),
+            Ok(Err(StaticStorageError::Io(error))) => format!("failed with {:?}", error.kind()),
+            Ok(Err(error)) => panic!("the publication failed outside I/O: {error}"),
+            Err(payload) => {
+                drop(payload);
+                "panicked".to_owned()
+            }
+        };
+        let mut left = fs::read_dir(&pages)
+            .expect("the directory of the page lists")
+            .map(|entry| {
+                entry
+                    .expect("an entry of the directory of the page")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.ends_with(".tmp"))
+            .collect::<Vec<_>>();
+        left.sort();
+        Reached {
+            outcome: format!("{outcome}, left {left:?}"),
+            varying: Some(root.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// The diagnostics of [`publication_at`] at each of [`STEPS`], in the order
+    /// of their text, and its outcome.
+    fn at_each_step(directory: Directory, ends: Ends) -> Vec<(Vec<String>, Option<String>)> {
+        let cases = STEPS.map(|step| Case {
+            step,
+            ends,
+            directory,
+        });
+        cases
+            .iter()
+            .map(|case| {
+                let (mut diagnostics, outcome) = diagnosed(&cases, *case, publication_at);
+                diagnostics.sort();
+                (diagnostics, outcome)
+            })
+            .collect()
+    }
+
+    /// The warning about the staged file `staging` that cannot be removed.
+    fn warning(staging: &str) -> String {
+        format!(
+            "warning: cannot remove {staging} beside the static page <root>/pages/page.html, a temporary file that its publication staged: Permission denied (os error 13)"
+        )
+    }
+
+    /// A publication that ended as `outcome` says, left the staged files
+    /// `left` and wrote `diagnostics`.
+    fn ended(
+        outcome: &str,
+        left: &[&str],
+        diagnostics: Vec<String>,
+    ) -> (Vec<String>, Option<String>) {
+        (diagnostics, Some(format!("{outcome}, left {left:?}")))
+    }
+
+    /// A publication that ended with `outcome` and removed its staged files.
+    fn removed(outcome: &str) -> (Vec<String>, Option<String>) {
+        ended(outcome, &[], vec![])
+    }
+
+    /// A publication that ended with `outcome` before it renamed either
+    /// staged file into place, and could remove neither.
+    fn both_left(outcome: &str) -> (Vec<String>, Option<String>) {
+        ended(
+            outcome,
+            &[METADATA_STAGING, HTML_STAGING],
+            vec![warning(METADATA_STAGING), warning(HTML_STAGING)],
+        )
+    }
+
+    /// A publication that ended with `outcome` after it renamed the metadata
+    /// record into place, and could not remove the staged HTML.
+    fn html_left(outcome: &str) -> (Vec<String>, Option<String>) {
+        ended(outcome, &[HTML_STAGING], vec![warning(HTML_STAGING)])
+    }
+
+    // Each leaf is a table over the steps after the staging, in the order of
+    // `STEPS`; the metadata record is in place from `MetadataSync` on.
+    lets_expect! {
+        expect(at_each_step(directory, ends)) as a_publication_that_a_step_after_its_staging_ends {
+            let directory = Directory::AcceptsChanges;
+            let ends = Ends::WithAnError;
+            to fails_after_removing_its_staged_files_and_reports_nothing {
+                equal(vec![removed("failed with Other"), removed("failed with Other"), removed("failed with Other"), removed("failed with Other"), removed("failed with Other")])
+            }
+            when the_step_panics {
+                let ends = Ends::WithAPanic;
+                to stops_after_removing_its_staged_files_and_reports_nothing {
+                    equal(vec![removed("panicked"), removed("panicked"), removed("panicked"), removed("panicked"), removed("panicked")])
+                }
+            }
+            when the_step_takes_its_action {
+                let ends = Ends::ThroughItsAction;
+                to publishes_the_page_and_reports_nothing {
+                    equal(vec![removed("published"), removed("published"), removed("published"), removed("published"), removed("published")])
+                }
+            }
+            when the_directory_of_the_page_refuses_changes_from_that_step_on {
+                let directory = Directory::RefusesChanges;
+                to fails_and_reports_each_staged_file_that_it_cannot_remove {
+                    equal(vec![both_left("failed with Other"), both_left("failed with Other"), both_left("failed with Other"), html_left("failed with Other"), html_left("failed with Other")])
+                }
+                when the_step_panics {
+                    let ends = Ends::WithAPanic;
+                    to stops_and_reports_each_staged_file_that_it_cannot_remove {
+                        equal(vec![both_left("panicked"), both_left("panicked"), both_left("panicked"), html_left("panicked"), html_left("panicked")])
+                    }
+                }
+                when the_step_takes_its_action {
+                    let ends = Ends::ThroughItsAction;
+                    to fails_with_the_refusal_of_its_operation_and_reports_each_staged_file_that_it_cannot_remove {
+                        equal(vec![both_left("failed with PermissionDenied"), both_left("failed with PermissionDenied"), both_left("failed with PermissionDenied"), html_left("failed with PermissionDenied"), html_left("failed with PermissionDenied")])
+                    }
+                }
+            }
+        }
+    }
+}

@@ -639,7 +639,7 @@ pub(crate) fn contention_at(
 
 mod answer_destruction;
 mod connection_lifetime;
-mod diagnostic_sites;
+pub(crate) mod diagnostic_sites;
 mod environment;
 mod executor;
 mod file_fallback;

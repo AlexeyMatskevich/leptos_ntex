@@ -544,7 +544,9 @@ process ended. The publication removes the file before the storage limits of a
 policy are checked; until then, the file counts toward those limits. If the file
 cannot be removed, for example because the directory of the page does not let
 the process remove entries, publications of the page fail with an error that
-names the file while it stays. Temporary files named `.leptos-<digest>.tmp.<process id>.<n>`,
+names the file while it stays. A publication that fails after staging a
+temporary file and cannot remove that file writes a warning that names the file
+and the error. Temporary files named `.leptos-<digest>.tmp.<process id>.<n>`,
 which 0.8.0 created, are not removed.
 The two file replacements are not a power-loss transaction: interruption between
 them can temporarily make the route unavailable until regeneration. If the old

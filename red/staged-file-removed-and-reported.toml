@@ -1,0 +1,12 @@
+about = "a staged file of a publication that its drop removes is reported as one that it cannot remove"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::to_fails_after_removing_its_staged_files_and_reports_nothing",
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_step_panics::to_stops_after_removing_its_staged_files_and_reports_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "            && let Err(error) = self.at.remove_file(&staging, self.len)\n"
+replace = "            && let Some(error) = Some(\n                self.at\n                    .remove_file(&staging, self.len)\n                    .map_or_else(|error| error.to_string(), |()| \"no error\".to_owned()),\n            )\n"

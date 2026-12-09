@@ -1363,6 +1363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `1 static generation failure, 1 page completed`, each count with its own
   noun. In 0.8.0, it was `1 static generation failures after 1 completed
   paths`.
+- Report a temporary file that a static publication staged when the
+  publication fails and cannot remove the file: `cannot remove
+  .leptos-<digest>.tmp beside the static page <page file>, a temporary file
+  that its publication staged: <error>`. In 0.8.0, the file was left without
+  a report.
 
 ### Changed
 

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    let reclaimed = coordination.reclaim_before_admission(\n        || scratch::ScratchLock::find_staged_files(&probe, artifact.file()),\n        |(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name, ledger)\n            })\n        },\n    )?;\n"
-replace = "    let reclaimed = scratch::ScratchLock::find_staged_files(&probe, artifact.file())?\n        .map(|(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name, ledger)\n            })\n        })\n        .transpose()?;\n"
+find = "    let reclaimed = coordination.reclaim_before_admission(\n        || scratch::ScratchLock::find_staged_files(&probe, artifact.file()),\n        |(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name, file_path, ledger)\n            })\n        },\n    )?;\n"
+replace = "    let reclaimed = scratch::ScratchLock::find_staged_files(&probe, artifact.file())?\n        .map(|(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name, file_path, ledger)\n            })\n        })\n        .transpose()?;\n"

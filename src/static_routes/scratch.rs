@@ -9,6 +9,7 @@ use super::*;
 pub(super) struct ScratchLock<'l> {
     dir: cap_std::fs::Dir,
     name: PathBuf,
+    file_path: PathBuf,
     ledger: &'l storage::Ledger,
     _lock: crate::fs_boundary::FileLock,
 }
@@ -75,10 +76,12 @@ impl<'l> ScratchLock<'l> {
     /// file; it is left in place, and [`ScratchLock::stage`] refuses it.
     ///
     /// `ledger` records the changes of the directory that the lock and its
-    /// staged files make.
+    /// staged files make. `file_path` is the path of the page file, by which
+    /// a [`Staged`] of the lock names the page in a report.
     pub(super) fn acquire(
         dir: cap_std::fs::Dir,
         name: &Path,
+        file_path: &Path,
         ledger: &'l storage::Ledger,
     ) -> io::Result<Self> {
         let at = Tracked::new(&dir, ledger);
@@ -98,6 +101,7 @@ impl<'l> ScratchLock<'l> {
         Ok(Self {
             dir,
             name: name.to_owned(),
+            file_path: file_path.to_owned(),
             ledger,
             _lock: lock,
         })
@@ -166,6 +170,7 @@ impl<'l> ScratchLock<'l> {
             at,
             staging: Some(staging),
             destination,
+            file_path: &self.file_path,
             len: 0,
         };
         at.write(&mut file, contents)?;
@@ -175,11 +180,13 @@ impl<'l> ScratchLock<'l> {
 }
 
 /// A file staged under its [`ScratchLock`], of `len` bytes. Dropping it
-/// before [`Staged::publish`] removes the staging entry.
+/// before [`Staged::publish`] removes the staging entry, and reports a
+/// failure of that removal as a warning through [`crate::diag::report`].
 pub(super) struct Staged<'l> {
     at: Tracked<'l>,
     staging: Option<PathBuf>,
     destination: PathBuf,
+    file_path: &'l Path,
     len: u64,
 }
 
@@ -198,8 +205,16 @@ impl Staged<'_> {
 
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
-        if let Some(staging) = self.staging.take() {
-            let _ = self.at.remove_file(&staging, self.len);
+        if let Some(staging) = self.staging.take()
+            && let Err(error) = self.at.remove_file(&staging, self.len)
+        {
+            crate::diag::report(crate::diag::Level::Warn, || {
+                format!(
+                    "cannot remove {} beside the static page {}, a temporary file that its publication staged: {error}",
+                    staging.display(),
+                    self.file_path.display(),
+                )
+            });
         }
     }
 }

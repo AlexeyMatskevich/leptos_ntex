@@ -223,7 +223,7 @@ fn steps(
         || scratch::ScratchLock::find_staged_files(&probe, artifact.file()),
         |(dir, name)| {
             step(Step::Reclaim, file_path, || {
-                scratch::ScratchLock::acquire(dir, &name, ledger)
+                scratch::ScratchLock::acquire(dir, &name, file_path, ledger)
             })
         },
     )?;
@@ -242,7 +242,7 @@ fn steps(
             let (dir, name) = root.destination(artifact.file(), |dir, name| {
                 Tracked::new(dir, ledger).create_dir(name)
             })?;
-            scratch::ScratchLock::acquire(dir, Path::new(&name), ledger)
+            scratch::ScratchLock::acquire(dir, Path::new(&name), file_path, ledger)
         }
     })?;
     let dir = scratch.dir();

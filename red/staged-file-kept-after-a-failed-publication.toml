@@ -25,5 +25,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "            let _ = self.at.remove_file(&staging, self.len);\n"
-replace = "            let _ = staging;\n"
+find = "            && let Err(error) = self.at.remove_file(&staging, self.len)\n"
+replace = "            && let Err(error) = io::Result::Ok(())\n"

@@ -4,7 +4,8 @@
 //! With `tracing`, a leaf records the events of a site with a subscriber of
 //! its thread, which [`run`] makes the default of the thread of the run too.
 //! Without it, each site runs in a child process of this binary whose
-//! stderr the leaf reads, or closes before the child starts.
+//! stderr the leaf reads, or closes before the child starts. [`diagnosed`]
+//! gives a leaf elsewhere what either sink got of a case of its own.
 
 use crate::diag::{self, Level};
 use leptos::prelude::{Owner, provide_context};
@@ -302,6 +303,54 @@ fn outcome_of(site: Site) -> String {
     }
 }
 
+/// What a case of a leaf gave its caller, and a text of its diagnostics that
+/// differs from run to run, such as the path of a temporary directory.
+pub(crate) struct Reached {
+    pub(crate) outcome: String,
+    pub(crate) varying: Option<String>,
+}
+
+/// The diagnostics that `reach` of `case`, one of `cases`, wrote, each in
+/// the form of a line of stderr, `warning: <message>` or `error: <message>`,
+/// with its varying text replaced by `<root>`, and the outcome that `reach`
+/// gave; `None` when a child reported no outcome.
+///
+/// With `tracing`, `reach` runs on the calling thread under a recording
+/// subscriber, and an event of another target or level stays in the form
+/// `<LEVEL> <target> <message>`. Without it, `reach` runs in a child process
+/// of this leaf, which finds its case among `cases` by its `Debug` form, so
+/// it is called from the thread of the leaf, as `support::process` requires.
+pub(crate) fn diagnosed<C: Copy + std::fmt::Debug>(
+    cases: &[C],
+    case: C,
+    reach: impl FnOnce(C) -> Reached,
+) -> (Vec<String>, Option<String>) {
+    #[cfg(all(test, feature = "tracing"))]
+    let (lines, outcome, varying) = {
+        let (events, reached) = under(Subscriber::Recording, || reach(case));
+        let lines = events
+            .iter()
+            .map(tracing_sink::Event::as_a_line)
+            .collect::<Vec<_>>();
+        (lines, Some(reached.outcome), reached.varying)
+    };
+    #[cfg(all(test, not(feature = "tracing")))]
+    let (lines, outcome, varying) = {
+        let ran = in_a_child(cases, case, Stderr::Read, reach);
+        (ran.stderr, ran.outcome, ran.varying)
+    };
+    #[cfg(all(test, feature = "tracing"))]
+    let _ = cases;
+    let lines = match varying {
+        Some(varying) => lines
+            .into_iter()
+            .map(|line| line.replace(&varying, "<root>"))
+            .collect(),
+        None => lines,
+    };
+    (lines, outcome)
+}
+
 /// What `diag::report` at `level` gives its caller when building the message
 /// panics.
 fn reported_with_a_panicking_message(level: Level) -> &'static str {
@@ -331,11 +380,10 @@ lets_expect! {
 }
 
 #[cfg(all(test, feature = "tracing"))]
-use tracing_sink::{Subscriber, under};
+use tracing_sink::{Subscriber, raw, under};
 
 #[cfg(all(test, feature = "tracing"))]
 mod tracing_sink {
-    use super::{Site, outcome_of};
     use std::sync::{Arc, Mutex};
 
     /// The subscriber of the thread of a leaf.
@@ -348,8 +396,43 @@ mod tracing_sink {
     }
 
     struct Installed {
-        events: Arc<Mutex<Vec<String>>>,
+        events: Arc<Mutex<Vec<Event>>>,
         kind: Subscriber,
+    }
+
+    /// An event that [`Subscriber::Recording`] recorded.
+    pub(super) struct Event {
+        level: tracing::Level,
+        target: &'static str,
+        message: String,
+    }
+
+    impl Event {
+        /// The event as `<LEVEL> <target> <message>`.
+        fn raw(&self) -> String {
+            format!("{} {} {}", self.level, self.target, self.message)
+        }
+
+        /// The line that `diag` writes to stderr for the event of the same
+        /// level and message, for an event of the diagnostics module at
+        /// `WARN` or `ERROR`; [`Event::raw`] otherwise.
+        pub(super) fn as_a_line(&self) -> String {
+            let label = match self.level {
+                tracing::Level::WARN => "warning",
+                tracing::Level::ERROR => "error",
+                _ => return self.raw(),
+            };
+            if self.target == "leptos_ntex_unofficial::diag" {
+                format!("{label}: {}", self.message)
+            } else {
+                self.raw()
+            }
+        }
+    }
+
+    /// Each of `events` as [`Event::raw`] gives it.
+    pub(super) fn raw(events: &[Event]) -> Vec<String> {
+        events.iter().map(Event::raw).collect()
     }
 
     /// The `message` field of an event.
@@ -385,38 +468,37 @@ mod tracing_sink {
             let mut message = Message(String::new());
             event.record(&mut message);
             let metadata = event.metadata();
-            self.events.lock().unwrap().push(format!(
-                "{} {} {}",
-                metadata.level(),
-                metadata.target(),
-                message.0
-            ));
+            self.events.lock().unwrap().push(Event {
+                level: *metadata.level(),
+                target: metadata.target(),
+                message: message.0,
+            });
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    /// The events that `site` emits on this thread and in its runs under
-    /// `subscriber`, and [`outcome_of`] `site`.
+    /// The events that `reach` emits on this thread and in its runs under
+    /// `subscriber`, and what `reach` returns.
     ///
     /// The events are read through the shared vector: while another thread
     /// registers a callsite, `tracing_core` briefly holds every registered
     /// dispatcher, this one included.
-    pub(super) fn under(subscriber: Subscriber, site: Site) -> (Vec<String>, String) {
+    pub(super) fn under<T>(subscriber: Subscriber, reach: impl FnOnce() -> T) -> (Vec<Event>, T) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let installed = Installed {
             events: events.clone(),
             kind: subscriber,
         };
-        let outcome = tracing::subscriber::with_default(installed, || outcome_of(site));
+        let reached = tracing::subscriber::with_default(installed, reach);
         let events = std::mem::take(&mut *events.lock().unwrap());
-        (events, outcome)
+        (events, reached)
     }
 }
 
 #[cfg(all(test, feature = "tracing"))]
 lets_expect! {
-    expect(SITES.map(|site| under(Subscriber::Recording, site).0)) as the_events_of_each_site_under_tracing {
+    expect(SITES.map(|site| raw(&under(Subscriber::Recording, || outcome_of(site)).0))) as the_events_of_each_site_under_tracing {
         to are_one_event_of_the_diagnostics_module_with_the_level_and_the_text_of_the_site {
             equal([
                 vec!["ERROR leptos_ntex_unofficial::diag unsupported SSR mode Async for this route; serving 500".to_owned()],
@@ -432,7 +514,7 @@ lets_expect! {
         }
     }
 
-    expect(SITES.map(|site| under(subscriber, site).1)) as the_outcome_of_each_site_under_tracing {
+    expect(SITES.map(|site| under(subscriber, || outcome_of(site)).1)) as the_outcome_of_each_site_under_tracing {
         let subscriber = Subscriber::Recording;
 
         to is_what_the_site_gives_its_caller {
@@ -471,9 +553,18 @@ lets_expect! {
 #[cfg(all(test, not(feature = "tracing")))]
 use stderr_sink::{Stderr, in_a_child};
 
+/// What [`outcome_of`] `site` gave, with no varying text.
+#[cfg(all(test, not(feature = "tracing")))]
+fn reached(site: Site) -> Reached {
+    Reached {
+        outcome: outcome_of(site),
+        varying: None,
+    }
+}
+
 #[cfg(all(test, not(feature = "tracing")))]
 mod stderr_sink {
-    use super::{SITES, Site, outcome_of};
+    use super::Reached;
     use crate::tests::support::process;
 
     /// What a leaf does with the stderr of its child.
@@ -486,37 +577,51 @@ mod stderr_sink {
         ClosedBeforeTheStart,
     }
 
-    /// What a child that reached a site wrote on stderr, and its outcome.
+    /// What a child that reached a case wrote on stderr, its outcome and the
+    /// varying text of what it reached.
     pub(super) struct Ran {
         pub(super) stderr: Vec<String>,
         pub(super) outcome: Option<String>,
+        pub(super) varying: Option<String>,
     }
 
-    /// Runs this leaf again in a child process that reaches `site`, with
-    /// its stderr as `stderr` says.
-    pub(super) fn in_a_child(site: Site, stderr: Stderr) -> Ran {
-        process::play(|case| {
-            let site = SITES
-                .into_iter()
-                .find(|named| format!("{named:?}") == case)
-                .expect("the parent names a site");
-            process::observed(format_args!("{}", outcome_of(site)));
+    /// Runs this leaf again in a child process that runs `reach` of `case`,
+    /// which it finds among `cases` by its `Debug` form, with its stderr as
+    /// `stderr` says.
+    pub(super) fn in_a_child<C: Copy + std::fmt::Debug>(
+        cases: &[C],
+        case: C,
+        stderr: Stderr,
+        reach: impl FnOnce(C) -> Reached,
+    ) -> Ran {
+        process::play(|played| {
+            let case = cases
+                .iter()
+                .copied()
+                .find(|named| format!("{named:?}") == played)
+                .expect("the parent names a case");
+            let reached = reach(case);
+            if let Some(varying) = reached.varying {
+                process::sent(varying);
+            }
+            process::observed(format_args!("{}", reached.outcome));
         });
         let stderr = match stderr {
             Stderr::Read => process::Stderr::Read,
             Stderr::ClosedBeforeTheStart => process::Stderr::Refused,
         };
-        let ending = process::fresh_to_its_end(&process::this_test(), &format!("{site:?}"), stderr);
+        let ending = process::fresh_to_its_end(&process::this_test(), &format!("{case:?}"), stderr);
         Ran {
             stderr: ending.stderr_lines,
             outcome: ending.observation,
+            varying: ending.sent.into_iter().next(),
         }
     }
 }
 
 #[cfg(all(test, not(feature = "tracing")))]
 lets_expect! {
-    expect(SITES.map(|site| in_a_child(site, Stderr::Read).stderr)) as the_stderr_of_each_site_without_tracing {
+    expect(SITES.map(|site| in_a_child(&SITES, site, Stderr::Read, reached).stderr)) as the_stderr_of_each_site_without_tracing {
         to is_one_line_with_the_label_of_the_level_and_the_text_of_the_site {
             equal([
                 vec!["error: unsupported SSR mode Async for this route; serving 500".to_owned()],
@@ -532,7 +637,7 @@ lets_expect! {
         }
     }
 
-    expect(SITES.map(|site| in_a_child(site, stderr).outcome)) as the_outcome_of_each_site_without_tracing {
+    expect(SITES.map(|site| in_a_child(&SITES, site, stderr, reached).outcome)) as the_outcome_of_each_site_without_tracing {
         let stderr = Stderr::Read;
 
         to is_what_the_site_gives_its_caller {
