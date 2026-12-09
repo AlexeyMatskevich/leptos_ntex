@@ -35,10 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `extract_with_state(&state)` takes `T: FromRequest<St>`.
   - Give a scope that holds the routes
     `.default_service(file_and_error_handler(shell))`: a scope without a
-    `default_service` answers a request that none of its services takes with
-    an empty `404`, as an `App` without one does, and no longer hands it to
-    the `default_service` of the `App`, as the rustdoc of `LeptosRoutes`
-    says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
+    `default_service` answers a request that it took and none of its services
+    takes with an empty `404`, as an `App` without one does, and no longer
+    hands it to the `default_service` of the `App`, as the rustdoc of
+    `LeptosRoutes` says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
     scope `/app` went to the `default_service` of the `App`.
   - From a `Cargo.lock` written with 0.7.1, run
     `cargo update -p server_fn_macro_default` before building; from the
@@ -593,8 +593,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Unix-only storage methods from portable code, so the crate did not compile
   for Windows. CI now runs `cargo check` over the library for
   `x86_64-pc-windows-gnu` with warnings denied; README, "Static routes and
-  deployment", says what that check does not report. Outside Unix, installing
-  a storage policy remains unsupported (the rustdoc of `StaticRoutePolicy`).
+  deployment", says what that check does not report. Outside Unix the crate
+  is not supported, as that section says.
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which

@@ -40,19 +40,24 @@ use crate::static_routes::handle_static_route;
 /// does not take when it registers it after them.
 ///
 /// The route of a listing takes the methods of the listing, `HEAD` with
-/// `GET`. A request of another method that no other service takes goes to
-/// the default service of the router that holds these routes: the `App` for
-/// routes registered on the `App` or on a `ServiceConfig` of
-/// `App::configure`, the scope for routes registered in a scope. An `App` or
-/// a scope of ntex 4.8.0 without a default service answers it with an empty
-/// `404`, and the scope does not hand it to the default service of the
+/// `GET`. A request that no service takes, as a request of another method
+/// to the path of a listing is when no other service takes it, goes to the
+/// default service of the router that it reached last. In ntex 4.8.0 that
+/// router is the `App`, whose services include those registered on a
+/// `ServiceConfig` of `App::configure`, or a scope that took the request: a
+/// router hands a scope that it holds only a request whose path the prefix
+/// of the scope matches and that each guard of the scope accepts, and a
+/// request that a guard of the scope rejects stays with the router that
+/// holds the scope, where another service can take it and the default
+/// service of the scope does not answer it. An `App` or a scope without a
+/// default service answers the request with an empty `404`, and a scope
+/// that took the request does not hand it to the default service of the
 /// `App`. [`file_and_error_handler`](crate::file_and_error_handler) there
 /// answers as the section "Methods" of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// says, with these methods in the `Allow` field of its `405`, and the example
-/// of [`leptos_routes_service`] gives it to a scope. To a request that a route
-/// which the application registers itself does not take by its method, it
-/// answers as it would without that route.
+/// says, and the example of [`leptos_routes_service`] gives it to a scope.
+/// To a request that a route which the application registers itself does
+/// not take by its method, it answers as it would without that route.
 ///
 /// The route of a listing whose mode is `SsrMode::Static` reads
 /// `LeptosOptions`, and answers without them, as described for

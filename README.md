@@ -131,15 +131,12 @@ safe file hit from `site_root`, to which it renders the Leptos shell, with
 `404 Not Found` unless the application sets a status other than `200`
 through `ResponseOptions`, and to which it answers otherwise.
 
-In ntex 4.8.0, a request that no service of an `App` takes goes to the
-`default_service` of the `App`, and an `App` without one answers it with an
-empty `404`. A scope that takes a request by its path while no service of
-the scope takes it hands it to the `default_service` of the scope; a scope
-without one answers it with an empty `404` and does not hand it to the
-`default_service` of the `App`. Give a scope that holds the routes
+Give a scope that holds the routes
 `.default_service(file_and_error_handler(shell))`, as the example of
-`leptos_routes_service` does. The rustdoc of `LeptosRoutes` gives which
-service answers a request of a method that a listing does not take.
+`leptos_routes_service` does. The rustdoc of `LeptosRoutes` gives to which
+default service a request goes that no service takes, such as one of a method
+that a listing does not take, and what an `App` or a scope of ntex 4.8.0
+answers without a default service.
 
 No route and no service of this crate authenticates a request, checks a CSRF
 token or checks the `Origin` field: the rustdoc of `LeptosRoutes` in the
@@ -249,10 +246,10 @@ The default has no automatic disk quota or eviction. The page
 [`guide::static_routes`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/static_routes/index.html)
 of the API docs is the reference for the rest.
 
-Outside Unix, one target is checked, `x86_64-pc-windows-gnu`, and only by
-`cargo check`, which a workflow of this repository runs over the library,
-without its tests, with no feature and with all features of this crate.
-`cargo check` skips the final step of code generation, so it does not report an
+Outside Unix this crate is not supported: a workflow of this repository
+checks the library for one target, `x86_64-pc-windows-gnu`, by `cargo check`,
+without its tests, with no feature and with all features of this crate, and
+nothing checks what the crate does there. `cargo check` skips the final step of code generation, so it does not report an
 error that the compiler emits only during that step; no test is built or run
 for that target.
 

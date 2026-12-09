@@ -44,7 +44,8 @@
 //! The fifth table registers the routes of `leptos_routes_service` and
 //! `site_pkg_dir_service` in each place of [`Mount`], with a route of the
 //! application for `GET` in the same place, beside each default service of
-//! the application of [`ApplicationDefault`], and asks each kind of path
+//! the application of [`ApplicationDefault`] (beside two of them for the
+//! scope with a guard, as its level says), and asks each kind of path
 //! with a method that its route takes and with one that it does not.
 //!
 //! The sixth table registers them in the scope `/app` for a listing with an
@@ -834,6 +835,9 @@ enum Mount {
     ScopeWithTheFileFallback,
     /// The scope `/app` whose default service answers [`INNER_DEFAULT`].
     ScopeWithADefaultOfItsOwn,
+    /// The scope of [`Mount::ScopeWithADefaultOfItsOwn`] with the guard
+    /// `guard::Get()`, which rejects a request of another method.
+    ScopeWithAGetGuardAndADefaultOfItsOwn,
     /// `register_leptos_routes` and `ServiceConfig::service`, in
     /// `Scope::configure` of the scope `/app` whose default service is
     /// `file_and_error_handler`.
@@ -983,6 +987,31 @@ fn mounted_at_the_root(
             (200, None, true),
             missing_put,
             outside,
+        ],
+    )
+}
+
+/// The answers of [`mounted_answers`] for
+/// [`Mount::ScopeWithAGetGuardAndADefaultOfItsOwn`] to the requests of
+/// [`MOUNTED_REQUESTS`], in their order: those of [`mounted`] to each `GET`
+/// below the prefix, with [`OF_THE_SCOPE`] to the path without a route, and
+/// `of_the_application` to each other request.
+fn mounted_behind_a_get_guard(of_the_application: Seen) -> Vec<Mounted> {
+    let a = of_the_application;
+    named(
+        &MOUNTED_REQUESTS,
+        [
+            (200, None, true),
+            a,
+            a,
+            a,
+            (200, None, true),
+            a,
+            OF_THE_SCOPE,
+            a,
+            (200, None, true),
+            a,
+            a,
         ],
     )
 }
@@ -1245,6 +1274,15 @@ async fn stand_answers(
         Mount::ScopeWithADefaultOfItsOwn => {
             app.service(scope().default_service(marked(inner_default())))
         }
+        // `Scope::guard` precedes the first service of the scope.
+        Mount::ScopeWithAGetGuardAndADefaultOfItsOwn => app.service(
+            ntex::web::scope("/app")
+                .guard(ntex::web::guard::Get())
+                .service(crate::leptos_routes_service(listings(), page))
+                .service(package())
+                .route("/own", own())
+                .default_service(marked(inner_default())),
+        ),
         Mount::ScopeConfiguredWithTheFileFallback => app.service(
             ntex::web::scope("/app")
                 .configure(|cfg| {
@@ -1270,6 +1308,7 @@ async fn stand_answers(
         Mount::Scope
         | Mount::ScopeWithTheFileFallback
         | Mount::ScopeWithADefaultOfItsOwn
+        | Mount::ScopeWithAGetGuardAndADefaultOfItsOwn
         | Mount::ScopeConfiguredWithTheFileFallback => "/app",
     };
     let mut answers = Vec::new();
@@ -2169,8 +2208,8 @@ lets_expect! {
         }
     }
 
-    // The default service of the application answers in each scope only
-    // the request to a path outside the prefix of the scope.
+    // The default service of the application answers in each scope without
+    // a guard only the request to a path outside the prefix of the scope.
     expect(support::runtime::run(move || mounted_answers(mount, default, listing))) as the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered {
         let mount = Mount::App;
         let default = ApplicationDefault::OfNtex;
@@ -2296,6 +2335,20 @@ lets_expect! {
                     let listing = ListingAt::TheScopeItself;
                     to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_APPLICATION)) }
                 }
+            }
+        }
+
+        when the_routes_are_registered_in_a_scope_with_a_get_guard_and_a_default_service_of_its_own {
+            let mount = Mount::ScopeWithAGetGuardAndADefaultOfItsOwn;
+            // The level asks which router keeps a request that the guard
+            // rejects. The empty answer of ntex and the default service of
+            // its own tell the routers apart; `file_and_error_handler` as the
+            // default service of the application and the path of the listing
+            // do not bear on that.
+            to is_the_default_service_of_the_scope_for_a_get_and_the_404_of_ntex_for_a_request_that_the_guard_rejects { equal(mounted_behind_a_get_guard(EMPTY_404)) }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_the_default_service_of_the_scope_for_a_get_and_that_of_the_application_for_a_request_that_the_guard_rejects { equal(mounted_behind_a_get_guard(OF_THE_APPLICATION)) }
             }
         }
     }

@@ -219,7 +219,7 @@
 //! policy lives, cache misses whose `site_root` is the directory directly above the
 //! directory of that policy share the work of one entry with the cache misses and
 //! regenerations of that entry under the policy. A missing entry keeps its
-//! requested spelling. Where the existing directory that holds the entry
+//! requested spelling. On Unix, where the existing directory that holds the entry
 //! demonstrably folds ASCII case, the spellings of the name of the entry fold, so
 //! that aliases of one future or replaced entry that differ only in the ASCII case
 //! of that name share one generation and one regeneration subscription. On Unix,

@@ -251,7 +251,7 @@ struct PolicyInner {
 
 /// Shared opt-in limits for one static site root.
 ///
-/// Currently, installing an opt-in storage policy requires Unix.
+/// Installing an opt-in storage policy requires Unix.
 ///
 /// Open this once per process and clone it for every application serving the
 /// root. Storage limits are persisted and must match in every cooperating
