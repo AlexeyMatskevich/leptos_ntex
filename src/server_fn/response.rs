@@ -66,9 +66,11 @@ impl NtexServerResponse {
     ///
     /// # Errors
     ///
-    /// [`RequestAccessError::WrongThread`] on another thread,
-    /// [`RequestAccessError::Closed`] after its scope has closed, and for an
-    /// unavailable value its error.
+    /// For an unavailable value, its error, on any thread and in any state
+    /// of the request scope. For any other value, those that
+    /// [`Request::with`](crate::Request::with) returns, with the thread that
+    /// created this value as the origin thread and its request scope as the
+    /// scope.
     pub fn try_take(self) -> Result<HttpResponse, RequestAccessError> {
         match self.0 {
             Repr::Native {

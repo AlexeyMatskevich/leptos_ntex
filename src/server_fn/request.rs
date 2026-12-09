@@ -99,8 +99,9 @@ impl NtexRequest {
     ///
     /// # Errors
     ///
-    /// [`RequestAccessError::WrongThread`] on another thread, and
-    /// [`RequestAccessError::Closed`] after its scope has closed.
+    /// Those that [`Request::with`](crate::Request::with) returns, with the
+    /// thread that created this value as the origin thread and its request
+    /// scope as the scope.
     pub fn try_take(self) -> Result<(HttpRequest, Payload), RequestAccessError> {
         self.native.try_take()
     }
