@@ -380,7 +380,8 @@ server function, and none on the wait of a response body for its next chunk,
 such as that of a streamed page or of a stream that a server function returns:
 bound such work in the application, for example with a timeout around the wait
 for a resource. The rustdoc of `NtexExecutor` says what of that work ends when
-a client ends or resets the connection of a request over HTTP/1.
+the client of a request ends or resets its connection, or resets the stream of
+a request over HTTP/2.
 
 The HTTP/1 service of ntex 4.8 bounds by default the read of the head of a
 request (`HttpServiceConfig::set_headers_read_rate`). Two more of its time
@@ -393,7 +394,8 @@ what ntex does when it expires. None of these settings changes HTTP/2. There,
 ntex-h2 4.5 has a capacity timeout, 5 seconds by default, for a stream that
 waits for flow-control send capacity; the rustdoc of
 `Http2ServiceConfig::set_capacity_timeout` of `ntex::http::h2` says when it
-resets the stream.
+resets the stream. The rustdoc of `NtexExecutor` says what bounds the write of
+a response over HTTP/2 whose client does not read the connection.
 
 A request for a static route can also wait for a task of the blocking thread
 pool, for a lock on a lock file of static pages and, at a cache miss, for the
@@ -829,9 +831,9 @@ of a render, such as the fetches of its resources, in the application. When
 only requests wait for the render of a route without regeneration, the
 generation of its page drops the render once the last of them leaves; the
 render of a route that declares regeneration goes on when its callers leave.
-When the client of such a request over HTTP/1 ends or resets the connection,
-the request leaves only if that is an error of its body, as the documentation
-of `NtexExecutor` says.
+The documentation of `NtexExecutor` says what of such a request ends when its
+client ends or resets the connection, or resets the stream of a request over
+HTTP/2.
 While a render goes on, the requests and the paths of `try_generate` that join
 the generation of its page wait for it (see above), and under the render limit
 of a policy it holds a render slot, so the generation of a path of

@@ -107,6 +107,44 @@ pub use response::NtexServerResponse;
 /// rustdoc of `try_into_websocket` of [`NtexRequest`] says when they drop the
 /// work of a WebSocket server function.
 ///
+/// Over HTTP/2 the adapter watches neither the stream of a request nor its
+/// connection; ntex-h2 4.5, with which the HTTP/2 service of ntex 4.8 serves
+/// a connection, decides what ends. That service waits for the handler and
+/// sends the body of the response inside the one call that ntex-h2 makes of
+/// it for the head of the request. ntex-h2 drops that call once it has
+/// decoded a `RST_STREAM` of the client for the stream, and once it fails
+/// the streams of the connection, as it does when it finds that the client
+/// ended the connection or that the connection failed. With the call it
+/// drops the future of the handler while the adapter builds the response,
+/// and the body of the response while the body waits for its next chunk or
+/// while a chunk of it is written.
+///
+/// There is one exception: once ntex-io 4.7 has released the socket of the
+/// connection, ntex-h2 stops watching a call that it polls again while it
+/// holds no error of the stream of that call or of the connection, and does
+/// not drop it. Once ntex-h2 has failed the stream of such a call, the
+/// HTTP/2 service drops the body of its response when it then writes the
+/// head of the response, a chunk of the body or its end.
+///
+/// While the write backpressure of ntex-io 4.7
+/// ([`IoConfig::set_write_backpressure`](ntex::io::IoConfig::set_write_backpressure))
+/// is on for the connection, as when the client does not read the
+/// connection, the write of a chunk waits until that backpressure ends, also
+/// while the flow-control windows of the client are open, and
+/// ntex-dispatcher 4.4 pauses the decoding of the frames of the connection,
+/// so a `RST_STREAM` of the client can stay undecoded.
+/// [`IoConfig::set_write_timeout`](ntex::io::IoConfig::set_write_timeout),
+/// which is off by default, bounds each such wait: when it expires, the body
+/// of the response is dropped. While it is off, neither of these limits of
+/// ntex-h2 ends such a wait:
+/// [`Http2ServiceConfig::set_capacity_timeout`](ntex::http::h2::Http2ServiceConfig::set_capacity_timeout),
+/// 5 seconds by default, bounds only the wait of a write for a flow-control
+/// window, and ntex-dispatcher 4.4, while the other time limits of ntex-io
+/// are at their defaults, takes the timeout of a keep-alive ping that the
+/// client does not answer
+/// ([`Http2ServiceConfig::set_ping_timeout`](ntex::http::h2::Http2ServiceConfig::set_ping_timeout),
+/// 10 seconds by default) only for a connection without a call in flight.
+///
 /// What holds the scope when it stops sees the stop:
 ///
 /// - While the adapter builds the response, the request is answered with
