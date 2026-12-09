@@ -28,6 +28,30 @@ scripts/red --changed master
 `scripts/red` needs Python 3.11 or later. No CI job runs it: the author of a
 change runs the self-test and the entries that the change touches.
 
+The two `cargo test` commands above depend on the machine that runs them. The
+`test` job of `.github/workflows/rust.yml` runs the suite on Linux, on a
+machine of which each of these holds:
+
+- The user is not root. Leaves take the permission to read, to write or to
+  search from a file or a directory of a fixture and expect the refusal,
+  which root does not get.
+- `mkfifo`, `sh`, `true`, `bash` and `git` are programs in `PATH`, and so is
+  `rustc` unless `RUSTC` names it.
+- The working tree is a git checkout: `tests/source_claims.rs` reads the
+  files that git tracks.
+- Cargo has each package of the dependency graph of this package, for all
+  targets and all features, or can download it:
+  `tests/ntex_handler_binding.rs` runs `cargo metadata` over that graph.
+- The system temporary directory, which `TMPDIR` names when it is set, has a
+  path that is UTF-8 and short enough for the path of a socket that a
+  fixture binds under it to fit in a socket address, on a file system that
+  keeps the permission bits of Unix, symbolic links, FIFOs, sockets and, on
+  Linux, a name that is not UTF-8.
+- A port of `127.0.0.1` can be bound.
+
+For a target outside Unix, `README.md` says under "Static routes and
+deployment" what is checked.
+
 `cargo fmt --all -- --check` and
 `cargo fmt --manifest-path ci/consumer/Cargo.toml -- --check` are also expected
 to pass. If you run `cargo fmt`, check the diff and keep format-only churn
@@ -233,7 +257,11 @@ with a waker that counts its wakes.
 
 A test takes a directory in the system temporary directory from
 `support::root::TempRoot` in `tests/support/root.rs`. Keep other required
-cleanup under RAII, because `after` does not execute after a panic.
+cleanup under RAII, because `after` does not execute after a panic. The
+`test` job of `.github/workflows/rust.yml` runs the suite with an empty
+directory as `TMPDIR` and fails when the suite leaves an entry in it; to make
+that check of a run of yours, set `TMPDIR` to a new empty directory and list
+it after the run.
 
 Keep investigation notes and command logs outside product documentation. In
 PRs, report the exact test commands and results, including filters that select
