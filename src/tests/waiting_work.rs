@@ -106,6 +106,10 @@ const SHORT: usize = 1024;
 /// The bytes of a body of [`Body::Stalled`] that are sent.
 const SENT_BEFORE_THE_STALL: usize = 128 * 1024;
 
+/// The wait of the adapter for the next piece of a body that nothing reads,
+/// in the application of [`seen`]: one that no row reaches, ten minutes.
+const AN_IDLE_THAT_NO_ROW_REACHES: ntex::time::Millis = ntex::time::Millis(600_000);
+
 /// The body that the request of a row carries, sent with its head before
 /// the work of the route waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -649,8 +653,9 @@ async fn taken_whole(peer: &MemoryPeer) -> bool {
 /// What the application observes of the request of `entry` with `body`
 /// when `leaving` changes its connection once the work of the route waits
 /// at its place and the server took the request, or, without `leaving`,
-/// when the client stays; `None` when the server does not take the request
-/// whole.
+/// when the client stays, in an application whose wait for the next piece of
+/// an unread body is [`AN_IDLE_THAT_NO_ROW_REACHES`]; `None` when the server
+/// does not take the request whole.
 fn seen(leaving: Option<Leaving>, entry: Waiting, body: Body) -> Option<Seen> {
     support::runtime::run(move || async move {
         let site = site(entry).await;
@@ -668,7 +673,8 @@ fn seen(leaving: Option<Leaving>, entry: Waiting, body: Body) -> Option<Seen> {
             .with_config(
                 ntex::web::WebAppConfig::new()
                     .set_value(options.clone())
-                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT)),
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
+                    .set_value(crate::entry::UnreadBodyIdle(AN_IDLE_THAT_NO_ROW_REACHES)),
             )
             .middleware(Ending {
                 ended: Rc::new(Cell::new(Some(ended))),

@@ -43,18 +43,29 @@ struct Flow {
 }
 
 /// The connection that `config` describes for a function whose error
-/// type is `ServerFnError`, with its task spawned by [`serve`] on the
-/// current runtime.
+/// type is `ServerFnError`, which waits for at most [`A_LONG_CLOSING_WAIT`]
+/// while it closes, with its task spawned by [`serve`] on the current
+/// runtime.
 fn flow(config: &LeptosServerFnConfig) -> Flow {
     let (client, server) = IoTest::create();
-    flow_over(client, server, config, None, ntex::SharedCfg::default())
+    flow_over(
+        client,
+        server,
+        config,
+        A_LONG_CLOSING_WAIT,
+        ntex::SharedCfg::default(),
+    )
 }
 
 /// [`flow`] whose server half has the configuration of [`pressing`].
 fn pressing_flow(config: &LeptosServerFnConfig) -> Flow {
     let (client, server) = IoTest::create();
-    flow_over(client, server, config, None, pressing())
+    flow_over(client, server, config, A_LONG_CLOSING_WAIT, pressing())
 }
+
+/// A closing wait that no step of the specifications that set it reaches:
+/// ten minutes.
+const A_LONG_CLOSING_WAIT: ntex::time::Millis = ntex::time::Millis(600_000);
 
 /// The write watermark of [`pressing`].
 const WRITE_WATERMARK: usize = 8 * 1024;
@@ -74,12 +85,12 @@ fn over_the_write_watermark() -> Bytes {
 
 /// [`flow`] over the halves `client` and `server` of a transport, whose
 /// server half has the configuration `shared`, and whose connection waits
-/// for at most `closing_wait` while it closes, when given.
+/// for at most `closing_wait` while it closes.
 fn flow_over(
     client: IoTest,
     server: IoTest,
     config: &LeptosServerFnConfig,
-    closing_wait: Option<ntex::time::Millis>,
+    closing_wait: ntex::time::Millis,
     shared: ntex::SharedCfg,
 ) -> Flow {
     let Served {
@@ -111,21 +122,15 @@ struct Served {
 
 /// The connection that `config` describes over `io` for a function whose
 /// error type is `ServerFnError`, which waits for at most `closing_wait`
-/// while it closes, when given, with its task spawned by [`serve`] on the
-/// current runtime.
-fn served(
-    io: Io,
-    config: &LeptosServerFnConfig,
-    closing_wait: Option<ntex::time::Millis>,
-) -> Served {
+/// while it closes, with its task spawned by [`serve`] on the current
+/// runtime.
+fn served(io: Io, config: &LeptosServerFnConfig, closing_wait: ntex::time::Millis) -> Served {
     let server_half = io.get_ref();
     let (cancel, ended) = oneshot::channel();
     let stop = ScopeStop::default();
     let (mut connection, (input, output)) =
         Connection::new::<ServerFnError>(config, Some(cancel), stop.clone());
-    if let Some(closing_wait) = closing_wait {
-        connection.closing_wait = closing_wait;
-    }
+    connection.closing_wait = closing_wait;
     serve(io.boxed(), connection);
     Served {
         io: server_half,
@@ -1180,10 +1185,6 @@ lets_expect! {
     }
 }
 
-/// A closing wait that no step of the specifications that set it reaches:
-/// ten minutes.
-const A_LONG_CLOSING_WAIT: ntex::time::Millis = ntex::time::Millis(600_000);
-
 /// The payload limit of the connections of [`a_closing`].
 const CLOSING_LIMIT: usize = 64;
 
@@ -1342,7 +1343,7 @@ fn a_closing(ending: Ending, then: Then) -> Closing {
             client,
             server,
             &LeptosServerFnConfig::new().with_payload_limit(CLOSING_LIMIT),
-            Some(A_LONG_CLOSING_WAIT),
+            A_LONG_CLOSING_WAIT,
             ntex::SharedCfg::default(),
         );
         let mut peer = Some(peer);
@@ -1568,7 +1569,7 @@ fn the_close_for_the_client(ending: Ending, closing_wait: ntex::time::Millis) ->
             client,
             server,
             &LeptosServerFnConfig::new(),
-            Some(closing_wait),
+            closing_wait,
             ntex::SharedCfg::default(),
         );
         let mut output = Some(output);
@@ -1707,7 +1708,7 @@ fn written_through(unfinished: Unfinished) -> Result<WrittenThrough, String> {
                 let served = served(
                     io,
                     &LeptosServerFnConfig::new().with_payload_limit(WIRE_LIMIT),
-                    Some(A_LONG_CLOSING_WAIT),
+                    A_LONG_CLOSING_WAIT,
                 );
                 let _output = match unfinished {
                     Unfinished::AMessageOverTheLimit => Some(served.output),
@@ -3383,8 +3384,6 @@ enum Reader {
     ReadsItToItsEnd,
     /// Drops it.
     DropsIt,
-    /// Keeps it without reading it.
-    KeepsItWithoutReadingIt,
 }
 
 /// What a function does with its output while [`hand_over`] waits, before
@@ -3425,37 +3424,63 @@ struct Waited {
     taken: usize,
 }
 
-/// Runs [`hand_over`] after an exchange that ended at the stop of the
-/// transport and left an empty input with room for one message and no held
-/// message, with `wait`; the function does what `writer` names with its
+/// What the function holds of a [`hand_over`] that [`handing_over`]
+/// spawned.
+struct Handed {
+    /// The input of the function.
+    input: Input,
+    /// The output of the function.
+    output: mpsc::Sender<Bytes>,
+    /// The receiver that hears once `hand_over` returned.
+    returned: oneshot::Receiver<()>,
+}
+
+/// Spawns [`hand_over`] with `wait` on the current runtime after an
+/// exchange that ended at the stop of the transport and left an empty input
+/// with room for one message and no held message.
+fn handing_over(wait: ntex::time::Millis) -> Handed {
+    let (sender, queue) = mpsc::channel(0);
+    let (done_tx, done) = oneshot::channel();
+    let input = Input {
+        queue,
+        done: Some(done_tx),
+    };
+    let (output_tx, output) = mpsc::channel(0);
+    let remainder = Remainder {
+        input: Some(sender),
+        held: None,
+        output,
+    };
+    let (returned_tx, returned) = oneshot::channel();
+    ntex::rt::spawn(async move {
+        hand_over(
+            remainder,
+            &End::Gone,
+            CLOSING_LIMIT,
+            the_description,
+            done,
+            wait,
+        )
+        .await;
+        let _ = returned_tx.send(());
+    });
+    Handed {
+        input,
+        output: output_tx,
+        returned,
+    }
+}
+
+/// Runs [`hand_over`] as [`handing_over`] does, with
+/// [`A_LONG_CLOSING_WAIT`]; the function does what `writer` names with its
 /// output and then what `reader` names with its input.
-fn waiting(reader: Reader, writer: Writer, wait: ntex::time::Millis) -> Waited {
+fn waiting(reader: Reader, writer: Writer) -> Waited {
     runtime::run(move || async move {
-        let (sender, queue) = mpsc::channel(0);
-        let (done_tx, done) = oneshot::channel();
-        let mut input = Input {
-            queue,
-            done: Some(done_tx),
-        };
-        let (mut output_tx, output) = mpsc::channel(0);
-        let remainder = Remainder {
-            input: Some(sender),
-            held: None,
-            output,
-        };
-        let (returned_tx, mut returned_rx) = oneshot::channel();
-        ntex::rt::spawn(async move {
-            hand_over(
-                remainder,
-                &End::Gone,
-                CLOSING_LIMIT,
-                the_description,
-                done,
-                wait,
-            )
-            .await;
-            let _ = returned_tx.send(());
-        });
+        let Handed {
+            mut input,
+            output: mut output_tx,
+            returned: mut returned_rx,
+        } = handing_over(A_LONG_CLOSING_WAIT);
         let mut taken = 0;
         match writer {
             Writer::KeepsItOpen => {}
@@ -3479,7 +3504,6 @@ fn waiting(reader: Reader, writer: Writer, wait: ntex::time::Millis) -> Waited {
                 {}
             }
             Reader::DropsIt => drop(input),
-            Reader::KeepsItWithoutReadingIt => {}
         }
         let returned = ntex::time::timeout(RETURN_CEILING, returned_rx)
             .await
@@ -3493,10 +3517,9 @@ fn waiting(reader: Reader, writer: Writer, wait: ntex::time::Millis) -> Waited {
 }
 
 lets_expect! {
-    expect(waiting(reader, writer, wait)) as the_wait_of_a_hand_over {
+    expect(waiting(reader, writer)) as the_wait_of_a_hand_over {
         let reader = Reader::ReadsItToItsEnd;
         let writer = Writer::KeepsItOpen;
-        let wait = A_LONG_CLOSING_WAIT;
         to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
         to returns_once_the_function_read_its_input_to_its_end { have(returned) be_true }
         when the_function_gives_its_output_messages {
@@ -3515,10 +3538,51 @@ lets_expect! {
             to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
             to returns_once_the_function_dropped_its_input { have(returned) be_true }
         }
-        when the_function_keeps_its_input_without_reading_it {
-            let reader = Reader::KeepsItWithoutReadingIt;
-            let wait = A_SHORT_WAIT;
-            to returns_once_the_wait_passed { have(returned) be_true }
+    }
+}
+
+/// Whether the two runs of [`hand_over`] of [`two_waits`] had returned.
+#[derive(Debug, PartialEq, Eq)]
+struct Passed {
+    /// Whether the run with [`A_SHORT_WAIT`] returned within
+    /// [`RETURN_CEILING`].
+    after_the_short_wait: bool,
+    /// Whether the run with [`A_LONG_CLOSING_WAIT`] had returned by then.
+    during_the_long_wait: bool,
+}
+
+/// Runs [`hand_over`] twice on one runtime as [`handing_over`] does, first
+/// with [`A_LONG_CLOSING_WAIT`] and then with [`A_SHORT_WAIT`], while the
+/// function keeps both inputs without reading them and both outputs open;
+/// awaits the return of the second for at most [`RETURN_CEILING`] and then,
+/// with no yield, looks whether the first had returned.
+fn two_waits() -> Passed {
+    runtime::run(|| async {
+        let Handed {
+            input: _long_input,
+            output: _long_output,
+            returned: mut long_returned,
+        } = handing_over(A_LONG_CLOSING_WAIT);
+        let Handed {
+            input: _short_input,
+            output: _short_output,
+            returned: short_returned,
+        } = handing_over(A_SHORT_WAIT);
+        let after_the_short_wait = ntex::time::timeout(RETURN_CEILING, short_returned)
+            .await
+            .is_ok_and(|returned| returned.is_ok());
+        let during_the_long_wait = matches!(long_returned.try_recv(), Ok(Some(())));
+        Passed {
+            after_the_short_wait,
+            during_the_long_wait,
+        }
+    })
+}
+
+lets_expect! {
+    expect(two_waits()) as the_wait_of_a_hand_over_whose_function_keeps_its_input_without_reading_it {
+        to returns_once_its_wait_passed_and_not_while_it_lasts {
+            equal(Passed { after_the_short_wait: true, during_the_long_wait: false })
         }
     }
 }
@@ -4339,7 +4403,7 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
             client,
             server,
             &LeptosServerFnConfig::new().with_ws_channel_buffer(1),
-            None,
+            A_LONG_CLOSING_WAIT,
             reading(),
         );
         for _ in 0..FLOODED {
@@ -4526,7 +4590,7 @@ fn a_client_that_pings_without_reading() -> UnreadPings {
             client,
             server,
             &LeptosServerFnConfig::new(),
-            None,
+            A_LONG_CLOSING_WAIT,
             pressing(),
         );
         peer.send(
