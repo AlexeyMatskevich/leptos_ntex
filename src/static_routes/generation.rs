@@ -252,10 +252,16 @@ impl Generation {
         Ok(false)
     }
 
-    /// Writes the render of `life`, `html`, to disk, or returns it inline,
-    /// unpublished, when [`error_status`] of the parts that it set is
-    /// `Some`; the failure of [`render_stopped`] when [`Life::enter`] of
-    /// `life` gives the cause of a stop.
+    /// What becomes of the render of `life`, `html`, with the parts that
+    /// the render set, which [`Life::enter`] of `life` commits:
+    /// - when [`Life::enter`] gives the cause of a stop, the failure of
+    ///   [`render_stopped`] of it, and nothing is written;
+    /// - when [`error_status`] of the parts is `Some`,
+    ///   [`StaticOutcome::Inline`] with the page of `html`, that status and
+    ///   the parts, and nothing is written;
+    /// - otherwise [`StaticOutcome::Published`] when
+    ///   [`write_static_route_managed`] succeeds, and its failure when it
+    ///   fails.
     async fn write(
         destination: &Destination,
         life: &Life,

@@ -1444,15 +1444,15 @@ fn damaged_metadata_error(error: io::Error) -> io::Error {
 /// artifact of an older publisher).
 ///
 /// An error of the open of the record of a kind other than `NotFound` and
-/// `NotADirectory` ends the read as [`Unread::Damaged`] when
+/// `NotADirectory` gives [`Unread::Damaged`] when
 /// [`OpenFault::of`](crate::fs_boundary::OpenFault::of) of it is not
-/// [`OpenFault::Failed`](crate::fs_boundary::OpenFault::Failed), and as
+/// [`OpenFault::Failed`](crate::fs_boundary::OpenFault::Failed), and
 /// [`Unread::Failed`] otherwise. After an error of the kind `NotFound` or
-/// `NotADirectory`, the read ends as [`Unread::Damaged`], never as a page
-/// without metadata, when an entry is at the name of the record, and when
-/// the name of the metadata directory holds an entry that is neither a
-/// directory nor a link that resolves to one; an error of the lookup of
-/// that name of a kind other than `NotFound` ends it as [`Unread::Failed`].
+/// `NotADirectory`, this gives [`Unread::Damaged`], never `Ok(None)`, when
+/// an entry is at the name of the record, and when the name of the metadata
+/// directory holds an entry that is neither a directory nor a link that
+/// resolves to one; an error of the lookup of that name of a kind other
+/// than `NotFound` gives [`Unread::Failed`].
 fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> Result<Option<Opened>, Unread> {
     use crate::fs_boundary::OpenFault;
     let entry = metadata_name(name);
@@ -1761,7 +1761,7 @@ impl From<crate::fs_boundary::OpenFault> for Unread {
 }
 
 impl Unread {
-    /// The read that `fault` ends: [`OpenFault::Absent`] is
+    /// The [`Unread`] of `fault`: [`OpenFault::Absent`] is
     /// [`Unread::Absent`], [`OpenFault::Refused`] [`Unread::Damaged`] and
     /// [`OpenFault::Failed`] [`Unread::Failed`].
     ///
@@ -1811,28 +1811,46 @@ impl Unread {
 /// the page has metadata. `now` is the moment that the read passes to the
 /// memory of verified pairs.
 ///
-/// A read that takes no lock of the directory of the page and finds a
+/// The read is [`Directory::read`] of `file`, which says when it locates
+/// the file a second time: each locate is followed by one pass over the
+/// file that it found, the fault of a locate ends the read with
+/// [`Unread::of_fault`] of it, and the read gives what its last pass gives.
+///
+/// A pass that takes no lock of the directory of the page and finds a
 /// metadata record looks for that lock again once [`parse_static_snapshot`]
 /// has parsed the pair, whatever that parse gave; when the lock is there,
-/// it opens and parses the pair again under it, and the read gives what
-/// the second parse gives.
+/// it opens the pair again under it and, once it has released the lock,
+/// parses the pair again, and what the second parse gives takes the place
+/// of what the first gave.
 ///
-/// These steps end the read with an [`Unread`] when they fail:
-/// - [`Unread::of_fault`] of the fault of [`Directory::read`] of `file`,
-///   and of the open of the HTML;
-/// - the error of [`Located::beside`] with [`open_static_metadata`], and
-///   of the last [`parse_static_snapshot`] of the pair;
-/// - [`Unread::Failed`] with an error of the lock of the directory of the
-///   page other than one of the kind `NotFound`, the error of
-///   [`Located::beside`], and an error of [`Representation::of_page`].
+/// These steps end a pass with an [`Unread`] when they fail:
+/// - each look for the lock of the directory of the page, through
+///   [`Located::beside`]: [`Unread::of_fault`] of the fault that
+///   [`Located::beside`] gives, and otherwise [`Unread::Failed`] with an
+///   error of the lock of a kind other than `NotFound`;
+/// - each open of the HTML, [`Located::open`]: [`Unread::of_fault`] of its
+///   fault;
+/// - each open of the metadata record, [`Located::beside`] with
+///   [`open_static_metadata`]: [`Unread::of_fault`] of the fault that
+///   [`Located::beside`] gives, and otherwise the error of
+///   [`open_static_metadata`];
+/// - the last [`parse_static_snapshot`] of the pair: its error;
+/// - [`Representation::of_page`]: [`Unread::Failed`] with its error.
 ///
-/// A failed open of the HTML or of the metadata record calls
-/// [`Located::look_again`] and ends the read; when the pair is opened
-/// without the lock, it ends the read before the lock is looked for again.
+/// A pass that ends with the fault of [`Located::beside`], with a failed
+/// open of the HTML or with any error of the open of the metadata record
+/// has called [`Located::look_again`], so it ends the read only when it is
+/// the second pass. A pass that ends in any other way ends the read. When
+/// the pair is opened without the lock, a failed open ends the pass before
+/// the lock is looked for again.
+///
+/// In a test build, an error of a checkpoint that this function passes
+/// itself ends the read with [`Unread::Failed`].
 ///
 /// [`Directory::read`]: crate::fs_boundary::Directory::read
 /// [`Located::beside`]: crate::fs_boundary::Located::beside
 /// [`Located::look_again`]: crate::fs_boundary::Located::look_again
+/// [`Located::open`]: crate::fs_boundary::Located::open
 fn read_paired_static_file(
     root: &crate::fs_boundary::Directory,
     file: &crate::path::Relative,
@@ -1956,8 +1974,8 @@ fn read_page_at(
 /// `path`, with the response parts and the [`RecordTag`] of its metadata
 /// record when `metadata` is set. When [`verified::lookup`] gives the parts
 /// and the tag of the pair at `now`, those are returned, and the record is
-/// neither read nor checked against the HTML. Otherwise these steps end the
-/// read of the pair with an [`Unread`] when they fail:
+/// neither read nor checked against the HTML. Otherwise this gives an
+/// [`Unread`] when one of these steps fails:
 /// - the error of [`MetadataRecord::read`] and of
 ///   [`MetadataRecord::decode`] of the record;
 /// - [`Unread::Failed`] with an error of [`body_digest`] of the HTML;
@@ -2039,10 +2057,12 @@ fn remember_published(
 }
 
 /// Publishes `html` as the page of `destination` into the site root of its
-/// frame, with `snapshot`, the parts that its render set. When the
-/// publication fails with [`StaticStorageError::MetadataTooLarge`], the
-/// failure carries the page of `html` with the status of `snapshot`, `200`
-/// when it sets none.
+/// frame, with `snapshot`, the parts that its render set, as
+/// [`publication::publish`] publishes it in a task of [`blocking`]. The
+/// failure is the one of the [`Incomplete`] of [`blocking`], or the one of
+/// the error of [`publication::publish`]; when that error is
+/// [`StaticStorageError::MetadataTooLarge`], the failure carries the page
+/// of `html` with the status of `snapshot`, `200` when it sets none.
 async fn write_static_route_managed(
     destination: &Destination,
     snapshot: ResponseParts,
