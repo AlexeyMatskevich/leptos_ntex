@@ -43,31 +43,26 @@ use syn::{
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
-    resolve: Resolve,
 }
 
 #[derive(Deserialize)]
 struct Package {
-    id: String,
     name: String,
     manifest_path: PathBuf,
-    targets: Vec<Target>,
 }
 
+/// The part of `Cargo.lock` read here.
 #[derive(Deserialize)]
-struct Target {
+struct Lockfile {
+    package: Vec<Locked>,
+}
+
+/// A package that `Cargo.lock` records; each dependency is written as
+/// `name`, `name version` or `name version (source)`.
+#[derive(Deserialize)]
+struct Locked {
     name: String,
-    kind: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Resolve {
-    nodes: Vec<Node>,
-}
-
-#[derive(Deserialize)]
-struct Node {
-    id: String,
+    #[serde(default)]
     dependencies: Vec<String>,
 }
 
@@ -92,14 +87,37 @@ enum Takes {
     Pattern,
 }
 
-/// The packages that Cargo resolves for this package with all its
-/// features, and their dependencies.
+/// The target triple that `rustc -vV` prints on its line `host: `. Runs the
+/// rustc that `RUSTC` names, else `rustc` from `PATH`, and panics when it
+/// does not start or prints no such line.
+fn host() -> String {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc).arg("-vV").output().expect("rustc runs");
+    assert!(
+        output.status.success(),
+        "rustc -vV: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("rustc -vV prints the host")
+        .to_owned()
+}
+
+/// The packages that Cargo resolves for this package without features on
+/// the platform of the [`host`]. A build of this test needed each of them,
+/// since it resolved this package with some features for some targets and
+/// the host, so Cargo answers `--offline` from what it already has.
 fn metadata() -> Metadata {
     let output = Command::new(env!("CARGO"))
         .args([
             "metadata",
             "--locked",
-            "--all-features",
+            "--offline",
+            "--no-default-features",
+            "--filter-platform",
+            &host(),
             "--format-version",
             "1",
         ])
@@ -751,48 +769,72 @@ enum Named {
 /// ci/clippy-production/clippy.toml are compared: `ntex` and this package.
 const COMPARED: [&str; 2] = ["ntex", "leptos-ntex-unofficial"];
 
-/// Each name by which a path can begin with a library that Cargo resolves
-/// for this package with all its features, with whether a package of that library is a package of
-/// [`COMPARED`] or depends on one, directly or through other packages.
-fn library_roots() -> BTreeMap<String, bool> {
-    let metadata = metadata();
-    let dependencies: BTreeMap<&str, &[String]> = metadata
-        .resolve
-        .nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node.dependencies.as_slice()))
-        .collect();
-    let names: BTreeMap<&str, &str> = metadata
-        .packages
-        .iter()
-        .map(|package| (package.id.as_str(), package.name.as_str()))
-        .collect();
-    let reaches_compared = |start: &str| {
+/// The name of each package that `Cargo.lock` records, for all features and
+/// platforms, with the names of the packages that a package of that name
+/// depends on.
+fn locked_packages() -> BTreeMap<String, BTreeSet<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock");
+    let text = std::fs::read_to_string(&path).expect("read Cargo.lock");
+    let lockfile: Lockfile = toml::from_str(&text).expect("Cargo.lock is TOML");
+    let mut packages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for package in lockfile.package {
+        packages
+            .entry(package.name)
+            .or_default()
+            .extend(package.dependencies.iter().map(|dependency| {
+                dependency
+                    .split_once(' ')
+                    .map_or(dependency.as_str(), |(name, _)| name)
+                    .to_owned()
+            }));
+    }
+    packages
+}
+
+/// The names of [`locked_packages`] that name a package of [`COMPARED`] or
+/// a package that depends on one, directly or through other packages.
+fn packages_reaching_compared() -> BTreeSet<String> {
+    let packages = locked_packages();
+    let reaches = |start: &str| {
         let mut seen = BTreeSet::new();
         let mut next = vec![start];
-        while let Some(id) = next.pop() {
-            if !seen.insert(id) {
+        while let Some(name) = next.pop() {
+            if !seen.insert(name) {
                 continue;
             }
-            if COMPARED.contains(&names[id]) {
+            if COMPARED.contains(&name) {
                 return true;
             }
-            next.extend(dependencies[id].iter().map(String::as_str));
+            next.extend(packages.get(name).into_iter().flatten().map(String::as_str));
         }
         false
     };
+    packages
+        .keys()
+        .filter(|name| reaches(name))
+        .cloned()
+        .collect()
+}
+
+/// The packages of [`packages_reaching_compared`] outside [`COMPARED`]. When
+/// a package joins them, check the `[lib] name` of its manifest: a library
+/// named otherwise than its package escapes [`library_roots`].
+fn packages_depending_on_compared() -> Vec<String> {
+    packages_reaching_compared()
+        .into_iter()
+        .filter(|name| !COMPARED.contains(&name.as_str()))
+        .collect()
+}
+
+/// The name of each package of [`locked_packages`] with `-` written as `_`,
+/// which is the name by which a path begins with its library when the
+/// library takes the name of its package, with whether that name is one of
+/// [`packages_reaching_compared`].
+fn library_roots() -> BTreeMap<String, bool> {
+    let reaching = packages_reaching_compared();
     let mut roots = BTreeMap::new();
-    for package in &metadata.packages {
-        let reaches = reaches_compared(&package.id);
-        for target in &package.targets {
-            if target
-                .kind
-                .iter()
-                .any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "dylib" | "proc-macro"))
-            {
-                *roots.entry(target.name.clone()).or_insert(false) |= reaches;
-            }
-        }
+    for name in locked_packages().keys() {
+        *roots.entry(name.replace('-', "_")).or_insert(false) |= reaching.contains(name);
     }
     roots
 }
@@ -810,16 +852,15 @@ enum Entry {
 }
 
 /// How the reading takes the `disallowed-methods` entry `path`, given the
-/// libraries `roots` of [`library_roots`].
+/// names `roots` of [`library_roots`].
 ///
 /// The area of this reading: paths `ntex::web::<name>`,
 /// `ntex::web::<Owner>::<name>`, `ntex::web::dev::<Owner>::<name>`,
 /// `leptos_ntex_unofficial::request::<name>` and
 /// `leptos_ntex_unofficial::request::<Type>::<name>`, which are compared,
 /// and paths whose first segment is `std`, the standard library, which is
-/// not a package of [`COMPARED`] and depends on none, or a library of
-/// `roots` that is not a package of [`COMPARED`] and does not depend on
-/// one, and paths `leptos_ntex_unofficial::<module>::<Type>::<name>` of a
+/// not a package of [`COMPARED`] and depends on none, or a name that
+/// `roots` maps to `false`, and paths `leptos_ntex_unofficial::<module>::<Type>::<name>` of a
 /// module other than `request` for which [`writes_method`] holds, which are
 /// not; each path is parsed by `syn`. It panics for any other path, so that the rule
 /// is revisited.
@@ -894,7 +935,7 @@ fn writes_method(module: &str, owner: &str, name: &str) -> bool {
     })
 }
 
-/// [`entry`] of `path` with the libraries that Cargo resolves.
+/// [`entry`] of `path` with the [`library_roots`] of `Cargo.lock`.
 fn entry_of(path: &str) -> Entry {
     entry(path, &library_roots())
 }
@@ -1510,6 +1551,10 @@ lets_expect! {
 
     expect(library_roots().get("tracing").copied()) as the_library_that_the_tracing_feature_of_this_package_brings {
         to is_resolved_as_one_that_depends_neither_on_ntex_nor_on_this_package { equal(Some(false)) }
+    }
+
+    expect(packages_depending_on_compared()) as the_packages_of_cargo_lock_that_depend_on_ntex_or_on_this_package {
+        to are_ntex_files_whose_library_takes_the_name_of_its_package { equal(vec!["ntex-files".to_owned()]) }
     }
 
     expect(entry_of(path)) as a_disallowed_method_of_the_production_lint {

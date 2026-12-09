@@ -39,9 +39,6 @@ machine of which each of these holds:
   `rustc` unless `RUSTC` names it.
 - The working tree is a git checkout: `tests/source_claims.rs` reads the
   files that git tracks.
-- Cargo has each package of the dependency graph of this package, for all
-  targets and all features, or can download it:
-  `tests/ntex_handler_binding.rs` runs `cargo metadata` over that graph.
 - The system temporary directory, which `TMPDIR` names when it is set, has a
   path that is UTF-8 and short enough for the path of a socket that a
   fixture binds under it to fit in a socket address, on a file system that
