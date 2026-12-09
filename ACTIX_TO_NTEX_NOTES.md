@@ -32,8 +32,8 @@ Items of this crate with the name of an item of `leptos_axum` that
   catch-all route; the section "Methods" of the rustdoc of
   `file_and_error_handler_with_context` gives to which request it answers
   with a file, to which with the shell and to which otherwise.
-- **`site_pkg_dir_service(options)`.** An ntex scope that serves
-  `options.site_pkg_dir` under `options.site_root`.
+- **`site_pkg_dir_service(options)`.** An ntex scope for
+  `options.site_pkg_dir`; see the rustdoc of `site_pkg_dir_service`.
 - **`PinnedHtmlStream`.** The type of a stream of HTML bytes.
 - **`extract_with_state(&state)`.** Runs an ntex extractor with an
   application state that the application passes; `extract` runs its
