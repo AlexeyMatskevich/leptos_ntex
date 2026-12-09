@@ -794,8 +794,8 @@ impl NtexRouteListing {
 /// text, after a wildcard has no listing, and neither has a route with a
 /// static segment of which a part of the text between `/` decodes to `.` or
 /// `..`, is not UTF-8 once percent-decoded, or is not in the canonical
-/// spelling of a path that the section "Static routes and deployment" of the
-/// README gives, such as `a%41b`, whose canonical spelling is `aAb`, and
+/// spelling of a path that
+/// [the guide on static routes](crate::guide::static_routes) gives, such as `a%41b`, whose canonical spelling is `aAb`, and
 /// `café`, whose canonical spelling is `caf%C3%A9`. The walk reports such a
 /// route with a warning: a `tracing` event with the target
 /// `leptos_ntex_unofficial::diag` with the `tracing` feature, a line on

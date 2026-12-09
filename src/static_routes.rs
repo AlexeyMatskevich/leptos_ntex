@@ -2020,8 +2020,8 @@ fn parse_static_snapshot(
 /// that the caller renamed. `parts` are the parts that the decoding of the
 /// metadata record that the caller staged gives, and `tag` is the
 /// [`RecordTag`] of the bytes of that record; a writer that edits the file
-/// in place without that lock is outside the guarantee that the section
-/// "Static routes and deployment" of the README gives.
+/// in place without that lock is outside the guarantee that
+/// [the guide on static routes](crate::guide::static_routes) gives.
 fn remember_published(
     root: &crate::fs_boundary::Directory,
     file_path: &Path,

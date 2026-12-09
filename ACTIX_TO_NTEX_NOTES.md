@@ -163,9 +163,9 @@ three idioms:
 | `redirect` sets `302 Found` in the contexts of a page whatever the `Accept` of the request is. | `redirect` of `leptos_axum` 0.8.10 and of `leptos_actix` 0.8.8, the server redirect of each page that they render, sets `302` only when the first `Accept` line of the request passes `HeaderValue::to_str` and contains `text/html`; otherwise it leaves the status and writes `Location` and `serverfnredirect`. |
 | The route of a `GET` listing answers `HEAD` with the handler of `GET`. | `leptos_routes_with_context` of `LeptosRoutes for actix_web::App` in `leptos_actix` registers `web::head().to(HttpResponse::Ok)` on the path of each listing that is neither excluded nor static; the impl for `&mut ServiceConfig` does not. |
 | `Request` gives the native request to the callback of `Request::with` and does not implement `Deref`. | `Request` of `leptos_actix` implements `Deref` and `DerefMut` to `HttpRequest`; `leptos_axum` has no `Request` type and provides the `Parts` of the request as a context. |
-| The section "Static routes and deployment" of the README gives the path that the Leptos router of a page reads and the requests for which no page is rendered. | `leptos_actix` builds the URL of the `RequestUrl` context from `HttpRequest::path` and the query string (`leptos_corrected_path`); `handle_response_inner` of `leptos_axum` builds it from the `path_and_query` of the URI of the request. |
+| The guide `src/guide/static_routes.rs` gives the path that the Leptos router of a page reads and the requests for which no page is rendered. | `leptos_actix` builds the URL of the `RequestUrl` context from `HttpRequest::path` and the query string (`leptos_corrected_path`); `handle_response_inner` of `leptos_axum` builds it from the `path_and_query` of the URI of the request. |
 | A static route answers `/x/index` with `404` without rendering it, and `try_generate` lists such a path among its failures; the page of `/x/` is stored in `x/index.html`. | `static_path` adds `index` to a path that ends with `/`, so `/x/` and `/x/index` name one file, and refuses neither. |
-| A static route renders a page only when the path that ntex hands to it is in the canonical spelling, which the section "Static routes and deployment" of the README gives, and answers a path in another spelling with `404`. | `handle_static_route` passes `req.uri().path()` unchanged to `static_path` and to `ResolvedStaticPath::new`. |
+| A static route renders a page only when the path that ntex hands to it is in the canonical spelling, which the guide `src/guide/static_routes.rs` gives, and answers a path in another spelling with `404`. | `handle_static_route` passes `req.uri().path()` unchanged to `static_path` and to `ResolvedStaticPath::new`. |
 
 ## WebSocket bridge
 
@@ -196,7 +196,7 @@ the refusal of each requirement by `Requirement::reason`.
 | Body limit of a server function and `413` | README "Configuring server-fn limits"; rustdoc of `LeptosServerFnConfig::payload_limit` |
 | WebSocket handshake, frames, close and cancellation | rustdoc of `try_into_websocket` of `NtexRequest`, of `LeptosServerFnConfig::ws_channel_buffer` and `LeptosServerFnConfig::ws_subprotocol`, and of `NtexServerFnBackend` |
 | Files, encodings, conditional requests and ranges | rustdoc of `site_pkg_dir_service` and `file_and_error_handler_with_context`; sections "Status" and "Header fields" of the rustdoc of `ResponseOptions` |
-| Static routes, publication files, locks, deployment and regeneration | README "Static routes and deployment"; rustdoc of `StaticRouteGenerator::try_generate` |
+| Static routes, publication files, locks, deployment and regeneration | README "Static routes and deployment" for a first deployment; the guide `src/guide/static_routes.rs`; rustdoc of `StaticRouteGenerator::try_generate` |
 | Limits of static work and storage | rustdoc of `StaticRoutePolicy`, `StaticStorageLimits` and `StaticWorkLimits` |
 | Features | README "Feature flags" |
 | `HEAD`, response bodies and connection errors | README "Streaming and connection lifetime" |

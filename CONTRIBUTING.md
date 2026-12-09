@@ -115,7 +115,7 @@ kinds of statement below, the place is:
 | Statement | Where it is written |
 |---|---|
 | What one public item returns, when it returns an error and when it panics | The rustdoc of the item, with the errors under `# Errors` and the panics under `# Panics` |
-| What an operator of an application observes and no single public item answers for, such as the files of a deployment or the order of a start | `README.md`, in the section of the topic |
+| What an operator of an application observes and no single public item answers for, such as the files of a deployment or the order of a start | The page of the topic under `src/guide/`, a module whose documentation is the page; `README.md` keeps what a first deployment needs and refers to the page |
 | A difference from `leptos_actix` or `leptos_axum`, and its reason | `ACTIX_TO_NTEX_NOTES.md`, for the releases of them that its first paragraph names |
 | Why the code is built as it is | A comment at the code |
 | A defect of a dependency that the code works around | A comment at the workaround, which names the crate and the version that has the defect |
@@ -123,7 +123,8 @@ kinds of statement below, the place is:
 | What a leaf of a specification pins | The name of the leaf and of the contexts above it |
 
 A status or a limit that one public item produces is the behaviour of that
-item: its rustdoc states it, and the README refers to that rustdoc.
+item: its rustdoc states it, and the README and the pages under `src/guide/`
+refer to that rustdoc.
 
 A platform, a runtime of ntex, a toolchain or a feature that `README.md`
 calls supported has a job of a workflow under `.github/workflows/` that runs

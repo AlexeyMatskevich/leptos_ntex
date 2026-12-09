@@ -271,9 +271,9 @@ struct PolicyInner {
 pub struct StaticRoutePolicy(Arc<PolicyInner>);
 
 impl StaticRoutePolicy {
-    /// Installs the storage policy into the directory for `root` that the
-    /// section "Static routes and deployment" of the crate documentation
-    /// names, and validates its immutable storage policy. Missing directories
+    /// Installs the storage policy into the directory for `root` that
+    /// [the guide on static routes](crate::guide::static_routes) names, and
+    /// validates its immutable storage policy. Missing directories
     /// and the stable control file may be created even if installation
     /// subsequently fails. Existing data is not removed.
     ///

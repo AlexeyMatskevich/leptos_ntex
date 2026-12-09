@@ -156,8 +156,8 @@ where
 /// [`ntex::web::types::Payload`] and passes with `into_inner`. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the future does with that body, and what it answers when that
-/// body fails before the response of the page is ready. The section "Static
-/// routes and deployment" of [the crate documentation](crate) gives the path
+/// body fails before the response of the page is ready.
+/// [The guide on static routes](crate::guide::static_routes) gives the path
 /// that the Leptos router of the page reads, and names requests `req` for
 /// which the future renders no page.
 ///
@@ -376,8 +376,9 @@ impl PageSelection {
 
 /// Returns an ntex [`Route`] that responds to a request for the given
 /// [`Method`] by rendering your app as an out-of-order HTML stream, other
-/// than to a request to which the section "Static routes and deployment" of
-/// [the crate documentation](crate) gives an answer without a page.
+/// than to a request to which
+/// [the guide on static routes](crate::guide::static_routes) gives an answer
+/// without a page.
 ///
 /// The stream includes fallback content for any `<Suspense/>` nodes, is
 /// immediately interactive, and requires some client-side JavaScript.
@@ -421,8 +422,8 @@ where
 }
 
 /// Returns an ntex [`Route`] that responds by rendering your app as an
-/// in-order HTML stream, other than to a request to which the section "Static
-/// routes and deployment" of [the crate documentation](crate) gives an answer
+/// in-order HTML stream, other than to a request to which
+/// [the guide on static routes](crate::guide::static_routes) gives an answer
 /// without a page.
 ///
 /// The stream pauses at each `<Suspense/>` node and waits for it to resolve
@@ -450,8 +451,8 @@ where
 
 /// Returns an ntex [`Route`] that renders the app asynchronously, emitting a
 /// single HTML body once every `async` resource has loaded, other than for a
-/// request to which the section "Static routes and deployment" of
-/// [the crate documentation](crate) gives an answer without a page.
+/// request to which [the guide on static routes](crate::guide::static_routes)
+/// gives an answer without a page.
 ///
 /// The section "Methods" of [`render_app_to_stream`] says which requests the
 /// route takes for `method` and where the others go.

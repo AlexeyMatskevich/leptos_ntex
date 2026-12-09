@@ -11,6 +11,7 @@ pub mod extract;
 mod field;
 pub mod files;
 mod fs_boundary;
+pub mod guide;
 pub mod leptos_routes;
 mod owner;
 mod path;

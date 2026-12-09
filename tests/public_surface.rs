@@ -43,8 +43,8 @@ enum Built {
 
 /// Reads the public names of the crate root from the sources that `read`
 /// gives by their path in the package, or `None` for a missing file: the file
-/// `src/lib.rs` and the file of each module that it declares with `pub mod`,
-/// as `support::modules::file_of` finds it.
+/// `src/lib.rs` and the file of each module that it or such a file declares
+/// with `pub mod`, as `support::modules::file_of` finds it.
 ///
 /// A public item is one declared `pub` without a restriction. In these files
 /// the walk reads, at the top level, the fn, struct, enum, union, trait,
@@ -66,39 +66,53 @@ enum Built {
 /// an attribute of [`INTERPRETED`]; the inner `cfg` of a file, or an inner
 /// `cfg_attr` of a file that applies an attribute of [`INTERPRETED`] (it reads
 /// the items of that file as if the attribute were not there); a glob, `self`
-/// or renamed `pub use`; a `pub mod` written inline, with `#[path]`, or in a
-/// module file; an exported macro; an item macro with the token `pub`; an item
+/// or renamed `pub use`; a `pub mod` written inline or with `#[path]`; an
+/// exported macro; an item macro with the token `pub`; an item
 /// of another kind, public or not, which includes what `syn` does not parse
 /// into a kind; and a public name of a module file that `src/lib.rs` does not
 /// export, since the surface table names items at the crate root.
 ///
 /// Panics when `read` gives no file for `src/lib.rs` or for a module that it
-/// declares with `pub mod`, when `syn` cannot parse a file, when a public item
+/// or a module file declares with `pub mod`, when `syn` cannot parse a file, when a public item
 /// or a file has a `cfg` attribute without a list, or when `syn` cannot parse
 /// the arguments of a `cfg_attr` attribute of a public item, a macro or a
 /// file as a list of attributes.
 fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
     let mut walk = Walk::default();
-    let mut modules = Vec::new();
+    let mut declared = Vec::new();
     let root = support::modules::ROOT;
     let text = read(root).unwrap_or_else(|| panic!("no file {root}"));
     walk.names = public_names(
         root,
         &items(root, &text, &mut walk.outside),
-        Some(&mut modules),
+        &mut declared,
         &mut walk.outside,
     );
-    for module in modules {
-        let (path, text) = support::modules::file_of(root, &module, &read)
-            .unwrap_or_else(|| panic!("no file for the module `{module}` of {root}"));
+    // Each module as the file that declares it, its name there and its path
+    // from the crate root.
+    let mut modules: Vec<(String, String, String)> = declared
+        .into_iter()
+        .map(|name| (root.to_owned(), name.clone(), name))
+        .collect();
+    let mut next = 0;
+    while let Some((declaring, name, module)) = modules.get(next).cloned() {
+        next += 1;
+        let (path, text) = support::modules::file_of(&declaring, &name, &read)
+            .unwrap_or_else(|| panic!("no file for the module `{module}` of {declaring}"));
         let items = items(&path, &text, &mut walk.outside);
-        for name in public_names(&path, &items, None, &mut walk.outside) {
+        let mut declared = Vec::new();
+        for name in public_names(&path, &items, &mut declared, &mut walk.outside) {
             if !walk.names.contains(&name) {
                 walk.outside.push(format!(
                     "{path}: `{name}` is public only through module `{module}`"
                 ));
             }
         }
+        modules.extend(
+            declared
+                .into_iter()
+                .map(|name| (path.clone(), name.clone(), format!("{module}::{name}"))),
+        );
     }
     walk
 }
@@ -119,11 +133,11 @@ fn items(path: &str, text: &str, outside: &mut Vec<String>) -> Vec<Item> {
 
 /// The public names that the top level of the file `path` declares, by the
 /// rule of [`walk`]. `modules` takes the names of the modules that the file
-/// declares with `pub mod`, and is `None` for a module file.
+/// declares with `pub mod`.
 fn public_names(
     path: &str,
     items: &[Item],
-    mut modules: Option<&mut Vec<String>>,
+    modules: &mut Vec<String>,
     outside: &mut Vec<String>,
 ) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
@@ -192,14 +206,12 @@ fn public_names(
         }
         match item {
             Item::Use(item) => imported(path, &item.tree, &mut names, outside),
-            Item::Mod(item) => match modules.as_deref_mut() {
-                Some(modules) if item.content.is_none() && !has(&item.attrs, "path") => {
-                    modules.push(name);
-                }
-                _ => outside.push(format!(
-                    "{path}: public module `{name}` written inline, with #[path] or in a module file"
-                )),
-            },
+            Item::Mod(item) if item.content.is_none() && !has(&item.attrs, "path") => {
+                modules.push(name);
+            }
+            Item::Mod(_) => outside.push(format!(
+                "{path}: public module `{name}` written inline or with #[path]"
+            )),
             _ => {
                 names.insert(name);
             }
@@ -343,10 +355,12 @@ lets_expect! {
         to classifies_only_public_names_of_this_crate { equal(Vec::<String>::new()) }
     }
 
-    expect(walk_of(&[("src/lib.rs", lib), (module_path, module)])) as the_walk_of_a_crate {
+    expect(walk_of(&[("src/lib.rs", lib), (module_path, module), (inner_path, inner)])) as the_walk_of_a_crate {
         let lib = "pub mod m;\npub use m::{Alpha, beta};\n";
         let module_path = "src/m.rs";
         let module = "pub struct Alpha;\npub fn beta() {}\n";
+        let inner_path = "src/m/inner.rs";
+        let inner = "pub struct Gamma;\n";
 
         to reads_the_names_that_the_root_exports_from_a_public_module {
             equal(found(&["Alpha", "beta"], &[]))
@@ -474,13 +488,13 @@ lets_expect! {
         when a_public_module_is_written_inline {
             let lib = "pub mod m;\npub use m::{Alpha, beta};\npub mod n {}\n";
             to lists_it_outside_the_walk {
-                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `n` written inline, with #[path] or in a module file"]))
+                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `n` written inline or with #[path]"]))
             }
         }
         when a_public_module_is_declared_with_a_path {
             let lib = "#[path = \"m.rs\"]\npub mod m;\npub use m::{Alpha, beta};\n";
             to lists_it_outside_the_walk {
-                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `m` written inline, with #[path] or in a module file"]))
+                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `m` written inline or with #[path]"]))
             }
         }
         when a_public_module_is_declared_with_a_path_that_cfg_attr_applies {
@@ -491,8 +505,31 @@ lets_expect! {
         }
         when a_module_file_declares_a_public_module {
             let module = "pub struct Alpha;\npub fn beta() {}\npub mod inner;\n";
+
+            when the_root_exports_its_names {
+                let lib = "pub mod m;\npub use m::{Alpha, beta, inner::Gamma};\n";
+                to reads_the_names_of_its_file { equal(found(&["Alpha", "Gamma", "beta"], &[])) }
+            }
+            when the_root_does_not_export_its_names {
+                to lists_them_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m/inner.rs: `Gamma` is public only through module `m::inner`"]))
+                }
+            }
+            when the_module_file_is_in_a_directory {
+                let module_path = "src/m/mod.rs";
+                to lists_them_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m/inner.rs: `Gamma` is public only through module `m::inner`"]))
+                }
+            }
+            when its_file_is_missing {
+                let inner_path = "src/inner.rs";
+                to panic
+            }
+        }
+        when a_module_file_declares_a_public_module_inline {
+            let module = "pub struct Alpha;\npub fn beta() {}\npub mod inner {}\n";
             to lists_it_outside_the_walk {
-                equal(found(&["Alpha", "beta"], &["src/m.rs: public module `inner` written inline, with #[path] or in a module file"]))
+                equal(found(&["Alpha", "beta"], &["src/m.rs: public module `inner` written inline or with #[path]"]))
             }
         }
 

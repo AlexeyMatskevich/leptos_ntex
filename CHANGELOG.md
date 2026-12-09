@@ -130,8 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last segment, for example `/files/a/x` in place of `/files//a/x`.
 - Answer a request with 404 when a static route receives it and its path is
   not in the canonical spelling that static routes render the page of that
-  path for, which the section Static routes and deployment of
-  [README.md](README.md) gives. A static route compares the request path with
+  path for, which the guide `src/guide/static_routes.rs` gives. A static
+  route compares the request path with
   its canonical spelling before it reads a published page or starts a render,
   so a cache hit and a cache miss are answered alike: a request for
   `/%61bout`, whose canonical spelling is `/about`, is answered with 404, and
@@ -342,8 +342,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rustdoc of `handle_response_inner` does.
 - Find no file to serve in `file_and_error_handler`,
   `file_and_error_handler_with_context` and `site_pkg_dir_service` at the
-  paths that the section Static routes and deployment of
-  [README.md](README.md) names. In 0.8.0,
+  paths that the guide `src/guide/static_routes.rs` names. In 0.8.0,
   `file_and_error_handler_with_context` answered a `GET` for `/go.html`, the
   file of the page `/go` published with the status `302`, with `200`.
 - Write the path of the listing of a route of `generate_route_list*` as the
@@ -438,8 +437,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Render no page in the routes that render a page for each request for a
   request whose path is not in its canonical spelling or has a segment that
-  decodes to `.` or `..`. The section Static routes and
-  deployment of [README.md](README.md) names these routes, gives the
+  decodes to `.` or `..`. The guide `src/guide/static_routes.rs` names
+  these routes, gives the
   canonical spelling, and gives their answer to such a request. 0.8.0 handed
   the Leptos router of these routes the path as the request spelled it.
   `leptos_router` 0.8.15 reads that URL with `url` 2.5.8, which removes a `.`
@@ -462,6 +461,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add the module `guide::static_routes`, a page of the API docs that is the
+  reference on static routes and deployment. The section "Static routes and
+  deployment" of the README keeps what a first deployment needs and links to
+  that page. 0.8.0 had no `guide` module, and that section of the README held
+  the reference.
 - Add `PanicResponse`. An application registers it with `App::with_config` to set
   the response to a request whose application code panicked before the
   adapter returned the response of that request; without it, that response
@@ -494,7 +498,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the metadata record, or a read of a stored page the publication lock, in
   the directory of the file after that directory was removed, and answer by
   that second lookup;
-  the section "Static routes and deployment" of the README gives the rule.
+  the guide `src/guide/static_routes.rs` gives the rule.
 - Return an error from the futures and the stream that `Req` builds from an
   `NtexRequest`, and from the future of `extract`, when polled on another
   thread or after the request scope closed, and let them drop on any thread,
@@ -569,7 +573,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generator of the same call. In 0.8.0, these listings had a runtime other than
   that of the generator, so a storage policy bound through one of them did not
   govern the generator, and one bound through the generator did not govern
-  them. README, "Static routes and deployment", says how a policy is bound.
+  them. The guide `src/guide/static_routes.rs` says how a policy is bound.
 - With the `tracing` feature, run the future that answers a request to a
   route of the adapter, and the future that `handle_response_inner` returns,
   inside a span named `request`, of level `TRACE`, with the target
@@ -586,7 +590,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for Windows. CI now runs `cargo check` over the library for
   `x86_64-pc-windows-gnu` with warnings denied; README, "Static routes and
   deployment", says what that check does not report. Outside Unix, installing
-  a storage policy remains unsupported (same section).
+  a storage policy remains unsupported (the rustdoc of `StaticRoutePolicy`).
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
@@ -1219,8 +1223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaticStorageError::BindingRequired`.
 - Use one directory for a `site_root` in the generation and the
   publication of a static page, the installation of a policy and the reads
-  of the handlers, as the section "Static routes and deployment" of the
-  README says. `StaticRouteGenerator::try_generate` makes a `site_root` that
+  of the handlers, as the guide `src/guide/static_routes.rs` says.
+  `StaticRouteGenerator::try_generate` makes a `site_root` that
   does not exist before the render of its first static page; a cache miss or
   `try_generate` whose generation starts into a `site_root` that does not
   exist below a directory that a policy manages fails with
@@ -1274,8 +1278,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the publication of a page whose metadata record was an empty directory.
 - Look at the `.leptos-static-policy.lock` of a directory above the site root
   or under it without waiting for its holder when `StaticRoutePolicy::open`
-  installs a policy and when a static page is published (README, "Static
-  routes and deployment"). 0.8.0 waited until a holder that had the file
+  installs a policy and when a static page is published (the guide
+  `src/guide/static_routes.rs`). 0.8.0 waited until a holder that had the file
   exclusively released it. The message of `StaticStorageError::Busy` names the
   control file of the site root that a policy is being installed in; 0.8.0
   named a busy publication.
@@ -1357,7 +1361,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaticStorageError::InvalidPolicy`.
 - Provide `leptos_router::Method::Get` to the page of a static route whose
   render a request starts, and to its regenerations, also when the route is
-  listed for another method (README, "Static routes and deployment"). In
+  listed for another method (the guide `src/guide/static_routes.rs`). In
   0.8.0, these renders provided no `leptos_router::Method`.
 - Write the `Display` of `StaticGenerationError` as
   `1 static generation failure, 1 page completed`, each count with its own
@@ -1436,8 +1440,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of verified pairs of the process that published it. A read of the page in
   that process can then use the record instead of hashing the HTML and
   parsing the metadata; 0.8.0 recorded a pair only after a read had verified
-  it. The section "Static routes and deployment" of the README says when a
-  read may skip the check of the digest.
+  it. The guide `src/guide/static_routes.rs` says when a read may skip the
+  check of the digest.
 - Make a static route give the file of its page that has its metadata,
   when the application selected no media type for the page, and the
   response of a render that set an error status, `4xx` or `5xx`, when the
@@ -1894,8 +1898,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the route evaluated them before it answered such a request.
 - Make `file_and_error_handler`, `file_and_error_handler_with_context`,
   static routes and `site_pkg_dir_service` read their files and stored
-  pages through the directory that they took at their first read, as the section
-  "Static routes and deployment" of the README says. After the directory at
+  pages through the directory that they took at their first read, as the guide
+  `src/guide/static_routes.rs` says. After the directory at
   `site_root` was renamed, 0.8.0 answered `404` from
   `file_and_error_handler` and `site_pkg_dir_service` for a file of that
   directory that no directory at the path held, and a static route rendered
@@ -1907,8 +1911,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of such a symlink through the paths then on disk, and followed it when that
   gave a path below the canonical path of that directory.
 - Publish static pages and install a `StaticRoutePolicy` into the directory
-  that the section "Static routes and deployment" of the README names for
-  `site_root`; a publication under a policy requires the directory that
+  that the guide `src/guide/static_routes.rs` names for `site_root`; a
+  publication under a policy requires the directory that
   its policy was installed in. After the directory at `site_root` was
   renamed and another made at the path, or the root symlink was re-pointed,
   0.8.0 published without a policy and installed a policy into the
@@ -1932,8 +1936,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page.
 - Answer a request in `file_and_error_handler`,
   `file_and_error_handler_with_context` and `site_pkg_dir_service` with `500`
-  and an empty body when the section "Static routes and deployment" of the
-  README gives it for a failed read of a file, and report the failure as
+  and an empty body when the guide `src/guide/static_routes.rs` gives it
+  for a failed read of a file, and report the failure as
   `file <path> could not be served from <directory>: <error>`; a read whose
   blocking task panicked gives the error `file lookup did not complete: its
   blocking task panicked or its thread pool stopped`. 0.8.0 answered a `GET`

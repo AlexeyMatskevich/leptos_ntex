@@ -2260,7 +2260,8 @@ pub(crate) fn other_static_texts() -> Vec<(String, Outcome)> {
     .to_vec()
 }
 
-/// The bytes of `text` percent-decoded as the README gives: from the left,
+/// The bytes of `text` percent-decoded as the guide
+/// `src/guide/static_routes.rs` gives: from the left,
 /// a `%` that two hex digits of either case follow is the octet that they
 /// write, and every other byte, also a `%` that two hex digits do not
 /// follow, is itself.

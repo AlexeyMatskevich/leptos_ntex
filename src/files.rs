@@ -25,8 +25,7 @@ use crate::routes::NtexPattern;
 
 /// Creates a file-serving ntex scope for the directory that
 /// `options.site_pkg_dir` names from `options.site_root`, which it
-/// opens as the section "Static routes and deployment" of
-/// [the crate documentation](crate) says.
+/// opens as [the guide on static routes](crate::guide::static_routes) says.
 ///
 /// Handy for registering the JS/WASM/CSS assets produced by `cargo-leptos`:
 ///
@@ -170,13 +169,13 @@ fn package_tail(req: &HttpRequest) -> &str {
 
 /// A [`Route`] for requests of every method. The file that it answers for is
 /// the one matching the request URI in the directory of `options.site_root`,
-/// which it opens as the section "Static routes and deployment" of [the crate
-/// documentation](crate) says, and the shell that it renders is `shell`, with
+/// which it opens as [the guide on static routes](crate::guide::static_routes)
+/// says, and the shell that it renders is `shell`, with
 /// a `404 Not Found` status unless the application sets a status other than
 /// `200`, which then applies as the section "Status" of the documentation of
 /// [`ResponseOptions`] gives, other than to a request
-/// to which the section "Static routes and deployment" gives the answer
-/// without the shell. That section also gives the path that
+/// to which that guide gives the answer
+/// without the shell. That guide also gives the path that
 /// the Leptos router of the shell reads. The section "Methods" of the
 /// documentation of [`file_and_error_handler_with_context`] gives to which
 /// request it answers for the file, to which with the shell and to which
@@ -750,8 +749,8 @@ pub(crate) fn serve(
 /// this answer, it gives the first of these answers that applies to the
 /// request:
 ///
-/// 1. `500 Internal Server Error`, to a request for which the section "Static
-///    routes and deployment" of [the crate documentation](crate) gives it;
+/// 1. `500 Internal Server Error`, to a request for which
+///    [the guide on static routes](crate::guide::static_routes) gives it;
 /// 2. to a `GET` or `HEAD` request, the answer for the file of the site that
 ///    it finds at the path of the request, as the documentation of
 ///    [`file_and_error_handler`] says;
