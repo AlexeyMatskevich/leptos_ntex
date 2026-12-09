@@ -485,6 +485,10 @@ where
 /// # }
 /// ```
 ///
+/// The route neither authenticates a request nor checks a CSRF token or the
+/// `Origin` field; the rustdoc of [`LeptosRoutes`](crate::LeptosRoutes) says
+/// where the application makes these checks.
+///
 /// # Routing pattern
 ///
 /// Register with the ntex tail pattern **`/{tail}*`**, not actix-web's
@@ -573,6 +577,10 @@ where
 /// are called by the rendering method, while subsequent calls from the
 /// client are handled by this server function handler — both paths need
 /// to see the same context.
+///
+/// The route neither authenticates a request nor checks a CSRF token or the
+/// `Origin` field; the rustdoc of [`LeptosRoutes`](crate::LeptosRoutes) says
+/// where the application makes these checks.
 ///
 /// # Panics
 ///

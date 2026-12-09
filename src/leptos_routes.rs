@@ -96,6 +96,19 @@ use crate::static_routes::handle_static_route;
 /// path when the application registers it before these routes, and not when
 /// it registers it after them.
 ///
+/// No route and no service of this crate authenticates a request, checks a
+/// CSRF token or checks the `Origin` field, whether it runs a server function,
+/// of any method, or renders a page. These checks are the application's. An
+/// ntex middleware of the `App` or of the scope that holds the routes can make
+/// them for a page and for a server function. For a server function, a
+/// `#[middleware]` of the function or the function itself can make them; the
+/// `#[middleware]` runs for a request that a handler of this crate dispatches
+/// to the function, and not for a call of the function on the server, as in
+/// the render of a page, which server_fn_macro 0.8.10 under its `ssr` feature
+/// makes a call of the body of the function. For a page, its code can make
+/// them, and that code does not run for a request that a static route answers
+/// with a stored page.
+///
 /// # Panics
 ///
 /// Both methods of both implementations panic on a thread without a running
@@ -386,7 +399,9 @@ fn registration<R>(register: impl FnOnce() -> R) -> R {
 /// It hides the verbose `App<St, In, Out, M, F>` bounds, so this is the
 /// registration path most applications should copy. The rustdoc of
 /// [`LeptosRoutes`] says which routes these are, and in `Scope::configure`
-/// the scope holds them in the sense of that rustdoc.
+/// the scope holds them in the sense of that rustdoc. It also says that these
+/// routes neither authenticate a request nor check a CSRF token or the
+/// `Origin` field, and where the application makes these checks.
 ///
 /// ```no_run
 /// use leptos::prelude::*;

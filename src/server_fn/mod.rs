@@ -240,6 +240,11 @@ pub struct ExecutorConstruction;
 /// place of the backend that `server =` names when their `ssr` feature and
 /// one of their `axum`, `actix` and `generic` features are enabled.
 ///
+/// The handlers of this crate run a function of this backend without a check
+/// of authentication, of a CSRF token or of the `Origin` field; the rustdoc of
+/// [`LeptosRoutes`](crate::LeptosRoutes) says where the application makes
+/// these checks.
+///
 /// A task that the backend's `Server::spawn` starts in one of the reactive
 /// scopes of a request that [`NtexExecutor`] lists, while a static route
 /// renders a page, or while

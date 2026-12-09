@@ -719,6 +719,14 @@ enum Redirection {
 /// its section "Commit" what becomes of a call once the adapter took the
 /// options.
 ///
+/// A call does not check where `path` leads. The `Location` that it writes is
+/// `path` as given, which can name another origin than that of the request,
+/// as `https://other.test/` and `//other.test/` do, and the rule of the
+/// section "Form redirect" of the rustdoc of
+/// [`get_server_fn_service`](crate::get_server_fn_service) does not apply to
+/// it. An application that takes `path` from a request, such as from a
+/// `?next=` parameter, checks it before the call.
+///
 /// A call reports a warning and writes nothing when the context lacks the
 /// [`Request`] or the [`ResponseOptions`], when `path` is not a valid value
 /// of a header field, as with a line break in it, or when

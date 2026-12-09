@@ -532,9 +532,10 @@ where
     /// of the thread of the task has returned. What a client reads of a
     /// connection whose task is no longer polled is not given here.
     ///
-    /// Authentication and Origin checks can run in ntex middleware, in
-    /// server-function middleware or in the function, which can refuse the
-    /// handshake by returning an error.
+    /// The checks of a request that the rustdoc of
+    /// [`LeptosRoutes`](crate::LeptosRoutes) leaves to the application apply
+    /// to a handshake too; a server-function middleware or the function can
+    /// refuse the handshake by returning an error.
     async fn try_into_websocket(
         self,
     ) -> Result<

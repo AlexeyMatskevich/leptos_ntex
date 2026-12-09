@@ -151,6 +151,13 @@ such a page on an `App` without a `default_service` does; with it,
 a route of `GET` that the application registers itself at `/x` in that scope
 gets an empty `404` when no page and no file of the site is at `/app/x`.
 
+No route and no service of this crate authenticates a request, checks a CSRF
+token or checks the `Origin` field: the rustdoc of `LeptosRoutes` in the
+[API docs](https://docs.rs/leptos-ntex-unofficial) says where the application
+makes these checks. `redirect` does not check its target, which can name
+another origin: an application that takes the target from a request, such as
+from a `?next=` parameter, checks it, as the rustdoc of `redirect` says.
+
 The `Compress` middleware of ntex 4.8 does not encode a response that has a
 `Content-Encoding` field or the status `101` or `204`, or whose body is absent,
 empty or of a known length below 1 KiB (`Encoder::response`). It therefore does
@@ -342,12 +349,11 @@ function, for a status set through `ResponseOptions`, and for the `302` that the
 form redirect of `server_fn` gives a handshake with `Accept: text/html` when the
 service of the function keeps its `Location`. The
 `try_into_websocket` of `NtexRequest` in the [API
-docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. Authenticate
-requests and check cookie/CSRF and WebSocket Origin policy in ntex middleware,
-in server-function middleware or in the function. The adapter does not provide
-an application Origin allowlist or authorization policy. Its check of the
-handshake does not read `Host`; the section "Proxy headers" says what ntex
-checks of that field and with which setting.
+docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. The checks of a
+request that the section "Recommended ntex wiring" leaves to the application
+apply to a handshake as to any other request to a server function. The check
+that the adapter makes of the handshake does not read `Host`; the section
+"Proxy headers" says what ntex checks of that field and with which setting.
 
 The adapter has two time limits of its own on a request, of 5 seconds and of
 one second: the rustdoc of `LeptosServerFnConfig::payload_limit` says which
