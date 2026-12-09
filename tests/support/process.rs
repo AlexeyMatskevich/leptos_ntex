@@ -360,12 +360,12 @@ impl Lines {
             .unwrap_or(Err(RecvTimeoutError::Timeout))
     }
 
-    /// The lines that no read took, once the stdout ended within `limit`.
-    fn rest(&mut self, limit: Duration) -> Option<Vec<String>> {
-        let mut clock = Elapsed::started();
+    /// The lines that no read took, once the stdout ended within `limit` on
+    /// `clock`.
+    fn rest(&mut self, clock: &mut impl Clock, limit: Duration) -> Option<Vec<String>> {
         let mut rest = Vec::new();
         loop {
-            match self.next(&mut clock, limit) {
+            match self.next(clock, limit) {
                 Ok(line) => rest.push(line),
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -481,18 +481,21 @@ impl Launched {
 
     /// The end of `process`, the child, within `limit`, as
     /// [`awaited_within`] waits, and then the lines of its stdout that no
-    /// read took, once that stdout ended within `limit`; `Err` with
-    /// [`Launched::refusal`] of the step that did not end.
+    /// read took, once that stdout ended within `limit` on a clock of
+    /// `process`; `Err` with [`Launched::refusal`] of the step that did not
+    /// end.
     fn ended<P: Awaited<End = ExitStatus>>(
         &mut self,
         limit: Duration,
         process: &mut P,
     ) -> Result<(ExitStatus, Vec<String>), String> {
-        let status = awaited_within(&mut Elapsed::started(), limit, process)
-            .map_err(|step| self.refusal(&step))?;
-        let lines = self.stdout.rest(limit).ok_or_else(|| {
-            self.refusal(&format!("closes its stdout: no progress within {limit:?}"))
-        })?;
+        let status = awaited_within(limit, process).map_err(|step| self.refusal(&step))?;
+        let lines = self
+            .stdout
+            .rest(&mut process.clock(), limit)
+            .ok_or_else(|| {
+                self.refusal(&format!("closes its stdout: no progress within {limit:?}"))
+            })?;
         Ok((status, lines))
     }
 }
@@ -642,15 +645,9 @@ impl<P: Awaited<End = ExitStatus>> Holder<P> {
     /// is seen within what is left of the step deadline, and with `{child}
     /// {step}: no line within {limit:?}; its stderr: {lines:?}` otherwise.
     pub fn received(&mut self, step: &str) -> Result<String, String> {
-        self.received_on(&mut Elapsed::started(), step)
-    }
-
-    /// [`Holder::received`] on `clock`, for a specification that names the
-    /// clock itself.
-    #[doc(hidden)]
-    pub fn received_on(&mut self, clock: &mut impl Clock, step: &str) -> Result<String, String> {
         let limit = self.step();
         let process = self.process.as_mut().expect(HELD);
+        let clock = &mut process.clock();
         let ended = loop {
             match self.launched.stdout.next(clock, limit) {
                 Ok(line) => {
@@ -720,7 +717,7 @@ impl<P: Awaited<End = ExitStatus>> Holder<P> {
     pub fn kill(mut self) -> Option<i32> {
         let limit = self.step();
         let mut process = self.last_wait().expect(HELD);
-        match killed_within(&mut Elapsed::started(), limit, &mut process) {
+        match killed_within(limit, &mut process) {
             Ok(status) => status.code(),
             Err(step) => self.refuse(step),
         }
@@ -733,7 +730,7 @@ impl<P: Awaited<End = ExitStatus>> Drop for Holder<P> {
             return;
         };
         let limit = self.step();
-        let killed = killed_within(&mut Elapsed::started(), limit, &mut process);
+        let killed = killed_within(limit, &mut process);
         if let Err(step) = killed
             && !thread::panicking()
         {
@@ -751,12 +748,14 @@ pub trait Clock {
     fn pause(&mut self);
 }
 
-/// The time that has passed since its `Instant`.
-struct Elapsed(Instant);
+/// The time that has passed since its `Instant`: the clock of each wait for
+/// a child.
+#[doc(hidden)]
+pub struct Elapsed(Instant);
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "the clock of the support of processes, which a specification of the support replaces through Clock"
+    reason = "the clock of the support of processes, which a stand-in of a specification replaces through Awaited::clock"
 )]
 impl Elapsed {
     fn started() -> Self {
@@ -766,7 +765,7 @@ impl Elapsed {
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "the clock of the support of processes, which a specification of the support replaces through Clock"
+    reason = "the clock of the support of processes, which a stand-in of a specification replaces through Awaited::clock"
 )]
 impl Clock for Elapsed {
     fn now(&mut self) -> Duration {
@@ -783,14 +782,19 @@ impl Clock for Elapsed {
 pub trait Awaited {
     /// How the process ends.
     type End;
+    /// The clock of one wait for it, from zero.
+    type Clock: Clock;
     /// How it ended, once it has; `None` while it runs.
     fn ended(&mut self) -> Option<Self::End>;
     /// Tries to kill it.
     fn kill(&mut self);
+    /// The clock of a new wait for it.
+    fn clock(&self) -> Self::Clock;
 }
 
 impl Awaited for Child {
     type End = ExitStatus;
+    type Clock = Elapsed;
 
     fn ended(&mut self) -> Option<ExitStatus> {
         self.try_wait().expect("wait for the child")
@@ -799,21 +803,22 @@ impl Awaited for Child {
     fn kill(&mut self) {
         let _ = Child::kill(self);
     }
+
+    fn clock(&self) -> Elapsed {
+        Elapsed::started()
+    }
 }
 
-/// Waits on `clock` for `process` to end within `limit` and gives its end.
-/// When [`seen_by`] has not seen it end, tries to kill it, waits for its end
-/// within `limit` again, from a deadline read before that attempt, and gives
-/// the step of the refusal of [`fresh`]: `exits: no progress within
-/// {limit:?}` when it has seen the end then, and that step followed by `,
-/// and its end is not seen within {limit:?} of the attempt to kill it`
-/// otherwise.
+/// Waits on a clock of `process` for it to end within `limit` and gives its
+/// end. When [`seen_by`] has not seen it end, tries to kill it, waits for
+/// its end within `limit` again, from a deadline read before that attempt,
+/// and gives the step of the refusal of [`fresh`]: `exits: no progress
+/// within {limit:?}` when it has seen the end then, and that step followed
+/// by `, and its end is not seen within {limit:?} of the attempt to kill
+/// it` otherwise.
 #[doc(hidden)]
-pub fn awaited_within<P: Awaited>(
-    clock: &mut impl Clock,
-    limit: Duration,
-    process: &mut P,
-) -> Result<P::End, String> {
+pub fn awaited_within<P: Awaited>(limit: Duration, process: &mut P) -> Result<P::End, String> {
+    let clock = &mut process.clock();
     let deadline = clock.now().saturating_add(limit);
     if let Some(end) = seen_by(clock, deadline, || process.ended()) {
         return Ok(end);
@@ -828,15 +833,12 @@ pub fn awaited_within<P: Awaited>(
     })
 }
 
-/// Tries to kill `process` and waits on `clock` for its end within `limit`,
-/// from a deadline read before that attempt; `Err` with `ends after its
-/// kill: no progress within {limit:?}` when [`seen_by`] has not seen it.
+/// Tries to kill `process` and waits on a clock of it for its end within
+/// `limit`, from a deadline read before that attempt; `Err` with `ends after
+/// its kill: no progress within {limit:?}` when [`seen_by`] has not seen it.
 #[doc(hidden)]
-pub fn killed_within<P: Awaited>(
-    clock: &mut impl Clock,
-    limit: Duration,
-    process: &mut P,
-) -> Result<P::End, String> {
+pub fn killed_within<P: Awaited>(limit: Duration, process: &mut P) -> Result<P::End, String> {
+    let clock = &mut process.clock();
     let until = clock.now().saturating_add(limit);
     P::kill(process);
     seen_by(clock, until, || process.ended())

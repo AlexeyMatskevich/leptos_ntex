@@ -17,5 +17,5 @@ replace = "        let process = self.process.as_mut().expect(HELD);\n        ma
 
 [[edit]]
 file = "tests/support/process.rs"
-find = "        let mut process = self.last_wait().expect(HELD);\n        match killed_within(&mut Elapsed::started(), limit, &mut process) {\n"
-replace = "        let process = self.process.as_mut().expect(HELD);\n        match killed_within(&mut Elapsed::started(), limit, process) {\n"
+find = "        let mut process = self.last_wait().expect(HELD);\n        match killed_within(limit, &mut process) {\n"
+replace = "        let process = self.process.as_mut().expect(HELD);\n        match killed_within(limit, process) {\n"

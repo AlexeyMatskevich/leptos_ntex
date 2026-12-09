@@ -578,12 +578,17 @@ const SETTLE_TURNS: usize = 64;
 /// Yields to the runtime `SETTLE_TURNS` times, so that the other tasks of
 /// the runtime run in between.
 ///
-/// It uses no clock and does not wait for a timer or for another thread. It
-/// serves a negative observation, that something has not happened, whose
-/// positive twin, the same observation once that thing has happened, is
-/// made after `settle` as well. Each turn wakes the calling task, so in the
-/// root future of a run it polls that future again by itself; a leaf that
-/// observes whether a wake reaches the root future does not call it there.
+/// It uses no clock and does not wait for a timer or for another thread. A
+/// turn is a poll of the calling task and no span of time: where the tasks
+/// that a leaf observes after it are woken only on this thread, by the leaf
+/// and by one another, the load of the machine does not change what they
+/// have done when it returns. What a timer, another thread or the operating
+/// system wakes is not ordered with its turns. It serves a negative
+/// observation, that something has not happened, whose positive twin, the
+/// same observation once that thing has happened, is made after `settle` as
+/// well. Each turn wakes the calling task, so in the root future of a run it
+/// polls that future again by itself; a leaf that observes whether a wake
+/// reaches the root future does not call it there.
 pub async fn settle() {
     for _ in 0..SETTLE_TURNS {
         let mut yielded = false;

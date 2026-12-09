@@ -508,8 +508,13 @@ fn process_role() {
         "Sends its place" => process::sent(format!("{:?}", process::place())),
         "Drops a holder of a process that does not end while its leaf panics" => {
             let seen: Ended<()> = ended(|| {
-                let _holder =
-                    a_held_stand_in(HeldEnd::Never, SPENT_STEP, Rc::default(), std::io::empty());
+                let _holder = a_held_stand_in(
+                    HeldEnd::Never,
+                    SPENT_STEP,
+                    &[Duration::ZERO],
+                    Rc::default(),
+                    std::io::empty(),
+                );
                 std::panic::resume_unwind(Box::new("the leaf fails"))
             });
             process::observed(seen);
@@ -780,15 +785,21 @@ enum HeldEnd {
 }
 
 /// A stand-in for a held child that ends as `end` says, counts the times
-/// it is killed in `kills` and the looks for its end in `looks`.
+/// it is killed in `kills` and the looks for its end in `looks`, and gives
+/// each wait for it, one after another, an [`Advancing`] clock that grows at
+/// each read by the entry of `passes` for that wait, its last entry for each
+/// further wait; `waits` counts those waits.
 struct HeldStandIn {
     end: HeldEnd,
     kills: Rc<Cell<usize>>,
     looks: usize,
+    passes: Vec<Duration>,
+    waits: Cell<usize>,
 }
 
 impl process::Awaited for HeldStandIn {
     type End = std::process::ExitStatus;
+    type Clock = Advancing;
 
     fn ended(&mut self) -> Option<std::process::ExitStatus> {
         self.looks += 1;
@@ -804,22 +815,35 @@ impl process::Awaited for HeldStandIn {
     fn kill(&mut self) {
         self.kills.set(self.kills.get() + 1);
     }
+
+    fn clock(&self) -> Advancing {
+        let wait = self.waits.get();
+        self.waits.set(wait + 1);
+        Advancing {
+            now: Duration::ZERO,
+            by: self.passes[wait.min(self.passes.len() - 1)],
+        }
+    }
 }
 
-/// The step deadline of a holder none of whose waits runs out: no wait
-/// takes it, so it is ample for the thread that reads the stdout however
-/// loaded the machine is.
+/// The step deadline of a holder that no wait takes in real time: it is
+/// ample for the thread that reads the stdout however loaded the machine
+/// is, and a wait runs out of it only where the clock of that wait passes
+/// it.
 const UNSPENT_STEP: Duration = Duration::from_secs(10);
 
-/// The step deadline of a holder one of whose waits runs out on the clock
-/// of the stand; that wait takes the whole step.
+/// The step deadline of a holder one of whose waits runs out: a wait for
+/// the end of a stand-in after 50 pauses of its clock, a wait for a stdout
+/// that stays open in real time.
 const SPENT_STEP: Duration = Duration::from_millis(50);
 
-/// A holder of a [`HeldStandIn`] that ends as `end` says, with `step` as its
-/// step deadline and `stdout` as its stdout.
+/// A holder of a [`HeldStandIn`] that ends as `end` says and whose waits
+/// have clocks that grow as `passes` says, with `step` as its step deadline
+/// and `stdout` as its stdout.
 fn a_held_stand_in(
     end: HeldEnd,
     step: Duration,
+    passes: &[Duration],
     kills: Rc<Cell<usize>>,
     stdout: impl Read + Send + 'static,
 ) -> process::Holder<HeldStandIn> {
@@ -832,6 +856,8 @@ fn a_held_stand_in(
             end,
             kills,
             looks: 0,
+            passes: passes.to_vec(),
+            waits: Cell::new(0),
         },
         step,
         stdout,
@@ -857,11 +883,11 @@ struct Outlived {
     kills: usize,
 }
 
-/// How a leaf ends that does `last` with [`a_held_stand_in`] of `end` and
-/// `step`.
-fn a_stand_in_held(last: LastUse, end: HeldEnd, step: Duration) -> Outlived {
+/// How a leaf ends that does `last` with [`a_held_stand_in`] of `end`,
+/// `step` and `passes`.
+fn a_stand_in_held(last: LastUse, end: HeldEnd, step: Duration, passes: &[Duration]) -> Outlived {
     let kills = Rc::new(Cell::new(0));
-    let holder = a_held_stand_in(end, step, kills.clone(), std::io::empty());
+    let holder = a_held_stand_in(end, step, passes, kills.clone(), std::io::empty());
     let ended = ended(|| match last {
         LastUse::Drop => {
             drop(holder);
@@ -881,7 +907,13 @@ fn a_stand_in_held(last: LastUse, end: HeldEnd, step: Duration) -> Outlived {
 fn a_stand_in_ended_with_its_stdout_open() -> Outlived {
     let kills = Rc::new(Cell::new(0));
     let (reading, writing) = std::io::pipe().expect("create the pipe of a stdout");
-    let holder = a_held_stand_in(HeldEnd::ByItself, SPENT_STEP, kills.clone(), reading);
+    let holder = a_held_stand_in(
+        HeldEnd::ByItself,
+        SPENT_STEP,
+        &[Duration::ZERO],
+        kills.clone(),
+        reading,
+    );
     let ended = ended(|| holder.end());
     drop(writing);
     Outlived {
@@ -924,8 +956,8 @@ impl process::Clock for Advancing {
 }
 
 /// The first line that a holder of a [`HeldStandIn`] that ends as `end`
-/// says receives from `stdout` on a clock on which `deadline` passes as it
-/// says.
+/// says receives from `stdout` when `deadline` passes on the clock of that
+/// read as it says.
 fn the_first_line_on(
     deadline: Deadline,
     end: HeldEnd,
@@ -936,13 +968,15 @@ fn the_first_line_on(
         Deadline::PassesBetweenTwoReadsOfTheTime => UNSPENT_STEP,
         Deadline::PassesAtTheFirstLookForTheEndOfTheChild => UNSPENT_STEP / 2,
     };
-    let mut clock = Advancing {
-        now: Duration::ZERO,
-        by,
-    };
     ended(|| {
-        a_held_stand_in(end, UNSPENT_STEP, Rc::default(), stdout)
-            .received_on(&mut clock, "the first line")
+        a_held_stand_in(
+            end,
+            UNSPENT_STEP,
+            &[by, Duration::ZERO],
+            Rc::default(),
+            stdout,
+        )
+        .received("the first line")
     })
 }
 
@@ -1045,6 +1079,7 @@ struct StandIn {
 
 impl process::Awaited for StandIn {
     type End = u8;
+    type Clock = Scheduled;
 
     fn ended(&mut self) -> Option<u8> {
         self.looks += 1;
@@ -1063,6 +1098,10 @@ impl process::Awaited for StandIn {
         self.killed_at = Some(self.clock.0.get());
         self.clock.take(self.kill_takes);
     }
+
+    fn clock(&self) -> Scheduled {
+        self.clock.clone()
+    }
 }
 
 /// What `support::process::awaited_within` gave for a stand-in, how many
@@ -1078,17 +1117,15 @@ struct AwaitedStandIn {
 /// scheduled clock, a stand-in that ends as `ends` says and whose kill
 /// takes `kill_takes` ms.
 fn awaited(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
-    let clock = Scheduled::default();
     let mut stand_in = StandIn {
-        clock: clock.clone(),
+        clock: Scheduled::default(),
         ends,
         kill_takes,
         killed_at: None,
         kills: 0,
         looks: 0,
     };
-    let gave =
-        process::awaited_within(&mut clock.clone(), Duration::from_millis(50), &mut stand_in);
+    let gave = process::awaited_within(Duration::from_millis(50), &mut stand_in);
     AwaitedStandIn {
         gave,
         kills: stand_in.kills,
@@ -1100,16 +1137,15 @@ fn awaited(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
 /// `ends` says and whose kill takes `kill_takes` ms, within 50 ms of a
 /// scheduled clock.
 fn killed(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
-    let clock = Scheduled::default();
     let mut stand_in = StandIn {
-        clock: clock.clone(),
+        clock: Scheduled::default(),
         ends,
         kill_takes,
         killed_at: None,
         kills: 0,
         looks: 0,
     };
-    let gave = process::killed_within(&mut clock.clone(), Duration::from_millis(50), &mut stand_in);
+    let gave = process::killed_within(Duration::from_millis(50), &mut stand_in);
     AwaitedStandIn {
         gave,
         kills: stand_in.kills,
@@ -2278,10 +2314,11 @@ lets_expect! {
         }
     }
 
-    expect(a_stand_in_held(last, end, step)) as a_held_process_that_does_not_end_after_its_kill {
+    expect(a_stand_in_held(last, end, step, passes)) as a_held_process_that_does_not_end_after_its_kill {
         let end = HeldEnd::Never;
         let last = LastUse::Drop;
         let step = SPENT_STEP;
+        let passes: &[Duration] = &[Duration::ZERO];
         to fails_the_leaf_as_its_holder_drops {
             equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDLESS:?} in process_role ends after its kill: no progress within 50ms; its stderr: []")), kills: 1 })
         }
@@ -2301,10 +2338,11 @@ lets_expect! {
 
     // The end of the process and the last use of its holder share the kill
     // of the drop, so they are crossed in full.
-    expect(a_stand_in_held(last, end, step)) as a_held_process_that_ends {
+    expect(a_stand_in_held(last, end, step, passes)) as a_held_process_that_ends {
         let end = HeldEnd::ByItself;
         let last = LastUse::Drop;
         let step = UNSPENT_STEP;
+        let passes: &[Duration] = &[Duration::ZERO];
         to is_killed_once_as_its_holder_drops {
             equal(Outlived { ended: Ended::Returned(None), kills: 1 })
         }
@@ -2336,6 +2374,32 @@ lets_expect! {
                 let step = SPENT_STEP;
                 to is_killed_once_and_fails_the_leaf {
                     equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role exits: no progress within 50ms; its stderr: []")), kills: 1 })
+                }
+            }
+        }
+        // Once the deadline passes, no look counts, so a process that ends
+        // only after its kill gives the same refusals; it is not opened here.
+        when the_deadline_passes_between_two_reads_of_the_time {
+            let passes: &[Duration] = &[UNSPENT_STEP];
+            to fails_the_leaf_as_its_holder_drops {
+                equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role ends after its kill: no progress within 10s; its stderr: []")), kills: 1 })
+            }
+            when the_leaf_kills_it {
+                let last = LastUse::Kill;
+                to fails_the_leaf {
+                    equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role ends after its kill: no progress within 10s; its stderr: []")), kills: 1 })
+                }
+            }
+            when the_leaf_ends_it {
+                let last = LastUse::End;
+                to is_killed_once_and_fails_the_leaf {
+                    equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role exits: no progress within 10s, and its end is not seen within 10s of the attempt to kill it; its stderr: []")), kills: 1 })
+                }
+                when it_passes_only_in_the_wait_for_the_end_of_its_stdout {
+                    let passes: &[Duration] = &[Duration::ZERO, UNSPENT_STEP];
+                    to fails_the_leaf_without_a_kill {
+                        equal(Outlived { ended: Ended::Failed(format!("the child that plays {ENDING:?} in process_role closes its stdout: no progress within 10s; its stderr: []")), kills: 0 })
+                    }
                 }
             }
         }

@@ -251,11 +251,13 @@ scenario meet at an event, for which `tests/support/gate.rs` has a gate. The
 lints of `ci/clippy-library-tests` and `ci/clippy-integration-tests` refuse
 the calls that a specification does not make, and the reason of each entry
 names what it uses instead, for a wait the bound; a place that needs a
-refused call allows it and names why. A positive expectation waits for its
-event, not for a number of yields. The documentation of `settle` in
-`tests/support/runtime.rs` states which observation it serves and where a
-leaf does not call it. Whether a wake is delivered is observed as a value,
-with a waker that counts its wakes.
+refused call allows it and names why. A positive expectation of what a
+timer, another thread or the operating system brings waits for its event,
+not for a number of yields. The documentation of `settle` in
+`tests/support/runtime.rs` states which observation it serves, why the
+number of its turns is no span of time, and where a leaf does not call it.
+Whether a wake is delivered is observed as a value, with a waker that counts
+its wakes.
 
 A test takes a directory in the system temporary directory from
 `support::root::TempRoot` in `tests/support/root.rs`. Keep other required

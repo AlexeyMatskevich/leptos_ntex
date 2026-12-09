@@ -1,0 +1,33 @@
+about = "the waits of a holder for its process read the clock of the machine instead of a clock of the process"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_at_the_first_look_for_the_end_of_the_child::to_is_an_error_with_the_step_without_the_end_of_the_child",
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_between_two_reads_of_the_time::to_is_an_error_with_the_step_although_the_line_came",
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_between_two_reads_of_the_time::when_another_line_comes_first::to_is_an_error_with_the_step",
+    "expect_the_first_line_of_a_held_stand_in::when_the_deadline_passes_between_two_reads_of_the_time::when_its_stdout_ends_without_a_line::to_is_an_error_with_the_step_without_the_end_of_the_child",
+    "expect_a_held_process_that_ends::when_the_deadline_passes_between_two_reads_of_the_time::to_fails_the_leaf_as_its_holder_drops",
+    "expect_a_held_process_that_ends::when_the_deadline_passes_between_two_reads_of_the_time::when_the_leaf_kills_it::to_fails_the_leaf",
+    "expect_a_held_process_that_ends::when_the_deadline_passes_between_two_reads_of_the_time::when_the_leaf_ends_it::to_is_killed_once_and_fails_the_leaf",
+    "expect_a_held_process_that_ends::when_the_deadline_passes_between_two_reads_of_the_time::when_the_leaf_ends_it::when_it_passes_only_in_the_wait_for_the_end_of_its_stdout::to_fails_the_leaf_without_a_kill",
+]
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let clock = &mut process.clock();\n    let deadline = clock.now().saturating_add(limit);\n"
+replace = "    let clock = &mut Elapsed::started();\n    let deadline = clock.now().saturating_add(limit);\n"
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "    let clock = &mut process.clock();\n    let until = clock.now().saturating_add(limit);\n"
+replace = "    let clock = &mut Elapsed::started();\n    let until = clock.now().saturating_add(limit);\n"
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "            .rest(&mut process.clock(), limit)\n"
+replace = "            .rest(&mut Elapsed::started(), limit)\n"
+
+[[edit]]
+file = "tests/support/process.rs"
+find = "        let clock = &mut process.clock();\n        let ended = loop {\n"
+replace = "        let clock = &mut Elapsed::started();\n        let ended = loop {\n"
