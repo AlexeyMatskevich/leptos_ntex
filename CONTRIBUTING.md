@@ -69,6 +69,10 @@ separate from behavior changes when practical.
   so it checks no license or source of a package that only the `cfg(any())`
   tables of `Cargo.toml` reach, such as tokio and mio; `cargo audit` reads
   every package of `Cargo.lock`.
+- `--all-features` alone enables only this adapter's features, not a runtime
+  feature of ntex. With `ntex/neon-uring` as the only runtime feature, ntex
+  does not build for a Unix target other than Linux, such as macOS, and a
+  System panics where it cannot construct io-uring.
 - A `static` that you add to, move in or remove from the production code of
   `src/`, including one in a `thread_local!` call, also changes its row of
   `PROCESS_WIDE` in `tests/platform_conditionals.rs`, which gives how the
@@ -99,6 +103,13 @@ kinds of statement below, the place is:
 
 A status or a limit that one public item produces is the behaviour of that
 item: its rustdoc states it, and the README refers to that rustdoc.
+
+A platform, a runtime of ntex, a toolchain or a feature that `README.md`
+calls supported has a job of a workflow under `.github/workflows/` that runs
+the tests with it, and the README does not call a value without such a job
+supported. Of a value that a job only compiles, the README says that. A
+change that makes the README name such a value adds the job, or the value to
+the matrix of a job, in the same change.
 
 Comments and rustdoc:
 
@@ -247,36 +258,21 @@ the commit message which guarantee is dropped.
 
 ## Release Checklist
 
-1. Update `CHANGELOG.md` for the actual public changes and known limitations.
-2. Run the local checks above on the MSRV, Rust 1.97, that `rust-version` in
-   `Cargo.toml` declares, and on current stable.
-3. Execute every combination of `cookie`, `tracing` and `islands-router`, including
-   no features. CI executes each combination with each value of the `runtime`
-   axis of the job `test` in `.github/workflows/rust.yml`, on Linux. Its value
-   `""` leaves the reactor to ntex, which on Linux takes io-uring and falls back
-   to polling when it cannot construct io-uring; the leg of that value without
-   features prints the lines in which ntex logs the reactors it constructs.
-   With `ntex/neon-uring` as the only runtime feature, ntex does not build for
-   a Unix target other than Linux, such as macOS, and a System panics where it
-   cannot construct io-uring. Test the same runtime axis locally; `--all-features`
-   alone enables only this adapter's features. Verify other intended platforms
-   and runtimes separately and record any gaps.
-4. Build and run a separate consumer, such as `ci/consumer`, without this
-   repository's dev-dependencies.
-   Check both the release lockfile and a fresh dependency resolution; dev feature
-   unification must not hide missing runtime dependencies.
-5. Run `cargo audit` with a current RustSec database. Record its revision/date and
-   review informational soundness and maintenance advisories as well as reported
-   vulnerabilities. Inspect new dependency licenses and sources.
-6. Confirm README examples and all `examples/` targets compile. Check hydration
-   and client navigation in a browser when their integration changes.
-7. Verify rustdoc with the two `cargo doc` commands above.
-8. Inspect `cargo package --locked --list`, then run `cargo package --locked` to
-   verify the archive without publishing, and run `cargo test --locked
-   --all-features` in the directory under `target/package/` that it unpacks.
-   Review included files and public API compatibility against the previous
-   release.
-9. Re-run relevant cancellation, concurrent publication and real TCP regressions
-   after dependency updates. Compare performance under the same bounded workload
-   when changing rendering, storage or connection buffering.
-10. Run `scripts/red --all` on Linux.
+1. Update `CHANGELOG.md` for the public changes since the last release.
+2. Check that every job of `.github/workflows/rust.yml` passed in the run for
+   the commit that you release.
+3. Check that the latest run on the `schedule` trigger of each workflow under
+   `.github/workflows/` that has one passed and started less than 24 hours
+   before you publish.
+4. Review the license and the source of each package that `Cargo.lock` gained
+   since the last release and that only the `cfg(any())` tables of
+   `Cargo.toml` reach.
+5. Check hydration and client navigation in a browser when their integration
+   changes.
+6. Review the files that `cargo package --locked --list` prints. Compare the
+   public API with the last release; each difference has an entry in
+   `CHANGELOG.md`.
+7. Compare performance under the same bounded workload when changing
+   rendering, storage or connection buffering.
+8. Run `scripts/red --self-test`.
+9. Run `scripts/red --all` on Linux.
