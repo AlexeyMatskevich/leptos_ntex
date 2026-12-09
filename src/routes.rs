@@ -1059,10 +1059,19 @@ where
 /// this function, made the one installation attempt of the process.
 ///
 /// When another executor was installed first, the adapter does not replace
-/// it, and `any_spawner` hands the tasks spawned through it, such as those
-/// of `leptos::task::spawn`, to that executor and not to
-/// [`NtexExecutor`](crate::NtexExecutor). For a task that such an executor
-/// polls on a thread other than the one of a request, access to the
+/// it, and `any_spawner` hands no task spawned through it, such as one of
+/// `leptos::task::spawn`, to [`NtexExecutor`](crate::NtexExecutor). After an
+/// installation of `any_spawner::Executor::init_custom_executor`,
+/// `any_spawner` hands each such task to the executor of that installation.
+/// After an installation of
+/// `any_spawner::Executor::init_local_custom_executor`, which keeps its
+/// executor for the thread of the call, `any_spawner` hands a task spawned
+/// on that thread before the destruction of the thread-local values of that
+/// thread begins to the executor of that installation, and a task spawned
+/// on a thread on which that function was not called to no executor: what
+/// the spawn does there is the behavior of `any_spawner`, which the adapter
+/// does not change. For a task that the executor that received it polls on
+/// a thread other than the one of a request, access to the
 /// [`Request`](crate::Request) of that request is access away from its
 /// origin thread, which the rustdoc of [`Request`](crate::Request) and of
 /// [`Request::with`](crate::Request::with) describes.

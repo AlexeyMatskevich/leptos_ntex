@@ -506,11 +506,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named compio, on which no test of the adapter runs.
 - Name in the rustdoc of `try_init_executor` each function of the adapter
   that makes the installation attempt of the process, with the moment of the
-  attempt, and refer for access to a `Request` on another thread to the
-  rustdoc of `Request`; the rustdoc of `NtexExecutor` refers to it. In 0.8.0,
-  the rustdoc of `try_init_executor` named the rendering helpers and the
-  server-function handlers at their first run, and said that such access
-  panics.
+  attempt, say which tasks `any_spawner` hands to the executor of an earlier
+  installation of its `init_custom_executor` or `init_local_custom_executor`,
+  and refer for access to a `Request` on another thread to the rustdoc of
+  `Request`; the rustdoc of `NtexExecutor` refers to it. In 0.8.0, the
+  rustdoc of `try_init_executor` named the rendering helpers and the
+  server-function handlers at their first run, said that async work uses the
+  executor that won the installation of the process, and said that such
+  access panics.
 - Name in the rustdoc of `Request::with` the errors that it returns and when,
   and in the rustdoc of `Request::try_new` its error; the rustdoc of
   `try_into_inner` refers to `with`, and that of `into_inner` to
