@@ -2,4 +2,8 @@
 //! application observes and no single public item answers for, such as the
 //! files of a deployment.
 
+pub mod compress;
+pub mod connections;
+pub mod proxy_headers;
+pub mod runtime;
 pub mod static_routes;

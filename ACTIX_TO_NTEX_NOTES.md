@@ -111,8 +111,8 @@ not stylistic:
   - `handle_response_inner()` returns a future that is not `Send`.
 - **Executor bridge.** `NtexExecutor` is the `any_spawner::CustomExecutor` of
   the adapter: its rustdoc describes it, the rustdoc of `try_init_executor`
-  says what installing it returns, and the section "Runtime and context" of
-  the README says what the installation does not check.
+  says what installing it returns, and the guide `src/guide/runtime.rs`
+  says what the installation does not check.
 - **HEAD.** A route of ntex 4.8 that `web::get()` builds takes only `GET`, so
   the adapter registers the route of a `GET` listing for `GET` and `HEAD`.
 - **Server-fn mount.** Mount `handle_server_fns()` /
@@ -199,10 +199,10 @@ the refusal of each requirement by `Requirement::reason`.
 | Static routes, publication files, locks, deployment and regeneration | README "Static routes and deployment" for a first deployment; the guide `src/guide/static_routes.rs`; rustdoc of `StaticRouteGenerator::try_generate` |
 | Limits of static work and storage | rustdoc of `StaticRoutePolicy`, `StaticStorageLimits` and `StaticWorkLimits` |
 | Features | README "Feature flags" |
-| `HEAD`, response bodies and connection errors | README "Streaming and connection lifetime" |
-| Lifetime of a request | README "Runtime and context"; rustdoc of `RequestScope` and `RequestRuntime` |
+| `HEAD`, response bodies and connection errors | The guide `src/guide/connections.rs` |
+| Lifetime of a request | The guide `src/guide/runtime.rs`; rustdoc of `RequestScope` and `RequestRuntime` |
 | Executor | rustdoc of `NtexExecutor` and `try_init_executor` |
 | Form redirect and `redirect` | section "Form redirect" of the rustdoc of `get_server_fn_service`; rustdoc of `redirect` |
 | What a walk of the route list does not overlap | rustdoc of `generate_route_list` |
-| Proxy headers | README "Proxy headers" |
+| Proxy headers | The guide `src/guide/proxy_headers.rs` |
 | Wiring an application | README "Recommended ntex wiring" |

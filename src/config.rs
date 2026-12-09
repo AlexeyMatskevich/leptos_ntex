@@ -236,8 +236,8 @@ impl Default for LeptosServerFnConfig {
 /// `App::with_config(WebAppConfig::new().set_value(response))`. Without one, the
 /// adapter answers such a request with `500 Internal Server Error` and an
 /// empty body. Where the adapter answers a panic of application code this
-/// way is given by the [documentation of the crate](crate) and of
-/// [`NtexExecutor`](crate::NtexExecutor) and
+/// way is given by [the guide on the runtime](crate::guide::runtime) and
+/// the documentation of [`NtexExecutor`](crate::NtexExecutor) and
 /// [`get_server_fn_service`](crate::get_server_fn_service).
 ///
 /// - The panic of the application code is reported once, before the

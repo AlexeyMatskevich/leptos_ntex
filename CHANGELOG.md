@@ -461,11 +461,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add the module `guide::static_routes`, a page of the API docs that is the
-  reference on static routes and deployment. The section "Static routes and
-  deployment" of the README keeps what a first deployment needs and links to
-  that page. 0.8.0 had no `guide` module, and that section of the README held
-  the reference.
+- Add the module `guide` with five pages of the API docs that are the
+  reference for an operator: `guide::static_routes` on static routes and
+  deployment, `guide::compress` on the `Compress` middleware of ntex,
+  `guide::connections` on streaming and connection lifetime, `guide::runtime`
+  on the runtime and the request context, and `guide::proxy_headers` on proxy
+  headers. The README keeps what a first deployment needs and links to the
+  pages. 0.8.0 had no `guide` module.
 - Add `PanicResponse`. An application registers it with `App::with_config` to set
   the response to a request whose application code panicked before the
   adapter returned the response of that request; without it, that response
@@ -1042,11 +1044,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send the `404` of the adapter, the `500` that it answers in place of an
   informational status and the `304` of a stored file without
   `Content-Encoding` under the `Compress` middleware of ntex 4.8, which does
-  not encode an absent or empty body; the README says which responses it
-  leaves unencoded. 0.8.0, on ntex 3, handed their empty body to ntex as
-  `ResponseBody::Body`, which the `Compress` middleware of ntex 3 encoded when
-  it negotiated a coding for the request; such a response then carried
-  `Content-Encoding` and a streamed body.
+  not encode an absent or empty body; the guide `src/guide/compress.rs` says
+  which responses it leaves unencoded. 0.8.0, on ntex 3, handed their empty
+  body to ntex as `ResponseBody::Body`, which the `Compress` middleware of
+  ntex 3 encoded when it negotiated a coding for the request; such a response
+  then carried `Content-Encoding` and a streamed body.
 - Answer `500` in place of a response whose status, set through
   `ResponseOptions`, is informational (`1xx`), and report the first such
   status in a process once. This `500` leaves out the content and the
@@ -1751,9 +1753,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PanicResponse` that the application registered (see Added), when application
   code panics in the handler of a route of the adapter or in the future of
   `handle_response_inner` while the adapter prepares its response, as
-  [README.md](README.md) says, instead of letting the panic unwind out of the
-  handler into the ntex runtime, as 0.8.0 did. A panic in the destructor of the
-  `additional_context` callback or of the `app_fn` of `handle_response_inner`,
+  the guide `src/guide/runtime.rs` says, instead of letting the panic unwind
+  out of the handler into the ntex runtime, as 0.8.0 did. A panic in the
+  destructor of the `additional_context` callback or of the `app_fn` of
+  `handle_response_inner`,
   when the future that it returns is dropped before its first poll, is reported
   once and does not leave the drop, as the documentation of that function says;
   in 0.8.0 it left the drop. When the panic begins after the headers of the
@@ -1792,8 +1795,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep a panic in a poll or in the destructor of the body of the request to a
   route of the adapter or to the future of `handle_response_inner`, such as a
   stream that a middleware of the application puts in place of that body, from
-  unwinding into the ntex runtime in the cases that [README.md](README.md)
-  lists.
+  unwinding into the ntex runtime in the cases that the guide
+  `src/guide/runtime.rs` lists.
 - Contain a panic of a server function or of its server-function middleware in
   the service that `get_server_fn_service` returns, and terminate the HTTP/1
   connection of its request when the body of its response yields an error, as

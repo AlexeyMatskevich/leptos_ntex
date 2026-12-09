@@ -900,7 +900,8 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// that its stream builder gives, before its response exists, the page
 /// answers `500` with an empty body. The documentation of
 /// [`handle_response_inner`] says what the future that it returns does with
-/// the body of the request, and the documentation of the crate how a
+/// the body of the request, and
+/// [the guide on the runtime](crate::guide::runtime) how a
 /// request is answered when that body panics while that future reads or
 /// drops it. When a scope closed in the root future of a System ends the
 /// reactive scope of the page while the body of the response of the page

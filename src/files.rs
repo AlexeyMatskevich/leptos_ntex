@@ -91,8 +91,8 @@ use crate::routes::NtexPattern;
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what each route does with the body of a request that nothing reads,
 /// and what it answers when that body fails before its handler answered, and
-/// the section "Runtime and context" of the documentation of
-/// the crate what a panic of that body does.
+/// [the guide on the runtime](crate::guide::runtime) what a panic of that
+/// body does.
 pub fn site_pkg_dir_service<St, In>(
     options: &LeptosOptions,
 ) -> ntex::web::ScopeServices<St, In, In, ntex::service::Identity, ntex::web::stack::Filter<St, In>>
