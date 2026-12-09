@@ -242,6 +242,18 @@ fn report(displaced: &Displaced) {
 /// of its function. Two `#[server]` declarations of one path and method are
 /// reported once, at the first use of the registry, and the one that
 /// `inventory` yields last serves them.
+///
+/// A route of this crate for server functions keeps no function from its own
+/// registration: it looks up the function of a request in the registry as the
+/// registry is at the time of the request, also after a call of this function
+/// that follows the registration of the routes. A route of
+/// [`handle_server_fns`](crate::handle_server_fns) or of
+/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
+/// is registered at a pattern of the application, not at the paths of the
+/// functions, so this holds at every path that the route takes. A call of
+/// this function registers no route: the rustdoc of
+/// [`LeptosRoutes`](crate::LeptosRoutes) says which paths the routes
+/// registered for the paths of server functions have.
 pub fn register_explicit<T>()
 where
     T: ServerFn<
