@@ -435,10 +435,11 @@ fn named(found: Option<crate::platform::ListedName>, name: &std::ffi::OsStr) -> 
 
 /// Whether one directory resolves ASCII letters of a name regardless of case.
 ///
-/// The rule is observed by looking up an existing entry of the directory, or
-/// of the nearest existing ancestor on the same device, under the opposite
-/// ASCII case. Every case-insensitive filesystem folds all ASCII letters, so
-/// one entry demonstrates the rule for every ASCII name in the directory.
+/// The rule is observed by looking up an existing entry under the opposite
+/// ASCII case: [`ascii_case_rule`] says in which directories and
+/// [`case_witness`] says which entries show the rule. Every case-insensitive
+/// filesystem folds all ASCII letters, so one entry demonstrates the rule for
+/// every ASCII name in the directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaseRule {
     Folds,
@@ -491,10 +492,15 @@ fn is_single_entry(metadata: &fs::Metadata) -> bool {
 /// The [`CaseRule`] of the directory that holds an entry: observed in
 /// `inside`, the directories from that directory up to the site root,
 /// innermost first, each through its capability, and then in each
-/// directory above `root`, the canonical path of the root, by its path. A
-/// directory on another device than the directory before it ends the walk
-/// with [`CaseRule::Unknown`]: a mounted root follows the rule of its own
-/// volume, not of the directory that holds its name. When the metadata of
+/// directory above `root`, the canonical path of the root, by its path. On
+/// Unix, a directory on another device than the last directory before it
+/// whose metadata reads ends the walk with [`CaseRule::Unknown`]: a mounted
+/// root follows the rule of its own volume, not of the directory that holds
+/// its name. On a target outside Unix,
+/// [`crate::platform::capability_device`] and [`crate::platform::device`]
+/// give no device and a change of volume does not end the walk, so the rule
+/// can be observed on another volume than that of the directory that holds
+/// the entry. When the metadata of
 /// the first directory of `inside` reads, the entry `entry`, when it is
 /// given, is observed there before the listing of the directory.
 fn ascii_case_rule<'a>(
@@ -554,7 +560,8 @@ enum Listing<'a> {
 /// What [`case_witness`] reads of one entry of a directory.
 struct Status {
     identity: crate::platform::EntryIdentity,
-    /// Whether the entry is a directory or a file with one name.
+    /// Whether the kind of the entry and the count of its names let it show
+    /// the rule: the rustdoc of [`case_witness`] says when.
     single: bool,
 }
 
@@ -637,10 +644,19 @@ fn observe_case_rule(dir: &Listing<'_>, entry: Option<&std::ffi::OsStr>) -> Case
 /// [`CaseRule::Folds`] when the lookup of `name` under the opposite ASCII
 /// case finds the entry, and [`CaseRule::Distinct`] when it finds another
 /// entry or none. [`CaseRule::Unknown`] when `name` is a staging name or has
-/// no ASCII letter, when the entry is neither a directory nor a file with one
-/// name, when a lookup of `name` fails or finds another entry after that
-/// lookup than before it, and when that lookup fails with another error than
+/// no ASCII letter, when [`Status::single`] of the entry is false, when a
+/// lookup of `name` fails or finds another entry after that lookup than
+/// before it, and when that lookup fails with another error than
 /// [`io::ErrorKind::NotFound`].
+///
+/// [`Status::single`] is true of a directory, and of another entry of which
+/// [`crate::platform::link_count`], or
+/// [`crate::platform::capability_link_count`] through a capability, gives
+/// one name; on a target outside Unix those give no count, and only a
+/// directory can show the rule. Two lookups find one entry when the
+/// [`crate::platform::EntryIdentity`] of what they find is equal; on a
+/// target outside Unix two different directories can have equal identities,
+/// and the lookups then find one entry here.
 fn case_witness(dir: &Listing<'_>, name: &std::ffi::OsStr) -> CaseRule {
     if is_transient_publication_name(name) {
         return CaseRule::Unknown;
