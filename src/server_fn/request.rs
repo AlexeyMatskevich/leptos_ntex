@@ -329,7 +329,10 @@ where
     /// and ntex flagged the request as an upgrade, as
     /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and
     /// its connection is available. A `Content-Length` field is not among
-    /// them. For a request that it reads and that misses one, the call
+    /// them, and none of them reads the `Host` field;
+    /// [`HttpServiceConfig::set_host_validation`](ntex::http::HttpServiceConfig::set_host_validation)
+    /// turns on the check of that field by the HTTP/1 service of ntex 4.8.
+    /// For a request that it reads and that misses one of them, the call
     /// returns an error for the first one that it misses. ntex 4.8 does not
     /// flag a `GET` request of HTTP/1.0 as an upgrade; the rustdoc of
     /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
@@ -509,6 +512,25 @@ where
     /// The client receives no Close frame of the task when reading or
     /// writing the transport failed before the task sends it, as ntex IO
     /// then refuses the write, or when writing it fails.
+    ///
+    /// Where the previous paragraph says that the task closes the transport,
+    /// ntex IO goes on writing to the client the bytes of the connection that
+    /// it has not written yet, which can include the Close frame of the task,
+    /// and drops those that it still has not written once its timer of the
+    /// `shutdown_timeout` of the `IoConfig` of the server has expired, a
+    /// setting which
+    /// [`IoConfig::set_shutdown_timeout`](ntex::io::IoConfig::set_shutdown_timeout)
+    /// sets and which is one second by default in ntex-io 4.7. That timer is
+    /// one of ntex, not one of the waits of one second of the previous
+    /// paragraph.
+    ///
+    /// A stop of the server is not one of the ends of an exchange above, and
+    /// the task sends no Close frame for it. A pass that the task makes while
+    /// the server stops can still end the exchange at one of those ends, and
+    /// the task then does what the paragraphs above give for that end; no
+    /// pass follows a close of the request scope that comes once the runner
+    /// of the thread of the task has returned. What a client reads of a
+    /// connection whose task is no longer polled is not given here.
     ///
     /// Authentication and Origin checks can run in ntex middleware, in
     /// server-function middleware or in the function, which can refuse the

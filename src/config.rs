@@ -130,13 +130,29 @@ pub struct LeptosServerFnConfig {
     /// server functions. Larger values allow bursts at the cost of
     /// memory; smaller values apply stronger backpressure upstream.
     ///
-    /// This counts messages, not bytes. The underlying futures channel adds
-    /// one reservation per sender (including application-created clones).
-    /// Fragment assembly, the incoming message that the connection holds for
-    /// the incoming channel, the current output message and ntex/socket
-    /// buffers use additional memory. The rustdoc of
-    /// [`payload_limit`](Self::payload_limit) gives the messages that it
-    /// bounds.
+    /// This counts messages, not bytes. Each of the two channels of a
+    /// connection has one sender, so it holds up to this buffer + 1 messages.
+    /// Of the messages of the client that the task of a connection has
+    /// decoded and the function has not taken from its input stream, the
+    /// connection therefore holds up to the buffer + 2: those of the incoming
+    /// channel and one more that its task holds for that channel, each of at
+    /// most [`payload_limit`](Self::payload_limit) bytes. With the defaults,
+    /// [`DEFAULT_WS_CHANNEL_BUFFER`] and [`DEFAULT_PAYLOAD_LIMIT`], that is up
+    /// to 2050 messages of up to 2 MiB each. Whoever configures the
+    /// application bounds that input with these two settings. They do not
+    /// bound the memory of a connection in bytes: the fragmented message that
+    /// the connection is assembling, the messages of the outgoing channel,
+    /// whose sizes the application chooses, the current output message and
+    /// ntex/socket buffers use additional memory. The rustdoc of
+    /// `NtexRequest::try_into_websocket` gives how far the task of a
+    /// connection reads the client ahead of the function.
+    ///
+    /// ```
+    /// use leptos_ntex_unofficial::{DEFAULT_PAYLOAD_LIMIT, DEFAULT_WS_CHANNEL_BUFFER};
+    ///
+    /// assert_eq!(DEFAULT_WS_CHANNEL_BUFFER + 2, 2050);
+    /// assert_eq!(DEFAULT_PAYLOAD_LIMIT, 2 * 1024 * 1024);
+    /// ```
     ///
     /// A value larger than the largest buffer that a futures channel accepts,
     /// `(usize::MAX >> 2) - 1`, is taken as that largest buffer.

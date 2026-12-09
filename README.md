@@ -316,12 +316,20 @@ client ahead of the application is given by `try_into_websocket` of
 waits for transport write capacity before taking more output. The same rustdoc
 states what the function still receives from its input stream once the
 exchange of the connection ends, and how long the connection waits for the
-function then.
+function then. That rustdoc also says whether the adapter sends a client a Close
+frame for a stop of the server, and what ntex does, once the adapter closes the
+transport of a client, with the bytes that it has not written to that client
+yet: that depends on the `shutdown_timeout` of the `IoConfig` of the server, a
+setting of ntex that the operator sets.
 `ws_channel_buffer` is a message count, not a connection memory quota:
 each of the two channels of a connection holds up to one message more than
 that count, and memory includes fragment assembly, the incoming message that
 the bridge holds for the input channel, the current output message, ntex
-buffers and socket buffers. If input stays full and the
+buffers and socket buffers. The rustdoc of
+`LeptosServerFnConfig::ws_channel_buffer` gives how many messages of a client
+that its task has decoded a connection holds while the function has not taken
+them, and that number under the defaults; the operator bounds those messages
+with `ws_channel_buffer` and `payload_limit`. If input stays full and the
 application retains its receiver without reading it, ntex may also delay
 observing a transport close until reading resumes; there is no automatic
 application inactivity timeout. The incoming payload limit
@@ -337,7 +345,9 @@ service of the function keeps its `Location`. The
 docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. Authenticate
 requests and check cookie/CSRF and WebSocket Origin policy in ntex middleware,
 in server-function middleware or in the function. The adapter does not provide
-an application Origin allowlist or authorization policy.
+an application Origin allowlist or authorization policy. Its check of the
+handshake does not read `Host`; the section "Proxy headers" says what ntex
+checks of that field and with which setting.
 
 The adapter has two time limits of its own on a request, of 5 seconds and of
 one second: the rustdoc of `LeptosServerFnConfig::payload_limit` says which
