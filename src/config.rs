@@ -107,11 +107,17 @@ pub struct LeptosServerFnConfig {
     /// such an error while the route reads the body; at any other point it
     /// does not drop the work, as the rustdoc of
     /// [`NtexExecutor`](crate::NtexExecutor) says.
-    /// When it stops before the end of the body that the HTTP/1 service of
-    /// ntex 4.8 handed to the route, or does not read that body for its
-    /// declared `Content-Length`, that service closes the connection after
-    /// the response unless it had already read the end of that body; a read
+    /// When it stops, for this limit or for the 5 seconds without a piece,
+    /// before the end of the body that the HTTP/1 service of ntex 4.8 handed
+    /// to the route, or does not read that body for its declared
+    /// `Content-Length`, that service closes the connection after the
+    /// response unless it had already decoded that body to its end; a read
     /// that reaches the end of the body does not make it close the connection.
+    /// It closes it by the graceful shutdown of ntex-io 4.7, which the
+    /// `shutdown_timeout` of the `IoConfig` of the server bounds, as the
+    /// rustdoc of
+    /// [`IoConfig::set_shutdown_timeout`](ntex::io::IoConfig::set_shutdown_timeout)
+    /// says.
     /// A client that is still sending that body when the service closes the
     /// connection may get a reset of the connection in place of its orderly
     /// end, and then may read the response in part or not at all.
