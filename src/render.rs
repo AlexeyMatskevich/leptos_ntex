@@ -387,6 +387,23 @@ impl PageSelection {
 /// - [`Request`](crate::Request)
 /// - [`ServerMetaContext`]
 ///
+/// # Methods
+///
+/// The route has a guard that takes a request of `method`, and a `HEAD`
+/// request as well when `method` is [`Method::Get`]. What becomes of a
+/// request of another method depends on how the application registers the
+/// route, as for any route of ntex with a guard. Registered with the `route`
+/// method of an `App`, a `ServiceConfig` or a scope of ntex 4.8.0, the route
+/// does not take such a request. Given to `Resource::route`, the route leaves
+/// such a request to the resource, which answers it, when no other route of
+/// the resource takes it, with its own default service or, without one, with
+/// a `405 Method Not Allowed` that has no `Allow` field. The route is one
+/// that the application registers itself in the sense of the rustdoc of
+/// [`LeptosRoutes`](crate::LeptosRoutes), which says to which default
+/// service a request goes that no service takes, what ntex answers without
+/// one and what [`file_and_error_handler`](crate::file_and_error_handler)
+/// answers as that default service.
+///
 /// # Panics
 ///
 /// On a thread without a running ntex System and without an open
@@ -412,6 +429,9 @@ where
 /// before sending down its HTML. The app becomes interactive only once it
 /// has fully loaded.
 ///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
+///
 /// # Panics
 ///
 /// On a thread without a running ntex System and without an open
@@ -433,6 +453,9 @@ where
 /// request to which the section "Static routes and deployment" of
 /// [the crate documentation](crate) gives an answer without a page.
 ///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
+///
 /// # Panics
 ///
 /// On a thread without a running ntex System and without an open
@@ -451,6 +474,9 @@ where
 
 /// Variant of [`render_app_to_stream`] that lets you inject additional values
 /// into the reactive context when handling a route.
+///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
 ///
 /// # Panics
 ///
@@ -503,6 +529,9 @@ where
 /// `replace_blocks` set and the route of a
 /// [`SsrMode::OutOfOrder`](leptos_router::SsrMode) listing with it unset, so
 /// it builds the two alike.
+///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
 ///
 /// # Panics
 ///
@@ -583,6 +612,9 @@ where
 /// Variant of [`render_app_to_stream_in_order`] that lets you inject
 /// additional values into the reactive context when handling a route.
 ///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
+///
 /// # Panics
 ///
 /// On a thread without a running ntex System and without an open
@@ -648,6 +680,9 @@ where
 
 /// Variant of [`render_app_async`] that lets you inject additional values
 /// into the reactive context when handling a route.
+///
+/// The section "Methods" of [`render_app_to_stream`] says which requests the
+/// route takes for `method` and where the others go.
 ///
 /// # Panics
 ///

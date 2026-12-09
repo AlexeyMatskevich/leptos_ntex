@@ -33,7 +33,11 @@ use crate::static_routes::handle_static_route;
 /// wildcard is also registered at the [`path`](NtexRouteListing::path) of a
 /// route whose path is the segments before the wildcard, `/files` for the
 /// route `/files/*rest`, when that path is not `/` and no listing of the
-/// same call, excluded or not, has it as its path.
+/// same call, excluded or not, has it as its path. Where the route is
+/// registered at that path, a route that the application registers there
+/// receives each request that it takes when the application registers it
+/// before these routes, and only a request that the route of the listing
+/// does not take when it registers it after them.
 ///
 /// The route of a listing takes the methods of the listing, `HEAD` with
 /// `GET`. A request of another method that no other service takes goes to
@@ -62,8 +66,13 @@ use crate::static_routes::handle_static_route;
 /// request, so it also serves that path below the prefix of a scope. Each
 /// path of these routes is a path that [`server_fn_paths`] returned when the
 /// routes were registered: a function registered later at another path has
-/// no route of these. [`server_fn_paths`] reads the one registry of the
-/// process, which belongs to no `App` and to no scope: each call that
+/// no route of these. When no route of these and no other service takes a
+/// request to the path of such a function, the paragraph on the methods of a
+/// listing says which default service answers it, and the answer of this
+/// crate for a path without a function is that of the route of
+/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
+/// alone, as its rustdoc says. [`server_fn_paths`] reads the one registry of
+/// the process, which belongs to no `App` and to no scope: each call that
 /// registers these routes, through a method of this trait,
 /// [`leptos_routes_service`], [`leptos_routes_service_with_context`] or
 /// [`register_leptos_routes`], makes them from the paths of all the server
