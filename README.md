@@ -924,7 +924,9 @@ executor.
 
 On a thread without a running ntex System, open a `RequestScope` there, as
 below: registering a route of the adapter that runs the application on such a
-thread without one panics.
+thread without one panics, and the documentation of `RequestScope` says what
+such a route and `handle_response_inner` answer to a request there while no
+scope is open.
 
 A panic of application code while the adapter answers a request does not unwind
 into the ntex runtime. That covers what the handler of a route that a function

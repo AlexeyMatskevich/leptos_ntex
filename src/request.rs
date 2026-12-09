@@ -955,10 +955,18 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 ///
 /// On a thread without a running ntex System the adapter opens none. There,
 /// unless a `RequestScope` is open, registering a route of the adapter that
-/// runs the application panics, [`handle_response_inner`] answers `500`,
-/// and static generation publishes nothing; the rustdoc of
+/// runs the application panics, and static generation publishes nothing; the
+/// rustdoc of
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
-/// says for which of its paths the missing scope is reported.
+/// says for which of its paths the missing scope is reported. When a route
+/// of the adapter that runs the application, such as one registered there
+/// under a `RequestScope` that has closed since, or
+/// [`handle_response_inner`] comes, in its answer to a request there, to
+/// the step at which the adapter registers the request for the application,
+/// or, for a static route, to the step at which it starts the generation of
+/// a page, and no scope is open on the thread, it answers `500` with an
+/// empty body, and the missing scope is reported at most once per process.
+/// An answer that a route gives before that step does not depend on a scope.
 ///
 /// [`handle_response_inner`]: crate::handle_response_inner
 ///
