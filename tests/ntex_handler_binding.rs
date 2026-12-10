@@ -87,21 +87,28 @@ enum Takes {
     Pattern,
 }
 
-/// The target triple that `rustc -vV` prints on its line `host: `. Runs the
-/// rustc that `RUSTC` names, else `rustc` from `PATH`, and panics when it
-/// does not start or prints no such line.
+/// The Cargo that built this test, the only program this file runs.
+fn cargo() -> Command {
+    Command::new(env!("CARGO"))
+}
+
+/// The target triple that `cargo -vV` of the [`cargo`] prints on its line
+/// `host: `; panics when it does not start or prints no such line. It runs
+/// no rustc, so it does not depend on how that Cargo finds its compiler.
+/// When that Cargo runs a rustc built for another platform, or this test is
+/// built for another target, the triple can name a platform whose packages
+/// the build did not resolve, and the offline [`metadata`] can then fail.
 fn host() -> String {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(rustc).arg("-vV").output().expect("rustc runs");
+    let output = cargo().arg("-vV").output().expect("cargo runs");
     assert!(
         output.status.success(),
-        "rustc -vV: {}",
+        "cargo -vV: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
-        .expect("rustc -vV prints the host")
+        .expect("cargo -vV prints the host")
         .to_owned()
 }
 
@@ -110,7 +117,7 @@ fn host() -> String {
 /// since it resolved this package with some features for some targets and
 /// the host, so Cargo answers `--offline` from what it already has.
 fn metadata() -> Metadata {
-    let output = Command::new(env!("CARGO"))
+    let output = cargo()
         .args([
             "metadata",
             "--locked",
