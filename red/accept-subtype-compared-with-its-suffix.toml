@@ -1,0 +1,12 @@
+about = "a subtype html with a suffix does not name HTML"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::to_sets_302_for_each_of_the_840_requests",
+    "response::specs::expect_the_redirect_by_an_accept_with_a_quote_or_a_suffix::when_the_subtype_has_a_suffix::to_sets_302",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "media.subtype() != mime::HTML"
+replace = "media.subtype() != mime::HTML || media.suffix().is_some()"

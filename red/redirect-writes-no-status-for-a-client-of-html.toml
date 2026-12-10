@@ -2,7 +2,7 @@ about = "redirect() outside a page writes no status for a request that accepts H
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_explicit_redirect::when_a_quoted_parameter_of_html_holds_a_comma::to_redirect_html_client",
+    "tests::server_fn_http::expect_explicit_redirect::when_the_subtype_extends_html_with_a_suffix::to_redirect_html_client",
 ]
 
 [[edit]]

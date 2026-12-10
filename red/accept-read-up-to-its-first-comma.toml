@@ -1,0 +1,12 @@
+about = "only the first member of Accept is read"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::to_sets_302_for_each_of_the_840_requests",
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_a_member_that_does_not_name_html_is_next_to_it::to_sets_302_for_each_of_the_4000_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "accept.split(',').any("
+replace = "accept.split(',').take(1).any("

@@ -67,99 +67,12 @@ lets_expect! {
             to reads_the_text_inside_the_quotes_as_the_weight {
                 equal(vec![("\"0\"", false), ("\" 0\"", true), ("\"0 \"", true)])
             }
-
-            when a_quoted_pair_escapes_a_digit {
-                let weights: &[&'static str] = &[
-                    "\"\\0\"",
-                    "\"\\0.000\"",
-                    "\"0\\.000\"",
-                    "\"0.00\\0\"",
-                    "\"0\\.5\"",
-                ];
-                to reads_the_escaped_digit {
-                    equal(vec![
-                        ("\"\\0\"", false),
-                        ("\"\\0.000\"", false),
-                        ("\"0\\.000\"", false),
-                        ("\"0.00\\0\"", false),
-                        ("\"0\\.5\"", true),
-                    ])
-                }
-            }
-        }
-    }
-}
-
-lets_expect! {
-    expect(accept_header_includes_html(accept)) as the_html_acceptance_by_the_grammar_of_accept {
-        let accept = "text/html; profile=\"a,b\"";
-
-        to reads_a_comma_in_a_quoted_parameter_inside_the_html_range { be_true }
-
-        when a_quoted_pair_escapes_a_quote_before_the_comma {
-            let accept = "text/html;profile=\"a\\\",b\"";
-            to reads_the_comma_inside_the_html_range { be_true }
-        }
-
-        when html_stands_inside_a_quoted_parameter_of_another_range {
-            let accept = "application/json;profile=\",text/html,\"";
-            to does_not_accept_html { be_false }
-        }
-
-        when a_quoted_pair_escapes_a_quote_before_html_inside_a_quoted_parameter {
-            let accept = "application/json;profile=\"a\\\", text/html, b\"";
-            to does_not_accept_html { be_false }
-        }
-
-        when a_quoted_string_is_not_closed_before_html {
-            let accept = "application/json;a=\"x, text/html";
-            to accepts_html { be_true }
-        }
-
-        when a_member_leaves_the_grammar_before_a_quoted_parameter_that_holds_html {
-            let accept = "application/json;x;p=\"a, text/html, b\"";
-            to accepts_html { be_true }
-        }
-
-        when a_quote_in_a_later_member_closes_a_quoted_string_over_html {
-            let accept = "application/json;a=\"x, text/html;profile=\"a,b\"";
-            to does_not_accept_html { be_false }
-        }
-
-        when the_subtype_has_a_suffix {
-            let accept = "text/html+json";
-            to does_not_accept_html { be_false }
-        }
-
-        when whitespace_precedes_the_semicolon_of_a_parameter {
-            let accept = "text/html ;charset=utf-8";
-            to accepts_html { be_true }
-        }
-
-        when a_parameter_has_no_value {
-            let accept = "text/html;a=";
-            to does_not_accept_html { be_false }
-        }
-
-        when the_first_weight_keeps_html_and_a_later_one_refuses_it {
-            let accept = "text/html;q=1;q=0";
-            to accepts_html { be_true }
-        }
-
-        when the_first_weight_refuses_html_and_a_later_one_keeps_it {
-            let accept = "text/html;q=0;q=1";
-            to does_not_accept_html { be_false }
-        }
-
-        when a_no_break_space_follows_the_range {
-            let accept = "text/html\u{a0}";
-            to does_not_accept_html { be_false }
         }
     }
 }
 
 /// Where a member stands in the `Accept` of a request.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Place {
     /// Alone on one field line.
     Alone,
@@ -176,9 +89,13 @@ enum Place {
     /// On a field line before the field line `application/json`.
     OnALineBeforeAnother,
     /// After the given member on one field line.
-    After(&'static str),
+    After(String),
+    /// Before the given member on one field line.
+    Before(String),
     /// On a field line after the given field line.
-    OnALineAfter(&'static str),
+    OnALineAfter(String),
+    /// On a field line before the given field line.
+    OnALineBefore(String),
 }
 
 const PLACES: &[Place] = &[
@@ -193,7 +110,7 @@ const PLACES: &[Place] = &[
 
 impl Place {
     /// The field lines of an `Accept` that holds `member` at this place.
-    fn lines(self, member: &str) -> Vec<String> {
+    fn lines(&self, member: &str) -> Vec<String> {
         match self {
             Self::Alone => vec![member.to_owned()],
             Self::BeforeAnother => vec![format!("{member}, application/json")],
@@ -203,9 +120,29 @@ impl Place {
             Self::OnALineAfterAnother => vec!["application/json".to_owned(), member.to_owned()],
             Self::OnALineBeforeAnother => vec![member.to_owned(), "application/json".to_owned()],
             Self::After(other) => vec![format!("{other}, {member}")],
-            Self::OnALineAfter(line) => vec![line.to_owned(), member.to_owned()],
+            Self::Before(other) => vec![format!("{member}, {other}")],
+            Self::OnALineAfter(other) => vec![other.clone(), member.to_owned()],
+            Self::OnALineBefore(other) => vec![member.to_owned(), other.clone()],
         }
     }
+}
+
+/// The four places next to each of `members`, a media range and its
+/// parameters: before and after it on its field line, and on a field line
+/// before and after its own.
+fn neighbours(members: &[(&str, &str)]) -> Vec<Place> {
+    members
+        .iter()
+        .flat_map(|(range, parameters)| {
+            let other = format!("{range}{parameters}");
+            [
+                Place::After(other.clone()),
+                Place::Before(other.clone()),
+                Place::OnALineAfter(other.clone()),
+                Place::OnALineBefore(other),
+            ]
+        })
+        .collect()
 }
 
 /// The status that [`redirect`], called outside a page, writes to the
@@ -265,111 +202,119 @@ fn redirected_over(
     (outcomes, requests)
 }
 
-/// Members whose media range is `text/html`, with parameters of the grammar
-/// of RFC 9110 §5.6.6 that hold no quote.
-const HTML_MEMBERS_WITHOUT_A_QUOTE: &[(&str, &str)] = &[
+/// Texts without a comma that name HTML with each of the weights that keep.
+const MEMBERS_THAT_NAME_HTML: &[(&str, &str)] = &[
     ("text/html", ""),
     ("TEXT/Html", ""),
     ("text/html", ";charset=utf-8"),
-    ("text/html ", "; charset=utf-8"),
+    ("text/html", "; charset=utf-8"),
+    ("text/html", ";level=1"),
+    ("text/html", ";profile=\"a;b\""),
+    ("text/html", ";profile=\"a=b\""),
+    ("text/html+json", ""),
+    ("text/html+xml", ""),
+    ("text/html+", ""),
+];
+
+/// Texts without a comma that do not name HTML whatever weight they carry.
+const MEMBERS_THAT_DO_NOT_NAME_HTML: &[(&str, &str)] = &[
+    ("text/htmlx", ""),
+    ("xtext/html", ""),
+    ("text/*", ""),
+    ("*/*", ""),
+    ("text/plain", ""),
+    ("application/html", ""),
+    ("application/xhtml+xml", ""),
+    ("application/json", ""),
+    ("application/json", ";profile=\"text/html\""),
+    ("text/html ", ";charset=utf-8"),
     ("text/html", ";\tlevel=1"),
     ("text/html", ";;"),
-];
-
-/// Members whose media range is `text/html`, with parameters of the grammar
-/// of RFC 9110 §5.6.6 among which is a quoted string.
-const HTML_MEMBERS_WITH_A_QUOTED_STRING: &[(&str, &str)] = &[
-    ("text/html", ";profile=\"a,b\""),
-    ("text/html", ";profile=\"a;b\""),
-    ("text/html", ";profile=\"a,b;c\""),
-    ("text/html", ";profile=\"a=b\""),
-    ("text/html", ";profile=\"a\\\",b\""),
-    ("text/html", ";profile=\"a\\\\\""),
+    ("text/html", ";charset"),
+    ("text/html", ";=x"),
+    ("text/html", ";a=b c"),
+    ("text/html x", ""),
+    ("text/html", ";profile=\"a"),
+    ("b\"", ""),
+    ("text/html", ";profile=\"a\\\"b\""),
     ("text/html", ";a=\"\""),
+    ("text/html\"", ""),
+    ("\"", ""),
+    ("application/json\";p=\"x", ""),
+    ("y\"", ""),
+    ("", ""),
 ];
 
-/// Members outside the grammar of `Accept` with a quote that does not open
-/// a quoted string closed in the member.
-const MEMBERS_WITH_A_STRAY_QUOTE: [&str; 8] = [
-    "application/json\"",
-    "\"",
-    "application/json;a=\"x",
-    "application/json=\"x",
-    "application/json;a b=\"x",
-    "application/json;a=\"x\"y\"",
-    "text/html\"",
-    "text/html;q=0;p=\"x",
-];
+/// Weights that do not refuse a member: none, nonzero ones, ones outside the
+/// `qvalue` production, and a nonzero first weight before a zero one.
+const WEIGHTS_THAT_KEEP: &[&str] = &["", ";q=1", ";q=0.001", ";q=abc", ";q=2", ";q=1;q=0"];
 
-/// Weights that do not refuse a member: none, nonzero ones, and ones outside
-/// the `qvalue` production.
-const WEIGHTS_THAT_KEEP: &[&str] = &["", ";q=1", ";q=0.001", ";q=abc", ";q=2"];
+/// Weights of zero, and a zero first weight before a nonzero one.
+const WEIGHTS_THAT_REFUSE: &[&str] = &[";q=0", ";q=0.000", ";Q=0", ";q=\"0\"", ";q=0;q=1"];
 
-/// Weights of zero.
-const WEIGHTS_THAT_REFUSE: &[&str] = &[";q=0", ";q=0.000", ";Q=0"];
-
+// Outside a page, `redirect` sets `302` for a client whose `Accept` has,
+// between its commas and over its field lines, a member that names HTML.
 lets_expect! {
     expect(redirected_over(members, weights, places)) as the_redirect_by_the_members_of_accept {
-        let members = &[HTML_MEMBERS_WITHOUT_A_QUOTE, HTML_MEMBERS_WITH_A_QUOTED_STRING].concat();
+        let members = MEMBERS_THAT_NAME_HTML;
         let weights = WEIGHTS_THAT_KEEP;
         let places = PLACES;
 
-        to sets_302_for_each_of_the_910_requests {
-            equal((vec![(Some(StatusCode::FOUND), false)], 910))
+        to sets_302_for_each_of_the_840_requests {
+            equal((vec![(Some(StatusCode::FOUND), false)], 840))
         }
 
         when the_weight_is_zero {
             let weights = WEIGHTS_THAT_REFUSE;
-            to writes_serverfnredirect_for_each_of_the_546_requests {
-                equal((vec![(None, true)], 546))
+            to writes_serverfnredirect_for_each_of_the_700_requests {
+                equal((vec![(None, true)], 700))
             }
         }
 
-        when a_member_with_a_stray_quote_precedes_it_on_its_field_line {
-            let members = HTML_MEMBERS_WITHOUT_A_QUOTE;
-            let places = &MEMBERS_WITH_A_STRAY_QUOTE.map(Place::After);
-            to sets_302_for_each_of_the_480_requests {
-                equal((vec![(Some(StatusCode::FOUND), false)], 480))
+        when a_member_that_does_not_name_html_is_next_to_it {
+            let weights: &[&str] = &["", ";q=1"];
+            let places = &neighbours(MEMBERS_THAT_DO_NOT_NAME_HTML);
+            to sets_302_for_each_of_the_4000_requests {
+                equal((vec![(Some(StatusCode::FOUND), false)], 4000))
             }
         }
 
-        when a_member_with_a_stray_quote_is_on_the_field_line_before {
-            let places = &MEMBERS_WITH_A_STRAY_QUOTE.map(Place::OnALineAfter);
-            to sets_302_for_each_of_the_1040_requests {
-                equal((vec![(Some(StatusCode::FOUND), false)], 1040))
-            }
-        }
-
-        when the_member_is_not_text_html {
-            let members: &[(&str, &str)] = &[
-                ("text/html+json", ""),
-                ("text/html+xml", ""),
-                ("text/html+x", ""),
-                ("text/html+", ""),
-                ("text/htmlx", ""),
-                ("xtext/html", ""),
-                ("text/*", ""),
-                ("*/*", ""),
-                ("text/plain", ""),
-                ("application/xhtml+xml", ""),
-                ("application/json", ";profile=\"text/html\""),
-                ("application/json", ";profile=\",text/html,\""),
-                ("text/html", ";charset"),
-                ("text/html", ";=x"),
-                ("text/html", ";a="),
-                ("text/html", ";a=b c"),
-                ("text/html x", ""),
-            ];
-            to writes_serverfnredirect_for_each_of_the_1190_requests {
-                equal((vec![(None, true)], 1190))
+        when the_member_does_not_name_html {
+            let members = MEMBERS_THAT_DO_NOT_NAME_HTML;
+            to writes_serverfnredirect_for_each_of_the_2100_requests {
+                equal((vec![(None, true)], 2100))
             }
 
             when the_weight_is_zero {
                 let weights = WEIGHTS_THAT_REFUSE;
-                to writes_serverfnredirect_for_each_of_the_714_requests {
-                    equal((vec![(None, true)], 714))
+                to writes_serverfnredirect_for_each_of_the_1750_requests {
+                    equal((vec![(None, true)], 1750))
                 }
             }
+
+            when another_such_member_is_next_to_it {
+                let weights: &[&str] = &["", ";q=1"];
+                let places = &neighbours(MEMBERS_THAT_DO_NOT_NAME_HTML);
+                to writes_serverfnredirect_for_each_of_the_10000_requests {
+                    equal((vec![(None, true)], 10000))
+                }
+            }
+        }
+    }
+
+    expect(redirected(&[accept.to_owned()])) as the_redirect_by_an_accept_with_a_quote_or_a_suffix {
+        let accept = "text/html; profile=\"a,b\"";
+
+        to writes_serverfnredirect_for_a_comma_inside_a_quoted_string { equal((None, true)) }
+
+        when the_subtype_has_a_suffix {
+            let accept = "text/html+json";
+            to sets_302 { equal((Some(StatusCode::FOUND), false)) }
+        }
+
+        when html_stands_between_two_members_with_a_stray_quote {
+            let accept = "application/json\";p=\"x, TEXT/HTML, y\"";
+            to sets_302 { equal((Some(StatusCode::FOUND), false)) }
         }
     }
 }

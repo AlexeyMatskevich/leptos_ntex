@@ -1,0 +1,11 @@
+about = "a member of Accept is read with the whitespace around it"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::to_sets_302_for_each_of_the_840_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "range.trim().parse::<mime::Mime>()"
+replace = "range.parse::<mime::Mime>()"

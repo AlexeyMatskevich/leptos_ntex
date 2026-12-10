@@ -1,0 +1,13 @@
+about = "the value of Accept is read as one member, a comma in a quoted string included"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::to_sets_302_for_each_of_the_840_requests",
+    "response::specs::expect_the_redirect_by_an_accept_with_a_quote_or_a_suffix::to_writes_serverfnredirect_for_a_comma_inside_a_quoted_string",
+    "response::specs::expect_the_redirect_by_an_accept_with_a_quote_or_a_suffix::when_html_stands_between_two_members_with_a_stray_quote::to_sets_302",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "accept.split(',').any(|range| {"
+replace = "std::iter::once(accept).any(|range| {"

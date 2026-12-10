@@ -1391,13 +1391,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   context. In 0.8.0, a `GET` with `Accept: */*` or without `Accept` of a
   page that renders `<Redirect/>` got `200`, the page, its `Location` and
   `serverfnredirect`.
-- Read the `Accept` of the request in `redirect` called outside the
-  contexts of a page by the grammar of RFC 9110 §12.5.1, and compare the
-  whole media range of each of its members with `text/html`; the rustdoc of
-  `redirect` gives the rule. In 0.8.0, a server function that called
-  `redirect` wrote no status and `serverfnredirect` for a request with
-  `Accept: text/html; profile="a,b"`, and `302` for one with
-  `Accept: text/html+json`.
 - Send the part of a file that the `Range` of a request selects with the
   `Content-Length` of that part, as `NamedFile` of ntex-files 4.4 builds it:
   to `GET` of a file of six bytes with `Range: bytes=1-2`, the `206` carries

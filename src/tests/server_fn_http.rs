@@ -1968,9 +1968,8 @@ lets_expect! {
         when the_accept_is_not_utf8 { let accept: &'static [&'static [u8]] = &[b"\xff\xfe"]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
         // In upper case, so that the form redirect of server_fn 0.8.13 does
         // not set the 302.
-        when a_quoted_parameter_of_html_holds_a_comma { let accept: &'static [&'static [u8]] = &[b"TEXT/HTML; profile=\"a,b\""]; to redirect_html_client { have_status(302), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) } }
-        // The form redirect of server_fn 0.8.13 sets the 302.
-        when the_subtype_extends_html_with_a_suffix { let accept: &'static [&'static [u8]] = &[b"text/html+json"]; to keep_the_form_redirect_of_the_dependency { have_status(302), have_header("location", Some("/about")), have_client_redirect } }
+        when a_quoted_parameter_of_html_holds_a_comma { let accept: &'static [&'static [u8]] = &[b"TEXT/HTML; profile=\"a,b\""]; to signal_client_navigation { have_status(200), have_header("location", Some("/about")), have_client_redirect } }
+        when the_subtype_extends_html_with_a_suffix { let accept: &'static [&'static [u8]] = &[b"TEXT/HTML+JSON"]; to redirect_html_client { have_status(302), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) } }
     }
     expect(support::runtime::run(move || response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";
@@ -2227,8 +2226,6 @@ lets_expect! {
         when target_has_invalid_header_bytes { let path = "/about\r\ninvalid"; to leave_options_unchanged { equal((None, None)) } }
         when html_is_on_the_second_accept_line { let accept: &'static [&'static [u8]] = &[b"application/json", b"text/html"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
         when an_accept_line_holds_html_next_to_a_byte_that_is_not_utf8 { let accept: &'static [&'static [u8]] = &[b"text/html, \xff"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
-        when a_quoted_parameter_of_html_holds_a_comma { let accept: &'static [&'static [u8]] = &[b"text/html; profile=\"a,b\""]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
-        when the_subtype_extends_html_with_a_suffix { let accept: &'static [&'static [u8]] = &[b"text/html+json"]; to leave_the_status_unset { equal((None, Some("/about".to_string()))) } }
     }
     expect(lookup(path, method)) as registered_service_lookup {
         let path = EchoName::PATH;

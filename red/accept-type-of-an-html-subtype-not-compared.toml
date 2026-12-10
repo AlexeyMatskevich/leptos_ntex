@@ -1,0 +1,11 @@
+about = "a member of another type with the subtype html names HTML"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_redirect_by_the_members_of_accept::when_the_member_does_not_name_html::to_writes_serverfnredirect_for_each_of_the_2100_requests",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "media.type_() != mime::TEXT || "
+replace = ""

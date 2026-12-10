@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/response.rs"
-find = "                if http.headers().get_all(header::ACCEPT).any(|line| {\n                    accept_header_includes_html(&String::from_utf8_lossy(line.as_bytes()))\n                }) {\n"
+find = "                if accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value)) {\n"
 replace = "                if http\n                    .headers()\n                    .get(header::ACCEPT)\n                    .and_then(|v| v.to_str().ok())\n                    .is_some_and(accept_header_includes_html)\n                {\n"
