@@ -767,8 +767,11 @@ pub(crate) fn serve(
 /// `leptos_routes_service*`, [`LeptosRoutes`](crate::LeptosRoutes) and
 /// [`register_leptos_routes`](crate::register_leptos_routes) that a router
 /// of ntex asked about the request, a path pattern of it matching the path
-/// of the request, and that did not take the request by its method; it
-/// names each method once.
+/// of the request, and that did not take the request by its method, in the
+/// order in which those pages were asked; it names each method once.
+/// A route that the application registers itself, in the sense of the
+/// rustdoc of [`LeptosRoutes`](crate::LeptosRoutes), is not one of those
+/// pages.
 ///
 /// A route that the application registers with `App::route` after this
 /// route receives a request whose method is neither `GET` nor `HEAD`, at a

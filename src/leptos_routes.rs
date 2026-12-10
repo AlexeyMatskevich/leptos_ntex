@@ -57,7 +57,7 @@ use crate::static_routes::handle_static_route;
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
 /// says, and the example of [`leptos_routes_service`] gives it to a scope.
 /// To a request that a route which the application registers itself does
-/// not take by its method, it answers as it would without that route.
+/// not take by its method, it answers by that section as well.
 ///
 /// The route of a listing whose mode is `SsrMode::Static` reads
 /// `LeptosOptions`, and answers without them, as described for

@@ -53,6 +53,13 @@
 //! service of the scope and, under `file_and_error_handler`, with and without
 //! a file of the site at `/app`, and asks `/app` with `GET`, `HEAD`, `POST`
 //! and `PUT`. The stand marks each answer of the default service of the scope.
+//!
+//! The seventh table registers on a `ServiceConfig` listings for `POST` at
+//! `/{id}/page` and for `GET` at `/app/page`, in this order, without a route
+//! of the application at `/app/page` and with the route of the builder
+//! `render_app_async` for `PATCH` there registered before and after them, by
+//! each default service of the application of [`ApplicationDefault`], and
+//! asks `/app/page` with `PUT` and `DELETE`.
 
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
 use crate::tests::support;
@@ -1336,6 +1343,88 @@ async fn stand_answers(
     answers
 }
 
+/// The requests of [`beside_a_route_of_the_application`], as in
+/// [`MOUNTED_REQUESTS`]: methods that no route of the path takes.
+const UNTAKEN_REQUESTS: [(&str, &str, &str, bool); 2] = [
+    ("PUT the page", "PUT", "/app/page", true),
+    ("DELETE the page", "DELETE", "/app/page", true),
+];
+
+/// What a client receives for each request of [`UNTAKEN_REQUESTS`] from an
+/// application whose configuration holds `LeptosOptions` of a site without a
+/// file at `/app/page`, whose default service is that of `default`, and
+/// which registers on a `ServiceConfig` the routes of `LeptosRoutes` for a
+/// listing of `POST` at `/{id}/page` and one of `GET` at `/app/page`, in this
+/// order, and, as `own` says, the route of `render_app_async` for `PATCH` at
+/// `/app/page`.
+async fn beside_a_route_of_the_application(
+    default: ApplicationDefault,
+    own: Option<Order>,
+) -> Vec<Mounted> {
+    let root = crate::tests::support::root::TempRoot::new("method_ownership_beside");
+    let options = LeptosOptions::builder()
+        .output_name("method_ownership")
+        .site_root(root.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let listings = vec![
+        NtexRouteListing::new(
+            "/{id}/page".to_owned(),
+            SsrMode::Async,
+            [Listed::Post],
+            Vec::new(),
+        ),
+        NtexRouteListing::new(
+            "/app/page".to_owned(),
+            SsrMode::Async,
+            [Listed::Get],
+            Vec::new(),
+        ),
+    ];
+    let own_route = || crate::render_app_async(page, Listed::Patch);
+    // `LeptosRoutes` on an `App` takes no route registered before it, so
+    // each order goes through the `ServiceConfig`.
+    let app = App::new()
+        .with_config(ntex::web::WebAppConfig::new().set_value(options))
+        .configure(move |cfg| {
+            if let Some(Order::Before) = own {
+                cfg.route("/app/page", own_route());
+            }
+            cfg.leptos_routes(listings, page);
+            if let Some(Order::After) = own {
+                cfg.route("/app/page", own_route());
+            }
+        });
+    let app = match default {
+        ApplicationDefault::OfNtex => app,
+        ApplicationDefault::FileAndErrorHandler => {
+            app.default_service(crate::file_and_error_handler(shell))
+        }
+        ApplicationDefault::OfItsOwn => app.default_service(ntex::web::to(|| async {
+            HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
+        })),
+    };
+    let app = test::init_service(app).await;
+    let mut answers = Vec::new();
+    for &(name, method, path, _) in &UNTAKEN_REQUESTS {
+        let request = test::TestRequest::with_uri(path)
+            .method(Method::from_bytes(method.as_bytes()).unwrap())
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let status = response.status().as_u16();
+        let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
+        let body = test::read_body(response).await;
+        answers.push((name, status, allow, !body.is_empty()));
+    }
+    drop(root);
+    answers
+}
+
+/// The answer `seen` to each request of [`UNTAKEN_REQUESTS`].
+fn untaken(seen: Seen) -> Vec<Mounted> {
+    named(&UNTAKEN_REQUESTS, [seen, seen])
+}
+
 /// The names of the class `ApplicationRoute` of the public surface that the
 /// fourth table leaves out.
 const NOT_BUILDERS: [&str; 9] = [
@@ -2409,6 +2498,55 @@ lets_expect! {
                     let listed = ListingOf::PutAndGet;
                     to is_the_page_for_put_and_get_and_a_405_that_allows_get_head_and_put_otherwise { equal(at_the_scope(PAGE, PAGE, the_405_of_the_fallback("GET, HEAD, PUT"), PAGE)) }
                 }
+            }
+        }
+    }
+
+    // A route of the application at the path takes no request of these
+    // methods, so each default service answers them. The `Allow` field of
+    // `file_and_error_handler` names the pages in the order in which the
+    // router of the `App` asks them, which the route of the application
+    // registered before the pages changes, and never names `PATCH`, the
+    // method of that route. The table of `answers` registers the route of
+    // the application beside one page and a default service of its own; the
+    // file of the site only puts `GET, HEAD` first, which the sixth table
+    // holds.
+    expect(support::runtime::run(move || beside_a_route_of_the_application(default, own))) as the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes {
+        let default = ApplicationDefault::FileAndErrorHandler;
+        let own = Option::<Order>::None;
+        to is_a_405_that_names_the_page_of_post_first { equal(untaken((405, Some("POST, GET, HEAD"), false))) }
+        when the_application_routes_patch_at_the_path_before_the_pages {
+            let own = Some(Order::Before);
+            to is_a_405_that_names_the_page_of_get_first { equal(untaken((405, Some("GET, HEAD, POST"), false))) }
+        }
+        when the_application_routes_patch_at_the_path_after_the_pages {
+            let own = Some(Order::After);
+            to is_a_405_that_names_the_page_of_post_first { equal(untaken((405, Some("POST, GET, HEAD"), false))) }
+        }
+
+        when the_application_has_no_default_service {
+            let default = ApplicationDefault::OfNtex;
+            to is_the_404_of_ntex { equal(untaken(EMPTY_404)) }
+            when the_application_routes_patch_at_the_path_before_the_pages {
+                let own = Some(Order::Before);
+                to is_the_404_of_ntex { equal(untaken(EMPTY_404)) }
+            }
+            when the_application_routes_patch_at_the_path_after_the_pages {
+                let own = Some(Order::After);
+                to is_the_404_of_ntex { equal(untaken(EMPTY_404)) }
+            }
+        }
+
+        when the_application_has_a_default_service_of_its_own {
+            let default = ApplicationDefault::OfItsOwn;
+            to is_that_default_service { equal(untaken(OF_THE_APPLICATION)) }
+            when the_application_routes_patch_at_the_path_before_the_pages {
+                let own = Some(Order::Before);
+                to is_that_default_service { equal(untaken(OF_THE_APPLICATION)) }
+            }
+            when the_application_routes_patch_at_the_path_after_the_pages {
+                let own = Some(Order::After);
+                to is_that_default_service { equal(untaken(OF_THE_APPLICATION)) }
             }
         }
     }

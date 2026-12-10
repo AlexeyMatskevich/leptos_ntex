@@ -1,0 +1,12 @@
+about = "the guard of the route of a builder adds its methods to those that file_and_error_handler names in Allow"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes::when_the_application_routes_patch_at_the_path_before_the_pages::to_is_a_405_that_names_the_page_of_get_first",
+    "tests::method_ownership::expect_the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes::when_the_application_routes_patch_at_the_path_after_the_pages::to_is_a_405_that_names_the_page_of_post_first",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        self.0.contains(&request.method)\n    }\n"
+replace = "        ntex::web::guard::Guard::check(&ListedOrPassed(self.0.clone()), request)\n    }\n"
