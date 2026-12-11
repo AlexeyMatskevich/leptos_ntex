@@ -619,9 +619,9 @@ enum Redirection {
 ///   type `text` and the subtype `html`, and that a weight of zero does
 ///   not refuse; otherwise no status, and the field [`REDIRECT_HEADER`],
 ///   `serverfnredirect`, with an empty value. A comma inside a quoted
-///   string splits a member too, so `text/html; profile="a,b"` gives no
-///   `302`; and the subtype is compared without its suffix, so
-///   `text/html+json` gives `302`.
+///   string splits a member too, so for `text/html; profile="a,b"` a call
+///   writes no status; and the subtype is compared without its suffix, so
+///   for `text/html+json` it writes `302`.
 ///
 /// `*/*` is not such a member, and a request without `Accept` has none.
 ///
