@@ -30,39 +30,35 @@ use std::{
     },
     task::{Context, Poll},
 };
-use support::root::TempRoot;
+use support::{process, root::TempRoot};
 
-/// A site root and, for an absolute root, the directory that holds it.
-struct Root(PathBuf, Option<TempRoot>);
+/// The name of a site root in the directory that holds it.
+const SITE: &str = "site";
+
+/// A site root and the directory that holds it.
+struct Root(PathBuf, TempRoot);
 impl Root {
-    fn new(relative: bool, existing: bool) -> Self {
-        let (path, parent) = if relative {
-            // A relative site root is an input of the adapter, so it lives in
-            // the current directory rather than in a `TempRoot`.
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = PathBuf::from(format!(
-                "static_work_identity_{}_{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            assert!(!path.exists(), "fixture root must be unique");
-            (path, None)
-        } else {
-            let parent = TempRoot::new("static_work_identity");
-            (parent.join("site"), Some(parent))
-        };
+    fn new(existing: bool) -> Self {
+        let parent = TempRoot::new("static_work_identity");
+        let path = parent.join(SITE);
         if existing {
             std::fs::create_dir(&path).unwrap();
         }
         Self(path, parent)
     }
 }
-impl Drop for Root {
-    fn drop(&mut self) {
-        if self.1.is_none() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+
+/// Makes `directory` the current directory of this process.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "this process is a child of support::process that plays one leaf, so no other leaf shares its current directory"
+)]
+fn enter(directory: &std::path::Path) {
+    assert!(
+        process::case().is_some(),
+        "only a child of support::process changes its current directory"
+    );
+    std::env::set_current_dir(directory).unwrap();
 }
 
 #[derive(Default)]
@@ -166,7 +162,11 @@ fn options_path(root: &std::path::Path) -> LeptosOptions {
         .build()
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "a child prints the fields as the `Debug` text of its observation"
+)]
 struct RootObservation {
     statuses: [StatusCode; 2],
     bodies: [bool; 2],
@@ -179,22 +179,35 @@ enum RootSuffix {
     #[cfg(unix)]
     ParentSymlink,
 }
-fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObservation {
+/// The `Debug` form of the [`RootObservation`] of a child process that plays
+/// this leaf, so that a relative site root names a directory of that child.
+fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> String {
+    process::play(|_| process::observed(root_observation(relative, existing, suffix)));
+    process::fresh(&process::this_test(), "a current directory of its own").observation
+}
+fn root_observation(relative: bool, existing: bool, suffix: RootSuffix) -> RootObservation {
     support::runtime::run(move || async move {
         let routes = listings();
-        let root = Root::new(relative, existing);
+        let root = Root::new(existing);
+        // A relative site root is one name from the current directory.
+        let path = if relative {
+            enter(&root.1);
+            PathBuf::from(SITE)
+        } else {
+            root.0.clone()
+        };
         // `site` and the directory that it names, where a `..` after a
         // missing name takes back that name.
         let (site, named) = match suffix {
-            RootSuffix::Plain => (root.0.clone(), root.0.clone()),
-            RootSuffix::ParentDir => (root.0.join("missing/../site"), root.0.join("site")),
+            RootSuffix::Plain => (path.clone(), path.clone()),
+            RootSuffix::ParentDir => (path.join("missing/../site"), path.join("site")),
             #[cfg(unix)]
             RootSuffix::ParentSymlink => {
-                std::fs::create_dir_all(root.0.join("actual")).unwrap();
-                std::os::unix::fs::symlink("actual", root.0.join("parent_link")).unwrap();
+                std::fs::create_dir_all(path.join("actual")).unwrap();
+                std::os::unix::fs::symlink("actual", path.join("parent_link")).unwrap();
                 (
-                    root.0.join("missing/../parent_link/new_missing_dir"),
-                    root.0.join("parent_link/new_missing_dir"),
+                    path.join("missing/../parent_link/new_missing_dir"),
+                    path.join("parent_link/new_missing_dir"),
                 )
             }
         };
@@ -234,12 +247,15 @@ fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObse
         }
     })
 }
-fn one_subscription() -> RootObservation {
-    RootObservation {
-        statuses: [StatusCode::OK; 2],
-        bodies: [true; 2],
-        subscriptions: vec!["first".into()],
-    }
+fn one_subscription() -> String {
+    format!(
+        "{:?}",
+        RootObservation {
+            statuses: [StatusCode::OK; 2],
+            bodies: [true; 2],
+            subscriptions: vec!["first".into()],
+        }
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -261,7 +277,7 @@ fn damaged_metadata(root: &std::path::Path, html_name: &str) {
 fn namespace_identity(symlinks: bool) -> NamespaceObservation {
     support::runtime::run(move || async move {
         let routes = listings();
-        let root = Root::new(false, true);
+        let root = Root::new(true);
         std::fs::write(root.0.join("seed.html"), "seed-original").unwrap();
         // The target exists but cannot be served as a valid paired artifact.
         // Each requested namespace entry therefore needs public SSR publication.
@@ -407,7 +423,7 @@ mod file_alias {
     fn observe(symlink: bool, unicode: bool) -> Observation {
         crate::support::runtime::run(move || async move {
             let routes = listings();
-            let root = Root::new(false, true);
+            let root = Root::new(true);
             let (stored, alias) = if unicode {
                 ("éclair", "e\u{301}clair")
             } else {
@@ -570,7 +586,7 @@ mod lookup_error {
     /// of the view, where a regular file is where `file` says.
     fn observe(file: Below) -> (StatusCode, bool, usize) {
         crate::support::runtime::run(move || async move {
-            let root = Root::new(false, true);
+            let root = Root::new(true);
             let storage = root.0.join("not-a-directory");
             std::fs::write(&storage, "ordinary-file-below-the-site-root").unwrap();
             assert_eq!(

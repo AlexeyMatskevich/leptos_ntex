@@ -259,8 +259,13 @@ Whether a wake is delivered is observed as a value, with a waker that counts
 its wakes.
 
 A test takes a directory in the system temporary directory from
-`support::root::TempRoot` in `tests/support/root.rs`. Keep other required
-cleanup under RAII, because `after` does not execute after a panic. The
+`support::root::TempRoot` in `tests/support/root.rs`. A leaf that needs a
+current directory of its own, as a relative `site_root` does, plays in a
+child process of `tests/support/process.rs` and makes a `TempRoot` the
+current directory of that child; the lints of `ci/clippy-library-tests` and
+`ci/clippy-integration-tests` refuse `std::env::set_current_dir`, which the
+fixture of such a child allows. Keep other required cleanup under RAII,
+because `after` does not execute after a panic. The
 `test` job of `.github/workflows/rust.yml` runs the suite with an empty
 directory as `TMPDIR` and fails when the suite leaves an entry in it; to make
 that check of a run of yours, set `TMPDIR` to a new empty directory and list
