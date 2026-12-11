@@ -466,6 +466,16 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 ///
 /// The service leaves the `Location` and the status that a middleware of the
 /// function sets on its response, also through `Res::redirect`, as they are.
+///
+/// For a request whose `Accept` contains `text/html`, `server_fn` 0.8.13
+/// gives `Res::redirect` the value that `Req::referer` of [`NtexRequest`]
+/// gives it for the request, or `/` when that is none. To a value that is an
+/// absolute URL, it first appends after an error of the function the query
+/// pairs `__path` and `__err`, which carry the path of the function and its
+/// error, and removes these pairs after a success. A value that is a path it
+/// gives as it is. So when the function fails, `server_fn` adds these pairs
+/// neither to the `/` that it gives without such a value nor to a value that
+/// is a path.
 pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,

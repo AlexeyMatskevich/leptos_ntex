@@ -811,29 +811,6 @@ fn be_the_error_of_the_function(response: &Snapshot) -> AssertionResult {
         Err(AssertionError::new(failures))
     }
 }
-/// One `Location` line, which is `path` or `path` followed by `?` and a
-/// query; the query is not read.
-fn lead_to(path: &'static str) -> impl Fn(&Snapshot) -> AssertionResult {
-    move |response| {
-        let locations = response.head.values("location");
-        match locations.as_slice() {
-            [only]
-                if only
-                    .strip_prefix(path.as_bytes())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"?")) =>
-            {
-                Ok(())
-            }
-            _ => Err(AssertionError::new(vec![format!(
-                "expected one Location line to {path}, got {:?}",
-                locations
-                    .iter()
-                    .map(|line| String::from_utf8_lossy(line))
-                    .collect::<Vec<_>>()
-            )])),
-        }
-    }
-}
 fn form_spec(accept: &'static str, referer: Option<&'static str>, error: bool) -> RequestSpec {
     RequestSpec {
         uri: if error {
@@ -2066,6 +2043,10 @@ lets_expect! {
                 to keep_the_parameters_of_the_page_in_their_order { have_status(302), have_header("location", Some("/form?tag=b&step=2&tag=a")) }
             }
         }
+        when referer_is_a_path_that_carries_the_error_of_an_earlier_post {
+            let referer = Some("/form?step=2&__path=%2Fapi%2Falways_err&__err=AA");
+            to give_the_referer_as_it_is { have_status(302), have_header("location", Some("/form?step=2&__path=%2Fapi%2Falways_err&__err=AA")) }
+        }
         when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(200), have_header("location", None) } }
         when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
         when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(200), have_header("location", None) } }
@@ -2104,11 +2085,15 @@ lets_expect! {
         to preserve_form_error { have_status(302), carry_the_error_of_the_function_to("/form") }
         when referer_is_missing {
             let referer = None;
-            to send_the_browser_to_the_root { have_status(302), lead_to("/") }
+            to send_the_browser_to_the_root_without_the_error { have_status(302), have_header("location", Some("/")) }
         }
         when referer_is_a_path {
             let referer = Some("/form");
-            to send_the_browser_to_the_form_page { have_status(302), lead_to("/form") }
+            to send_the_browser_to_the_form_page_without_the_error { have_status(302), have_header("location", Some("/form")) }
+            when the_path_carries_the_error_of_an_earlier_post {
+                let referer = Some("/form?step=2&__path=%2Fapi%2Falways_err&__err=AA");
+                to give_the_referer_as_it_is { have_status(302), have_header("location", Some("/form?step=2&__path=%2Fapi%2Falways_err&__err=AA")) }
+            }
         }
         when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }
         when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(500), have_header("location", None) } }

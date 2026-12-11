@@ -2,8 +2,10 @@ about = "the form redirect of a server function removes a Location that begins w
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_missing::to_send_the_browser_to_the_root",
-    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_a_path::to_send_the_browser_to_the_form_page",
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_missing::to_send_the_browser_to_the_root_without_the_error",
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_a_path::to_send_the_browser_to_the_form_page_without_the_error",
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_is_a_path::when_the_path_carries_the_error_of_an_earlier_post::to_give_the_referer_as_it_is",
+    "tests::server_fn_http::expect_successful_form_fallback::when_referer_is_a_path_that_carries_the_error_of_an_earlier_post::to_give_the_referer_as_it_is",
     "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_is_missing::to_return_to_the_root",
     "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_is_a_path::to_return_to_the_form_page",
 ]

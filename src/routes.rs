@@ -1070,7 +1070,17 @@ where
 /// thread begins to the executor of that installation, and a task spawned
 /// on a thread on which that function was not called to no executor: what
 /// the spawn does there is the behavior of `any_spawner`, which the adapter
-/// does not change. For a task that the executor that received it polls on
+/// does not change. After an installation of
+/// `any_spawner::Executor::init_tokio`, a spawn through `any_spawner` is a
+/// call of `tokio::spawn`, and a local spawn, such as one of
+/// `leptos::task::spawn_local`, a call of `tokio::task::spawn_local`. In a
+/// poll of a future that ntex runs on the thread of a System or of an
+/// Arbiter, when the application itself entered no Tokio runtime and no
+/// `LocalSet` there, such a call panics in the code that spawns with the
+/// default backend of ntex, Neon, which enters neither; with the Tokio
+/// backend, the `tokio` feature of ntex, the call gives the task to the Tokio
+/// runtime, and a local spawn to the `LocalSet`, inside which ntex polls that
+/// future. For a task that the executor that received it polls on
 /// a thread other than the one of a request, access to the
 /// [`Request`](crate::Request) of that request is access away from its
 /// origin thread, which the rustdoc of [`Request`](crate::Request) and of

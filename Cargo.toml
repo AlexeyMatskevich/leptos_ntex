@@ -93,6 +93,8 @@ ntex-tls = { version = "~4.8.0", default-features = false }
 ntex-util = { version = "~4.11.0", default-features = false }
 
 [dev-dependencies]
+# `any_spawner::Executor::init_tokio` for tests/foreign_tokio_executor.rs.
+any_spawner = { version = "0.3.0", features = ["tokio"] }
 ciborium = "0.2.2"
 httparse = "1.10.1"
 lets_expect = "0.5.2"
