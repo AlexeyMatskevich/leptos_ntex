@@ -1,0 +1,11 @@
+about = "the fallback of file_and_error_handler answers 404 instead of the refusal of missing options to a method other than GET, HEAD and POST"
+spec = "tests/leptos_options_state.rs"
+target = "leptos_options_state"
+fails = [
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::when_the_requests_have_a_method_other_than_get_and_head::to_answers_each_request_with_an_empty_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let req = admission.http();\n    let options = match crate::entry::options(req) {"
+replace = "    let req = admission.http();\n    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::POST) {\n        return Reply::refused(Refusal::NotFound, None);\n    }\n    let options = match crate::entry::options(req) {"

@@ -1,0 +1,11 @@
+about = "a static route answers 404 instead of the refusal of missing options to a method other than GET and HEAD"
+spec = "tests/leptos_options_state.rs"
+target = "leptos_options_state"
+fails = [
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::when_the_requests_have_a_method_other_than_get_and_head::to_answers_each_request_with_an_empty_500",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Err(refusal) => return Reply::refused(refusal, None),"
+replace = "                Err(_)\n                    if !matches!(\n                        *req.method(),\n                        ntex::http::Method::GET | ntex::http::Method::HEAD\n                    ) =>\n                {\n                    return Reply::refused(Refusal::NotFound, None);\n                }\n                Err(refusal) => return Reply::refused(refusal, None),"

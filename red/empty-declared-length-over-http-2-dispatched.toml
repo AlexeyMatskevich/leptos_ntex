@@ -1,0 +1,11 @@
+about = "a call of a server function whose content-length arrives empty over HTTP/2 is dispatched instead of refused as too large"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_whose_declared_length_is_unreadable::when_it_arrives_over_http_2::when_the_length_is_empty::to_is_refused_as_too_large_without_running_the_function",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Unreadable => true,\n"
+replace = "        DeclaredLength::Unreadable => false,\n"

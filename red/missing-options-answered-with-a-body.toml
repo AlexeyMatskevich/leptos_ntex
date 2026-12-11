@@ -3,6 +3,7 @@ spec = "tests/leptos_options_state.rs"
 target = "leptos_options_state"
 fails = [
     "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::to_answers_each_request_with_an_empty_500",
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::when_the_requests_have_a_method_other_than_get_and_head::to_answers_each_request_with_an_empty_500",
     "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::when_its_state_has_an_error_domain_of_its_own::to_answers_each_request_with_an_empty_500",
 ]
 

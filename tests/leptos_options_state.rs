@@ -6,8 +6,8 @@
 //! role [`process_role`] and the name of the case, and the child mounts a
 //! static page through `LeptosRoutes` on `App`, another through
 //! `register_leptos_routes` in a second application, and the fallback of
-//! `file_and_error_handler` in both, requests each of them twice, and prints
-//! what each request was answered.
+//! `file_and_error_handler` in both, requests each of them twice with each
+//! method of the case, and prints what each request was answered.
 
 mod support;
 
@@ -17,7 +17,10 @@ use adapter::LeptosRoutes as _;
 use leptos::prelude::*;
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
 use lets_expect::*;
-use ntex::web::{App, State, WebAppConfig, test};
+use ntex::{
+    http,
+    web::{App, State, WebAppConfig, test},
+};
 use support::process;
 
 /// The paths that the child requests, in order, and whether the application
@@ -60,10 +63,14 @@ fn Page() -> impl IntoView {
     view! { <p>"page"</p> }
 }
 
-/// The status and the body of each of [`REQUESTS`] to an application with
-/// the state `state`, with the options in its configuration when
-/// `registered` holds.
-fn answers<St: State + Clone + Send>(state: St, registered: bool) -> Vec<(u16, Body)> {
+/// The status and the body of each of [`REQUESTS`], sent with each of
+/// `methods` in turn, to an application with the state `state`, with the
+/// options in its configuration when `registered` holds.
+fn answers<St: State + Clone + Send>(
+    state: St,
+    registered: bool,
+    methods: Vec<http::Method>,
+) -> Vec<(u16, Body)> {
     let root = support::root::TempRoot::new("leptos_options_state");
     let options = LeptosOptions::builder()
         .output_name("leptos_options_state")
@@ -74,7 +81,7 @@ fn answers<St: State + Clone + Send>(state: St, registered: bool) -> Vec<(u16, B
             vec![adapter::NtexRouteListing::new(
                 path.to_owned(),
                 SsrMode::Static(StaticRoute::new()),
-                [Method::Get],
+                [Method::Get, Method::Post],
                 vec![],
             )]
         };
@@ -109,24 +116,28 @@ fn answers<St: State + Clone + Send>(state: St, registered: bool) -> Vec<(u16, B
         )
         .await;
         let mut answers = Vec::new();
-        for (path, configured) in REQUESTS {
-            let app = if configured {
-                &in_a_configuration
-            } else {
-                &on_the_app
-            };
-            let response =
-                test::call_service(app, test::TestRequest::with_uri(path).to_request()).await;
-            let status = response.status().as_u16();
-            let body = test::read_body(response).await;
-            answers.push((
-                status,
-                if body.is_empty() {
-                    Body::Empty
+        for method in methods {
+            for (path, configured) in REQUESTS {
+                let app = if configured {
+                    &in_a_configuration
                 } else {
-                    Body::Text
-                },
-            ));
+                    &on_the_app
+                };
+                let request = test::TestRequest::with_uri(path)
+                    .method(method.clone())
+                    .to_request();
+                let response = test::call_service(app, request).await;
+                let status = response.status().as_u16();
+                let body = test::read_body(response).await;
+                answers.push((
+                    status,
+                    if body.is_empty() {
+                        Body::Empty
+                    } else {
+                        Body::Text
+                    },
+                ));
+            }
         }
         answers
     })
@@ -134,9 +145,18 @@ fn answers<St: State + Clone + Send>(state: St, registered: bool) -> Vec<(u16, B
 
 fn scenario(case: &str) {
     process::observed(match case {
-        "registered" => answers((), true),
-        "missing" => answers((), false),
-        "missing with a state of its own" => answers(Bare, false),
+        "registered" => answers((), true, vec![http::Method::GET]),
+        "missing" => answers((), false, vec![http::Method::GET]),
+        "missing with a state of its own" => answers(Bare, false, vec![http::Method::GET]),
+        "missing, requested with other methods" => answers(
+            (),
+            false,
+            vec![
+                http::Method::POST,
+                http::Method::PUT,
+                http::Method::from_bytes(b"PURGE").expect("PURGE is a method token"),
+            ],
+        ),
         _ => panic!("this spec has no case named {case}"),
     });
 }
@@ -175,6 +195,20 @@ lets_expect! {
 
             to reports_the_missing_options_once {
                 have(stderr_lines) equal(vec![MISSING_OPTIONS.to_owned()])
+            }
+
+            // The static pages are listed for GET and POST, so a POST is
+            // answered by the static routes on their paths and by the
+            // fallback on `/missing.txt`; no listing takes PUT or the
+            // extension method PURGE, so the fallback answers them on each
+            // path. The report is not checked again here: the read of the
+            // options that writes it does not read the method.
+            when the_requests_have_a_method_other_than_get_and_head {
+                let case = "missing, requested with other methods";
+
+                to answers_each_request_with_an_empty_500 {
+                    have(observation) equal(format!("{:?}", [(500, Body::Empty); 18]))
+                }
             }
 
             when its_state_has_an_error_domain_of_its_own {

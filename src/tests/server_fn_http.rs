@@ -1116,6 +1116,49 @@ async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
     HeadThenGet { head, get }
 }
 
+/// The version of HTTP over which a call reaches the service of ntex.
+#[derive(Clone, Copy)]
+enum Protocol {
+    Http1,
+    Http2,
+}
+
+/// The status of the response to a `POST` of the path of [`Counted`], sent
+/// over `protocol` to the route of `handle_server_fns` without a body and
+/// with `value` as its `Content-Length`, and the runs of the middleware
+/// factory of [`Counted`] up to that response.
+async fn answer_to_a_declared_length(protocol: Protocol, value: &'static str) -> (u16, usize) {
+    let app = || NtexApp::new().route("/api/{tail}*", handle_server_fns());
+    let call = Call::post(Counted::PATH)
+        .header("host", "example.test")
+        .header("content-type", "application/x-www-form-urlencoded");
+    let before = factory_runs();
+    let status = match protocol {
+        Protocol::Http1 => {
+            let mut peer = wire::MemoryPeer::serve(app()).await;
+            peer.send(
+                format!(
+                    "POST {} HTTP/1.1\r\nhost: example.test\r\n\
+                     content-type: application/x-www-form-urlencoded\r\n\
+                     content-length: {value}\r\n\r\n",
+                    Counted::PATH
+                )
+                .as_bytes(),
+            );
+            peer.response(&call).await.head.status
+        }
+        Protocol::Http2 => {
+            let call = call.header("content-length", value);
+            crate::tests::support::h2::H2Peer::connector(app())()
+                .response(&call)
+                .await
+                .head
+                .status
+        }
+    };
+    (status, factory_runs() - before)
+}
+
 /// On a thread without an ntex System, the status of the answer of an
 /// application on each mount to a call of [`Counted`] after the
 /// `RequestScope` open while the application was built closed, with the runs
@@ -1673,6 +1716,33 @@ lets_expect! {
                 head: (405, vec!["GET".to_owned()], wire::Body::Forbidden, 0),
                 get: (200, Vec::new(), wire::Body::Complete(b"\"ran\"".to_vec()), 1),
             })
+        }
+    }
+    // A `Content-Length` that is not a number within the range of `u64`. The
+    // HTTP/1 service of ntex answers it with 400 before any route (RFC 9112
+    // §6.3); the HTTP/2 service of ntex hands a route a request whose
+    // `content-length` is empty, and the route refuses it as too large.
+    expect(support::runtime::run(move || answer_to_a_declared_length(protocol, value))) as a_call_of_a_server_function_whose_declared_length_is_unreadable {
+        let protocol = Protocol::Http1;
+        let value = "abc";
+        to is_answered_400_without_running_the_function { equal((400, 0)) }
+        when the_length_is_a_number_beyond_u64 {
+            let value = "99999999999999999999999999";
+            to is_answered_400_without_running_the_function { equal((400, 0)) }
+        }
+        when the_length_is_empty {
+            let value = "";
+            to is_answered_400_without_running_the_function { equal((400, 0)) }
+        }
+        // Only the empty value: the HTTP/2 service of ntex fails the stream
+        // of a value that is not digits or has more than 19 of them, and the
+        // HTTP/2 stand fails the leaf on a failed stream.
+        when it_arrives_over_http_2 {
+            let protocol = Protocol::Http2;
+            when the_length_is_empty {
+                let value = "";
+                to is_refused_as_too_large_without_running_the_function { equal((413, 0)) }
+            }
         }
     }
     expect(support::runtime::run(factory_runs_for_two_calls)) as a_middleware_factory {

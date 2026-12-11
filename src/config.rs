@@ -48,8 +48,17 @@ pub const DEFAULT_WS_CHANNEL_BUFFER: usize = 2048;
 #[derive(Debug, Clone, Copy)]
 pub struct LeptosServerFnConfig {
     /// Maximum accepted body size in bytes for a server-function request.
-    /// A declared oversized `Content-Length` is rejected with `413` before
-    /// the server function runs. Buffered and streaming input also fail when
+    /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
+    /// or of the path of a server function among the routes of
+    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
+    /// answers a request that reaches it with `413`, before the server
+    /// function runs, when its `Content-Length` declares more than this limit
+    /// or has a value that is not text that `u64::from_str` reads. The HTTP/1
+    /// service of ntex 4.8 answers a request whose `Content-Length` is not a
+    /// number of decimal digits within the range of `u64` with `400` before
+    /// any route runs; its HTTP/2 service passes a request without a body
+    /// whose `content-length` is empty on to the route. Buffered and
+    /// streaming input also fail when
     /// the accumulated bytes exceed the limit. The dispatcher returns `413`
     /// if it observes that failure before returning the response.
     ///

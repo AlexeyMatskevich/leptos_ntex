@@ -868,13 +868,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `leptos_routes_service*`, `LeptosRoutes` or `register_leptos_routes`
   registered with an empty `500` when the `WebAppConfig` of the application
   holds no `LeptosOptions`, and write an error
-  about the missing options to stderr once per process. 0.8.0 took the
+  about the missing options to stderr once per process. For a request that
+  its route took, 0.8.0 took the
   options with the `State` extractor of ntex, so the error renderer of the
   application answered: with `DefaultError` of `ntex` =3.12.3, `500` with the
   body `App state is not configured, to configure use App::state()`, and the
   adapter reported nothing; `file_and_error_handler`,
   `file_and_error_handler_with_context`, `register_leptos_routes` and
-  `LeptosRoutes` required `Err::Container: From<StateExtractorError>`.
+  `LeptosRoutes` required `Err::Container: From<StateExtractorError>`. The
+  route of `file_and_error_handler*` took `GET` and `HEAD` alone in 0.8.0, as
+  the entry on its methods under Breaking says.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -944,6 +947,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included, to each response that this handler serves from a file under the
   site root and to the `406` that it answers when the request accepts no
   encoding in which it can serve the file.
+- Correct the 0.8.0 note "open served files through one cached root
+  capability instead of resolving the root and file paths per request". In
+  0.8.0, `file_and_error_handler`, `file_and_error_handler_with_context` and
+  `site_pkg_dir_service` kept the directory that they serve, with its
+  canonical path, and resolved the path of each requested file through the
+  paths then on disk before they opened the file through that directory. A
+  static route resolved the path of `site_root`, opened that directory and
+  resolved the path of its page for each read of a stored page. The entry "Make `file_and_error_handler`,
+  `file_and_error_handler_with_context`, static routes and
+  `site_pkg_dir_service` read their files and stored pages through the
+  directory that they took at their first read" gives what this release does.
+- Correct the 0.7.0 note "The `Content-Length` payload preflight now rejects
+  a **present but malformed** declaration — non-numeric, or a number larger
+  than `usize` can hold — up-front with `413`": the note describes the check
+  of the route of a server function. The rustdoc of
+  `LeptosServerFnConfig::payload_limit` gives what the HTTP/1 service of ntex
+  4.8 answers to such a request before any route runs, and a request of this
+  kind that its HTTP/2 service passes on to the route.
 - Correct the 0.5.0 release notes that describe five changes as mirroring
   `leptos_axum` or `leptos_actix`: the LRU bound on the static header cache,
   the `Accept` parsing, the `Content-Type` hardening, the atomic static writes
