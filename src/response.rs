@@ -63,8 +63,8 @@ impl ResponseParts {
 
 /// Shared, mutable override for the outgoing HTTP response.
 ///
-/// Injected as a context value during SSR and inside server functions so that
-/// user code can change the status and headers of the response.
+/// Provided as a context value in the places that the section "Provided
+/// context types" of [the guide on the runtime](crate::guide::runtime) names.
 ///
 /// The section "Status" below gives the responses whose status the status
 /// set here replaces, and the section "Header fields" which header fields

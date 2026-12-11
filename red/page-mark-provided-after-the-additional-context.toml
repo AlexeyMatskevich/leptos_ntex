@@ -21,6 +21,7 @@ fails = [
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_shell_of_the_file_fallback::to_give_the_callback_the_contexts_of_a_page_without_a_method",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::to_give_the_callback_of_the_render_the_contexts_of_a_static_page_with_get",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_head_request_to_a_route_of_leptos_routes_for_get::to_give_the_callback_no_navigation_of_the_islands_router",
 ]
 
 [[edit]]

@@ -498,9 +498,9 @@ where
 /// [`file_and_error_handler`](crate::file_and_error_handler) for the same rule
 /// on the file fallback.
 ///
-/// ## Provided Context Types
-/// - [`ResponseOptions`]
-/// - [`Request`](crate::Request)
+/// The section "Provided context types" of
+/// [the guide on the runtime](crate::guide::runtime) says which contexts the
+/// server function has.
 ///
 /// # Panics
 ///

@@ -3,6 +3,7 @@ spec = "src/tests/environment.rs"
 target = "lib"
 fails = [
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_runs_application_code_without_a_request::when_it_is_the_walk_of_the_routes::to_give_the_callback_an_empty_url_options_and_a_meta_context",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_runs_application_code_without_a_request::when_it_is_the_walk_of_the_routes::to_give_the_application_a_url_options_and_a_meta_context",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_runs_application_code_without_a_request::when_it_is_the_resolution_of_the_static_paths_at_startup::to_give_the_callback_an_empty_url_options_and_a_meta_context",
     "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_runs_application_code_without_a_request::when_it_is_the_resolution_of_the_static_paths_at_startup::to_give_the_parameters_an_empty_url_options_and_a_meta_context",
 ]

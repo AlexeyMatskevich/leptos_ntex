@@ -144,7 +144,10 @@ pub trait LeptosRoutes {
         IV: IntoView + 'static;
 
     /// Like [`LeptosRoutes::leptos_routes`], but injects additional reactive
-    /// context for server-function dispatch and rendering.
+    /// context for server-function dispatch and rendering; the section
+    /// "Provided context types" of
+    /// [the guide on the runtime](crate::guide::runtime) says which contexts
+    /// these have.
     ///
     /// Static file hits do not render or run this callback. A request that
     /// joins a static generation that another request already waits for shares

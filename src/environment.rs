@@ -139,6 +139,9 @@ impl Environment {
     /// Two contexts of the adapter are provided elsewhere: the key of a
     /// life, by `Life::install` in `src/owner.rs`, and the lazy prefetches
     /// of a page, by `render_page` in `src/response.rs`.
+    ///
+    /// The section "Provided context types" of [`crate::guide::runtime`]
+    /// tells the application what this function provides.
     #[allow(
         clippy::disallowed_methods,
         reason = "the library provides the contexts of application code here"

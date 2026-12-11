@@ -191,6 +191,10 @@ where
 /// and `req` has an `Islands-Router` header field) and `true` otherwise; with
 /// `false`, it should render the page in order.
 ///
+/// The section "Provided context types" of
+/// [the guide on the runtime](crate::guide::runtime) says which contexts the
+/// page has.
+///
 /// When the returned future is dropped before its first poll, a panic in the
 /// destructor of `additional_context` or of `app_fn` is reported once and
 /// does not leave the drop, and the reactive Owner that was current where the
@@ -383,10 +387,9 @@ impl PageSelection {
 /// The stream includes fallback content for any `<Suspense/>` nodes, is
 /// immediately interactive, and requires some client-side JavaScript.
 ///
-/// ## Provided Context Types
-/// - [`ResponseOptions`]
-/// - [`Request`](crate::Request)
-/// - [`ServerMetaContext`]
+/// The section "Provided context types" of
+/// [the guide on the runtime](crate::guide::runtime) says which contexts the
+/// page has.
 ///
 /// # Methods
 ///

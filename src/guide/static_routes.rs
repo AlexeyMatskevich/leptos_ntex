@@ -9,12 +9,11 @@
 //! as `http`, also when a visitor's request starts the render. The path of a
 //! visitor's request names the page, and its query does not; the render sees no
 //! query, neither in its request nor in the URL of the Leptos router, and no peer
-//! address. The page gets the
-//! context `leptos_router::Method::Get`, also when its route is listed for another
-//! method. A static route answers a request that has the `Islands-Router` field,
+//! address. A static route answers a request that has the `Islands-Router` field,
 //! which a navigation of the islands router sends, as it answers any other
-//! request, and the adapter provides no `IslandsRouterNavigation` context to the
-//! render of a static page, also when such a request starts it.
+//! request. The section "Provided context types" of
+//! [the guide on the runtime](crate::guide::runtime) says which contexts the
+//! render of a static page has.
 //! Build absolute URLs for static pages from application configuration
 //! supplied through
 //! `additional_context`, not from the request.

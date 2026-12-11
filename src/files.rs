@@ -735,7 +735,9 @@ pub(crate) fn serve(
 /// callback runs once;
 /// the sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give which status and which header fields set there
-/// each of these responses takes.
+/// each of these responses takes. The file and the refusal have other
+/// contexts than the shell; the section "Provided context types" of
+/// [the guide on the runtime](crate::guide::runtime) names them.
 ///
 /// # Methods
 ///

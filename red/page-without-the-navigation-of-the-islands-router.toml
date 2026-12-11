@@ -3,7 +3,18 @@ spec = "src/tests/environment.rs"
 target = "lib"
 fails = [
     "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_post::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_partially_blocked_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_an_in_order_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_an_async_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_a_builder_registered_with_app_route::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_the_builder_that_replaces_blocks::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_the_in_order_builder::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_the_async_builder::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_handle_response_inner::to_give_the_page_the_navigation_of_the_islands_router",
     "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_give_the_shell_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::when_the_value_is_not_the_one_that_the_client_sends::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_head_request_to_a_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
 ]
 
 [[edit]]

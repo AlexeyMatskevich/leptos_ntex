@@ -1310,6 +1310,11 @@ impl StaticRouteGenerator {
     /// not an atomic deployment, and application parameter maps can allocate
     /// memory.
     ///
+    /// The section "Provided context types" of
+    /// [the guide on the runtime](crate::guide::runtime) says which contexts
+    /// the `additional_context` and the `prerender_params` that this method
+    /// calls and the pages that it renders have.
+    ///
     /// # Errors
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;

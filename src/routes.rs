@@ -1094,7 +1094,10 @@ pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {
 }
 
 /// Most general form of route list generation — lets you inject additional
-/// values into the reactive context while the routes are being walked.
+/// values into the reactive context while the routes are being walked. The
+/// section "Provided context types" of
+/// [the guide on the runtime](crate::guide::runtime) says which contexts the
+/// walk has.
 ///
 /// Its `excluded_routes` and its generator are as
 /// [`generate_route_list_with_exclusions_and_ssg`] says.

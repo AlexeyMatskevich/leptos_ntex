@@ -89,6 +89,52 @@
 //! does not overlap, and which lock not to hold while calling them or while
 //! making those calls, polls and destructions.
 //!
+//! # Provided context types
+//!
+//! The adapter runs application code in the four kinds of places below. In
+//! each, it provides the contexts that the item of the place names before it
+//! calls the `additional_context` of the place, unless the item says
+//! otherwise. Of the contexts that this section names, the adapter provides
+//! to a place only those that its item names.
+//!
+//! - A page that the adapter renders: the page of the route of a listing that
+//!   [`LeptosRoutes`], [`leptos_routes_service`],
+//!   [`leptos_routes_service_with_context`] or [`register_leptos_routes`]
+//!   registers, of a route of a `render_app_*` function and of
+//!   [`handle_response_inner`], the shell of [`file_and_error_handler`] and
+//!   [`file_and_error_handler_with_context`], and a static page. Its
+//!   `additional_context` and its view have
+//!   `leptos_router::location::RequestUrl`, `leptos_meta::ServerMetaContext`,
+//!   [`ResponseOptions`], [`Request`], the server redirect of
+//!   `leptos_router`, as the rustdoc of [`redirect`] says, and the nonce that
+//!   `leptos::nonce::use_nonce` returns. A static page has
+//!   `leptos_router::Method::Get`, also when its route is listed for another
+//!   method, and its request is the one that
+//!   [the guide on static routes](crate::guide::static_routes) describes. The
+//!   page of the route of a listing whose mode is not `SsrMode::Static` has,
+//!   as `leptos_router::Method`, the method of the listing that the route is
+//!   registered for, `Method::Get` also to a `HEAD` request; the other pages
+//!   have no `Method`. With the feature `islands-router`, a page whose
+//!   request has an `Islands-Router` field, unless it is a static page, also
+//!   has `leptos::hydration::IslandsRouterNavigation`, which the adapter provides
+//!   after `additional_context` returns: the view has it, and
+//!   `additional_context` does not.
+//! - The file that [`file_and_error_handler_with_context`] finds, and its
+//!   refusal for no acceptable representation: its `additional_context` has
+//!   [`Request`] and [`ResponseOptions`].
+//! - Application code without a request: the `additional_context` and the
+//!   `app_fn` of the walk of the routes by the `generate_route_list*`
+//!   functions, and, in [`try_generate`], its call of `additional_context`
+//!   before it resolves the paths of the static routes and the
+//!   `prerender_params` that it calls. They have a `RequestUrl`, a
+//!   [`ResponseOptions`] and a `ServerMetaContext` that belong to no request.
+//! - The dispatch of a server function by [`handle_server_fns`],
+//!   [`handle_server_fns_with_context`] and by the route of a server
+//!   function that [`LeptosRoutes`], [`leptos_routes_service`],
+//!   [`leptos_routes_service_with_context`] or [`register_leptos_routes`]
+//!   registers: the function and the `additional_context` of the route have
+//!   [`Request`] and [`ResponseOptions`].
+//!
 //! [`RequestScope`]: crate::RequestScope
 //! [`RequestRuntime`]: crate::RequestRuntime
 //! [`Request`]: crate::Request
@@ -105,3 +151,12 @@
 //! [`try_init_executor`]: crate::try_init_executor
 //! [`LeptosRoutes`]: crate::LeptosRoutes
 //! [`generate_route_list`]: crate::generate_route_list
+//! [`leptos_routes_service`]: crate::leptos_routes_service
+//! [`leptos_routes_service_with_context`]: crate::leptos_routes_service_with_context
+//! [`register_leptos_routes`]: crate::register_leptos_routes
+//! [`file_and_error_handler`]: crate::file_and_error_handler
+//! [`file_and_error_handler_with_context`]: crate::file_and_error_handler_with_context
+//! [`ResponseOptions`]: crate::ResponseOptions
+//! [`redirect`]: crate::redirect
+//! [`handle_server_fns`]: crate::handle_server_fns
+//! [`handle_server_fns_with_context`]: crate::handle_server_fns_with_context
