@@ -68,12 +68,17 @@
 //! resets the stream. The rustdoc of [`NtexExecutor`] says what bounds the write of
 //! a response over HTTP/2 whose client does not read the connection.
 //!
-//! A request for a static route can also wait for a task of the blocking thread
-//! pool, for a lock on a lock file of static pages and, at a cache miss, for the
-//! render of its page; the page
+//! A request for which [`file_and_error_handler`],
+//! [`file_and_error_handler_with_context`] or [`site_pkg_dir_service`] looks up
+//! a file waits for a task of `ntex::rt::spawn_blocking`; a request for a static
+//! route can also wait for such a task, for a lock on a lock file of static
+//! pages and, at a cache miss, for the render of its page; the page
 //! [`guide::static_routes`](crate::guide::static_routes)
 //! says whether and by what each of these waits is bounded.
 //!
+//! [`file_and_error_handler`]: crate::file_and_error_handler
+//! [`file_and_error_handler_with_context`]: crate::file_and_error_handler_with_context
+//! [`site_pkg_dir_service`]: crate::site_pkg_dir_service
 //! [`LeptosServerFnConfig::payload_limit`]: crate::LeptosServerFnConfig::payload_limit
 //! [`LeptosServerFnConfig::ws_channel_buffer`]: crate::LeptosServerFnConfig::ws_channel_buffer
 //! [`NtexRequest`]: crate::NtexRequest

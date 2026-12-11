@@ -201,6 +201,17 @@ impl ResponseParts {
 ///   gives where the `Accept-Encoding` that the adapter names in the `Vary`
 ///   of a file response goes.
 ///
+/// The adapter adds no `Cache-Control` to a page that it renders or to the
+/// response that a server function returns, and the only fields of a
+/// request that it names in a `Vary` are `Accept-Encoding`,
+/// `Islands-Router`, `Accept` and `Referer`. For a response that depends on
+/// another field that the application read, such as `Cookie`, and that a
+/// cache between the client and the server is not to give for another
+/// request, set `Cache-Control` and `Vary` here. A handler of the
+/// application that returns the response of
+/// [`get_server_fn_service`](crate::get_server_fn_service) sets them on that
+/// response itself.
+///
 /// In the handshake of a WebSocket server function, the status set here is an
 /// input of the rule by which the service of the function decides whether it
 /// switches the connection, and the headers set here are inputs of the header

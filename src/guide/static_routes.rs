@@ -85,9 +85,14 @@
 //! metadata symlink or metadata-directory symlink is a damaged artifact, so it
 //! permits neither guessed metadata nor serving as a metadata-free file. A link
 //! with a missing or unrepresentable target is damaged metadata, even when its own
-//! filename is short. Regeneration can replace a damaged final metadata entry; an
-//! unusable metadata directory, including an ordinary file at that name, cannot be
-//! published into and is never removed or replaced by the adapter. A metadata
+//! filename is short. Regeneration can replace a damaged final metadata entry,
+//! including an empty directory at the name of the record, but not a directory
+//! there that holds an entry: the publication of the page then fails, with a
+//! policy and without one, and a request for the page is answered as the
+//! paragraph below about a publication that fails says, not with the saved
+//! HTML. An unusable metadata directory,
+//! including an ordinary file at that name, cannot be published into and is
+//! never removed or replaced by the adapter. A metadata
 //! symlink to a regular file or a metadata-directory symlink to a directory is
 //! usable only when its target is a relative path that stays inside the directory
 //! that holds the HTML file; one whose target leads out of that directory, also
@@ -311,7 +316,9 @@
 //! for the other are served that page. Keep the site root of static pages on a file
 //! system that distinguishes case and Unicode normalization and ignores no code
 //! points in names. Static rendering and its context must describe shared content;
-//! use dynamic SSR for representations that vary by visitor or request.
+//! use dynamic SSR for representations that vary by visitor or request; the
+//! section "Header fields" of the rustdoc of [`ResponseOptions`] says what of
+//! `Cache-Control` and `Vary` the adapter leaves to the application.
 //!
 //! The [`isr_startup` example](https://github.com/AlexeyMatskevich/leptos_ntex/blob/master/examples/isr_startup.rs) demonstrates this sequence
 //! and a bounded refresh notification channel:
@@ -346,15 +353,21 @@
 //! generation, what a generation keeps, and what a render whose status is 4xx or
 //! 5xx leaves of the stored page of its path, with and without a policy.
 //!
-//! The adapter reads the page of a static route for a request, and publishes a
-//! page, through `ntex::rt::spawn_blocking`; the work limits of a policy
+//! The adapter looks up and opens a file for a request to
+//! [`file_and_error_handler`], [`file_and_error_handler_with_context`] or
+//! [`site_pkg_dir_service`], reads the page of a static route, publishes a
+//! page and installs a policy, each in a task of `ntex::rt::spawn_blocking`,
+//! and sets no time limit on such a task; the work limits of a policy
 //! ([`StaticWorkLimits`]) do not bound the reads of cache hits. In ntex-rt 4.9.0,
 //! `spawn_blocking` runs a task in the blocking thread pool of the
 //! current ntex System of the calling thread, and on the calling thread itself
 //! when that thread has no current System. When no idle thread of that pool takes
 //! a task and the number of its threads that have started and not exited is at
 //! least `thread_pool_limit` of the System builder (256 unless it is set, and one
-//! when it is set to zero), the task waits in a queue without a bound.
+//! when it is set to zero), the task waits in a queue without a bound. A lookup
+//! or an open that does not return, such as on a network volume that hangs,
+//! keeps its task and the thread that runs it; bounding that is left to the
+//! operator of the deployment.
 //!
 //! To opt into admission
 //! limits, open one [`StaticRoutePolicy`] per process and bind it to the route
