@@ -10,7 +10,7 @@
 //! The runs that go through it are `super::runtime::run`, `run_with`,
 //! `run_with_deadline_ms`, `run_expecting_panics` and `worker`. Panics on
 //! other threads, such as the worker threads of a server that
-//! `ntex::web::test::server` starts, are not counted: a leaf that expects
+//! `super::wire::server` starts, are not counted: a leaf that expects
 //! them observes them itself.
 //!
 //! The count comes from a panic hook, installed once per process, that

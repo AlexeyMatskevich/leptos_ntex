@@ -2286,17 +2286,17 @@ async fn a_service_of_a_route(built: BuiltBy, value: Creating) -> impl Sized {
 enum ServiceEnd {
     /// The service of the app of [`a_service_of_a_route`] is dropped.
     Dropped,
-    /// The worker of a server of `ntex::web::test::server` whose app has
+    /// The worker of a server of `support::wire::server` whose app has
     /// the route of `render_app_to_stream` stops gracefully.
     TheWorkerStops,
 }
 
-/// A server of `ntex::web::test::server` whose app has the route of
+/// A server of `support::wire::server` whose app has the route of
 /// `render_app_to_stream`, whose app holds `value`: the app of the worker
 /// that builds it first holds the only copies of the value.
 async fn a_server_of_a_route(value: Creating) -> test::TestServer {
     let slot = Arc::new(Mutex::new(Some(value)));
-    test::server(move |_: &()| {
+    support::wire::server(move |_: &()| {
         let held = Arc::new(Mutex::new(slot.lock().unwrap().take()));
         async move {
             NtexApp::new().route(

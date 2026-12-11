@@ -1,8 +1,8 @@
 //! Specifications of the test support module: the runs and named steps of
 //! `support::runtime`, the gates of `support::gate`, the requests and
 //! snapshots of `support::http`, the assertion over unordered collections of
-//! `support::collection`, the peers of `support::wire`, the WebSocket
-//! frames of `support::ws`, the bounded blocking work and attempts of
+//! `support::collection`, the peers and the server of `support::wire`, the
+//! WebSocket frames of `support::ws`, the bounded blocking work and attempts of
 //! `support::blocking`, the child processes of `support::process`, the
 //! FIFOs of `support::fifo`, the sockets of `support::socket`, the roots of
 //! `support::root` and the sites that `support::taken` lays out.
@@ -3493,6 +3493,54 @@ fn path_served_with(shared: SharedCfg) -> Ended<String> {
     })
 }
 
+/// The host of its app that a handler of a server of `wire::server` reads,
+/// and the address that the server listens on.
+#[derive(Debug)]
+struct AppHost {
+    read: String,
+    listened_on: String,
+}
+
+/// The [`AppHost`] of a server of `wire::server` whose app answers with the
+/// host of its app, read by a [`TcpPeer`].
+fn the_host_of_the_app_of_a_server() -> Ended<AppHost> {
+    ended(|| {
+        run(|| async {
+            let server = wire::server(async |_: &()| {
+                App::new().default_service(ntex::web::to(async |request: HttpRequest| {
+                    HttpResponse::Ok().body(request.app_config().host().to_owned())
+                }))
+            });
+            let call = get_on("/");
+            let mut peer = TcpPeer::connect(server.addr());
+            peer.send(&wire::request(
+                &call,
+                Version::Http11,
+                Framing::ContentLength,
+            ))
+            .expect("the server takes the request");
+            let read = match peer.response(&call).body {
+                Body::Complete(bytes) => String::from_utf8(bytes).unwrap(),
+                Body::Forbidden => panic!("a GET response with status 200 has a body"),
+            };
+            AppHost {
+                read,
+                listened_on: server.addr().to_string(),
+            }
+        })
+    })
+}
+
+/// The host that the app read is the address that its server listens on.
+fn be_the_address_that_the_server_listens_on() -> impl Fn(&Ended<AppHost>) -> AssertionResult {
+    |ended| match ended {
+        Ended::Returned(host) if host.read == host.listened_on => Ok(()),
+        other => Err(AssertionError::new(vec![format!(
+            "expected the address that the server listens on, got {other:?}"
+        )])),
+    }
+}
+
 /// What a service in process received.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Delivered {
@@ -4521,6 +4569,10 @@ lets_expect! {
             let shared = SharedCfg::from(HttpServiceConfig::new().set_request_target_normalization(true));
             to is_the_normalized_target { equal(Ended::Returned("/a".to_owned())) }
         }
+    }
+
+    expect(the_host_of_the_app_of_a_server()) as the_host_of_the_app_behind_a_server_of_the_stand {
+        to is_the_address_that_the_server_listens_on { be_the_address_that_the_server_listens_on() }
     }
 
     expect(delivered(call)) as a_call_in_process {

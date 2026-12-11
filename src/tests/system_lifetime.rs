@@ -64,7 +64,7 @@ enum Pool {
     /// The pool of a System of the [`BuiltBy`], whose run ends as the
     /// [`Ending`] says.
     OfASystem(BuiltBy, Ending),
-    /// The pool of the System of an `ntex::web::test::server`, started
+    /// The pool of the System of a `support::wire::server`, started
     /// inside `support::runtime::run`, whose handler hands the work over.
     OfATestServer,
 }
@@ -192,7 +192,7 @@ fn a_pool_worker_of(pool: Pool) -> PoolWorker {
             assert!(outcome.is_none(), "the run unwinds");
         }
         Pool::OfATestServer => support::runtime::run(move || async move {
-            let server = ntex::web::test::server(move |_: &()| {
+            let server = support::wire::server(move |_: &()| {
                 let probe = probe.clone();
                 async move {
                     App::new().route(
@@ -224,7 +224,7 @@ enum Sampled {
     TheThreadOfASystem(BuiltBy),
     /// An arbiter that a System of `support::runtime::run` starts.
     AnArbiterOfASystem,
-    /// The arbiter of a worker of an `ntex::web::test::server`, started
+    /// The arbiter of a worker of a `support::wire::server`, started
     /// inside `support::runtime::run`.
     AWorkerOfATestServer,
 }
@@ -245,7 +245,7 @@ fn samples_latency(sampled: Sampled) -> bool {
         }),
         Sampled::AWorkerOfATestServer => support::runtime::run(|| async {
             let (sampling, seen) = mpsc::channel();
-            let server = ntex::web::test::server(move |_: &()| {
+            let server = support::wire::server(move |_: &()| {
                 let sampling = sampling.clone();
                 async move {
                     App::new().route(

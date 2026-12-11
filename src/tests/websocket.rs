@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{NtexRequest, NtexServerResponse, handle_server_fns};
 use lets_expect::*;
-use ntex::web::{App as NtexApp, test, ws};
+use ntex::web::{App as NtexApp, ws};
 use ntex::ws::Item;
 use server_fn::ServerFn;
 use std::sync::{Arc, Mutex};
@@ -136,7 +136,7 @@ impl<E: std::fmt::Debug> Frames<E> {
     }
 }
 async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
-    let server = test::server(move |_: &()| async move {
+    let server = support::wire::server(move |_: &()| async move {
         NtexApp::new()
             .with_config(
                 ntex::web::WebAppConfig::new()
@@ -174,7 +174,7 @@ async fn selected_protocol(
     configured: Option<&'static str>,
     offers: Vec<&'static str>,
 ) -> Option<String> {
-    let server = test::server(move |_: &()| async move {
+    let server = support::wire::server(move |_: &()| async move {
         NtexApp::new()
             .with_config(
                 ntex::web::WebAppConfig::new().set_value(crate::LeptosServerFnConfig {
@@ -367,7 +367,7 @@ fn expected_sequence(count: usize) -> Vec<Observation> {
 async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     let (permits, permitted) = futures::channel::mpsc::unbounded();
     let permitted = Permits(Arc::new(Mutex::new(Some(permitted))));
-    let server = test::server(move |_: &()| {
+    let server = support::wire::server(move |_: &()| {
         let permitted = permitted.clone();
         async move {
             NtexApp::new()
@@ -423,8 +423,9 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     received
 }
 async fn finite_output() -> Vec<Observation> {
-    let server =
-        test::server(async |_: &()| NtexApp::new().route("/api/{tail}*", handle_server_fns()));
+    let server = support::wire::server(async |_: &()| {
+        NtexApp::new().route("/api/{tail}*", handle_server_fns())
+    });
     let connection = server.ws_at(FiniteEchoWebsocket::PATH).await.unwrap();
     let sink = connection.sink();
     let mut frames = Frames::new(connection.receiver());

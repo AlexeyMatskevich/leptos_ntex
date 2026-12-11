@@ -133,7 +133,7 @@ impl WireServer {
             .site_root(root.path().to_string_lossy().to_string())
             .site_pkg_dir("pkg")
             .build();
-        let server = test::server(move |_: &()| {
+        let server = wire::server(move |_: &()| {
             let options = options.clone();
             async move {
                 let app = NtexApp::new()

@@ -487,7 +487,7 @@ impl Drop for Settled {
 /// threshold. A System of this function runs no such task and no such
 /// thread, so no sampler runs in the turns of [`settle`], and a leaf that
 /// blocks the thread of its System is not reported as a stalled arbiter.
-/// Its arbiters, and the System of an `ntex::web::test::server` started on
+/// Its arbiters, and the System of a `super::wire::server` started on
 /// it, take its configuration and so sample nothing either.
 ///
 /// A leaf of the integration tests that builds its System itself, as an

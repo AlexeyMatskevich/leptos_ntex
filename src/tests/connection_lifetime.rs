@@ -15,7 +15,7 @@ use leptos::{
     reactive::owner::Owner,
 };
 use lets_expect::lets_expect;
-use ntex::web::{App, test};
+use ntex::web::App;
 use server_fn::{ServerFn, error::ServerFnError};
 use std::{
     pin::Pin,
@@ -252,7 +252,7 @@ async fn lifetime(reader: Reader, output: Output, ending: Ending) -> LifetimeObs
     let app_retained = retained.clone();
     let (cleanup_tx, cleanup_rx) = oneshot::channel();
     let cleanup_tx = Arc::new(Mutex::new(Some(cleanup_tx)));
-    let server = test::server(move |_: &()| {
+    let server = support::wire::server(move |_: &()| {
         let fixture = fixture.clone();
         let cleanups = app_cleanups.clone();
         let retained = app_retained.clone();

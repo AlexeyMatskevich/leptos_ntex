@@ -20,7 +20,7 @@ use leptos_router::{
 use lets_expect::*;
 use ntex::{
     http::{StatusCode, header},
-    web::{App, test},
+    web::App,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -114,7 +114,7 @@ async fn child_worker(role: String, root: String) {
         generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
     let mut generator = Some(generator);
     let server_options = options.clone();
-    let server = test::server(move |_: &()| {
+    let server = wire::server(move |_: &()| {
         let options = server_options.clone();
         let routes = routes.clone();
         let app_fn = app_fn.clone();

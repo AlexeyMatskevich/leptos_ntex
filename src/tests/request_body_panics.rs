@@ -5,7 +5,7 @@
 //! request, for a request of each [`Length`]; and at which boundaries the
 //! adapter reports that panic.
 //!
-//! Each leaf starts a server with `ntex::web::test::server`, which runs one
+//! Each leaf starts a server with `support::wire::server`, which runs one
 //! worker on a thread of its own, with the route of its entry behind the
 //! middleware [`Substitutes`]. The request of the leaf carries the header
 //! field [`PANICS`], for which the middleware puts a [`Panics`] in place of
@@ -485,7 +485,7 @@ fn answered(entry: Entry, length: Length, panic: Panic) -> Answered {
         let substitutes = Substitutes(Arc::clone(&worker));
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
-        let server = ntex::web::test::server(move |_: &()| {
+        let server = wire::server(move |_: &()| {
             let options = options.clone();
             let pages = pages.clone();
             let substitutes = substitutes.clone();

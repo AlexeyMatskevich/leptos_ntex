@@ -228,7 +228,8 @@ field, each read from its bytes. A property of the bytes of HTTP/1, such as
 the version, the framing, a target that does not parse, the order of the
 header names or the end of a connection, takes a peer of
 `tests/support/wire.rs`: `MemoryPeer` without a port or a kernel, `TcpPeer`
-when the property is how a real connection ends. `tests/support/h2.rs` is the
+when the property is how a real connection ends. A leaf starts a server of
+`ntex::web::test` with `server` of that module. `tests/support/h2.rs` is the
 peer of HTTP/2 and `tests/support/ws.rs` reads WebSocket frames over the peers
 of HTTP/1. `tests/support/blocking.rs` bounds blocking work, gives its
 answer as a `Result` with `answered`, and observes an attempt made while

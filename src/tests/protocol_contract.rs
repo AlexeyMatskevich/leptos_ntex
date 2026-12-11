@@ -797,7 +797,7 @@ impl std::future::Future for Yield {
 /// `connection: close`, is sent after the first answer is read.
 fn the_next_answer(answered: Answered) -> Option<u16> {
     support::runtime::run(move || async move {
-        let server = test::server(async |_: &()| {
+        let server = wire::server(async |_: &()| {
             App::new()
                 .route(
                     "/error",
@@ -958,7 +958,7 @@ fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
 }
 
 async fn echo_server(config: LeptosServerFnConfig) -> test::TestServer {
-    test::server(move |_: &()| async move {
+    wire::server(move |_: &()| async move {
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(config))
             .route("/api/{tail}*", handle_server_fns())
@@ -1193,12 +1193,12 @@ async fn echo_upgrade(req: web::HttpRequest, payload: web::types::Payload) -> we
 }
 
 async fn frame_exchange(frames: Vec<u8>) -> FrameObservation {
-    let server = test::server(async |_: &()| App::new().route("/ws", web::get().to(echo_upgrade)));
+    let server = wire::server(async |_: &()| App::new().route("/ws", web::get().to(echo_upgrade)));
     exchange_with(server, frames).await
 }
 
 async fn frame_exchange_under(frames: Vec<u8>, limit: usize) -> FrameObservation {
-    let server = test::server(move |_: &()| async move {
+    let server = wire::server(move |_: &()| async move {
         App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()
@@ -1382,7 +1382,7 @@ lets_expect! {
 }
 
 async fn large_message(size: usize) -> FrameObservation {
-    let server = test::server(async |_: &()| {
+    let server = wire::server(async |_: &()| {
         App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()
@@ -1443,7 +1443,7 @@ struct InputResponseObservation {
 }
 
 async fn input_response(path: &'static str, input: &'static str) -> InputResponseObservation {
-    let server = test::server(async |_: &()| {
+    let server = wire::server(async |_: &()| {
         App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()
@@ -1551,7 +1551,7 @@ struct ResponseObservation {
 }
 
 async fn streamed_response(overflows: bool) -> ResponseObservation {
-    let server = test::server(async |_: &()| {
+    let server = wire::server(async |_: &()| {
         App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()
@@ -1658,7 +1658,7 @@ struct StreamedToHttp10 {
 
 /// [`StreamedToHttp10`] for the server function at `path`.
 async fn streamed_to_http_10(path: &'static str) -> StreamedToHttp10 {
-    let server = test::server(async |_: &()| {
+    let server = wire::server(async |_: &()| {
         App::new().route("/response-contract/{tail}*", handle_server_fns())
     });
     let call = Call::post(path)
@@ -1726,7 +1726,7 @@ async fn refused_with_a_body(
     path: &'static str,
     limit: usize,
 ) -> RefusedWithABody {
-    let server = test::server(move |_: &()| async move {
+    let server = wire::server(move |_: &()| async move {
         App::new()
             .with_config(
                 ntex::web::WebAppConfig::new()

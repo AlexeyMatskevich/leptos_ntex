@@ -1,7 +1,7 @@
 //! What a client, and another request in progress on the same worker, see
 //! when application code panics while the adapter answers a request.
 //!
-//! Each leaf starts a server with `ntex::web::test::server`, which runs one
+//! Each leaf starts a server with `support::wire::server`, which runs one
 //! worker on a thread of its own, with the route of its case and the route
 //! `/slow`. A request to `/slow`, the bystander, is in progress on that
 //! worker when the request of the case is sent; it is let finish once the
@@ -1454,7 +1454,7 @@ fn serve(case: PanicCase, answering: Answering) -> Served {
             static_runtime: Arc::default(),
         };
         let served = probe.clone();
-        let server = ntex::web::test::server(move |_: &()| {
+        let server = wire::server(move |_: &()| {
             let probe = served.clone();
             let options = options.clone();
             async move {

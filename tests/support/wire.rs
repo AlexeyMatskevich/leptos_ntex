@@ -1,6 +1,7 @@
 //! HTTP/1 on the wire: the bytes of a request, [`request`], and two peers
 //! that read what a server writes back, [`TcpPeer`] over a real socket and
-//! [`MemoryPeer`] over the transport of `ntex::io::testing`.
+//! [`MemoryPeer`] over the transport of `ntex::io::testing`. [`server`]
+//! starts a server of `ntex::web::test` on a real socket.
 //!
 //! A peer reads a response with [`framed`], the one reader of whole HTTP/1
 //! responses of this module, the head and the first chunk of a chunked
@@ -16,8 +17,9 @@
 //! for, and that area is to be revisited when a leaf needs more.
 
 use std::{
+    fmt,
     io::{ErrorKind, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     time::Duration,
 };
 
@@ -26,9 +28,12 @@ use socket2::{Domain, Protocol, Socket, Type};
 use ntex::{
     SharedCfg,
     error::IntoFailure,
-    http::{HttpService, Method, Request, Response, ResponseError},
-    io::{Io, testing::IoTest},
+    http::{HttpService, HttpServiceConfig, KeepAlive, Method, Request, Response, ResponseError},
+    io::{Io, IoConfig, testing::IoTest},
+    rt::System,
     service::{IntoServiceFactory, Pipeline, ServiceFactory},
+    time::Seconds,
+    web::{WebAppConfig, test},
 };
 
 use super::{
@@ -470,6 +475,46 @@ fn outside_of_a_connection(what: &str, bytes: &[u8]) -> ! {
         "the wire stand reads connections whose bytes are empty or begin with a response head that httparse reads; revisit it for {what}: {:?}",
         String::from_utf8_lossy(bytes)
     ))
+}
+
+/// Starts a server of `ntex::web::test` for the app of `factory`, configured
+/// as `ntex::web::test::server` configures it except that its HTTP service
+/// has no keep-alive timer and no timer for reading a request head. So the
+/// server closes no HTTP/1 connection for the time it waits for a request.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the one start of a server of ntex::web::test, which the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
+)]
+pub fn server<F, I, Sf>(factory: F) -> test::TestServer
+where
+    F: AsyncFn(&()) -> I + Send + Clone + 'static,
+    I: IntoServiceFactory<Sf, (), Request>,
+    Sf: ServiceFactory<(), Request> + 'static,
+    Sf::Res: Into<Response>,
+    Sf::Error: ResponseError + 'static,
+    Sf::InitError: fmt::Debug,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener has an address");
+    let configuration = SharedCfg::new("WEB-SRV")
+        .add(IoConfig::new())
+        .add(
+            HttpServiceConfig::new()
+                .set_keepalive(KeepAlive::Os)
+                .set_client_timeout(Seconds::ZERO),
+        )
+        .add(WebAppConfig::with(
+            System::current().name(),
+            false,
+            address,
+            address.to_string(),
+        ));
+    test::server_with(
+        test::config().listener(listener).server_cfg(configuration),
+        factory,
+    )
 }
 
 /// A client on a real TCP connection: how it ends, by FIN or RST, and what

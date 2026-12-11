@@ -369,7 +369,7 @@ fn serve(start: Start, ending: Ending) -> (Served, Held) {
     let server = {
         let options = options.clone();
         let stage = stage.clone();
-        test::server(move |_: &()| {
+        wire::server(move |_: &()| {
             let options = options.clone();
             let routes = routes.clone();
             let app = routes_app.clone();
