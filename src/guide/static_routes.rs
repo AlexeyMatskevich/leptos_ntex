@@ -31,6 +31,9 @@
 //! and static routes hold it from their first read of a file or a stored page, a
 //! runtime that started generating into it from that start, a generation and an
 //! installation of a policy while they run, and a policy while the policy lives.
+//! When first uses of a `site_root` run at the same time while the path comes to
+//! name another directory, the directory that all of them then use is one of
+//! those that the path named meanwhile.
 //! [`site_pkg_dir_service`] opens the
 //! directory that `site_pkg_dir` names from `site_root` when it first reads a
 //! file. The

@@ -883,13 +883,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
   macOS with Rust 1.92.0-beta.4: Cargo kept `ntex` =3.9.6 and updated
   `ntex-bytes` to 1.10.0, and `ntex` =3.9.6 did not compile (no method named
-  `writer` found for `BytesMut`). The changed requirements are listed under
-  Changed. With them, the same application, started from the `Cargo.lock` of
-  the `v0.7.1` tag or of the `v0.8.0` tag, built and answered a page, a
+  `writer` found for `BytesMut`). The requirements of this release are listed
+  under Breaking and Changed. With them, the same application, built without
+  `--locked` with Rust 1.100.0 on Linux from the `Cargo.lock` of the `v0.8.0`
+  tag and, after `cargo update -p server_fn_macro_default`, the step of the
+  migration under Breaking, from that of the `v0.7.1` tag, answered a page, a
   server function and a statically generated page with status 200 and the
-  expected body with Rust 1.88.0 on Linux. The application depended on
-  `leptos`, `leptos_meta`, `leptos_router`, `ntex`, `server_fn`, `serde` and,
-  by path, on this crate.
+  expected body. The application depended on `leptos`, `leptos_meta`,
+  `leptos_router`, `ntex`, `server_fn`, `serde` and, by path, on this crate.
 - Correct the 0.8.0 release notes, which left out or only partly described
   these changes from 0.7.1:
   - `Request::into_inner` panics when it is called after the request scope of
@@ -956,8 +957,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   static route resolved the path of `site_root`, opened that directory and
   resolved the path of its page for each read of a stored page. The entry "Make `file_and_error_handler`,
   `file_and_error_handler_with_context`, static routes and
-  `site_pkg_dir_service` read their files and stored pages through the
-  directory that they took at their first read" gives what this release does.
+  `site_pkg_dir_service` read their files and stored pages through a
+  directory that each of them keeps from a first read" gives what this release does.
 - Correct the 0.7.0 note "The `Content-Length` payload preflight now rejects
   a **present but malformed** declaration — non-numeric, or a number larger
   than `usize` can hold — up-front with `413`": the note describes the check
@@ -1500,7 +1501,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message that the client writes together with its Close frame or right
   before the end of its stream, and read the messages that precede a frame
   that the connection refuses, followed by the error of the refusal, also
-  when those messages fill its input. 0.8.0 sent that error only when the
+  when those messages fill its input. Once the transport has stopped, the
+  connection reads no frame of the client after a message for which the
+  input has no room, so the function gets neither the messages nor the error
+  of a refused frame after that message. 0.8.0 sent that error only when the
   input had room for it, and cancelled the tasks of the dispatch, among them
   the task of `Server::spawn` in which `server_fn` 0.8.13 forwards the output
   stream, as soon as the exchange ended. The rustdoc of
@@ -1923,8 +1927,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the route evaluated them before it answered such a request.
 - Make `file_and_error_handler`, `file_and_error_handler_with_context`,
   static routes and `site_pkg_dir_service` read their files and stored
-  pages through the directory that they took at their first read, as the guide
-  `src/guide/static_routes.rs` says. After the directory at
+  pages through a directory that each of them keeps from a first read, as the
+  guide `src/guide/static_routes.rs` says. After the directory at
   `site_root` was renamed, 0.8.0 answered `404` from
   `file_and_error_handler` and `site_pkg_dir_service` for a file of that
   directory that no directory at the path held, and a static route rendered

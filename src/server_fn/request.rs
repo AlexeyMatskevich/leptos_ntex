@@ -29,7 +29,11 @@ use crate::server_fn::response::NtexServerResponse;
 /// the rustdoc of [`RequestScope`](crate::RequestScope) says; this value
 /// holds a handle to them, can move to another thread, and dropped there
 /// leaves them to that scope. The query and the header fields that `Req`
-/// reads are copied when this value is created.
+/// reads are copied when this value is created: `Content-Type` and `Referer`
+/// each from the first field line of that name, `Accept` from all of its
+/// field lines in their order, joined with `, `, and each line with the
+/// bytes that are not UTF-8 replaced as `String::from_utf8_lossy` replaces
+/// them.
 ///
 /// The futures and the stream that `Req` builds from this value read them
 /// through the same handle and can be dropped on any thread. Polled on
@@ -442,7 +446,15 @@ where
     /// client sends right after the buffer + 1 messages that are its first
     /// frames, and answers one that the client sends right after the
     /// buffer + 2 messages that are its first frames once a message of the
-    /// incoming stream is read. ntex IO
+    /// incoming stream is read. Once the transport has stopped, a pass no
+    /// longer waits for room in the incoming stream: the exchange ends, at
+    /// the stop of the transport, in the first pass in which the stream has
+    /// no room for the message that the task holds. The task then reads no
+    /// frame of the client that the connection took from the transport after
+    /// that message, so the function gets neither the messages among those
+    /// frames nor the error of a frame among them that the task would refuse,
+    /// and a Close frame among them does not end the exchange at a Close
+    /// frame of the client. ntex IO
     /// stops reading the transport once a read has filled its read buffer to
     /// the read backpressure watermark of the `IoConfig` of the server, so
     /// that buffer holds up to that watermark and one read past it; for
@@ -792,6 +804,16 @@ mod tests {
                 let headers: &[(&str, &str)] = &[("Referer", "http://example.test/other")];
                 to returns_that_value {
                     equal(Some("http://example.test/other".to_string()))
+                }
+            }
+
+            when the_field_has_two_lines {
+                let headers: &[(&str, &str)] = &[
+                    ("Referer", "http://example.test/first"),
+                    ("Referer", "http://example.test/second"),
+                ];
+                to returns_the_first_line {
+                    equal(Some("http://example.test/first".to_string()))
                 }
             }
 
