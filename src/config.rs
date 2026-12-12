@@ -63,8 +63,8 @@ pub struct LeptosServerFnConfig {
     /// route runs, so the client receives no status, when that value is not
     /// at most 19 decimal digits, or when its digits give a number other than
     /// zero and the `HEADERS` frame that opens the request has the
-    /// `END_STREAM` flag; it passes a request whose `HEADERS` frame has that
-    /// flag and whose first `content-length` value is empty on to the route.
+    /// `END_STREAM` flag; it reads an empty first `content-length` value as
+    /// zero and hands that request on to the HTTP/2 service.
     /// Buffered and streaming input also fail when
     /// the accumulated bytes exceed the limit. The dispatcher returns `413`
     /// if it observes that failure before returning the response.

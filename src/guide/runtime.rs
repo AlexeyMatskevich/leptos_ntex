@@ -137,7 +137,7 @@
 //!   [`ResponseOptions`]. The `#[middleware]` expressions of the function and
 //!   the `Layer::layer` of each middleware, which the route runs for each
 //!   request that it dispatches to the function, run before the adapter
-//!   provides these, without a current reactive Owner, and have no context.
+//!   provides these: the adapter gives them no reactive Owner and no context.
 //!
 //! [`RequestScope`]: crate::RequestScope
 //! [`RequestRuntime`]: crate::RequestRuntime
