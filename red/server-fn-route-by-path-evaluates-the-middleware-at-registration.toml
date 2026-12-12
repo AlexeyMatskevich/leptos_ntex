@@ -17,15 +17,25 @@ replace = "    key: ServerFnKey,\n    layers: Vec<(ntex::http::Method, Vec<std::
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "        return dispatch_server_fn(server_fn, admission, payload, additional_context).await;\n"
-replace = "        let built = layers.into_iter().find(|(m, _)| m == req.method()).map(|(_, l)| l);\n        return dispatch_server_fn(server_fn, admission, payload, built, additional_context).await;\n"
+find = "        return dispatch_server_fn(server_fn, within, admission, payload, additional_context).await;\n"
+replace = "        let built = layers.into_iter().find(|(m, _)| m == req.method()).map(|(_, l)| l);\n        return dispatch_server_fn(server_fn, within, admission, payload, built, additional_context).await;\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,\n    admission: Admission,\n    payload: Payload,\n"
-replace = "    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,\n    admission: Admission,\n    payload: Payload,\n    built: Option<Vec<std::sync::Arc<dyn server_fn::middleware::Layer<NtexRequest, NtexServerResponse>>>>,\n"
+find = "    within: WithinLimit,\n    admission: Admission,\n    payload: Payload,\n"
+replace = "    within: WithinLimit,\n    admission: Admission,\n    payload: Payload,\n    built: Option<Vec<std::sync::Arc<dyn server_fn::middleware::Layer<NtexRequest, NtexServerResponse>>>>,\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    let mut service = dispatched(server_fn);\n"
-replace = "    let mut service = match built {\n        Some(layers) => crate::server_fn::registry::chain(server_fn, &layers),\n        None => dispatched(server_fn),\n    };\n"
+find = "    let mut service = dispatched(server_fn, &within);\n"
+replace = "    let mut service = match built {\n        Some(layers) => crate::server_fn::registry::Dispatched(crate::server_fn::registry::chain(server_fn, &layers)),\n        None => dispatched(server_fn, &within),\n    };\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "pub(crate) struct Dispatched(BoxedService<NtexRequest, NtexServerResponse>);\n"
+replace = "pub(crate) struct Dispatched(pub(crate) BoxedService<NtexRequest, NtexServerResponse>);\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "\nfn chain(\n"
+replace = "\npub(crate) fn chain(\n"

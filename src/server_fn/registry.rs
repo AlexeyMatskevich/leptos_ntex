@@ -305,8 +305,10 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// The service runs the function and its middleware under the reactive Owner
 /// and observer that are current where the service is run and its future and
 /// the body of its response are polled. It wraps the function in the `layer`
-/// of each middleware at its first run with a request that it can read, and
-/// again at its next such run when that wrapping panicked. A panic of
+/// of each middleware at its first run with a request that it can read and
+/// does not answer with the `413` of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit),
+/// and again at its next such run when that wrapping panicked. A panic of
 /// application code in a run of the service, in a poll of its future, or in
 /// the `size` of the body of its response is reported once, and the future of
 /// the service returns the response that
@@ -492,31 +494,76 @@ pub fn get_server_fn_service(
     ))
 }
 
-/// The service that the handlers of this crate dispatch for `server_fn`:
-/// [`chain`] of the function and the middleware that its middleware factory
+pub(crate) use within::WithinLimit;
+
+/// [`WithinLimit`], in a module of its own so that no code outside it makes
+/// one but [`WithinLimit::of`].
+mod within {
+    use super::{HttpRequest, Refusal};
+    use crate::config::{content_length_exceeds, server_fn_config};
+
+    /// Evidence that the declared length of the body of a request does not
+    /// exceed the payload limit of server functions; only
+    /// [`WithinLimit::of`] makes one, and the chain of a function is built
+    /// and run only with one.
+    pub(crate) struct WithinLimit(());
+
+    impl WithinLimit {
+        /// The evidence for `req`, or [`Refusal::PayloadTooLarge`] with the
+        /// limit of `server_fn_config(req)` when `content_length_exceeds(req,
+        /// limit)`.
+        pub(crate) fn of(req: &HttpRequest) -> Result<Self, Refusal> {
+            let limit = server_fn_config(req).payload_limit;
+            if content_length_exceeds(req, limit) {
+                Err(Refusal::PayloadTooLarge { limit })
+            } else {
+                Ok(Self(()))
+            }
+        }
+    }
+}
+
+/// The chain of a server function that [`dispatched`] built.
+pub(crate) struct Dispatched(BoxedService<NtexRequest, NtexServerResponse>);
+
+impl Dispatched {
+    /// Runs the chain for `request`.
+    pub(crate) fn run(
+        &mut self,
+        request: NtexRequest,
+        _: &WithinLimit,
+    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
+        self.0.run(request)
+    }
+}
+
+/// [`chain`] of `server_fn` and the middleware that its middleware factory
 /// gives at this call.
 pub(crate) fn dispatched(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
-) -> BoxedService<NtexRequest, NtexServerResponse> {
+    _: &WithinLimit,
+) -> Dispatched {
     let middleware = server_fn.middleware();
-    chain(server_fn, &middleware)
+    Dispatched(chain(server_fn, &middleware))
 }
 
-/// The service of [`get_server_fn_service`]: [`chain`] of `server_fn` and its
-/// middleware, built at the first run that gets that far, inside the
+/// The service of [`get_server_fn_service`]: the chain of `server_fn` that
+/// [`dispatched`] builds at the first run that gets that far, inside the
 /// boundary of [`Shielded::run`], and held in an [`AppHeld`].
 struct Shielded {
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
-    chain: AppHeld<Option<BoxedService<NtexRequest, NtexServerResponse>>>,
+    chain: AppHeld<Option<Dispatched>>,
 }
 
 impl Service<NtexRequest, NtexServerResponse> for Shielded {
-    /// Runs the chain under the Owner and the observer of its caller, in
-    /// [`caught`], [`bounded`] and [`bounded_body`] at
-    /// [`Boundary::Service`]; when one of them returns `Err`, the response
-    /// is that of [`Refusal::ApplicationPanic`]. The response goes out
-    /// through [`terminating`]. A request or a response that it cannot read
-    /// gives an unavailable response.
+    /// Runs the chain under the Owner and the observer of its caller, or
+    /// takes the refusal of [`WithinLimit::of`], in [`caught`] at
+    /// [`Boundary::Service`], which takes `req` on every path and destroys
+    /// it for a refusal; the future of the chain runs in [`bounded`] and the
+    /// body of its response in [`bounded_body`], and an `Err` of any of them
+    /// gives the response of [`Refusal::ApplicationPanic`]. The future builds
+    /// every response but an unavailable one and sends it out through
+    /// [`terminating`].
     fn run(
         &mut self,
         req: NtexRequest,
@@ -527,24 +574,39 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
             Err(error) => return unreadable(error),
         };
         let Self { server_fn, chain } = self;
-        let run = caught(Bare::Caller, Boundary::Service, || {
-            chain
-                .get_or_insert_with(|| {
-                    let middleware = server_fn.middleware();
-                    self::chain(server_fn.clone(), &middleware)
-                })
-                .run(req)
-        })
-        .map(|run| bounded(Bare::Caller, Boundary::Service, run));
+        let started = caught(Bare::Caller, Boundary::Service, || {
+            match head.with(WithinLimit::of) {
+                Ok(Ok(within)) => Ok(Ok(chain
+                    .get_or_insert_with(|| dispatched(server_fn.clone(), &within))
+                    .run(req, &within))),
+                Ok(Err(refusal)) => {
+                    drop(req);
+                    Ok(Err(refusal))
+                }
+                Err(error) => {
+                    drop(req);
+                    Err(error)
+                }
+            }
+        });
+        let started = match started {
+            Ok(Ok(started)) => Ok(started.map(|run| bounded(Bare::Caller, Boundary::Service, run))),
+            Ok(Err(error)) => return unreadable(error),
+            Err(stopped) => Err(stopped),
+        };
         Box::pin(async move {
-            let ran = match run {
-                Ok(run) => run.await,
+            let ended = match started {
+                Ok(Ok(run)) => run.await.map(Ok),
+                Ok(Err(refusal)) => Ok(Err(refusal)),
                 Err(stopped) => Err(stopped),
             };
             head.with(|request| {
-                let answered = match ran.map(NtexServerResponse::try_take) {
-                    Ok(Ok(response)) => bounded_body(Bare::Caller, Boundary::Service, response),
-                    Ok(Err(error)) => return NtexServerResponse::unavailable(error),
+                let answered = match ended {
+                    Ok(Ok(response)) => match response.try_take() {
+                        Ok(response) => bounded_body(Bare::Caller, Boundary::Service, response),
+                        Err(error) => return NtexServerResponse::unavailable(error),
+                    },
+                    Ok(Err(refusal)) => Ok(refusal.response(request)),
                     Err(stopped) => Err(stopped),
                 };
                 let response =
@@ -561,7 +623,7 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
 /// wrapped around the service built so far, in the order of the list, so the
 /// first layer is the innermost, and `Upgrading` of `super::websocket` around
 /// all of them.
-pub(crate) fn chain(
+fn chain(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     middleware: &[Arc<dyn Layer<NtexRequest, NtexServerResponse>>],
 ) -> BoxedService<NtexRequest, NtexServerResponse> {

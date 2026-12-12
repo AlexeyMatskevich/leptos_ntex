@@ -1,9 +1,20 @@
 about = "the route of server functions does not refuse a request that declares a body larger than the payload limit before its body is read"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
-fails = ["tests::server_fn_http::expect_declared_payload::when_declared_size_exceeds_limit::to_reject_before_reading"]
+fails = [
+    "tests::server_fn_http::expect_declared_payload::when_declared_size_exceeds_limit::to_reject_before_reading",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_exceeds_the_limit::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_empty::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_not_a_number::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_a_number_beyond_u64::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "pub(crate) struct WithinLimit(());\n"
+replace = "pub(crate) struct WithinLimit(pub(crate) ());\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    if content_length_exceeds(req, limit) {\n        return Reply::refused(Refusal::PayloadTooLarge { limit }, None);\n    }\n"
-replace = ""
+find = "    let within = match WithinLimit::of(req) {\n        Ok(within) => within,\n        Err(refusal) => return Reply::refused(refusal, None),\n    };\n"
+replace = "    let within = WithinLimit(());\n"

@@ -8,10 +8,10 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "        })\n        .map(|run| bounded(Bare::Caller, Boundary::Service, run));\n"
-replace = "        });\n"
+find = "            Ok(Ok(started)) => Ok(started.map(|run| bounded(Bare::Caller, Boundary::Service, run))),\n"
+replace = "            Ok(Ok(started)) => Ok(started),\n"
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "                Ok(run) => run.await,\n"
-replace = "                Ok(run) => bounded(Bare::Caller, Boundary::Service, run).await,\n"
+find = "                Ok(Ok(run)) => run.await.map(Ok),\n"
+replace = "                Ok(Ok(run)) => bounded(Bare::Caller, Boundary::Service, run).await.map(Ok),\n"

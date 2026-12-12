@@ -114,6 +114,54 @@ async fn counted() -> Result<String, ServerFnError> {
 }
 
 thread_local! {
+    /// The runs, on this thread, of the `#[middleware]` expression of
+    /// [`Watched`], of the `layer` of its middleware and of its body.
+    static WATCHED_RUNS: std::cell::Cell<WatchedRuns> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// The runs of the `#[middleware]` expression of [`Watched`], of the `layer`
+/// of its middleware and of its body.
+type WatchedRuns = (usize, usize, usize);
+
+/// Adds `runs` to [`WATCHED_RUNS`].
+fn count_watched(runs: WatchedRuns) {
+    WATCHED_RUNS.with(|cell| {
+        let (factory, layer, body) = cell.get();
+        cell.set((factory + runs.0, layer + runs.1, body + runs.2));
+    });
+}
+
+/// The middleware of [`Watched`]: its `layer` counts its run and returns the
+/// service that it wraps.
+struct Watch;
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Watch {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        count_watched((0, 1, 0));
+        inner
+    }
+}
+
+/// The `#[middleware]` expression of [`Watched`]: counts its run.
+fn watch() -> Watch {
+    count_watched((1, 0, 0));
+    Watch
+}
+
+// A function that counts its runs and the runs of its middleware in
+// [`WATCHED_RUNS`] and answers the length of `name`. Only the specification
+// of the declared length of a call calls it.
+#[server(name = Watched, prefix = "/api", endpoint = "watched", server = crate::NtexServerFnBackend)]
+#[middleware(watch())]
+async fn watched(name: String) -> Result<usize, ServerFnError> {
+    count_watched((0, 0, 1));
+    Ok(name.len())
+}
+
+thread_local! {
     /// The runs, on this thread, of [`CountedGet`].
     static GET_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -382,7 +430,8 @@ struct RequestSpec {
     /// The `Host` field lines of the request, in their order.
     hosts: Vec<&'static str>,
     limit: usize,
-    declared: Option<&'static str>,
+    /// The `Content-Length` field lines of the request, in their order.
+    declared: Vec<&'static str>,
     /// The lengths of the chunks of the body, in order, as [`chunked`] takes
     /// them.
     pieces: &'static [usize],
@@ -397,7 +446,7 @@ impl Default for RequestSpec {
             referer: None,
             hosts: vec!["example.test:8080"],
             limit: crate::DEFAULT_PAYLOAD_LIMIT,
-            declared: None,
+            declared: Vec::new(),
             pieces: &[],
         }
     }
@@ -422,7 +471,7 @@ impl RequestSpec {
         if let Some(value) = self.referer {
             call = call.header("referer", value);
         }
-        if let Some(value) = self.declared {
+        for value in self.declared {
             call = call.header("content-length", value);
         }
         call.body(chunked(self.body.as_bytes(), self.pieces))
@@ -514,7 +563,7 @@ impl Mount {
 }
 
 /// What serves the server functions of a specification.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Registration {
     /// The routes of the mount of the adapter.
     Mounted(Mount),
@@ -551,6 +600,127 @@ async fn served_each_way(spec: RequestSpec) -> Vec<(Registration, Snapshot)> {
         answers.push((registration, served(spec.clone(), registration).await));
     }
     answers
+}
+
+/// What a call of [`Watched`] shows: the status, the `Content-Type` and the
+/// `Cache-Control` of its answer, the body of that answer, and the runs of
+/// [`WatchedRuns`] during the call.
+type WatchedCall = (u16, Option<String>, Option<String>, String, WatchedRuns);
+
+/// The answer to a call of [`Watched`] with `body` and the `Content-Length`
+/// lines `declared`, under a payload limit of 64 bytes, from each way of
+/// [`Registration::ALL`], each from an application of its own.
+async fn watched_each_way(
+    declared: Vec<&'static str>,
+    body: String,
+) -> Vec<(Registration, WatchedCall)> {
+    let spec = RequestSpec {
+        uri: Watched::PATH.into(),
+        body,
+        limit: 64,
+        declared,
+        ..Default::default()
+    };
+    let mut answers = Vec::new();
+    for registration in Registration::ALL {
+        let before = WATCHED_RUNS.with(std::cell::Cell::get);
+        let answer = served(spec.clone(), registration).await;
+        let after = WATCHED_RUNS.with(std::cell::Cell::get);
+        let runs = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+        answers.push((
+            registration,
+            (
+                answer.head.status,
+                answer.head.field("content-type"),
+                answer.head.field("cache-control"),
+                String::from_utf8_lossy(&answer.body).into_owned(),
+                runs,
+            ),
+        ));
+    }
+    answers
+}
+
+/// The status of the answer to each call of [`Watched`] with the
+/// `Content-Length` lines and the body of a pair of `calls`, in order, and the
+/// runs of [`WatchedRuns`] during it, from one application with a payload
+/// limit of 64 bytes whose handler runs one service of
+/// `get_server_fn_service` for all of them.
+async fn one_service_answers(
+    calls: Vec<(Vec<&'static str>, &'static str)>,
+) -> Vec<(u16, WatchedRuns)> {
+    let service = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::get_server_fn_service(Watched::PATH, &Method::POST)
+            .expect("the function is registered"),
+    ));
+    let app = NtexApp::new()
+        .with_config(
+            ntex::web::WebAppConfig::new()
+                .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(64)),
+        )
+        .route(
+            Watched::PATH,
+            ntex::web::post().to(
+                move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                    let service = std::rc::Rc::clone(&service);
+                    async move {
+                        let run = service
+                            .borrow_mut()
+                            .run(NtexRequest::from((req, payload.into_inner())));
+                        run.await.take()
+                    }
+                },
+            ),
+        );
+    let app = test::init_service(app).await;
+    let mut answers = Vec::new();
+    for (declared, body) in calls {
+        let spec = RequestSpec {
+            uri: Watched::PATH.into(),
+            body: body.into(),
+            limit: 64,
+            declared,
+            ..Default::default()
+        };
+        let before = WATCHED_RUNS.with(std::cell::Cell::get);
+        let answer = support::http::call(&app, spec.call()).await;
+        let after = WATCHED_RUNS.with(std::cell::Cell::get);
+        let runs = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+        answers.push((answer.head.status, runs));
+    }
+    answers
+}
+
+/// `call` from each way of [`Registration::ALL`].
+fn each_way_shows(call: WatchedCall) -> Vec<(Registration, WatchedCall)> {
+    Registration::ALL
+        .into_iter()
+        .map(|registration| (registration, call.clone()))
+        .collect()
+}
+
+/// The answer that refuses a call of [`Watched`] as too large under a limit
+/// of 64 bytes, before the middleware and the function run.
+fn refused_as_too_large() -> WatchedCall {
+    (
+        413,
+        Some("text/plain; charset=utf-8".to_owned()),
+        Some("no-store".to_owned()),
+        "payload exceeds limit of 64 bytes".to_owned(),
+        (0, 0, 0),
+    )
+}
+
+/// The answer of [`Watched`] that ran with its middleware and answered
+/// `length`.
+fn ran_answering(length: &str) -> WatchedCall {
+    (
+        200,
+        Some("application/json".to_owned()),
+        None,
+        length.to_owned(),
+        (1, 1, 1),
+    )
 }
 
 /// `assertion` over the response of each mount, naming the mounts on which
@@ -1760,7 +1930,7 @@ lets_expect! {
             }
         }
         when the_declared_length_of_the_body_exceeds_the_payload_limit {
-            let spec = RequestSpec { uri: uri.into(), limit, declared: Some("65"), ..Default::default() };
+            let spec = RequestSpec { uri: uri.into(), limit, declared: vec!["65"], ..Default::default() };
             to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
                 equal(on_each_registration([
                     refused_without_a_run(StatusCode::PAYLOAD_TOO_LARGE),
@@ -1995,9 +2165,77 @@ lets_expect! {
         }
     }
     expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
-        let declared = None;
+        let declared = Vec::new();
         to accept_small_actual_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Bob\"")) }
-        when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(413)) } }
+        when declared_size_exceeds_limit { let declared = vec!["999999"]; to reject_before_reading { on_every_mount(have_status(413)) } }
+    }
+    // The first `Content-Length` of a call, against a payload limit of 64
+    // bytes, on each way of serving the function, the service of
+    // `get_server_fn_service` that a handler of the application runs
+    // included. The calls are made in process, so a value that the HTTP/1
+    // service of ntex refuses on the wire reaches the handler.
+    expect(support::runtime::run(move || watched_each_way(declared, body))) as a_call_of_a_server_function_by_its_declared_length {
+        let declared = Vec::new();
+        let body = "name=Alice".to_owned();
+        to runs_the_middleware_and_the_function_on_every_way { equal(each_way_shows(ran_answering("5"))) }
+        when the_declared_length_is_that_of_the_body {
+            let declared = vec!["10"];
+            to runs_the_middleware_and_the_function_on_every_way { equal(each_way_shows(ran_answering("5"))) }
+        }
+        when the_declared_length_equals_the_limit {
+            let declared = vec!["64"];
+            let body = format!("name={}", "A".repeat(59));
+            to runs_the_middleware_and_the_function_on_every_way { equal(each_way_shows(ran_answering("59"))) }
+        }
+        when the_declared_length_exceeds_the_limit {
+            let declared = vec!["65"];
+            let body = String::new();
+            to is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way { equal(each_way_shows(refused_as_too_large())) }
+        }
+        when the_declared_length_is_empty {
+            let declared = vec![""];
+            let body = String::new();
+            to is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way { equal(each_way_shows(refused_as_too_large())) }
+        }
+        when the_declared_length_is_not_a_number {
+            let declared = vec!["abc"];
+            let body = String::new();
+            to is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way { equal(each_way_shows(refused_as_too_large())) }
+        }
+        when the_declared_length_is_a_number_beyond_u64 {
+            let declared = vec!["99999999999999999999999999"];
+            let body = String::new();
+            to is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way { equal(each_way_shows(refused_as_too_large())) }
+        }
+        when two_lengths_are_declared_and_the_first_exceeds_the_limit {
+            let declared = vec!["65", "10"];
+            to is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way { equal(each_way_shows(refused_as_too_large())) }
+        }
+        when two_lengths_are_declared_and_the_second_exceeds_the_limit {
+            let declared = vec!["10", "65"];
+            to runs_the_middleware_and_the_function_on_every_way { equal(each_way_shows(ran_answering("5"))) }
+        }
+        when the_body_exceeds_the_limit_without_a_declared_length {
+            let body = format!("name={}", "A".repeat(60));
+            // The routes answer the overflow 413; the service returns the
+            // error of the function, whose arguments it could not read.
+            to fails_as_the_function_reads_the_body_after_the_middleware_ran {
+                equal(vec![
+                    (Registration::Mounted(Mount::CatchAll), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
+                    (Registration::Mounted(Mount::PerPathConfig), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
+                    (Registration::Mounted(Mount::PerPathApp), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
+                    (Registration::OwnHandler, (500, Some("text/plain".to_owned()), None, "Args|payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
+                ])
+            }
+        }
+    }
+    // One service across calls: the second call builds the chain, the third
+    // shows that each call is checked, the fourth that the chain is kept.
+    expect(support::runtime::run(move || one_service_answers(calls))) as calls_of_one_service_of_a_server_function_by_their_declared_length {
+        let calls = vec![(vec!["65"], ""), (Vec::new(), "name=Alice"), (vec!["65"], ""), (Vec::new(), "name=Alice")];
+        to are_refused_beyond_the_limit_at_each_call_and_build_the_middleware_once {
+            equal(vec![(413, (0, 0, 0)), (200, (1, 1, 1)), (413, (0, 0, 0)), (200, (0, 0, 1))])
+        }
     }
     expect(support::runtime::run(move || redirected_to_about(accept))) as explicit_redirect {
         let accept: &'static [&'static [u8]] = &[b"text/html"];

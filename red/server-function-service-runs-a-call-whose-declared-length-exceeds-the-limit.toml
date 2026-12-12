@@ -1,0 +1,20 @@
+about = "the service of get_server_fn_service builds and runs the middleware and the function for a request whose Content-Length declares more than the payload limit or is unreadable"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_exceeds_the_limit::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_empty::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_not_a_number::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_a_number_beyond_u64::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_two_lengths_are_declared_and_the_first_exceeds_the_limit::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "pub(crate) struct WithinLimit(());\n"
+replace = "pub(crate) struct WithinLimit(pub(crate) ());\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            match head.with(WithinLimit::of) {\n"
+replace = "            match head.with(|_| Ok::<_, Refusal>(WithinLimit(()))) {\n"

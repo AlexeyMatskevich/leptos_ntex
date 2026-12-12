@@ -50,10 +50,13 @@ pub struct LeptosServerFnConfig {
     /// Maximum accepted body size in bytes for a server-function request.
     /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
     /// or of the path of a server function among the routes of
-    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
-    /// answers a request that reaches it with `413`, before the server
-    /// function runs, when the first value of its `Content-Length` declares
-    /// more than this limit or is not text that `u64::from_str` reads. The
+    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`,
+    /// and the service that
+    /// [`get_server_fn_service`](crate::get_server_fn_service) returns,
+    /// answer a request that reaches them with `413`, before the
+    /// `#[middleware]` expressions of the server function are evaluated, when
+    /// the first value of its `Content-Length` declares more than this limit
+    /// or is not text that `u64::from_str` reads. The
     /// HTTP/1 service of ntex 4.8 answers a request whose `Content-Length` is
     /// not a number of decimal digits within the range of `u64` with `400`
     /// before any route runs. ntex-h2 4.5, with which the HTTP/2 service of
@@ -66,8 +69,8 @@ pub struct LeptosServerFnConfig {
     /// `END_STREAM` flag; it reads an empty first `content-length` value as
     /// zero and hands that request on to the HTTP/2 service.
     /// Buffered and streaming input also fail when
-    /// the accumulated bytes exceed the limit. The dispatcher returns `413`
-    /// if it observes that failure before returning the response.
+    /// the accumulated bytes exceed the limit. A route of server functions
+    /// returns `413` if it observes that failure before returning the response.
     ///
     /// A streaming function may return a response before consuming its input.
     /// Once the dispatcher has returned that response, a later input failure

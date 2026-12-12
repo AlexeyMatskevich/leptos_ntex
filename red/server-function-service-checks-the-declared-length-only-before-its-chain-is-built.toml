@@ -1,0 +1,16 @@
+about = "the service of get_server_fn_service checks the declared length of a request only until it has built the chain of its function, and runs that chain for an oversized request after it"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_calls_of_one_service_of_a_server_function_by_their_declared_length::to_are_refused_beyond_the_limit_at_each_call_and_build_the_middleware_once",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "pub(crate) struct WithinLimit(());\n"
+replace = "pub(crate) struct WithinLimit(pub(crate) ());\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            match head.with(WithinLimit::of) {\n"
+replace = "            match head.with(|request| if chain.is_some() { Ok(WithinLimit(())) } else { WithinLimit::of(request) }) {\n"

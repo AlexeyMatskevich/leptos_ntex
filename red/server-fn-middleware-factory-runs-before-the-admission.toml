@@ -5,5 +5,5 @@ fails = ["tests::server_fn_http::expect_a_call_without_a_request_scope::to_is_an
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    let entered = match admission.enter() {\n        Ok(entered) => entered,\n        Err(refusal) => return Reply::refused(refusal, None),\n    };\n    let mut service = dispatched(server_fn);\n"
-replace = "    let mut service = dispatched(server_fn);\n    let entered = match admission.enter() {\n        Ok(entered) => entered,\n        Err(refusal) => return Reply::refused(refusal, None),\n    };\n"
+find = "    let entered = match admission.enter() {\n        Ok(entered) => entered,\n        Err(refusal) => return Reply::refused(refusal, None),\n    };\n    let mut service = dispatched(server_fn, &within);\n"
+replace = "    let mut service = dispatched(server_fn, &within);\n    let entered = match admission.enter() {\n        Ok(entered) => entered,\n        Err(refusal) => return Reply::refused(refusal, None),\n    };\n"

@@ -1,0 +1,12 @@
+about = "the declared length of a call of a server function with two Content-Length fields is read from the second field on each way of serving the function"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_two_lengths_are_declared_and_the_first_exceeds_the_limit::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_two_lengths_are_declared_and_the_second_exceeds_the_limit::to_runs_the_middleware_and_the_function_on_every_way",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "    let Some(value) = req.headers().get(header::CONTENT_LENGTH) else {\n"
+replace = "    let Some(value) = req.headers().get_all(header::CONTENT_LENGTH).last() else {\n"

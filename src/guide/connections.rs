@@ -13,7 +13,7 @@
 //! `HttpService::h1_control` answers the expectation itself
 //! (`h1::Control::Expect`); `web::server` gives none. The HTTP/2 service does the same on the stream of a
 //! request that does not end with its head (`HttpService::h2_control`). An answer
-//! that the adapter gives from the head of a request alone, such as the `413` for
+//! that a route of the adapter gives from the head of a request alone, such as the `413` for
 //! a declared `Content-Length` above `payload_limit`, therefore reaches a client
 //! that ntex has already told to send the body; for a request over HTTP/1, the
 //! rustdoc of [`LeptosServerFnConfig::payload_limit`] says what becomes of that body

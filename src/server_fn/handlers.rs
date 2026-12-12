@@ -10,14 +10,16 @@ use ntex::http::{
     header::{self, HeaderValue},
 };
 use ntex::web::{HttpRequest, HttpResponse, Route, State};
-use server_fn::{ServerFnTraitObj, middleware::BoxedService};
+use server_fn::ServerFnTraitObj;
 
-use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
+use crate::config::{PayloadTooLarge, server_fn_config};
 use crate::entry::{Admission, Bound, Methods, Refusal, Reply, Selector};
 use crate::environment::{AppContext, Environment};
 use crate::request::{RequestAccessError, ScopeId};
 use crate::response::ResponseOptions;
-use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
+use crate::server_fn::registry::{
+    Dispatched, WithinLimit, dispatched, lookup_server_fn, server_fn_methods,
+};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::{NtexServerResponse, Redirected};
 use crate::server_fn::websocket::Requirement;
@@ -69,13 +71,18 @@ pub(super) struct FormRedirectRead {
 /// `payload`, the reader of its body, registered in `scope`, and takes its
 /// response.
 async fn run_chain(
-    service: &mut BoxedService<NtexRequest, NtexServerResponse>,
+    service: &mut Dispatched,
+    within: &WithinLimit,
     scope: ScopeId,
     req: HttpRequest,
     payload: Payload,
 ) -> Result<ChainOutput, RequestAccessError> {
     let request = NtexRequest::try_new_in(scope, req, payload)?;
-    service.run(request).await.try_take().map(ChainOutput)
+    service
+        .run(request, within)
+        .await
+        .try_take()
+        .map(ChainOutput)
 }
 
 /// What the request of a server function and the response of its chain are
@@ -175,8 +182,8 @@ fn unavailable_reply(path: &str, error: RequestAccessError) -> Reply {
 }
 
 /// Admits the request of `admission`, with `payload`, the reader of its
-/// body, to application code, then runs the service of [`dispatched`] for
-/// `server_fn` for it, setting up the reactive Owner, provided contexts and
+/// body, to application code, then runs the chain that [`dispatched`] builds
+/// for `server_fn` with `within` for it, setting up the reactive Owner, provided contexts and
 /// `ResponseOptions`, and answers as [`Marks::tail`] says; when the admission
 /// is refused, answers with the reply of that refusal, and when that work
 /// stops, with the refusal that [`Refusal::stopped`] gives for the cause of
@@ -185,6 +192,7 @@ fn unavailable_reply(path: &str, error: RequestAccessError) -> Reply {
 /// for an admitted request.
 async fn dispatch_server_fn(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
+    within: WithinLimit,
     admission: Admission,
     payload: Payload,
     additional_context: AppContext<impl FnOnce() + 'static + Send>,
@@ -193,7 +201,7 @@ async fn dispatch_server_fn(
         Ok(entered) => entered,
         Err(refusal) => return Reply::refused(refusal, None),
     };
-    let mut service = dispatched(server_fn);
+    let mut service = dispatched(server_fn, &within);
     let request = entered.request();
     let req = entered.http().clone();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(entered.scope()));
@@ -213,7 +221,7 @@ async fn dispatch_server_fn(
                     connection,
                 }
                 .provide(additional_context);
-                run_chain(&mut service, scope, req, payload).await
+                run_chain(&mut service, &within, scope, req, payload).await
             }
         })
         .await;
@@ -424,13 +432,13 @@ async fn serve_server_fn(
     additional_context: AppContext<impl FnOnce() + 'static + Send>,
 ) -> Reply {
     let req = admission.http();
-    let limit = server_fn_config(req).payload_limit;
-    if content_length_exceeds(req, limit) {
-        return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
-    }
+    let within = match WithinLimit::of(req) {
+        Ok(within) => within,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
     let path = key.path(req);
     if let Some(server_fn) = lookup_server_fn(path, req.method()) {
-        return dispatch_server_fn(server_fn, admission, payload, additional_context).await;
+        return dispatch_server_fn(server_fn, within, admission, payload, additional_context).await;
     }
     let path = path.to_owned();
     let method = req.method().clone();

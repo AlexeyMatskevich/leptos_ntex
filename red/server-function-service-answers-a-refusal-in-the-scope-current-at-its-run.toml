@@ -1,0 +1,11 @@
+about = "the service of get_server_fn_service builds the response of a refusal for the declared length in its run, so that response belongs to the scope current at the run rather than at the poll of its future"
+spec = "src/server_fn/registry_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::registry::specs::expect_the_service_of_a_function_for_a_request_whose_declared_length_it_refuses_under_a_nested_scope::to_returns_the_refusal_in_the_scope_of_the_request_without_running_the_function",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            Ok(Ok(started)) => Ok(started.map(|run| bounded(Bare::Caller, Boundary::Service, run))),\n"
+replace = "            Ok(Ok(Err(refusal))) => {\n                let refused = head\n                    .with(|request| NtexServerResponse::of(terminating(request, refusal.response(request))))\n                    .unwrap_or_else(NtexServerResponse::unavailable);\n                return Box::pin(std::future::ready(refused));\n            }\n            Ok(Ok(started)) => Ok(started.map(|run| bounded(Bare::Caller, Boundary::Service, run))),\n"

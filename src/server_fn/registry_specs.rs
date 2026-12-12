@@ -426,10 +426,43 @@ fn served_a_request_of_another_thread() -> (String, usize) {
     )
 }
 
+/// What the response of the service of `get_server_fn_service` for
+/// [`Unreached`] gives to `try_take`, for a request created in an open scope
+/// with a `Content-Length` that `u64::from_str` does not read, when the
+/// service is run under a scope opened after it and that scope closes before
+/// the future of the service is polled; and the runs of the body of the
+/// function.
+fn refused_under_a_scope_that_closes_before_the_poll() -> (String, usize) {
+    crate::register_explicit::<Unreached>();
+    let _scope = crate::RequestScope::new();
+    let (req, payload, ()) = test::TestRequest::with_uri(Unreached::PATH)
+        .method(HttpMethod::POST)
+        .header("content-length", "abc")
+        .to_http_parts();
+    let request = NtexRequest::try_new(req, payload).expect("a request scope is open");
+    let mut service = crate::get_server_fn_service(Unreached::PATH, &HttpMethod::POST)
+        .expect("the function is registered");
+    let nested = crate::RequestScope::new();
+    let future = service.run(request);
+    drop(nested);
+    let taken = futures::executor::block_on(future)
+        .try_take()
+        .map(|response| response.status().as_u16());
+    (
+        format!("{taken:?}"),
+        UNREACHED_RUNS.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
 lets_expect! {
     expect(served_a_request_of_another_thread()) as the_service_of_a_function_for_a_request_created_on_another_thread {
         to returns_an_unavailable_response_without_running_the_function {
             equal(("Err(WrongThread)".to_owned(), 0))
+        }
+    }
+    expect(refused_under_a_scope_that_closes_before_the_poll()) as the_service_of_a_function_for_a_request_whose_declared_length_it_refuses_under_a_nested_scope {
+        to returns_the_refusal_in_the_scope_of_the_request_without_running_the_function {
+            equal(("Ok(413)".to_owned(), 0))
         }
     }
 }

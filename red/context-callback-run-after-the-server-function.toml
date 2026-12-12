@@ -19,12 +19,12 @@ find = """
                     connection,
                 }
                 .provide(additional_context);
-                run_chain(&mut service, scope, req, payload).await
+                run_chain(&mut service, &within, scope, req, payload).await
             }
 """
 replace = """
             async move {
-                let output = run_chain(&mut service, scope, req, payload).await;
+                let output = run_chain(&mut service, &within, scope, req, payload).await;
                 Environment::ServerFn {
                     request,
                     options: res_options,

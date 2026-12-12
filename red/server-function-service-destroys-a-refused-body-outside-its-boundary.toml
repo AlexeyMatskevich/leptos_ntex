@@ -1,0 +1,26 @@
+about = "the service of get_server_fn_service destroys the request that it refuses for its declared length after its panic boundary, so a panic of the destructor of its body leaves the run of the service into the handler of the application"
+spec = "src/tests/request_body_panics.rs"
+target = "lib"
+fails = [
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_service_of_a_server_function_that_reads_its_body_run_by_a_handler_of_the_application::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "        let started = caught(Bare::Caller, Boundary::Service, || {\n"
+replace = "        let mut req = Some(req);\n        let started = caught(Bare::Caller, Boundary::Service, || {\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "                    .run(req, &within))),\n"
+replace = "                    .run(req.take().expect(\"the request is held\"), &within))),\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "                    drop(req);\n                    Ok(Err(refusal))\n"
+replace = "                    Ok(Err(refusal))\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "                    drop(req);\n                    Err(error)\n"
+replace = "                    Err(error)\n"

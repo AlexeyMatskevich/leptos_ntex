@@ -2,8 +2,9 @@
 //! when the payload that a middleware of the application puts in place of
 //! the body of a request, [`Panics`], panics where its [`Panic`] says, at
 //! each [`Entry`], a route of the adapter that holds the body of its
-//! request, for a request of each [`Length`]; and at which boundaries the
-//! adapter reports that panic.
+//! request or the service of a server function that a handler of the
+//! application runs, for a request of each [`Length`]; and at which
+//! boundaries the adapter reports that panic.
 //!
 //! Each leaf starts a server with `support::wire::server`, which runs one
 //! worker on a thread of its own, with the route of its entry behind the
@@ -41,7 +42,8 @@
 //! - For [`Length::DeclaredBeyond`], the panics other than
 //!   [`Panic::InItsDrop`]: the route never polls such a body (the check of
 //!   `BodyState::Oversized` at the top of `Finite::poll_drain` of
-//!   `crate::entry::reply`), which `request_body_specs` holds.
+//!   `crate::entry::reply`), which `request_body_specs` holds, and the
+//!   service of `get_server_fn_service` destroys such a body unpolled.
 
 use super::*;
 use crate::owner::{Boundary, journal::reports_on};
@@ -209,7 +211,8 @@ where
     }
 }
 
-/// A route of the adapter that holds the body of its request.
+/// A route of the adapter that holds the body of its request, or the
+/// service of a server function that a handler of the application runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     /// `render_app_async_with_context` on POST.
@@ -223,6 +226,10 @@ enum Entry {
     /// `handle_server_fns_with_context` for [`TakesNoBody`], whose input is
     /// the query of a GET.
     FunctionWithoutBodyInput,
+    /// A handler of the application on POST at the path of [`ReadsItsBody`]
+    /// that runs the service of `get_server_fn_service` for it and returns
+    /// its response.
+    ServiceOfAFunctionReadingItsBody,
     /// `file_and_error_handler_with_context` for a file of the site.
     FallbackFile,
     /// `file_and_error_handler_with_context` for a path without a file.
@@ -286,8 +293,10 @@ fn call(entry: Entry, length: Length, panic: Option<Panic>) -> Call {
     let call = match entry {
         Entry::Page => Call::post("/"),
         Entry::ResponseInner => Call::post("/inner"),
-        Entry::FunctionReadingItsBody => Call::post(ReadsItsBody::PATH)
-            .header("content-type", "application/x-www-form-urlencoded"),
+        Entry::FunctionReadingItsBody | Entry::ServiceOfAFunctionReadingItsBody => {
+            Call::post(ReadsItsBody::PATH)
+                .header("content-type", "application/x-www-form-urlencoded")
+        }
         Entry::FunctionWithoutBodyInput => Call::get(TakesNoBody::PATH),
         Entry::FallbackFile => Call::get("/hello.txt"),
         Entry::FallbackShell => Call::get("/missing"),
@@ -340,6 +349,21 @@ fn routes(
         }
         Entry::FunctionReadingItsBody | Entry::FunctionWithoutBodyInput => {
             cfg.route("/api/{tail}*", crate::handle_server_fns_with_context(|| {}));
+        }
+        Entry::ServiceOfAFunctionReadingItsBody => {
+            cfg.route(
+                ReadsItsBody::PATH,
+                web::post().to(
+                    |req: HttpRequest, payload: web::types::Payload| async move {
+                        let mut service = crate::get_server_fn_service(req.path(), req.method())
+                            .expect("the function is registered");
+                        service
+                            .run(crate::NtexRequest::from((req, payload.into_inner())))
+                            .await
+                            .take()
+                    },
+                ),
+            );
         }
         Entry::FallbackFile | Entry::FallbackShell => {
             cfg.route(
@@ -623,6 +647,31 @@ lets_expect! {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
                     equal(Answered { own: Answer::Status(418), next: Answer::Status(413), reports: vec![Boundary::Handler], calls: 1 })
+                }
+            }
+        }
+        when it_goes_to_the_service_of_a_server_function_that_reads_its_body_run_by_a_handler_of_the_application {
+            let entry = Entry::ServiceOfAFunctionReadingItsBody;
+            to is_answered_with_the_panic_response_and_the_next_request_is_answered {
+                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+            }
+            when the_payload_panics_after_a_piece {
+                let panic = Panic::AfterAPiece;
+                to is_answered_with_the_panic_response_and_the_next_request_is_answered {
+                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+                }
+            }
+            when the_payload_panics_in_its_drop {
+                let panic = Panic::InItsDrop;
+                to is_answered_with_the_panic_response_and_the_next_request_is_answered {
+                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+                }
+            }
+            when the_request_declares_a_length_beyond_the_payload_limit {
+                let length = Length::DeclaredBeyond;
+                let panic = Panic::InItsDrop;
+                to is_answered_with_the_panic_response_and_the_next_request_is_answered {
+                    equal(Answered { own: Answer::Status(418), next: Answer::Status(413), reports: vec![Boundary::Service], calls: 1 })
                 }
             }
         }

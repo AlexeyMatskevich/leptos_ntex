@@ -479,8 +479,8 @@ where
 }
 
 /// The outermost service of a server function, which
-/// [`chain`](super::registry::chain) puts around the function and its
-/// middleware.
+/// [`dispatched`](super::registry::dispatched) puts around the function and
+/// its middleware.
 ///
 /// A request that does not carry its connection, or that is marked
 /// [`Deferred`] by an [`Upgrading`] whose service runs this one, runs through

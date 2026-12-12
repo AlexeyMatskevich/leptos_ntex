@@ -427,6 +427,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the client ended its stream right after it. With 0.8.0, on ntex-io
   =3.13.1, both watermarks were 16360 bytes, and that client received no
   Close frame.
+- Answer with `413`, in the service that `get_server_fn_service` returns,
+  before the middleware of the function is evaluated, a request whose
+  `Content-Length` the routes of server functions refuse, as the rustdoc of
+  `LeptosServerFnConfig::payload_limit` gives. In 0.8.0, the service handed
+  such a request to the middleware and to the function.
 - Refuse with `StaticStorageError::PolicyNotInstalled` a publication under a
   policy that finds `.leptos-static-policy.lock` empty, or absent from a site
   root whose directory has not been removed.

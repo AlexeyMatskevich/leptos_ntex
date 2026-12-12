@@ -9,8 +9,8 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "    chain: AppHeld<Option<BoxedService<NtexRequest, NtexServerResponse>>>,\n"
-replace = "    chain: Option<BoxedService<NtexRequest, NtexServerResponse>>,\n"
+find = "    chain: AppHeld<Option<Dispatched>>,\n"
+replace = "    chain: Option<Dispatched>,\n"
 
 [[edit]]
 file = "src/server_fn/registry.rs"

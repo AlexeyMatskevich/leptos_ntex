@@ -6,4 +6,4 @@ fails = ["expect_each_start_of_the_surface::to_installs_the_executor_of_the_adap
 [[edit]]
 file = "src/leptos_routes.rs"
 find = "        let functions = server_fn_paths()\n"
-replace = "        let functions = server_fn_paths()\n            .inspect(|(path, method)| drop(crate::server_fn::registry::lookup_server_fn(path, method).map(crate::server_fn::registry::dispatched)))\n"
+replace = "        let functions = server_fn_paths()\n            .inspect(|(path, method)| drop(crate::server_fn::registry::lookup_server_fn(path, method).map(|server_fn| server_fn.middleware())))\n"

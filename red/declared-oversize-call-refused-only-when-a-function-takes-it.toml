@@ -10,16 +10,18 @@ fails = [
 [[edit]]
 file = "src/server_fn/handlers.rs"
 find = """
-    if content_length_exceeds(req, limit) {
-        return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
-    }
+    let within = match WithinLimit::of(req) {
+        Ok(within) => within,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
     let path = key.path(req);
     if let Some(server_fn) = lookup_server_fn(path, req.method()) {
 """
 replace = """
     let path = key.path(req);
     if let Some(server_fn) = lookup_server_fn(path, req.method()) {
-        if content_length_exceeds(req, limit) {
-            return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
-        }
+        let within = match WithinLimit::of(req) {
+            Ok(within) => within,
+            Err(refusal) => return Reply::refused(refusal, None),
+        };
 """
