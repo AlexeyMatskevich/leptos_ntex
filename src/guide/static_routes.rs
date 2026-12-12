@@ -25,8 +25,8 @@
 //! [`file_and_error_handler`], [`file_and_error_handler_with_context`], static
 //! routes, [`StaticRoutePolicy::open`], [`try_generate`] and the generation and
 //! publication of a static page use, in one process, one directory for a
-//! `site_root`, as long as one of them holds it. In the path of a `site_root`, a
-//! `..` after a name that does not exist takes that name back, so
+//! `site_root`, as long as one of them holds it. For them, a `..` in the path
+//! of a `site_root` after a name that does not exist takes that name back, so
 //! `site/missing/..` names `site` and `site/missing` is not made. The handlers
 //! and static routes hold it from their first read of a file or a stored page, a
 //! runtime that started generating into it from that start, a generation and an
