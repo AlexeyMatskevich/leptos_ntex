@@ -52,13 +52,20 @@ pub struct LeptosServerFnConfig {
     /// or of the path of a server function among the routes of
     /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
     /// answers a request that reaches it with `413`, before the server
-    /// function runs, when its `Content-Length` declares more than this limit
-    /// or has a value that is not text that `u64::from_str` reads. The HTTP/1
-    /// service of ntex 4.8 answers a request whose `Content-Length` is not a
-    /// number of decimal digits within the range of `u64` with `400` before
-    /// any route runs; its HTTP/2 service passes a request without a body
-    /// whose `content-length` is empty on to the route. Buffered and
-    /// streaming input also fail when
+    /// function runs, when the first value of its `Content-Length` declares
+    /// more than this limit or is not text that `u64::from_str` reads. The
+    /// HTTP/1 service of ntex 4.8 answers a request whose `Content-Length` is
+    /// not a number of decimal digits within the range of `u64` with `400`
+    /// before any route runs. ntex-h2 4.5, with which the HTTP/2 service of
+    /// ntex 4.8 serves a connection, checks the first `content-length` value
+    /// of a request whose header block it accepts as the start of a stream,
+    /// and resets the stream with `RST_STREAM` and `PROTOCOL_ERROR` before any
+    /// route runs, so the client receives no status, when that value is not
+    /// at most 19 decimal digits, or when its digits give a number other than
+    /// zero and the `HEADERS` frame that opens the request has the
+    /// `END_STREAM` flag; it passes a request whose `HEADERS` frame has that
+    /// flag and whose first `content-length` value is empty on to the route.
+    /// Buffered and streaming input also fail when
     /// the accumulated bytes exceed the limit. The dispatcher returns `413`
     /// if it observes that failure before returning the response.
     ///

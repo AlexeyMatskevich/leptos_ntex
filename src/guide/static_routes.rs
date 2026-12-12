@@ -24,16 +24,21 @@
 //!
 //! [`file_and_error_handler`], [`file_and_error_handler_with_context`], static
 //! routes, [`StaticRoutePolicy::open`], [`try_generate`] and the generation and
-//! publication of a static page use one directory for a `site_root`, as long as
-//! one of them holds it: the directory that the path named when one of them first
-//! used it, where a `..` after a name that does not exist takes that name back,
-//! so `site/missing/..` names `site` and `site/missing` is not made. The handlers
+//! publication of a static page use, in one process, one directory for a
+//! `site_root`, as long as one of them holds it. In the path of a `site_root`, a
+//! `..` after a name that does not exist takes that name back, so
+//! `site/missing/..` names `site` and `site/missing` is not made. The handlers
 //! and static routes hold it from their first read of a file or a stored page, a
 //! runtime that started generating into it from that start, a generation and an
 //! installation of a policy while they run, and a policy while the policy lives.
-//! When first uses of a `site_root` run at the same time while the path comes to
-//! name another directory, the directory that all of them then use is one of
-//! those that the path named meanwhile.
+//! Another process takes the directory at its own first use, so processes that
+//! first use a path before and after it comes to name another directory can use
+//! different directories. First uses of a `site_root` that run at the same time
+//! in one process and get a directory get one directory, as long as one of them
+//! holds it. A first use resolves the path and opens the directory in separate
+//! steps; when the path comes to name another directory between them, or a
+//! directory or a link on the resolved path is replaced, the directory that it
+//! opens can be one that the path never named.
 //! [`site_pkg_dir_service`] opens the
 //! directory that `site_pkg_dir` names from `site_root` when it first reads a
 //! file. The
@@ -90,10 +95,12 @@
 //! with a missing or unrepresentable target is damaged metadata, even when its own
 //! filename is short. Regeneration can replace a damaged final metadata entry,
 //! including an empty directory at the name of the record, but not a directory
-//! there that holds an entry: the publication of the page then fails, with a
-//! policy and without one, and a request for the page is answered as the
-//! paragraph below about a publication that fails says, not with the saved
-//! HTML. An unusable metadata directory,
+//! there that holds an entry: a publication of the page then fails, with a
+//! policy and without one. A request for the page whose render has a status
+//! that is not 4xx or 5xx is then answered as the paragraph below about a
+//! publication that fails says, not with the saved HTML; a render whose status
+//! is 4xx or 5xx is not published, and its request is answered with the page
+//! that it rendered, with that status. An unusable metadata directory,
 //! including an ordinary file at that name, cannot be published into and is
 //! never removed or replaced by the adapter. A metadata
 //! symlink to a regular file or a metadata-directory symlink to a directory is

@@ -132,8 +132,12 @@
 //!   [`handle_server_fns_with_context`] and by the route of a server
 //!   function that [`LeptosRoutes`], [`leptos_routes_service`],
 //!   [`leptos_routes_service_with_context`] or [`register_leptos_routes`]
-//!   registers: the function and the `additional_context` of the route have
-//!   [`Request`] and [`ResponseOptions`].
+//!   registers: the `additional_context` of the route, the `Service::run` of
+//!   each middleware of the function and the function have [`Request`] and
+//!   [`ResponseOptions`]. The `#[middleware]` expressions of the function and
+//!   the `Layer::layer` of each middleware, which the route runs for each
+//!   request that it dispatches to the function, run before the adapter
+//!   provides these, without a current reactive Owner, and have no context.
 //!
 //! [`RequestScope`]: crate::RequestScope
 //! [`RequestRuntime`]: crate::RequestRuntime
