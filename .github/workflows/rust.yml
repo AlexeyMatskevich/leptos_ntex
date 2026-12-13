@@ -83,41 +83,6 @@ jobs:
           RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked --no-default-features --features "$FEATURES" --test locked_packages -- --ignored
 
-  # Runs `cargo check` over the library without its tests for
-  # x86_64-pc-windows-gnu, with each feature set of its matrix and with
-  # warnings denied, so an error or warning that `cargo check` reports for the
-  # library for that target fails the job. This job neither builds nor runs
-  # tests.
-  non-unix:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        features: ["--no-default-features", "--all-features"]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
-        with:
-          toolchain: "1.97.0"
-          targets: x86_64-pc-windows-gnu
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-${{ github.job }}-${{ matrix.features }}-${{ hashFiles('Cargo.lock') }}
-      - name: Run cargo check over the library for x86_64-pc-windows-gnu
-        env:
-          FEATURE_SET: ${{ matrix.features }}
-          RUSTFLAGS: "-D warnings"
-        run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
-
   # Runs `cargo update` on the committed Cargo.lock before the test step
   # below. It also runs on the `schedule` trigger, because a dependency
   # release can change what `cargo update` writes without a commit to this

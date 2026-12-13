@@ -246,12 +246,8 @@ The default has no automatic disk quota or eviction. The page
 [`guide::static_routes`](https://docs.rs/leptos-ntex-unofficial/latest/leptos_ntex_unofficial/guide/static_routes/index.html)
 of the API docs is the reference for the rest.
 
-Outside Unix this crate is not supported: a workflow of this repository
-checks the library for one target, `x86_64-pc-windows-gnu`, by `cargo check`,
-without its tests, with no feature and with all features of this crate, and
-nothing checks what the crate does there. `cargo check` skips the final step of code generation, so it does not report an
-error that the compiler emits only during that step; no test is built or run
-for that target.
+Outside Unix this crate is not supported, and nothing in this repository
+checks it there.
 
 ## Runtime and context
 

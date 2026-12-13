@@ -1,9 +1,0 @@
-about = "job `consumer` also checks the library for x86_64-pc-windows-gnu"
-spec = "tests/source_claims.rs"
-target = "source_claims"
-fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
-
-[[edit]]
-file = ".github/workflows/rust.yml"
-find = "        run: cargo build\n"
-replace = "        run: cargo check --locked --target x86_64-pc-windows-gnu --lib\n"

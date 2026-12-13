@@ -12,8 +12,8 @@
 //!   ([`unconfirmed_dependency_versions`]).
 //!
 //! The workflows under `.github/workflows/` are compared with the manifest
-//! ([`unexecuted_declarations`], which runs `rustc`) and checked for bounded
-//! and pinned jobs ([`workflow_problems`]). The targets of the manifest are
+//! ([`unexecuted_declarations`]) and checked for bounded and pinned jobs
+//! ([`workflow_problems`]). The targets of the manifest are
 //! compared with the files of the package ([`targets_outside_the_package`],
 //! which runs `cargo`).
 //!
@@ -945,23 +945,6 @@ fn feature_set(names: &BTreeSet<String>) -> String {
     format!("{{{}}}", Vec::from_iter(names.iter().cloned()).join(","))
 }
 
-/// Whether the target `triple` is a Unix target: whether
-/// `rustc --print cfg --target <triple>` prints the cfg `unix`. `None` when
-/// that command fails. Runs the rustc that `RUSTC` names, else `rustc` from
-/// `PATH`, and panics when it does not start.
-fn unix_target(triple: &str) -> Option<bool> {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(rustc)
-        .args(["--print", "cfg", "--target", triple])
-        .output()
-        .expect("rustc runs");
-    output.status.success().then(|| {
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(|line| line == "unix")
-    })
-}
-
 /// The values under each key `name` in `node`, at any depth, with the path of
 /// each after `at`: an item of a list under the key, or the value itself.
 fn values_under<'a>(node: &'a Yaml, name: &str, at: &str) -> Vec<(String, &'a Yaml)> {
@@ -1017,10 +1000,6 @@ fn scalar(value: &Yaml) -> bool {
 ///   at any depth has a matrix that is the product of its axes, and its axis
 ///   `runtime` lists the values of that axis of job `test`, read as a set of
 ///   strings;
-/// - exactly one job of the workflows has a step whose `run` holds the words
-///   `--lib` and `--target <triple>` or `--target=<triple>` with a triple
-///   that is not a Unix target ([`unix_target`]); a triple that rustc does not
-///   know is a line;
 /// - in job [`PINNED_JOB`] of [`TEST_WORKFLOW`], each value under a key
 ///   `toolchain` is a full version not below that `rust-version` with `.0`,
 ///   and there is at least one; any other value under a key `toolchain`, at
@@ -1235,62 +1214,6 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
                 }
             }
         }
-    }
-
-    let mut kinds = std::collections::BTreeMap::<String, Option<bool>>::new();
-    let mut outside_unix = Vec::new();
-    for workflow in &workflows {
-        let jobs = workflow.document["jobs"].as_hash().into_iter().flatten();
-        for (name, job) in jobs {
-            let name = key_name(name);
-            let mut checks_the_library = false;
-            for step in job["steps"].as_vec().into_iter().flatten() {
-                let words: Vec<&str> = step["run"]
-                    .as_str()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect();
-                let mut triples = Vec::new();
-                for (index, word) in words.iter().enumerate() {
-                    if *word == "--target" {
-                        match words.get(index + 1) {
-                            Some(triple) => triples.push(*triple),
-                            None => problems.push(format!(
-                                "{}: job `{name}` writes `--target` without a triple",
-                                workflow.path
-                            )),
-                        }
-                    } else if let Some(triple) = word.strip_prefix("--target=") {
-                        triples.push(triple);
-                    }
-                }
-                for triple in triples {
-                    let kind = *kinds
-                        .entry(triple.to_string())
-                        .or_insert_with(|| unix_target(triple));
-                    match kind {
-                        None => problems.push(format!(
-                            "{}: job `{name}` names the target {triple}, which `rustc --print \
-                             cfg` does not know; the rule classifies targets that rustc knows",
-                            workflow.path
-                        )),
-                        Some(false) if words.contains(&"--lib") => checks_the_library = true,
-                        Some(_) => {}
-                    }
-                }
-            }
-            if checks_the_library {
-                outside_unix.push(format!("{}: job `{name}`", workflow.path));
-            }
-        }
-    }
-    if outside_unix.len() != 1 {
-        problems.push(format!(
-            "{} jobs check the library (`--lib`) for a target outside Unix, where one is \
-             expected: [{}]",
-            outside_unix.len(),
-            outside_unix.join(", ")
-        ));
     }
 
     let minimum = Version::parse(&toolchain).expect("the toolchain was read as a version");

@@ -602,10 +602,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to build a route.
 - Remove the compile errors of 0.8.0 on non-Unix targets. 0.8.0 called two
   Unix-only storage methods from portable code, so the crate did not compile
-  for Windows. CI now runs `cargo check` over the library for
-  `x86_64-pc-windows-gnu` with warnings denied; README, "Static routes and
-  deployment", says what that check does not report. Outside Unix the crate
-  is not supported, as that section says.
+  for Windows. Outside Unix the crate is not supported, as README, "Static
+  routes and deployment", says.
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which

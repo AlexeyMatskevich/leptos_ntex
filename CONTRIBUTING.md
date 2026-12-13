@@ -35,8 +35,7 @@ machine of which each of these holds:
 - The user is not root. Leaves take the permission to read, to write or to
   search from a file or a directory of a fixture and expect the refusal,
   which root does not get.
-- `mkfifo`, `sh`, `true`, `bash` and `git` are programs in `PATH`, and so is
-  `rustc` unless `RUSTC` names it.
+- `mkfifo`, `sh`, `true`, `bash` and `git` are programs in `PATH`.
 - The working tree is a git checkout: `tests/source_claims.rs` reads the
   files that git tracks.
 - The system temporary directory, which `TMPDIR` names when it is set, has a
@@ -45,9 +44,6 @@ machine of which each of these holds:
   keeps the permission bits of Unix, symbolic links, FIFOs, sockets and, on
   Linux, a name that is not UTF-8.
 - A port of `127.0.0.1` can be bound.
-
-For a target outside Unix, `README.md` says under "Static routes and
-deployment" what is checked.
 
 `cargo fmt --all -- --check` and
 `cargo fmt --manifest-path ci/consumer/Cargo.toml -- --check` are also expected
@@ -129,8 +125,7 @@ refer to that rustdoc.
 A platform, a runtime of ntex, a toolchain or a feature that `README.md`
 calls supported has a job of a workflow under `.github/workflows/` that runs
 the tests with it, and the README does not call a value without such a job
-supported. Of a value for which a job only runs `cargo check`, the README
-says that. A change that makes the README name such a value adds the job, or
+supported. A change that makes the README name such a value adds the job, or
 the value to the matrix of a job, in the same change.
 
 Comments and rustdoc:
