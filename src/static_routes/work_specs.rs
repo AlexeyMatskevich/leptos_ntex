@@ -1,4 +1,6 @@
-use super::render_fixture::{StoppedRender, render_case, stopped_render, until_stopped};
+use super::render_fixture::{
+    RenderStop, StoppedRender, render_case, stopped_render, until_stopped,
+};
 use super::report_specs::AtRead;
 use super::*;
 use crate::{LeptosRoutes, tests::support};
@@ -633,60 +635,254 @@ async fn startup_with_an_early_refresh(renders: u64) -> Result<EarlyRefresh, Str
     })
 }
 
-/// A listing composed by hand and a generator built separately share the
-/// process runtime, so binding the policy on either side governs both.
-async fn hand_composed(bind_generator: bool) -> (Vec<StatusCode>, usize) {
+/// The side of a pair composed by hand through which the policy is bound.
+#[derive(Clone, Copy)]
+enum BoundThrough {
+    /// `StaticRoutePolicy::configure_generator` of the generator.
+    TheGenerator,
+    /// `StaticRoutePolicy::configure_routes` of the listing.
+    TheListing,
+}
+
+/// When the request for the page of a pair composed by hand comes.
+#[derive(Clone, Copy)]
+enum RequestComes {
+    /// While the startup render of the page stands at its suspension.
+    DuringTheStartupRender,
+    /// After `try_generate` returned.
+    AfterTheGeneration,
+}
+
+/// The application of [`hand_composed`]: one static route, `/pages/one`,
+/// whose view counts its render in `renders`, tells `second` at the second
+/// one, and suspends until `stop` lets it pass.
+fn hand_composed_shell(
+    renders: Arc<AtomicUsize>,
+    second: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    stop: RenderStop,
+) -> impl IntoView {
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/pages/one") ssr=SsrMode::Static(StaticRoute::new())
+                view=move || {
+                    if renders.fetch_add(1, Ordering::SeqCst) == 1
+                        && let Some(second) = second.lock().unwrap().take()
+                    {
+                        let _ = second.send(());
+                    }
+                    let stopped = stop.first();
+                    Suspend::new(async move {
+                        stopped.await;
+                        "hand composed page"
+                    })
+                }/>
+        </Routes></Router>
+    }
+}
+
+/// What ended the wait for the request while the startup render of the page
+/// stood at its suspension.
+#[derive(Debug, PartialEq)]
+enum WhileSuspended {
+    /// The request joined the work of the startup render.
+    Joined,
+    /// The request was answered.
+    Answered,
+    /// The page was rendered a second time.
+    RenderedAgain,
+}
+
+/// What [`hand_composed`] observes.
+#[derive(Debug, PartialEq)]
+struct HandComposed {
+    /// The pages that `try_generate` completed.
+    completed: usize,
+    /// The renders of the page when `try_generate` returned.
+    rendered_by_the_generation: usize,
+    /// What ended the wait for a request that came during the startup
+    /// render; `None` for a request that came after the generation.
+    while_suspended: Option<WhileSuspended>,
+    /// The status of the answer to the request.
+    status: StatusCode,
+    /// Whether the body of the answer holds the page of the view.
+    page: bool,
+    /// The renders of the page when the request was answered.
+    renders: usize,
+}
+
+/// A generator built by `StaticRouteGenerator::new` from the route list of
+/// [`hand_composed_shell`] and a listing of `/pages/one` built by
+/// `NtexRouteListing::new`, under a policy of one render bound through
+/// `bound`. `try_generate` runs, and a request for the page comes as `comes`
+/// says.
+///
+/// The listing is built on another thread than the generator, since one
+/// runtime serves the whole process; a pair built on one thread is covered
+/// by that.
+async fn hand_composed(bound: BoundThrough, comes: RequestComes) -> HandComposed {
+    use futures::future::{Either, select};
+    use support::runtime::within;
     let root = crate::tests::support::root::TempRoot::new("static_policy_hand_composed");
     let renders = Arc::new(AtomicUsize::new(0));
-    let signals = Arc::new(Signals::default());
-    let _close = CloseSubscriptions(signals.clone());
+    let (second, rendered_again) = oneshot::channel();
+    let second = Arc::new(Mutex::new(Some(second)));
+    let (stop, StoppedRender { started, release }) = stopped_render();
     let policy = StaticRoutePolicy::open(
         &*root,
         StaticStorageLimits::new(),
-        StaticWorkLimits::new().with_renders(1),
+        StaticWorkLimits::new().with_renders(1).with_waiters(2),
     )
     .await
     .unwrap();
     let app_fn = {
         let renders = renders.clone();
-        let signals = signals.clone();
-        move || shell(renders.clone(), signals.clone(), false, false)
+        move || hand_composed_shell(renders.clone(), second.clone(), stop.clone())
     };
-    let routes = vec![crate::NtexRouteListing::new(
-        "/pages/{tail}*".to_owned(),
-        SsrMode::Static(StaticRoute::new()),
-        [leptos_router::Method::Get],
-        vec![],
-    )];
-    let generator = StaticRouteGenerator::new(&RouteList::new(), app_fn.clone(), || {});
-    if bind_generator {
-        policy.configure_generator(&generator).unwrap();
-    } else {
-        policy.configure_routes(&routes).unwrap();
+    let routes = crate::routes::walk_gate::exclusive(|| {
+        let _restore = crate::owner::RestoreOwner::capture();
+        Owner::new_root(None)
+            .with(|| {
+                provide_context(leptos_router::location::RequestUrl::new(""));
+                provide_context(crate::ResponseOptions::default());
+                provide_context(leptos_meta::ServerMetaContext::new().0);
+                RouteList::generate(&app_fn)
+            })
+            .expect("the app has a route")
+    });
+    let generator = StaticRouteGenerator::new(&routes, app_fn.clone(), || {});
+    let listings = std::thread::spawn(|| {
+        vec![crate::NtexRouteListing::new(
+            "/pages/one".to_owned(),
+            SsrMode::Static(StaticRoute::new()),
+            [leptos_router::Method::Get],
+            vec![],
+        )]
+    })
+    .join()
+    .expect("the listing is built");
+    match bound {
+        BoundThrough::TheGenerator => policy.configure_generator(&generator),
+        BoundThrough::TheListing => policy.configure_routes(&listings),
     }
+    .unwrap();
+    let runtime = generator.1.clone();
     let app = test::init_service(
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
-            .leptos_routes(routes, app_fn),
+            .leptos_routes(listings, app_fn),
     )
     .await;
-    let mut statuses = Vec::new();
-    for path in ["/pages/one", "/pages/one"] {
+    let mut request = Box::pin(async {
         let response =
-            test::call_service(&app, test::TestRequest::with_uri(path).to_request()).await;
-        statuses.push(response.status());
-        let _ = test::read_body(response).await;
+            test::call_service(&app, test::TestRequest::with_uri("/pages/one").to_request()).await;
+        let status = response.status();
+        let body = test::read_body(response).await;
+        let page = String::from_utf8_lossy(&body).contains("hand composed page");
+        (status, page, renders.load(Ordering::SeqCst))
+    });
+    let options = options(&root);
+    let mut generate = Box::pin(generator.try_generate(&options));
+    let (while_suspended, answer) = match comes {
+        RequestComes::AfterTheGeneration => {
+            drop(release);
+            (None, None)
+        }
+        RequestComes::DuringTheStartupRender => {
+            until_stopped(
+                "the startup render of the page reaches its suspension",
+                &mut generate,
+                started,
+            )
+            .await;
+            let canonical_root = root.canonicalize().unwrap();
+            // The runtime is shared with the other leaves of the process, so
+            // only the works below this root count.
+            let joined =
+                std::pin::pin!(runtime.until(|works| works.below(&canonical_root).a_work_holds(2)));
+            let first = within(
+                "the request joins the startup render, renders the page or is answered",
+                select(request.as_mut(), select(joined, rendered_again)),
+            )
+            .await;
+            drop(release);
+            match first {
+                Either::Left((answer, _)) => (Some(WhileSuspended::Answered), Some(answer)),
+                Either::Right((Either::Left(_), _)) => (Some(WhileSuspended::Joined), None),
+                Either::Right((Either::Right(_), _)) => (Some(WhileSuspended::RenderedAgain), None),
+            }
+        }
+    };
+    let completed = generated(within("try_generate returns", generate).await).completed;
+    let rendered_by_the_generation = renders.load(Ordering::SeqCst);
+    let (status, page, renders) = match answer {
+        Some(answer) => answer,
+        None => within("the request is answered", request).await,
+    };
+    HandComposed {
+        completed,
+        rendered_by_the_generation,
+        while_suspended,
+        status,
+        page,
+        renders,
     }
-    (statuses, renders.load(Ordering::SeqCst))
 }
 
 lets_expect! {
-    expect(run(move || hand_composed(bind_generator))) as hand_composed_managed_listing {
-        let bind_generator = true;
-        to publishes_under_the_policy_bound_through_the_generator { equal((vec![StatusCode::OK; 2], 1)) }
+    // For the application author who composes a generator and a listing of
+    // one page by hand: the startup generation and a request share one
+    // render of the page.
+    expect(run(move || hand_composed(bound, comes))) as hand_composed_managed_listing {
+        let bound = BoundThrough::TheGenerator;
+        let comes = RequestComes::DuringTheStartupRender;
+        to renders_the_page_once_for_the_generation_and_the_request {
+            equal(HandComposed {
+                completed: 1,
+                rendered_by_the_generation: 1,
+                while_suspended: Some(WhileSuspended::Joined),
+                status: StatusCode::OK,
+                page: true,
+                renders: 1,
+            })
+        }
+        when the_request_comes_after_the_generation_returned {
+            let comes = RequestComes::AfterTheGeneration;
+            to serves_the_generated_page_without_rendering_it_again {
+                equal(HandComposed {
+                    completed: 1,
+                    rendered_by_the_generation: 1,
+                    while_suspended: None,
+                    status: StatusCode::OK,
+                    page: true,
+                    renders: 1,
+                })
+            }
+        }
         when the_policy_is_bound_through_the_listing {
-            let bind_generator = false;
-            to publishes_under_the_policy { equal((vec![StatusCode::OK; 2], 1)) }
+            let bound = BoundThrough::TheListing;
+            to renders_the_page_once_for_the_generation_and_the_request {
+                equal(HandComposed {
+                    completed: 1,
+                    rendered_by_the_generation: 1,
+                    while_suspended: Some(WhileSuspended::Joined),
+                    status: StatusCode::OK,
+                    page: true,
+                    renders: 1,
+                })
+            }
+            when the_request_comes_after_the_generation_returned {
+                let comes = RequestComes::AfterTheGeneration;
+                to serves_the_generated_page_without_rendering_it_again {
+                    equal(HandComposed {
+                        completed: 1,
+                        rendered_by_the_generation: 1,
+                        while_suspended: None,
+                        status: StatusCode::OK,
+                        page: true,
+                        renders: 1,
+                    })
+                }
+            }
         }
     }
 }

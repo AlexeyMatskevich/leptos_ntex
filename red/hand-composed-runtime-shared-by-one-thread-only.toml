@@ -1,0 +1,22 @@
+about = "StaticRuntime::shared gives each thread a runtime of its own, so a listing built on another thread than its generator does not share the runtime of the generator"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_hand_composed_managed_listing::to_renders_the_page_once_for_the_generation_and_the_request",
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_policy_is_bound_through_the_listing::to_renders_the_page_once_for_the_generation_and_the_request",
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_policy_is_bound_through_the_listing::when_the_request_comes_after_the_generation_returned::to_serves_the_generated_page_without_rendering_it_again",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+        static SHARED: std::sync::LazyLock<Arc<StaticRuntime>> =
+            std::sync::LazyLock::new(Arc::default);
+        SHARED.clone()
+"""
+replace = """
+        thread_local! {
+            static SHARED: Arc<StaticRuntime> = Arc::default();
+        }
+        SHARED.with(Clone::clone)
+"""

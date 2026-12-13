@@ -1,0 +1,45 @@
+about = "the rule of the form redirect is applied to the Location that redirect() of the function sets, after the response of the chain is settled, so an absolute URL of the origin becomes its path, a path loses an empty query and a URL of another origin is dropped"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_a_path_that_ends_with_an_empty_query::to_sends_the_browser_to_the_target_as_given",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_a_path_that_ends_with_an_empty_query::when_the_function_fails::to_sends_the_browser_to_the_target_as_given_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_a_path_that_ends_with_an_empty_query::when_a_middleware_redirects_the_response_of_the_function::to_sends_the_browser_to_the_target_of_the_function_as_given",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_a_path_that_ends_with_an_empty_query::when_a_middleware_redirects_the_response_of_the_function::when_the_function_fails::to_sends_the_browser_to_the_target_of_the_function_as_given_with_its_error",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_an_absolute_url_of_the_origin::to_sends_the_browser_to_the_target_as_given",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_an_absolute_url_of_the_origin::when_the_function_fails::to_sends_the_browser_to_the_target_as_given_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_an_absolute_url_of_the_origin::when_a_middleware_redirects_the_response_of_the_function::to_sends_the_browser_to_the_target_of_the_function_as_given",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_an_absolute_url_of_the_origin::when_a_middleware_redirects_the_response_of_the_function::when_the_function_fails::to_sends_the_browser_to_the_target_of_the_function_as_given_with_its_error",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_of_another_origin::to_sends_the_browser_to_the_other_origin",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_of_another_origin::when_the_function_fails::to_sends_the_browser_to_the_other_origin_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_of_another_origin::when_a_middleware_redirects_the_response_of_the_function::to_sends_the_browser_to_the_other_origin_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_is_of_another_origin::when_a_middleware_redirects_the_response_of_the_function::when_the_function_fails::to_sends_the_browser_to_the_other_origin_of_the_function_with_its_error",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_names_another_origin_without_a_scheme::to_sends_the_browser_to_the_other_origin",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_names_another_origin_without_a_scheme::when_the_function_fails::to_sends_the_browser_to_the_other_origin_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_names_another_origin_without_a_scheme::when_a_middleware_redirects_the_response_of_the_function::to_sends_the_browser_to_the_other_origin_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_whose_function_calls_redirect::when_the_target_names_another_origin_without_a_scheme::when_a_middleware_redirects_the_response_of_the_function::when_the_function_fails::to_sends_the_browser_to_the_other_origin_of_the_function_with_its_error",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "                (Tail::Chain, Ok(output)) => Reply::server_fn(output, Some(parts)),\n"
+replace = """
+                (Tail::Chain, Ok(output)) => {
+                    let mut parts = parts;
+                    if output.selected_by().len() == 2
+                        && let Some(value) = parts.headers.get(header::LOCATION).cloned()
+                    {
+                        let origin = Origin::of(&handshake_request);
+                        match same_origin_location(origin.as_ref(), &value) {
+                            Some(target) => {
+                                parts.headers.insert(header::LOCATION, without_an_empty_query(target));
+                            }
+                            None => {
+                                parts.headers.remove(header::LOCATION);
+                                parts.status = None;
+                            }
+                        }
+                    }
+                    Reply::server_fn(output, Some(parts))
+                }
+"""

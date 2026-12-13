@@ -1,0 +1,13 @@
+about = "NtexRouteListing::new gives the listing a runtime of its own instead of the runtime that hand-composed listings and generators share"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_hand_composed_managed_listing::to_renders_the_page_once_for_the_generation_and_the_request",
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_policy_is_bound_through_the_listing::to_renders_the_page_once_for_the_generation_and_the_request",
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_policy_is_bound_through_the_listing::when_the_request_comes_after_the_generation_returned::to_serves_the_generated_page_without_rendering_it_again",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            crate::static_routes::StaticRuntime::shared(),\n"
+replace = "            std::sync::Arc::new(crate::static_routes::StaticRuntime::default()),\n"

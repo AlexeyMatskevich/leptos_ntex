@@ -374,6 +374,125 @@ async fn redirected_response() -> Result<String, ServerFnError> {
     Ok("ran".into())
 }
 
+/// A server-function middleware that, once the service it wraps has answered,
+/// calls `Res::redirect` with [`IDENTITY_PROVIDER`] on the response and adds
+/// `x-layer: redirects` to it.
+struct RedirectsAfterTheFunction;
+struct RedirectingAfterTheFunction(
+    server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+);
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse>
+    for RedirectingAfterTheFunction
+{
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        use server_fn::response::Res;
+        let answer = self.0.run(req);
+        Box::pin(async move {
+            let mut response = answer.await;
+            response.redirect(IDENTITY_PROVIDER);
+            response.with_mut(|native| {
+                native.headers_mut().append(
+                    header::HeaderName::from_static("x-layer"),
+                    header::HeaderValue::from_static("redirects"),
+                )
+            });
+            response
+        })
+    }
+}
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for RedirectsAfterTheFunction {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, RedirectingAfterTheFunction(inner))
+    }
+}
+
+/// The body of [`RedirectsTo`] and [`RedirectsToBehindALayer`]: calls
+/// `redirect` with `target`, then fails when `fails` says so.
+fn redirect_and_answer(target: &str, fails: bool) -> Result<String, ServerFnError> {
+    crate::redirect(target);
+    if fails {
+        Err(ServerFnError::new("boom"))
+    } else {
+        Ok("done".to_owned())
+    }
+}
+
+#[server(name = RedirectsTo, prefix = "/api", endpoint = "redirects_to", server = crate::NtexServerFnBackend)]
+async fn redirects_to(target: String, fails: bool) -> Result<String, ServerFnError> {
+    redirect_and_answer(&target, fails)
+}
+
+#[server(name = RedirectsToBehindALayer, prefix = "/api", endpoint = "redirects_to_behind_a_layer", server = crate::NtexServerFnBackend)]
+#[middleware(RedirectsAfterTheFunction)]
+async fn redirects_to_behind_a_layer(target: String, fails: bool) -> Result<String, ServerFnError> {
+    redirect_and_answer(&target, fails)
+}
+
+/// The body of [`RedirectsTo`] and [`RedirectsToBehindALayer`] that succeed.
+const DONE: &str = "\"done\"";
+/// The body of [`RedirectsTo`] and [`RedirectsToBehindALayer`] that fail.
+const BOOM: &str = "ServerError|boom";
+
+/// A form post of `http://example.test:8080/form` (`accept: text/html` and
+/// that `referer`) to the function that calls `redirect` with `target` and
+/// fails when `fails` says so: [`RedirectsToBehindALayer`] when `layered`,
+/// otherwise [`RedirectsTo`].
+fn redirecting_form_post(target: &str, fails: bool, layered: bool) -> RequestSpec {
+    let uri = if layered {
+        RedirectsToBehindALayer::PATH
+    } else {
+        RedirectsTo::PATH
+    };
+    RequestSpec {
+        uri: uri.into(),
+        body: url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("target", target)
+            .append_pair("fails", if fails { "true" } else { "false" })
+            .finish(),
+        accept: vec!["text/html"],
+        referer: Some("http://example.test:8080/form"),
+        ..Default::default()
+    }
+}
+
+/// On every mount: a `302` whose one `Location` line is `location`, whose
+/// field of a server-function error is `error_of`, whose `x-layer` lines are
+/// `layers`, and whose body is `body`.
+fn redirect_on_every_mount(
+    location: &'static str,
+    error_of: Option<&'static str>,
+    layers: &'static [&'static str],
+    body: &'static str,
+) -> impl Fn(&Vec<(Mount, Snapshot)>) -> AssertionResult {
+    on_every_mount(move |response| {
+        let failures = [
+            have_status(302)(response),
+            have_header("location", Some(location))(response),
+            have_header(server_fn::error::SERVER_FN_ERROR_HEADER, error_of)(response),
+            have_header_lines("x-layer", layers)(response),
+            have_body(body)(response),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .flat_map(|error| error.message)
+        .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(failures))
+        }
+    })
+}
+
 /// A request to the function whose middleware answers as `answer`: a form
 /// post of the page `form` (`accept: text/html` and that `referer`), or,
 /// without `form`, a request for JSON.
@@ -2461,6 +2580,95 @@ lets_expect! {
                 when the_service_is_run_by_the_applications_own_handler {
                     let registration = Registration::OwnHandler;
                     to keep_its_location { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)) }
+                }
+            }
+        }
+    }
+    // For the browser that posts a form to a function that calls
+    // `redirect`: it is sent where the function said, as given, with the
+    // body of the function. The targets take one outcome each of the rule of
+    // "Form redirect", which `redirect` is not under: a path that it keeps,
+    // a path whose empty query it cuts, an absolute URL of the origin that it
+    // turns into a path, and a URL of another origin, with and without a
+    // scheme, that it drops.
+    expect(support::runtime::run(move || on_every_mount_answer(redirecting_form_post(target, fails, layered)))) as a_form_post_whose_function_calls_redirect {
+        let target = "/about";
+        let fails = false;
+        let layered = false;
+        to sends_the_browser_to_the_target { redirect_on_every_mount("/about", None, &[], DONE) }
+        when the_function_fails {
+            let fails = true;
+            to sends_the_browser_to_the_target_with_the_error_of_the_function { redirect_on_every_mount("/about", Some(RedirectsTo::PATH), &[], BOOM) }
+        }
+        when a_middleware_redirects_the_response_of_the_function {
+            let layered = true;
+            to sends_the_browser_to_the_target_of_the_function { redirect_on_every_mount("/about", None, &["redirects"], DONE) }
+            when the_function_fails {
+                let fails = true;
+                to sends_the_browser_to_the_target_of_the_function_with_its_error { redirect_on_every_mount("/about", Some(RedirectsToBehindALayer::PATH), &["redirects"], BOOM) }
+            }
+        }
+        when the_target_is_a_path_that_ends_with_an_empty_query {
+            let target = "/about?";
+            to sends_the_browser_to_the_target_as_given { redirect_on_every_mount("/about?", None, &[], DONE) }
+            when the_function_fails {
+                let fails = true;
+                to sends_the_browser_to_the_target_as_given_with_the_error_of_the_function { redirect_on_every_mount("/about?", Some(RedirectsTo::PATH), &[], BOOM) }
+            }
+            when a_middleware_redirects_the_response_of_the_function {
+                let layered = true;
+                to sends_the_browser_to_the_target_of_the_function_as_given { redirect_on_every_mount("/about?", None, &["redirects"], DONE) }
+                when the_function_fails {
+                    let fails = true;
+                    to sends_the_browser_to_the_target_of_the_function_as_given_with_its_error { redirect_on_every_mount("/about?", Some(RedirectsToBehindALayer::PATH), &["redirects"], BOOM) }
+                }
+            }
+        }
+        when the_target_is_an_absolute_url_of_the_origin {
+            let target = "http://example.test:8080/about";
+            to sends_the_browser_to_the_target_as_given { redirect_on_every_mount("http://example.test:8080/about", None, &[], DONE) }
+            when the_function_fails {
+                let fails = true;
+                to sends_the_browser_to_the_target_as_given_with_the_error_of_the_function { redirect_on_every_mount("http://example.test:8080/about", Some(RedirectsTo::PATH), &[], BOOM) }
+            }
+            when a_middleware_redirects_the_response_of_the_function {
+                let layered = true;
+                to sends_the_browser_to_the_target_of_the_function_as_given { redirect_on_every_mount("http://example.test:8080/about", None, &["redirects"], DONE) }
+                when the_function_fails {
+                    let fails = true;
+                    to sends_the_browser_to_the_target_of_the_function_as_given_with_its_error { redirect_on_every_mount("http://example.test:8080/about", Some(RedirectsToBehindALayer::PATH), &["redirects"], BOOM) }
+                }
+            }
+        }
+        when the_target_is_of_another_origin {
+            let target = "https://accounts.example/consent";
+            to sends_the_browser_to_the_other_origin { redirect_on_every_mount("https://accounts.example/consent", None, &[], DONE) }
+            when the_function_fails {
+                let fails = true;
+                to sends_the_browser_to_the_other_origin_with_the_error_of_the_function { redirect_on_every_mount("https://accounts.example/consent", Some(RedirectsTo::PATH), &[], BOOM) }
+            }
+            when a_middleware_redirects_the_response_of_the_function {
+                let layered = true;
+                to sends_the_browser_to_the_other_origin_of_the_function { redirect_on_every_mount("https://accounts.example/consent", None, &["redirects"], DONE) }
+                when the_function_fails {
+                    let fails = true;
+                    to sends_the_browser_to_the_other_origin_of_the_function_with_its_error { redirect_on_every_mount("https://accounts.example/consent", Some(RedirectsToBehindALayer::PATH), &["redirects"], BOOM) }
+                }
+            }
+        }
+        when the_target_names_another_origin_without_a_scheme {
+            let target = "//accounts.example/consent";
+            to sends_the_browser_to_the_other_origin { redirect_on_every_mount("//accounts.example/consent", None, &[], DONE) }
+            when the_function_fails {
+                let fails = true;
+                to sends_the_browser_to_the_other_origin_with_the_error_of_the_function { redirect_on_every_mount("//accounts.example/consent", Some(RedirectsTo::PATH), &[], BOOM) }
+            }
+            when a_middleware_redirects_the_response_of_the_function {
+                let layered = true;
+                to sends_the_browser_to_the_other_origin_of_the_function { redirect_on_every_mount("//accounts.example/consent", None, &["redirects"], DONE) }
+                when the_function_fails {
+                    let fails = true;
+                    to sends_the_browser_to_the_other_origin_of_the_function_with_its_error { redirect_on_every_mount("//accounts.example/consent", Some(RedirectsToBehindALayer::PATH), &["redirects"], BOOM) }
                 }
             }
         }

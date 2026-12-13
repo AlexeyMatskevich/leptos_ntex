@@ -1,0 +1,38 @@
+about = "try_generate counts a page as completed without waiting for its render"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_request_comes_after_the_generation_returned::to_serves_the_generated_page_without_rendering_it_again",
+    "static_routes::work_specs::expect_hand_composed_managed_listing::when_the_policy_is_bound_through_the_listing::when_the_request_comes_after_the_generation_returned::to_serves_the_generated_page_without_rendering_it_again",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+                                if matches!(start, GenerationStart::Started(Some(_))) {
+                                    match render.await {
+                                        Ok(_) => report.completed += 1,
+                                        Err(failure) => failures.push((path, failure.error)),
+                                    }
+                                } else {
+                                    initial.push(async move { (path, render.await) });
+                                }
+"""
+replace = """
+                                report.completed += 1;
+                                initial.push(async move { (path, render.await) });
+"""
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+                        for (path, result) in futures::future::join_all(initial).await {
+                            match result {
+                                Ok(_) => report.completed += 1,
+                                Err(failure) => failures.push((path, failure.error)),
+                            }
+                        }
+"""
+replace = """
+                        drop(initial);
+"""
