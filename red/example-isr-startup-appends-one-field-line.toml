@@ -1,0 +1,13 @@
+about = "the page of the isr_startup example appends only its first `x-isr-value` line, in each mode"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::to_serves_the_public_page",
+    "expect_the_isr_startup_example::when_the_site_is_prebuilt::to_renders_the_missing_page_on_demand",
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::to_serves_the_public_page",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = "                        response.append_header(header::HeaderName::from_static(\"x-isr-value\"), header::HeaderValue::from_static(\"public\"));\n"
+replace = ""

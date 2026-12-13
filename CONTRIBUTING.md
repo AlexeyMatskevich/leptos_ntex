@@ -55,7 +55,10 @@ separate from behavior changes when practical.
 
 ## Development Notes
 
-- `examples/basic.rs` is the smoke-test app for manual SSR checks:
+- `tests/examples.rs` runs each example from the `serve` function that its
+  `main` calls, in a child process, and reads its answers over TCP; it runs
+  neither the `main` of an example, which binds port 3000, nor the page of
+  `isr_startup` after a refresh. For manual checks in a browser:
   `cargo run --example basic`.
 - Prefer `register_leptos_routes` inside `App::configure` for examples and
   docs, and `leptos_routes_service` after the first service of an `App` and

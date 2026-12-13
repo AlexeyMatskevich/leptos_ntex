@@ -114,20 +114,23 @@ async fn current_user_name() -> Result<String, ServerFnError> {
 }
 
 fn main() -> std::io::Result<()> {
+    serve(std::net::TcpListener::bind(("127.0.0.1", 3000))?)
+}
+
+/// Serves the app on `listener`; `tests/examples.rs` runs it on a port of its own.
+pub fn serve(listener: std::net::TcpListener) -> std::io::Result<()> {
     ntex::rt::System::new(
         "leptos-ntex",
         leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
     )
-    .block_on(run())
-}
-
-async fn run() -> std::io::Result<()> {
-    web::server(async |_: &()| {
-        NtexApp::new()
-            .with_config(WebAppConfig::new().set_value(AuthState::demo()))
-            .route("/api/{tail}*", handle_server_fns())
+    .block_on(async move {
+        web::server(async |_: &()| {
+            NtexApp::new()
+                .with_config(WebAppConfig::new().set_value(AuthState::demo()))
+                .route("/api/{tail}*", handle_server_fns())
+        })
+        .listen(listener, SharedCfg::default())?
+        .run()
+        .await
     })
-    .bind(("127.0.0.1", 3000), SharedCfg::default())?
-    .run()
-    .await
 }

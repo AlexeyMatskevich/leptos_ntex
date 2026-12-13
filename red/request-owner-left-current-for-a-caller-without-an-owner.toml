@@ -1,0 +1,22 @@
+about = "a call of the adapter from a thread without an Owner leaves the Owner of the request current on that thread"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_after_pending_setup",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_lazy_body_is_polled::to_finds_no_value_after_headers",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_pending_setup_is_cancelled::to_finds_no_value_in_destructor",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_body_is_cancelled::to_finds_no_value_in_destructor",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_deferred_work_resumes::to_finds_no_value_in_deferred_poll",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_deferred_work_is_cancelled::to_finds_no_value_in_destructor",
+    "expect_server_output_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_stream_poll",
+    "expect_server_output_scope::when_caller_has_no_owner::when_request_context_is_absent::when_output_is_cancelled::to_finds_no_value_in_stream_destructor",
+    "expect_spawned_server_work::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_task",
+    "expect_detached_server_work::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_after_response_completion",
+    "expect_pending_server_dispatch::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_destructor",
+    "expect_static_generation_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_after_deferred_pending",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            previous.set();\n        } else if let Some(current) = Owner::current() {\n            current.unset();\n        }\n"
+replace = "            previous.set();\n        }\n"

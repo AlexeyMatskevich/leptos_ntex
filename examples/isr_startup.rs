@@ -92,95 +92,102 @@ async fn refresh(req: HttpRequest) -> HttpResponse {
 }
 
 fn main() -> std::io::Result<()> {
+    serve(
+        std::net::TcpListener::bind(("127.0.0.1", 3000))?,
+        std::env::args().skip(1).collect(),
+    )
+}
+
+/// Serves the app on `listener` as `arguments` say; `tests/examples.rs` runs it
+/// on a port of its own.
+pub fn serve(listener: std::net::TcpListener, arguments: Vec<String>) -> std::io::Result<()> {
     ntex::rt::System::new(
         "leptos-ntex",
         leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
     )
-    .block_on(run())
-}
-
-async fn run() -> std::io::Result<()> {
-    let mut site_root = None;
-    let mut prebuilt = false;
-    let mut bounded = false;
-    for argument in std::env::args().skip(1) {
-        if argument == "--prebuilt" {
-            prebuilt = true;
-        } else if argument == "--bounded" {
-            bounded = true;
-        } else if site_root.is_none() && !argument.starts_with('-') {
-            site_root = Some(argument);
-        } else {
+    .block_on(async move {
+        let mut site_root = None;
+        let mut prebuilt = false;
+        let mut bounded = false;
+        for argument in arguments {
+            if argument == "--prebuilt" {
+                prebuilt = true;
+            } else if argument == "--bounded" {
+                bounded = true;
+            } else if site_root.is_none() && !argument.starts_with('-') {
+                site_root = Some(argument);
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "usage: isr_startup [site-root] [--prebuilt | --bounded]",
+                ));
+            }
+        }
+        if prebuilt && bounded {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "usage: isr_startup [site-root] [--prebuilt | --bounded]",
+                "--bounded installs a writable policy; choose it or --prebuilt",
             ));
         }
-    }
-    if prebuilt && bounded {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "--bounded installs a writable policy; choose it or --prebuilt",
-        ));
-    }
-    let options = LeptosOptions::builder()
-        .output_name("isr_startup")
-        .site_root(site_root.unwrap_or_else(|| "target/isr-site".to_string()))
-        .build();
-    let page = PublicPage::default();
-    let app_fn = {
-        let page = page.clone();
-        move || shell(page.clone())
-    };
-    let (routes, generator) =
-        generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
-    if bounded {
-        let policy = StaticRoutePolicy::open(
-            &*options.site_root,
-            StaticStorageLimits::new()
-                .with_logical_file_bytes(1024 * 1024)
-                .with_namespace_entries(64),
-            StaticWorkLimits::new()
-                .with_renders(2)
-                .with_subscriptions(1)
-                .with_waiters(16),
-        )
-        .await
-        .map_err(std::io::Error::other)?;
-        policy
-            .configure_routes(&routes)
-            .map_err(std::io::Error::other)?;
-        policy
-            .configure_generator(&generator)
-            .map_err(std::io::Error::other)?;
-    }
-    if prebuilt {
-        drop(generator);
-    } else {
-        // Run on the serving process's ntex runtime on every startup. Persisted
-        // HTML and metadata do not contain this process's callback or Owner.
-        generator
-            .try_generate(&options)
+        let options = LeptosOptions::builder()
+            .output_name("isr_startup")
+            .site_root(site_root.unwrap_or_else(|| "target/isr-site".to_string()))
+            .build();
+        let page = PublicPage::default();
+        let app_fn = {
+            let page = page.clone();
+            move || shell(page.clone())
+        };
+        let (routes, generator) =
+            generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
+        if bounded {
+            let policy = StaticRoutePolicy::open(
+                &*options.site_root,
+                StaticStorageLimits::new()
+                    .with_logical_file_bytes(1024 * 1024)
+                    .with_namespace_entries(64),
+                StaticWorkLimits::new()
+                    .with_renders(2)
+                    .with_subscriptions(1)
+                    .with_waiters(16),
+            )
             .await
             .map_err(std::io::Error::other)?;
-    }
-    web::server(move |_: &()| {
-        let options = options.clone();
-        let routes = routes.clone();
-        let app_fn = app_fn.clone();
-        let page = page.clone();
-        async move {
-            App::new()
-                .with_config(WebAppConfig::new().set_value(options).set_value(page))
-                .configure(move |cfg| {
-                    if !prebuilt {
-                        cfg.route("/refresh", web::post().to(refresh));
-                    }
-                    register_leptos_routes(cfg, routes.clone(), app_fn.clone());
-                })
+            policy
+                .configure_routes(&routes)
+                .map_err(std::io::Error::other)?;
+            policy
+                .configure_generator(&generator)
+                .map_err(std::io::Error::other)?;
         }
+        if prebuilt {
+            drop(generator);
+        } else {
+            // Run on the serving process's ntex runtime on every startup. Persisted
+            // HTML and metadata do not contain this process's callback or Owner.
+            generator
+                .try_generate(&options)
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+        web::server(move |_: &()| {
+            let options = options.clone();
+            let routes = routes.clone();
+            let app_fn = app_fn.clone();
+            let page = page.clone();
+            async move {
+                App::new()
+                    .with_config(WebAppConfig::new().set_value(options).set_value(page))
+                    .configure(move |cfg| {
+                        if !prebuilt {
+                            cfg.route("/refresh", web::post().to(refresh));
+                        }
+                        register_leptos_routes(cfg, routes.clone(), app_fn.clone());
+                    })
+            }
+        })
+        .listen(listener, SharedCfg::default())?
+        .run()
+        .await
     })
-    .bind(("127.0.0.1", 3000), SharedCfg::default())?
-    .run()
-    .await
 }

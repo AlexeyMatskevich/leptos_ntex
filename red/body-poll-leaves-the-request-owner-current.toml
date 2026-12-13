@@ -1,0 +1,14 @@
+about = "a poll of the body of a response leaves the Owner of its request current on the thread"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_server_output_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_stream_poll",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_after_pending_setup",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_lazy_body_is_polled::to_finds_no_value_after_headers",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_deferred_work_resumes::to_finds_no_value_in_deferred_poll",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        match self.poll_in(|body| body.get_mut().poll_next_chunk(cx)) {\n            Ok(poll) => poll,\n            Err(cause) => Poll::Ready(Some(Err(Rc::new(cause)))),\n        }\n"
+replace = "        self.life.owner().expect(\"the life runs\").set();\n        self.inner.as_mut().expect(\"present while the life runs\").as_mut().get_mut().poll_next_chunk(cx)\n"

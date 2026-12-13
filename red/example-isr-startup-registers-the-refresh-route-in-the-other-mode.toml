@@ -1,0 +1,12 @@
+about = "the isr_startup example registers its refresh route only in the prebuilt mode, where no regeneration subscribes"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_a_refresh_is_posted::to_accepts_the_refresh",
+    "expect_the_isr_startup_example::when_the_site_is_prebuilt::when_a_refresh_is_posted::to_has_no_refresh_route",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = "if !prebuilt {"
+replace = "if prebuilt {"

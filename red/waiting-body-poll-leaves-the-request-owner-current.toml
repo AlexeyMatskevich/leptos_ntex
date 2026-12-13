@@ -1,0 +1,18 @@
+about = "a poll of the body of a response that waits leaves the Owner of its request current on the thread"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_server_output_scope::to_keeps_request_scope_in_stream_poll",
+    "expect_server_output_scope::when_caller_has_no_owner::to_keeps_request_scope_in_stream_poll",
+    "expect_server_output_scope::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_stream_poll",
+    "expect_server_output_scope::when_request_context_is_absent::to_does_not_inherit_caller_context_in_stream_poll",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_lazy_body_is_polled::to_keeps_request_context_after_headers",
+    "expect_ssr_request_scope::when_caller_has_no_owner::when_request_context_is_absent::when_lazy_body_is_polled::to_finds_no_value_after_headers",
+    "expect_ssr_request_scope::when_lazy_body_is_polled::to_keeps_request_context_after_headers",
+    "expect_ssr_request_scope::when_request_context_is_absent::when_lazy_body_is_polled::to_does_not_inherit_caller_context_after_headers",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        match self.poll_in(|body| body.get_mut().poll_next_chunk(cx)) {\n            Ok(poll) => poll,\n"
+replace = "        match self.poll_in(|body| body.get_mut().poll_next_chunk(cx)) {\n            Ok(Poll::Pending) => {\n                self.life.owner().expect(\"the life runs\").set();\n                Poll::Pending\n            }\n            Ok(poll) => poll,\n"

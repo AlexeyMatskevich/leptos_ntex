@@ -1,0 +1,11 @@
+about = "a generator that a policy configured generates no page"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::when_a_refresh_is_posted::to_accepts_the_refresh",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            if route.static_route().is_none() {\n"
+replace = "                            if route.static_route().is_none() || matches!(start, GenerationStart::Started(Some(_))) {\n"

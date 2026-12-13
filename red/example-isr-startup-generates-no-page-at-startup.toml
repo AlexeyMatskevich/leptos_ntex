@@ -1,0 +1,12 @@
+about = "the isr_startup example generates no page at startup, so no regeneration is subscribed before the first request"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_a_refresh_is_posted::to_accepts_the_refresh",
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::when_a_refresh_is_posted::to_accepts_the_refresh",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = "        if prebuilt {\n            drop(generator);"
+replace = "        if true {\n            drop(generator);"

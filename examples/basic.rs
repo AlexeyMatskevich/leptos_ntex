@@ -70,25 +70,28 @@ fn shell() -> impl IntoView {
 }
 
 fn main() -> std::io::Result<()> {
+    serve(std::net::TcpListener::bind(("127.0.0.1", 3000))?)
+}
+
+/// Serves the app on `listener`; `tests/examples.rs` runs it on a port of its own.
+pub fn serve(listener: std::net::TcpListener) -> std::io::Result<()> {
     ntex::rt::System::new(
         "leptos-ntex",
         leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
     )
-    .block_on(run())
-}
+    .block_on(async move {
+        let routes = generate_route_list(App);
 
-async fn run() -> std::io::Result<()> {
-    let routes = generate_route_list(App);
-
-    web::server(move |_: &()| {
-        let routes = routes.clone();
-        async move {
-            NtexApp::new().configure(move |cfg| {
-                register_leptos_routes(cfg, routes.clone(), shell);
-            })
-        }
+        web::server(move |_: &()| {
+            let routes = routes.clone();
+            async move {
+                NtexApp::new().configure(move |cfg| {
+                    register_leptos_routes(cfg, routes.clone(), shell);
+                })
+            }
+        })
+        .listen(listener, ntex::SharedCfg::default())?
+        .run()
+        .await
     })
-    .bind(("127.0.0.1", 3000), ntex::SharedCfg::default())?
-    .run()
-    .await
 }

@@ -1,0 +1,11 @@
+about = "the extractor of the auth_extractor example refuses a request without a session cookie as an unknown session"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_auth_extractor_example::when_the_request_has_no_session_cookie::to_answers_the_error_of_the_missing_cookie",
+]
+
+[[edit]]
+file = "examples/auth_extractor.rs"
+find = ".ok_or(CurrentUserError::MissingCookie)?"
+replace = ".ok_or(CurrentUserError::UnknownSession)?"

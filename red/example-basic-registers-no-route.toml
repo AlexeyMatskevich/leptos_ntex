@@ -1,0 +1,12 @@
+about = "the basic example registers none of its Leptos routes, so each of its pages answers 404"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_basic_example::to_renders_the_home_page_with_its_title",
+    "expect_the_basic_example::when_the_about_page_is_requested::to_renders_the_about_page_with_its_title",
+]
+
+[[edit]]
+file = "examples/basic.rs"
+find = "                    register_leptos_routes(cfg, routes.clone(), shell);\n"
+replace = ""

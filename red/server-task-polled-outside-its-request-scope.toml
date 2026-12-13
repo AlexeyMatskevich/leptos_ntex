@@ -1,0 +1,14 @@
+about = "a task that Server::spawn starts during a request is polled outside the reactive scope of that request"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = [
+    "expect_spawned_server_work::to_preserves_request_context_in_task",
+    "expect_spawned_server_work::when_caller_has_no_owner::to_preserves_request_context_in_task",
+    "expect_spawned_server_work::when_caller_has_no_owner::when_request_context_is_absent::to_finds_no_value_in_task",
+    "expect_spawned_server_work::when_request_context_is_absent::to_does_not_inherit_caller_context_in_task",
+]
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = "                let held = life.hold(future);\n                crate::owner::spawn(Box::pin(held.map(|_| ())), Some(life.place()))\n"
+replace = "                crate::owner::spawn(Box::pin(future), Some(life.place()))\n"
