@@ -286,6 +286,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_SEMVER_CHECKS_VERSION: "0.52.0"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -294,7 +296,8 @@ jobs:
         with:
           # The stable release that formatting, clippy and rustdoc run on. A
           # newer release is taken by a commit that changes this value and
-          # flake.nix.
+          # flake.nix, together with a CARGO_SEMVER_CHECKS_VERSION that reads
+          # the rustdoc JSON of that release.
           toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -303,8 +306,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ github.job }}-
+            ~/quality-tools
+          key: cargo-${{ github.job }}-${{ env.CARGO_SEMVER_CHECKS_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ env.CARGO_SEMVER_CHECKS_VERSION }}-
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check formatting of ci/consumer
@@ -332,6 +336,21 @@ jobs:
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
       - name: Documentation with the private items
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps --document-private-items
+      - name: Install cargo-semver-checks
+        run: |
+          cargo install --locked --root "$HOME/quality-tools" cargo-semver-checks --version "$CARGO_SEMVER_CHECKS_VERSION"
+          echo "$HOME/quality-tools/bin" >> "$GITHUB_PATH"
+      # Compares the public API with the newest release on crates.io whose
+      # version is not above the one in Cargo.toml, and fails when it finds a
+      # breaking change while that version is semver-compatible with the
+      # release, as 0.8.0 and 0.8.1 are with 0.8.0. The tool builds this crate
+      # and that release with dependencies that Cargo resolves when the step
+      # runs, not with Cargo.lock: the first command with every feature, the
+      # second with none, where an item that moved behind a feature is missing.
+      - name: Compare the public API with a release on crates.io
+        run: |
+          cargo semver-checks
+          cargo semver-checks --only-explicit-features
       - name: Verify package without publishing
         run: cargo package --locked --target-dir "$RUNNER_TEMP/package"
       # Runs the tests of the package in the directory that the step above

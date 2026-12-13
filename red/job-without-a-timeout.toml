@@ -5,5 +5,5 @@ fails = ["expect_the_workflows::to_bound_and_pin_every_job"]
 
 [[edit]]
 file = ".github/workflows/rust.yml"
-find = "    timeout-minutes: 60\n    steps:\n"
-replace = "    steps:\n"
+find = "    timeout-minutes: 60\n    env:\n      CARGO_SEMVER_CHECKS_VERSION"
+replace = "    env:\n      CARGO_SEMVER_CHECKS_VERSION"

@@ -300,9 +300,10 @@ the commit message which guarantee is dropped.
    `Cargo.toml` reach.
 5. Check hydration and client navigation in a browser when their integration
    changes.
-6. Review the files that `cargo package --locked --list` prints. Compare the
-   public API with the last release; each difference has an entry in
-   `CHANGELOG.md`.
+6. Review the files that `cargo package --locked --list` prints. Step
+   `Compare the public API with a release on crates.io` of job `quality`
+   fails when cargo-semver-checks finds a breaking change of the public API
+   that the version in `Cargo.toml` does not admit.
 7. Compare performance under the same bounded workload when changing
    rendering, storage or connection buffering.
 8. Run `scripts/red --self-test`.
