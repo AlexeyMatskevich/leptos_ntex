@@ -3,7 +3,8 @@
 //! recorded; and the reads of a stored static page, the digest checks that
 //! they make and the validators and the response parts that they give, by
 //! who wrote the pair of the page, what changed it between two reads and
-//! when the second read comes.
+//! when the second read comes, and by the length of its HTML and whether
+//! it changed before the first read.
 
 use super::publication_fixture::{HeaderFields, parts_read};
 use super::*;
@@ -245,6 +246,86 @@ async fn repeated_validators(writer: Writer, change: Change) -> Result<(u64, u64
             .second
             .is_ok_and(|(validators, _)| validators == reads.first),
     ))
+}
+/// What becomes of a published page before its first read.
+#[derive(Clone, Copy)]
+enum Damage {
+    /// The page stays as it was published.
+    None,
+    /// The last byte of the HTML is replaced in place by another byte; its
+    /// length and its metadata record stay.
+    LastByte,
+}
+/// The digest checks of one read, at [`Moment::Written`], of the page whose
+/// HTML is `length` bytes, published with the status `201` under another
+/// site root that was then renamed to the root that is read and then
+/// changed as `damage` says, and the status that the read gives or the
+/// kind of its error; the error of the publication when it failed.
+async fn first_read(
+    length: usize,
+    damage: Damage,
+) -> Result<(u64, Result<Option<StatusCode>, io::ErrorKind>), String> {
+    let temp = TempRoot::new("verified_snapshot_length");
+    let root = temp.join("site");
+    let published = temp.join("published");
+    publish_page(
+        &published,
+        None,
+        StatusCode::CREATED,
+        "first",
+        &"x".repeat(length),
+    )
+    .await?;
+    fs::rename(&published, &root).unwrap();
+    let path = root.join("page.html");
+    if let Damage::LastByte = damage {
+        use std::io::{Seek, Write};
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(io::SeekFrom::End(-1)).unwrap();
+        file.write_all(b"y").unwrap();
+    }
+    let canonical = path.canonicalize().unwrap();
+    let digests = crate::checkpoint::watch(
+        crate::checkpoint::Observed::DigestVerified,
+        crate::checkpoint::Key::path(&canonical),
+    );
+    let read = read_page_at(&root, &path, moment_of(&path, Moment::Written))
+        .map(|(_, parts)| parts.and_then(|parts| parts.status))
+        .map_err(|error| error.kind());
+    Ok((digests.passes(), read))
+}
+lets_expect! {
+    expect(support::runtime::run(move || first_read(length, damage))) as the_first_read_of_a_page_that_this_process_does_not_remember {
+        let length = 1;
+        let damage = Damage::None;
+        to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+        when its_last_byte_changes_in_place { let damage = Damage::LastByte; to rejects_the_torn_pair { equal(Ok((1, Err(io::ErrorKind::InvalidData)))) } }
+        when the_page_is_empty {
+            // An empty page has no byte that can change without changing its length.
+            let length = 0;
+            to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+        }
+        when the_page_is_one_byte_shorter_than_a_read_block {
+            let length = DIGEST_BLOCK - 1;
+            to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+            when its_last_byte_changes_in_place { let damage = Damage::LastByte; to rejects_the_torn_pair { equal(Ok((1, Err(io::ErrorKind::InvalidData)))) } }
+        }
+        when the_page_fills_one_read_block {
+            let length = DIGEST_BLOCK;
+            to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+            when its_last_byte_changes_in_place { let damage = Damage::LastByte; to rejects_the_torn_pair { equal(Ok((1, Err(io::ErrorKind::InvalidData)))) } }
+        }
+        when the_page_is_one_byte_longer_than_a_read_block {
+            let length = DIGEST_BLOCK + 1;
+            to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+            when its_last_byte_changes_in_place { let damage = Damage::LastByte; to rejects_the_torn_pair { equal(Ok((1, Err(io::ErrorKind::InvalidData)))) } }
+        }
+        when the_page_spans_more_than_four_read_blocks {
+            let length = 4 * DIGEST_BLOCK + 1;
+            to verifies_the_whole_page { equal(Ok((1, Ok(Some(StatusCode::CREATED))))) }
+            when its_last_byte_changes_in_place { let damage = Damage::LastByte; to rejects_the_torn_pair { equal(Ok((1, Err(io::ErrorKind::InvalidData)))) } }
+        }
+    }
 }
 lets_expect! {
     expect(support::runtime::run(move || repeated_reads(writer, change, second))) as the_repeated_static_read {

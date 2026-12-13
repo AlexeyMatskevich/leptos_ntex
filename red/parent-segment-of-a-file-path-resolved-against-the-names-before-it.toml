@@ -1,0 +1,17 @@
+about = "a parent segment of the path of a requested file takes back the name before it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_comes_after_a_directory_of_the_package_directory::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_leads_to_a_file_of_the_site_root::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_leads_to_a_file_of_the_site_root::when_the_segment_is_percent_encoded::to_serves_no_file",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "                \"..\" => return Err(PathRefusal::DotSegment),\n"
+replace = """
+                ".." => {
+                    names.pop();
+                }
+"""

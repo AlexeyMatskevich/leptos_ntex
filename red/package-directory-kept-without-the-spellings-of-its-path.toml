@@ -1,0 +1,14 @@
+about = "the package directory is kept without the spellings of its path"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_external_symlink_response::when_the_symlink_is_in_the_package_directory::when_its_target_is_a_file_of_the_package_directory::when_the_target_is_written_as_an_absolute_path::to_serves_the_target",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let (directory, _) = Self::opened(path, path)?;\n"
+replace = """
+        let (directory, _) = Self::opened(path, path)?;
+        directory.spellings.lock().or_poisoned().clear();
+"""

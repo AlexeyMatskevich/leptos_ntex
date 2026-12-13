@@ -1,7 +1,10 @@
-about = "a symlink of the site root whose target is an absolute path outside the root is opened at that target"
+about = "a symlink of a served directory whose target is an absolute path outside it is opened at that target"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
-fails = ["tests::file_fallback::expect_the_external_symlink_response::to_keeps_the_external_file_private"]
+fails = [
+    "tests::file_fallback::expect_the_external_symlink_response::to_keeps_the_external_file_private",
+    "tests::file_fallback::expect_the_external_symlink_response::when_the_symlink_is_in_the_package_directory::to_keeps_the_external_file_private",
+]
 
 [[edit]]
 file = "src/fs_boundary.rs"

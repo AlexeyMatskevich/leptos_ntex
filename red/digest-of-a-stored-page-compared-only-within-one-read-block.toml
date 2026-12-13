@@ -1,0 +1,12 @@
+about = "the digest of a stored page is compared with the recorded one only when the page fits in one read block"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_first_read_of_a_page_that_this_process_does_not_remember::when_the_page_is_one_byte_longer_than_a_read_block::when_its_last_byte_changes_in_place::to_rejects_the_torn_pair",
+    "static_routes::verified_snapshot_specs::expect_the_first_read_of_a_page_that_this_process_does_not_remember::when_the_page_spans_more_than_four_read_blocks::when_its_last_byte_changes_in_place::to_rejects_the_torn_pair",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "if digest != body_digest(&mut opened.file)? {"
+replace = "if opened.metadata.len() <= DIGEST_BLOCK as u64 && digest != body_digest(&mut opened.file)? {"

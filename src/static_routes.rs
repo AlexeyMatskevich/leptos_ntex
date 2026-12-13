@@ -1535,11 +1535,14 @@ fn lock_name(name: &Path) -> PathBuf {
     PathBuf::from(format!(".leptos-static-{:02}.lock", digest[0] % 32))
 }
 
+/// The number of bytes that [`body_digest`] asks of one read.
+const DIGEST_BLOCK: usize = 16384;
+
 fn body_digest(file: &mut fs::File) -> io::Result<String> {
     use sha2::Digest;
     use std::io::{Read, Seek};
     let mut digest = sha2::Sha256::new();
-    let mut bytes = [0_u8; 16384];
+    let mut bytes = [0_u8; DIGEST_BLOCK];
     loop {
         let size = file.read(&mut bytes)?;
         if size == 0 {

@@ -106,6 +106,15 @@ enum SiteEntry {
     /// beside the root.
     #[cfg(all(test, unix))]
     LinkOutside(&'static str, &'static str),
+    /// A symlink of the site root at the path whose target is the second
+    /// path, written as it is; its directory is made by an entry before it.
+    #[cfg(all(test, unix))]
+    Link(&'static str, &'static str),
+    /// A symlink of the site root at the first path whose target is the
+    /// second path below the root, written as an absolute path that starts
+    /// with the path of the root as the application is given it.
+    #[cfg(all(test, unix))]
+    LinkWithin(&'static str, &'static str),
 }
 
 /// `Sun, 06 Nov 1994 08:49:37 GMT`, the time of modification of the dated
@@ -138,6 +147,14 @@ fn site_root(site: Vec<SiteEntry>) -> std::path::PathBuf {
             #[cfg(all(test, unix))]
             SiteEntry::LinkOutside(path, name) => {
                 std::os::unix::fs::symlink(parent.join(name), root.join(path)).unwrap();
+            }
+            #[cfg(all(test, unix))]
+            SiteEntry::Link(path, target) => {
+                std::os::unix::fs::symlink(target, root.join(path)).unwrap()
+            }
+            #[cfg(all(test, unix))]
+            SiteEntry::LinkWithin(path, target) => {
+                std::os::unix::fs::symlink(root.join(target), root.join(path)).unwrap()
             }
         }
     }
@@ -746,10 +763,36 @@ lets_expect! {
 #[cfg(all(test, unix))]
 lets_expect! {
     expect(support::runtime::run(move || response_to(site, route, call))) as the_external_symlink_response {
-        let site = vec![SiteEntry::Outside("secret.txt", "SECRET"), SiteEntry::LinkOutside("escape.txt", "secret.txt")];
+        let site = vec![
+            SiteEntry::Outside("secret.txt", "SECRET"),
+            SiteEntry::File("plain.txt", "FILE site"),
+            SiteEntry::File("assets/plain.txt", "FILE package"),
+            SiteEntry::LinkOutside("escape.txt", "secret.txt"),
+            SiteEntry::LinkOutside("assets/escape.txt", "secret.txt"),
+            SiteEntry::Link("assets/up.txt", "../plain.txt"),
+            SiteEntry::Link("assets/alias.txt", "plain.txt"),
+            SiteEntry::LinkWithin("assets/absolute.txt", "assets/plain.txt"),
+        ];
         let route = FileRoute::FallbackWithContext(FallbackContext::default());
         let call = Call::get("/escape.txt");
         to keeps_the_external_file_private { have_status(404), contain("Not Found Shell"), omit("SECRET") }
+        when the_symlink_is_in_the_package_directory {
+            let route = FileRoute::Package;
+            let call = Call::get("/assets/escape.txt");
+            to keeps_the_external_file_private { have_status(404), omit("SECRET") }
+            when its_target_is_a_file_of_the_site_root_outside_the_package_directory {
+                let call = Call::get("/assets/up.txt");
+                to keeps_the_file_of_the_site_root_private { have_status(404), omit("FILE site") }
+            }
+            when its_target_is_a_file_of_the_package_directory {
+                let call = Call::get("/assets/alias.txt");
+                to serves_the_target { have_status(200), have_body("FILE package") }
+                when the_target_is_written_as_an_absolute_path {
+                    let call = Call::get("/assets/absolute.txt");
+                    to serves_the_target { have_status(200), have_body("FILE package") }
+                }
+            }
+        }
     }
 }
 
@@ -1612,6 +1655,18 @@ lets_expect! {
             when a_single_dot_segment_comes_before_the_file {
                 let target = "/assets/./plain.txt";
                 to serves_the_file { have_status(200), have_body(content) }
+            }
+            when a_parent_segment_leads_to_a_file_of_the_site_root {
+                let target = "/assets/../plain.txt";
+                to serves_no_file { have_status(404), omit("FILE ") }
+                when the_segment_is_percent_encoded {
+                    let target = "/assets/%2e%2e/plain.txt";
+                    to serves_no_file { have_status(404), omit("FILE ") }
+                }
+            }
+            when a_parent_segment_comes_after_a_directory_of_the_package_directory {
+                let target = "/assets/caf%C3%A9/../plain.txt";
+                to serves_no_file { have_status(404), omit("FILE ") }
             }
             when the_well_known_directory_is_the_first_segment_of_the_package_directory {
                 let target = "/assets/.well-known/x";

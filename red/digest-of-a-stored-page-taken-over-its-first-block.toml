@@ -1,0 +1,23 @@
+about = "the digest of a stored page is taken over its first read block only"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_first_read_of_a_page_that_this_process_does_not_remember::when_the_page_is_one_byte_longer_than_a_read_block::to_verifies_the_whole_page",
+    "static_routes::verified_snapshot_specs::expect_the_first_read_of_a_page_that_this_process_does_not_remember::when_the_page_spans_more_than_four_read_blocks::to_verifies_the_whole_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+    loop {
+        let size = file.read(&mut bytes)?;
+        if size == 0 {
+            break;
+        }
+        digest.update(&bytes[..size]);
+    }
+"""
+replace = """
+    let size = file.read(&mut bytes)?;
+    digest.update(&bytes[..size]);
+"""

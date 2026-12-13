@@ -1,0 +1,34 @@
+about = "a lock entry is opened for reading and writing whatever access is asked"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entry::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_a_regular_file_is_renamed_onto_the_entry_after_its_lookup::to_opens_the_renamed_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_inode_has_another_name::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_inode_has_another_name::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_the_path_of_its_directory::to_opens_the_regular_file",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                options.read(true).write(write).create_new(create_new);
+                crate::platform::unfollowed(&mut options);
+"""
+replace = """
+                options.read(true).write(true).create_new(create_new);
+                crate::platform::unfollowed(&mut options);
+"""
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                options.read(true).write(write).create_new(create_new);
+                crate::platform::unfollowed_by_path(&mut options);
+"""
+replace = """
+                options.read(true).write(true).create_new(create_new);
+                crate::platform::unfollowed_by_path(&mut options);
+"""

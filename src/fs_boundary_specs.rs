@@ -15,10 +15,12 @@
 //! the answer of a reader after a first answer of the same or another
 //! reader, by what the path of the site root names after the first answer;
 //! what [`open_lock_entry`] returns for a lock entry, by what its name holds
-//! and what becomes of the name after its lookup; and what
-//! [`Anchor::accept`] returns, by the result of the open that it is given
-//! and what the name holds after the open; and what [`FileLock::acquire`]
-//! and [`FileLock::try_acquire`] return, by what the locking thread holds.
+//! and what becomes of the name after its lookup; what [`Anchor::accept`]
+//! returns, by the result of the open that it is given and what the name
+//! holds after the open; what [`Anchor::open`] by the path of a directory
+//! opens for a lock entry, by what its name holds; and what
+//! [`FileLock::acquire`] and [`FileLock::try_acquire`] return, by what the
+//! locking thread holds.
 
 use super::*;
 use crate::LeptosRoutes;
@@ -136,13 +138,17 @@ fn class(fault: OpenFault) -> Fault {
 fn entry_of(located: &Located) -> Result<OpenedEntry, Fault> {
     use std::io::Read;
     let mut opened = located.open().map_err(class)?;
-    let nonblocking = is_nonblocking(&opened.file);
+    let (nonblocking, writable) = descriptor_of(&opened.file);
     let mut text = String::new();
     opened
         .file
         .read_to_string(&mut text)
         .map_err(|error| class(OpenFault::of(error)))?;
-    Ok(OpenedEntry { text, nonblocking })
+    Ok(OpenedEntry {
+        text,
+        nonblocking,
+        writable,
+    })
 }
 
 /// The content of the file of [`entry_of`].
@@ -3297,58 +3303,65 @@ enum Replaced {
     Removed,
 }
 
-/// What an opened file is: the text it reads and whether its descriptor
-/// carries `O_NONBLOCK`.
+/// What an opened file is: the text it reads, whether its descriptor
+/// carries `O_NONBLOCK` and whether it is open for reading and writing.
 #[derive(Debug, PartialEq)]
 struct OpenedEntry {
     text: String,
     nonblocking: bool,
+    writable: bool,
 }
 
 impl OpenedEntry {
     /// What `file` is.
     fn of(file: fs::File) -> Result<Self, String> {
-        let nonblocking = is_nonblocking(&file);
+        let (nonblocking, writable) = descriptor_of(&file);
         Ok(Self {
             text: text_of(file)?,
             nonblocking,
+            writable,
         })
     }
 }
 
-/// Whether the descriptor of `file` carries `O_NONBLOCK`.
-fn is_nonblocking(file: &fs::File) -> bool {
-    rustix::fs::fcntl_getfl(file)
-        .expect("the status flags of the opened file")
-        .contains(rustix::fs::OFlags::NONBLOCK)
+/// Whether the descriptor of `file` carries `O_NONBLOCK`, and whether it is
+/// open for reading and writing.
+fn descriptor_of(file: &fs::File) -> (bool, bool) {
+    use rustix::fs::OFlags;
+    let flags = rustix::fs::fcntl_getfl(file).expect("the status flags of the opened file");
+    (
+        flags.contains(OFlags::NONBLOCK),
+        flags & OFlags::RWMODE == OFlags::RDWR,
+    )
 }
 
-/// A file with a nonblocking descriptor that reads `text`.
+/// A file with a nonblocking descriptor open for reading only that reads
+/// `text`.
 fn nonblocking<E>(text: &str) -> Result<OpenedEntry, E> {
     Ok(OpenedEntry {
         text: text.to_owned(),
         nonblocking: true,
+        writable: false,
     })
 }
 
-/// What [`open_lock_entry`] returns for `.probe.lock` of `site` through
-/// `via`, when the name holds `planted` and becomes what `replaced` says
-/// after its lookup: the text that the returned file reads and whether its
-/// descriptor is nonblocking, or the error, `not-regular` for
-/// [`LockEntryError::NotRegular`] and the kind of an [`LockEntryError::Io`].
-fn lock_entry_outcome(
-    via: Via,
-    planted: Planted,
-    replaced: Replaced,
-    create: bool,
-) -> Result<OpenedEntry, String> {
-    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
-    let site = TempRoot::new("lock_entry");
-    let name = Path::new(".probe.lock");
-    let path = site.join(name);
+/// A file with a nonblocking descriptor open for reading and writing that
+/// reads `text`.
+fn nonblocking_writable<E>(text: &str) -> Result<OpenedEntry, E> {
+    Ok(OpenedEntry {
+        text: text.to_owned(),
+        nonblocking: true,
+        writable: true,
+    })
+}
+
+/// Makes the name `.probe.lock` of the directory `site` hold what `planted`
+/// says.
+fn plant_lock_entry(site: &Path, planted: Planted) {
+    let path = site.join(".probe.lock");
     match planted {
         Planted::Regular => fs::write(&path, "ENTRY").unwrap(),
-        Planted::Absent => {}
+        Planted::Absent | Planted::NoDirectory => {}
         Planted::Symlink => {
             fs::write(site.join("target"), "TARGET").unwrap();
             std::os::unix::fs::symlink("target", &path).unwrap();
@@ -3359,8 +3372,40 @@ fn lock_entry_outcome(
             fs::hard_link(&path, site.join("alias")).unwrap();
         }
         Planted::Fifo => support::fifo::fifo(&path, 0o600),
-        Planted::NoDirectory => {}
     }
+}
+
+/// What [`Anchor::open`] by the path of `site` gives for `.probe.lock`,
+/// which holds what `planted` says, opened for reading, and for writing
+/// when `write` is set, without being created: what the opened file is,
+/// `symlink` for an error for which [`crate::platform::names_a_symlink`]
+/// holds, or the kind of another error.
+fn opened_by_path(planted: Planted, write: bool) -> Result<OpenedEntry, String> {
+    let site = TempRoot::new("lock_entry_by_path");
+    plant_lock_entry(&site, planted);
+    match Anchor::Ambient(&site).open(Path::new(".probe.lock"), write, false) {
+        Ok(file) => OpenedEntry::of(file),
+        Err(error) if crate::platform::names_a_symlink(&error) => Err("symlink".to_owned()),
+        Err(error) => Err(format!("{:?}", error.kind())),
+    }
+}
+
+/// What [`open_lock_entry`] returns for `.probe.lock` of `site` through
+/// `via`, when the name holds `planted` and becomes what `replaced` says
+/// after its lookup: the text that the returned file reads, whether its
+/// descriptor is nonblocking and whether it is open for reading and
+/// writing, or the error, `not-regular` for
+/// [`LockEntryError::NotRegular`] and the kind of an [`LockEntryError::Io`].
+fn lock_entry_outcome(
+    via: Via,
+    planted: Planted,
+    replaced: Replaced,
+    create: bool,
+) -> Result<OpenedEntry, String> {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    let site = TempRoot::new("lock_entry");
+    let name = Path::new(".probe.lock");
+    plant_lock_entry(&site, planted);
     let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
     if let Planted::NoDirectory = planted {
         fs::remove_dir(&site).unwrap();
@@ -3450,11 +3495,11 @@ lets_expect! {
         let replaced = Replaced::Nothing;
         let create = false;
         to opens_the_regular_file { equal(nonblocking("ENTRY")) }
-        when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
+        when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
         when the_entry_is_absent {
             let planted = Planted::Absent;
             to reports_not_found { equal(Err("NotFound".to_owned())) }
-            when creation_is_requested { let create = true; to creates_it { equal(nonblocking("")) } }
+            when creation_is_requested { let create = true; to creates_it { equal(nonblocking_writable("")) } }
         }
         when a_symlink_occupies_the_name {
             let planted = Planted::Symlink;
@@ -3469,7 +3514,7 @@ lets_expect! {
         when the_inode_has_another_name {
             let planted = Planted::HardLink;
             to opens_the_regular_file { equal(nonblocking("ENTRY")) }
-            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
         }
         when a_fifo_occupies_the_name {
             let planted = Planted::Fifo;
@@ -3485,7 +3530,7 @@ lets_expect! {
         when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
             let replaced = Replaced::ByRename;
             to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
-            when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking("REPLACED")) } }
+            when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking_writable("REPLACED")) } }
         }
         when a_fifo_replaces_the_entry_after_its_lookup {
             let replaced = Replaced::ByFifo;
@@ -3505,11 +3550,11 @@ lets_expect! {
         when the_entry_is_looked_up_by_the_path_of_its_directory {
             let via = Via::Ambient;
             to opens_the_regular_file { equal(nonblocking("ENTRY")) }
-            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
             when the_entry_is_absent {
                 let planted = Planted::Absent;
                 to reports_not_found { equal(Err("NotFound".to_owned())) }
-                when creation_is_requested { let create = true; to creates_it { equal(nonblocking("")) } }
+                when creation_is_requested { let create = true; to creates_it { equal(nonblocking_writable("")) } }
             }
             when a_symlink_occupies_the_name {
                 let planted = Planted::Symlink;
@@ -3524,7 +3569,7 @@ lets_expect! {
             when the_inode_has_another_name {
                 let planted = Planted::HardLink;
                 to opens_the_regular_file { equal(nonblocking("ENTRY")) }
-                when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking("ENTRY")) } }
+                when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
             }
             when a_fifo_occupies_the_name {
                 let planted = Planted::Fifo;
@@ -3540,7 +3585,7 @@ lets_expect! {
             when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
                 let replaced = Replaced::ByRename;
                 to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
-                when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking("REPLACED")) } }
+                when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking_writable("REPLACED")) } }
             }
             when a_fifo_replaces_the_entry_after_its_lookup {
                 let replaced = Replaced::ByFifo;
@@ -3557,6 +3602,23 @@ lets_expect! {
                 to reports_not_found { equal(Err("NotFound".to_owned())) }
                 when creation_is_requested { let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
             }
+        }
+    }
+}
+
+// Only the open by the path of the directory is described: whether an open
+// through a capability follows a symlink at the last name depends on how
+// cap-std resolves the path on the target.
+lets_expect! {
+    expect(support::blocking::bounded("the open of a lock entry by path", move || opened_by_path(planted, write))) as the_lock_entry_opened_by_the_path_of_its_directory {
+        let planted = Planted::Regular;
+        let write = false;
+        to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+        when it_is_opened_for_writing { let write = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
+        when a_symlink_to_a_regular_file_holds_the_name {
+            let planted = Planted::Symlink;
+            to refuses_to_follow_it { equal(Err("symlink".to_owned())) }
+            when it_is_opened_for_writing { let write = true; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
         }
     }
 }
