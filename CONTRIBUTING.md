@@ -311,4 +311,5 @@ the commit message which guarantee is dropped.
 7. Compare performance under the same bounded workload when changing
    rendering, storage or connection buffering.
 8. Run `scripts/red --self-test`.
-9. Run `scripts/red --all` on Linux.
+9. Run `scripts/red --changed TAG` on Linux, where `TAG` is the tag of the
+   previous release.
