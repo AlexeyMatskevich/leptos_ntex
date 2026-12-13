@@ -5,7 +5,7 @@
 
 use std::{
     fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     thread,
 };
@@ -172,16 +172,14 @@ impl Taken {
                 fs::remove_file(&at)?;
                 fs::create_dir(&at)
             }
-            Self::TheEntryMadeUnreadable => {
-                fs::set_permissions(&at, fs::Permissions::from_mode(0o0))
-            }
+            Self::TheEntryMadeUnreadable => super::mode::set(&at, 0o0),
             Self::ASocket => {
                 fs::remove_file(&at)?;
                 socket(root, &at).map(drop)
             }
             Self::TheEntryRemovedInADirectoryThatCannotBeSearched => {
                 fs::remove_file(&at)?;
-                fs::set_permissions(&folder, fs::Permissions::from_mode(0o0))
+                super::mode::set(&folder, 0o0)
             }
             Self::ItsDirectoryRenamedWith(left) => {
                 let aside = site.join("aside");
@@ -247,9 +245,7 @@ impl Left {
                 fs::remove_file(at)?;
                 symlink(target, at)
             }
-            Self::TheEntryWithoutThePermissionToBeRead => {
-                fs::set_permissions(at, fs::Permissions::from_mode(0o0))
-            }
+            Self::TheEntryWithoutThePermissionToBeRead => super::mode::set(at, 0o0),
         }
     }
 }
@@ -280,7 +276,7 @@ impl Drop for Laid {
 /// Gives `directory` and each directory below it, but one behind a symlink,
 /// the permissions of its owner, each before it is read.
 fn opened(directory: &Path) -> io::Result<()> {
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    super::mode::set(directory, 0o700)?;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {

@@ -1052,32 +1052,24 @@ lets_expect! {
     }
 }
 
-fn cloned_request_heads() -> [(String, Option<String>, Option<String>); 2] {
-    let req = test::TestRequest::default()
-        .uri("/some/path?q=1")
-        .header("x-custom", "yes")
-        .to_http_request();
+/// An extension put on the request passed to `generate_request_and_parts`.
+struct Marked;
+
+/// The rustdoc of `generate_request_and_parts` calls `head` a clone of the
+/// request passed in, and a clone of an ntex `HttpRequest` shares its head, so
+/// an extension put on that request after the call is seen in `head`.
+fn head_sees_an_extension_put_on_the_request_after_the_call() -> bool {
+    let req = test::TestRequest::default().to_http_request();
+    let passed = req.clone();
     let _scope = crate::RequestScope::new();
-    let (server_fn_request, head) =
-        crate::generate_request_and_parts(req, ntex::http::Payload::None)
-            .expect("a request scope is open");
-    let (request, _) = server_fn_request.take();
-    [head, request].map(|request| {
-        (
-            request.uri().path().to_string(),
-            request.uri().query().map(|query| query.as_str().to_owned()),
-            support::http::field(request.headers(), "x-custom"),
-        )
-    })
+    let (_, head) = crate::generate_request_and_parts(req, ntex::http::Payload::None)
+        .expect("a request scope is open");
+    passed.extensions_mut().insert(Marked);
+    head.extensions().contains::<Marked>()
 }
 lets_expect! {
-    expect(cloned_request_heads()) as server_function_request_head_copies {
-        to preserves_path_query_and_headers_in_both_outputs {
-            equal([
-                ("/some/path".to_string(), Some("q=1".to_string()), Some("yes".to_string())),
-                ("/some/path".to_string(), Some("q=1".to_string()), Some("yes".to_string())),
-            ])
-        }
+    expect(head_sees_an_extension_put_on_the_request_after_the_call()) as the_head_of_generate_request_and_parts {
+        to shares_the_extensions_of_the_request_passed_in { equal(true) }
     }
 }
 

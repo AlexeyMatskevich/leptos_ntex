@@ -17,6 +17,8 @@ pub mod fifo;
 pub mod gate;
 pub mod h2;
 pub mod http;
+#[cfg(unix)]
+pub mod mode;
 pub mod modules;
 pub mod ntex_family;
 pub mod panics;

@@ -1,0 +1,11 @@
+about = "the attempt to write in a directory of a fixture leaves the entry that it made"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_permission_bits_that_a_fixture_sets::when_the_bits_do_not_bind_the_process::to_fail_naming_each_permission_taken_from_the_owner_and_leave_no_entry",
+]
+
+[[edit]]
+file = "tests/support/mode.rs"
+find = "    if made.is_ok() {\n        let _ = fs::remove_file(probe);\n    }\n"
+replace = ""

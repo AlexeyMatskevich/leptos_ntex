@@ -9,7 +9,7 @@ use lets_expect::lets_expect;
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -156,7 +156,7 @@ struct Readable(PathBuf);
 
 impl Drop for Readable {
     fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        let _ = crate::tests::support::mode::set(&self.0, 0o755);
     }
 }
 
@@ -173,11 +173,7 @@ fn listed_name(entries: Entries, change: Change, fold: Fold, holder: Holder) -> 
     let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
     let readable = Readable(path.clone());
     if holder == Holder::SearchableOnly {
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o300)).unwrap();
-        assert!(
-            fs::read_dir(&path).is_err(),
-            "a directory of the mode 0o300 does not read for this process"
-        );
+        crate::tests::support::mode::set(&path, 0o300).unwrap();
     }
     let name = stored_entry_name(&dir, OsStr::new(requested), |name| fold.apply(name))
         .map(ListedName::into_name);

@@ -1,0 +1,13 @@
+about = "a fixture takes a permission from an entry and does not learn that this process still has it"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_permission_bits_that_a_fixture_sets::when_the_bits_do_not_bind_the_process::to_fail_naming_each_permission_taken_from_the_owner_and_leave_no_entry",
+    "expect_the_permission_bits_that_a_fixture_sets::when_the_bits_do_not_bind_the_process::when_it_is_a_regular_file::to_fail_naming_each_permission_to_read_or_write_taken_from_the_owner",
+    "expect_the_permission_bits_that_a_fixture_sets::when_the_bits_do_not_bind_the_process::when_it_is_a_fifo::to_fail_naming_each_permission_to_read_or_write_taken_from_the_owner",
+]
+
+[[edit]]
+file = "tests/support/mode.rs"
+find = "    let kept = kept(path, mode, fs::metadata(path)?.is_dir());\n"
+replace = "    let kept = Vec::<&str>::new();\n"

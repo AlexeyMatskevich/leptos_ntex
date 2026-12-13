@@ -218,18 +218,16 @@ impl SiteRoot {
     fn make_read_only(&self) {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             fn restrict(dir: &std::path::Path) {
                 for entry in std::fs::read_dir(dir).unwrap() {
                     let path = entry.unwrap().path();
                     if path.is_dir() {
                         restrict(&path);
                     } else {
-                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
-                            .unwrap();
+                        support::mode::set(&path, 0o444).unwrap();
                     }
                 }
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+                support::mode::set(dir, 0o555).unwrap();
             }
             restrict(&self.0);
         }
@@ -239,12 +237,8 @@ impl Drop for SiteRoot {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-            let _ = std::fs::set_permissions(
-                self.0.join(".leptos-static-metadata"),
-                std::fs::Permissions::from_mode(0o755),
-            );
+            let _ = support::mode::set(&self.0, 0o755);
+            let _ = support::mode::set(self.0.join(".leptos-static-metadata"), 0o755);
         }
     }
 }

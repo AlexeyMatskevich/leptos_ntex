@@ -203,11 +203,7 @@ lets_expect! {
 #[cfg(unix)]
 mod metadata_namespace {
     use super::*;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-        path::Path,
-    };
+    use std::{fs, os::unix::fs::symlink, path::Path};
 
     #[derive(Clone, Copy, Debug)]
     enum Namespace {
@@ -235,10 +231,10 @@ mod metadata_namespace {
     struct FixtureRoot(TempRoot);
     impl Drop for FixtureRoot {
         fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            let _ = support::mode::set(&self.0, 0o755);
             let metadata = self.0.join(METADATA_DIRECTORY);
             if metadata.is_dir() {
-                let _ = fs::set_permissions(metadata, fs::Permissions::from_mode(0o755));
+                let _ = support::mode::set(metadata, 0o755);
             }
         }
     }
@@ -254,7 +250,6 @@ mod metadata_namespace {
         selected_metadata_regular: bool,
         parent_is_link: bool,
         read_only: bool,
-        write_denied: bool,
     }
 
     impl std::fmt::Debug for ResponseObservation {
@@ -271,7 +266,6 @@ mod metadata_namespace {
                 .field("selected_metadata_regular", &self.selected_metadata_regular)
                 .field("parent_is_link", &self.parent_is_link)
                 .field("read_only", &self.read_only)
-                .field("write_denied", &self.write_denied)
                 .finish()
         }
     }
@@ -403,18 +397,12 @@ mod metadata_namespace {
                     fs::write(entry.join("kept"), b"kept").unwrap();
                 }
             }
-            let write_denied = if read_only {
+            if read_only {
                 if directory.is_dir() {
-                    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
+                    support::mode::set(&directory, 0o555).unwrap();
                 }
-                fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
-                let denied = fs::write(path.join("write-probe"), b"denied")
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
-                assert!(denied, "fixture must reject writes before the subject");
-                denied
-            } else {
-                false
-            };
+                support::mode::set(path, 0o555).unwrap();
+            }
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
             let status = response.status();
@@ -433,7 +421,6 @@ mod metadata_namespace {
                 parent_is_link: fs::symlink_metadata(&directory)
                     .is_ok_and(|metadata| metadata.is_symlink()),
                 read_only,
-                write_denied,
             }
         })
     }
@@ -479,7 +466,6 @@ mod metadata_namespace {
             && actual.revision.is_none()
             && actual.disk_body == actual.saved_body
             && actual.renders == 1
-            && (!actual.read_only || actual.write_denied)
             && (!matches!(
                 actual.namespace,
                 Namespace::DanglingDirectory

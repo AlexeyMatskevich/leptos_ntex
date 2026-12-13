@@ -34,7 +34,10 @@ machine of which each of these holds:
 
 - The user is not root. Leaves take the permission to read, to write or to
   search from a file or a directory of a fixture and expect the refusal,
-  which root does not get.
+  which root does not get. A fixture sets permission bits with
+  `tests/support/mode.rs`, which fails the leaf with this condition when the
+  process can still read or write an entry, or search a directory, whose
+  mode takes that permission from the owner.
 - `mkfifo`, `sh`, `true`, `bash` and `git` are programs in `PATH`.
 - The working tree is a git checkout: `tests/source_claims.rs` reads the
   files that git tracks.
@@ -229,7 +232,8 @@ peer of HTTP/2 and `tests/support/ws.rs` reads WebSocket frames over the peers
 of HTTP/1. `tests/support/blocking.rs` bounds blocking work, gives its
 answer as a `Result` with `answered`, and observes an attempt made while
 holders are alive; `tests/support/fifo.rs` makes each FIFO of a fixture with
-the mode that the fixture names, and `tests/support/socket.rs` each socket
+the mode that the fixture names, `tests/support/mode.rs` sets the permission
+bits of each entry of a fixture, and `tests/support/socket.rs` each socket
 of a fixture; and `tests/support/process.rs` gives a case a fresh process,
 as a report, as a `Result` with `answered`, as its end or as a child that
 the leaf holds; it is the one way a test binary starts itself again.

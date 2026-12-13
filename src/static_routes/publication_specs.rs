@@ -3049,7 +3049,6 @@ mod staged_files_left {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
     use crate::static_routes::PublicationStep as Step;
     use crate::tests::diagnostic_sites::{Reached, diagnosed};
-    use std::os::unix::fs::PermissionsExt;
 
     /// The staging name of the HTML of `page.html`: the SHA-256 digest of
     /// `page.html` between `.leptos-` and `.tmp`.
@@ -3117,7 +3116,7 @@ mod staged_files_left {
         let refused = pages.clone();
         let action = BlockingAction::Run(Box::new(move || {
             if let Directory::RefusesChanges = directory {
-                fs::set_permissions(&refused, fs::Permissions::from_mode(0o555))?;
+                crate::tests::support::mode::set(&refused, 0o555)?;
             }
             match ends {
                 Ends::WithAnError => Err(io::ErrorKind::Other.into()),
@@ -3136,7 +3135,7 @@ mod staged_files_left {
             )
         }));
         drop(armed);
-        fs::set_permissions(&pages, fs::Permissions::from_mode(0o755))
+        crate::tests::support::mode::set(&pages, 0o755)
             .expect("the directory of the page accepts changes again");
         let outcome = match published {
             Ok(Ok(())) => "published".to_owned(),

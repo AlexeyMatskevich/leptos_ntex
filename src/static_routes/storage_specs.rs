@@ -138,7 +138,7 @@ mod filesystem {
         Attempt, answered, attempt_while_each_held, attempt_while_held, bounded,
     };
     use cap_std::ambient_authority;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, symlink};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -323,7 +323,7 @@ mod filesystem {
     struct RestoreMode(PathBuf);
     impl Drop for RestoreMode {
         fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            let _ = crate::tests::support::mode::set(&self.0, 0o700);
         }
     }
     fn scanned(contents: Contents) -> Result<Usage, StaticStorageError> {
@@ -353,7 +353,7 @@ mod filesystem {
                 let path = root.join("private");
                 fs::create_dir(&path).unwrap();
                 _restore = RestoreMode(path.clone());
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+                crate::tests::support::mode::set(&path, 0o0).unwrap();
             }
         }
         let dir = Dir::open_ambient_dir(&*root, ambient_authority()).unwrap();
@@ -788,7 +788,7 @@ mod filesystem {
         let site = deploy.join("site");
         fs::create_dir_all(&site).unwrap();
         let _restore = RestoreMode(deploy.clone());
-        fs::set_permissions(&deploy, fs::Permissions::from_mode(0o311)).unwrap();
+        crate::tests::support::mode::set(&deploy, 0o311).unwrap();
         let limits = StaticStorageLimits::new();
         if bound {
             let storage = install(&site, limits)?;
@@ -867,7 +867,7 @@ mod filesystem {
         }
         let _restore = RestoreMode(root.to_path_buf());
         if let ModeOfTheRoot::ReadOnly = mode {
-            fs::set_permissions(&*root, fs::Permissions::from_mode(0o555)).unwrap();
+            crate::tests::support::mode::set(&*root, 0o555).unwrap();
         }
         let result = coordinate(Publisher::Bound(&storage)).map(|_| ());
         let left = match fs::read(&control) {
@@ -1069,7 +1069,7 @@ mod filesystem {
             ControlName::Unreadable => {
                 fs::write(&control, record).unwrap();
                 _restore = RestoreMode(control.clone());
-                fs::set_permissions(&control, fs::Permissions::from_mode(0o0)).unwrap();
+                crate::tests::support::mode::set(&control, 0o0).unwrap();
             }
         }
         let held = match holder {

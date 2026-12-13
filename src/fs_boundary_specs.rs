@@ -119,8 +119,7 @@ enum Fault {
 struct RestoreMode(PathBuf);
 impl Drop for RestoreMode {
     fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        let _ = crate::tests::support::mode::set(&self.0, 0o700);
     }
 }
 
@@ -165,7 +164,7 @@ fn found(content: &str) -> Result<String, Fault> {
 /// [`Directory::locate`] finds for `entry`, or the kind of the error of
 /// its read, or the class of the fault of the locate.
 fn located(entry: Entry) -> Result<String, Fault> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let parent = TempRoot::new("located_entry");
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).unwrap();
@@ -226,7 +225,7 @@ fn located(entry: Entry) -> Result<String, Fault> {
             fs::create_dir(site.join("locked")).unwrap();
             fs::write(site.join("locked/file"), "INSIDE").unwrap();
             _restore = Some(RestoreMode(site.join("locked")));
-            fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(0o0)).unwrap();
+            crate::tests::support::mode::set(site.join("locked"), 0o0).unwrap();
             "locked/file"
         }
         Entry::AbsoluteSymlinkToNothing => {
@@ -375,7 +374,7 @@ fn becomes(
     Option<std::os::unix::net::UnixListener>,
     Option<RestoreMode>,
 ) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let site = parent.join("site");
     let folder = site.join("folder");
     let entry = folder.join("file");
@@ -389,7 +388,7 @@ fn becomes(
             fs::rename(folder.join("replacement"), &entry).unwrap();
         }
         Since::MadeUnreadable => {
-            fs::set_permissions(&entry, fs::Permissions::from_mode(0o0)).unwrap();
+            crate::tests::support::mode::set(&entry, 0o0).unwrap();
         }
         Since::DirectoryMovedWithinTheRoot => {
             fs::rename(&folder, site.join("kept")).unwrap();
@@ -405,7 +404,7 @@ fn becomes(
         }
         Since::DirectoryMadeUnsearchable => {
             restore = Some(RestoreMode(folder.clone()));
-            fs::set_permissions(&folder, fs::Permissions::from_mode(0o0)).unwrap();
+            crate::tests::support::mode::set(&folder, 0o0).unwrap();
         }
         Since::ReplacedByADirectory => {
             fs::remove_file(&entry).unwrap();
@@ -415,13 +414,13 @@ fn becomes(
             fs::remove_file(&entry).unwrap();
             fs::create_dir(&entry).unwrap();
             restore = Some(RestoreMode(entry.clone()));
-            fs::set_permissions(&entry, fs::Permissions::from_mode(0o0)).unwrap();
+            crate::tests::support::mode::set(&entry, 0o0).unwrap();
         }
         Since::ReplacedByASymlinkToADirectoryWithoutPermissions => {
             let locked = folder.join("locked");
             fs::create_dir(&locked).unwrap();
             restore = Some(RestoreMode(locked.clone()));
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+            crate::tests::support::mode::set(&locked, 0o0).unwrap();
             fs::remove_file(&entry).unwrap();
             symlink("locked", &entry).unwrap();
         }
@@ -475,7 +474,7 @@ fn opened(
     after: AfterTheFailedOpen,
 ) -> Result<OpenedEntry, Fault> {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let parent = TempRoot::new("opened_entry");
     let site = parent.join("site");
     let folder = site.join("folder");
@@ -538,7 +537,7 @@ fn opened(
                                 symlink("target", &entry)?
                             }
                             AfterTheFailedOpen::DirectoryMadeUnsearchable => {
-                                fs::set_permissions(&folder, fs::Permissions::from_mode(0o0))?
+                                crate::tests::support::mode::set(&folder, 0o0)?
                             }
                         }
                         changed.send(()).map_err(io::Error::other)
@@ -655,12 +654,11 @@ enum Counted {
 /// read made.
 fn counted_read(counted: Counted) -> (Result<String, Fault>, usize) {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
-    use std::os::unix::fs::PermissionsExt;
     let parent = TempRoot::new("counted_entry");
     let (root, file) = taken_site(&parent);
     let folder = parent.join("site/folder");
     if let Counted::Unreadable = counted {
-        fs::set_permissions(folder.join("file"), fs::Permissions::from_mode(0o0)).unwrap();
+        crate::tests::support::mode::set(folder.join("file"), 0o0).unwrap();
     }
     let key = Key::path(&root.directory().canonical().join("folder/file"));
     let (located, locates) = std::sync::mpsc::channel();
@@ -1180,7 +1178,7 @@ fn through_a_target(lookup: Lookup, form: Form) -> Writings {
 /// written as `writing` says: the content that the row of [`Lookup`]
 /// reads, or the class of the fault of the lookup or of the read.
 fn through_a_written_target(lookup: Lookup, form: Form, writing: Writing) -> Result<String, Fault> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let parent = TempRoot::new("target_through_a_name");
     let site = parent.join("site");
     fs::create_dir_all(site.join("folder")).expect("the directory of the site");
@@ -1195,8 +1193,7 @@ fn through_a_written_target(lookup: Lookup, form: Form, writing: Writing) -> Res
     let mut locked = |mode: u32| {
         fs::create_dir(site.join("locked")).expect("a directory of the site");
         _restore = Some(RestoreMode(site.join("locked")));
-        fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(mode))
-            .expect("the locked directory");
+        crate::tests::support::mode::set(site.join("locked"), mode).expect("the locked directory");
     };
     let form = match form {
         Form::UpFromARegularFile => "file/../folder",
@@ -1582,7 +1579,7 @@ fn through_long_targets(lookup: Lookup, long: Long) -> BothWritings {
 /// What `lookup` reads through `l1`, whose targets are as `long` says, with
 /// the target that `long` writes either way written as `abs` says.
 fn through_long_written_targets(lookup: Lookup, long: Long, abs: Abs) -> Result<String, Fault> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let (_parent, site) = site_with_folder("long_targets");
     let target = |path: &str| written_target(&site, abs, path);
     fs::create_dir(site.join("x")).expect("a directory of the site");
@@ -1607,7 +1604,7 @@ fn through_long_written_targets(lookup: Lookup, long: Long, abs: Abs) -> Result<
         Long::BodiesAfterADirectoryThatCannotBeSearched => {
             fs::create_dir(site.join("locked")).expect("a directory of the site");
             _restore = Some(RestoreMode(site.join("locked")));
-            fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(0o600))
+            crate::tests::support::mode::set(site.join("locked"), 0o600)
                 .expect("the locked directory");
             link(joined(target("l2"), &"/x/..".repeat(525)), "l1");
             link(format!("locked/y{}", "/x/..".repeat(525)).into(), "l2");
@@ -2193,13 +2190,12 @@ async fn package_through_a_link() -> (u16, Body) {
 /// whose site root `locked/site` is below the directory `locked`, which
 /// its owner cannot search.
 async fn fallback_below_an_unsearchable_directory() -> u16 {
-    use std::os::unix::fs::PermissionsExt;
     let parent = TempRoot::new("site_root_unsearchable");
     let locked = parent.join("locked");
     fs::create_dir_all(locked.join("site")).expect("the site root");
     fs::write(locked.join("site/hello.txt"), "BEFORE").expect("a file of the site");
     let _restore = RestoreMode(locked.clone());
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("the locked directory");
+    crate::tests::support::mode::set(&locked, 0o0).expect("the locked directory");
     let options = LeptosOptions::builder()
         .output_name("site_root_unsearchable")
         .site_root(locked.join("site").to_string_lossy().into_owned())

@@ -665,8 +665,12 @@ mod tests {
         }
     }
 
-    // `header()` decodes with `String::from_utf8_lossy`: bytes that are not
-    // UTF-8 become U+FFFD and the value is still returned.
+    // `header()` decodes as the request types of server_fn 0.8.13 for
+    // actix-web and for axum do: `ActixRequest::header` in
+    // `src/request/actix.rs` and `to_content_type`, `accepts` and `referer`
+    // in `src/request/axum.rs` pass the bytes of the value to
+    // `String::from_utf8_lossy`, so bytes that are not UTF-8 become U+FFFD
+    // and the value is still returned.
     fn header_value_from_bytes(value: &'static [u8]) -> Option<String> {
         let req = test::TestRequest::with_uri("/")
             .header("x-probe", value)

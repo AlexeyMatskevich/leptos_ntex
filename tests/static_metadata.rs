@@ -33,18 +33,16 @@ impl SiteRoot {
     /// including the metadata directory, stay traversable but immutable.
     #[cfg(unix)]
     fn make_read_only(&self) {
-        use std::os::unix::fs::PermissionsExt;
         fn restrict(dir: &std::path::Path) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     restrict(&path);
                 } else {
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
-                        .unwrap();
+                    support::mode::set(&path, 0o444).unwrap();
                 }
             }
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            support::mode::set(dir, 0o555).unwrap();
         }
         restrict(&self.0);
     }
@@ -53,12 +51,8 @@ impl Drop for SiteRoot {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-            let _ = std::fs::set_permissions(
-                self.0.join(".leptos-static-metadata"),
-                std::fs::Permissions::from_mode(0o755),
-            );
+            let _ = support::mode::set(&self.0, 0o755);
+            let _ = support::mode::set(self.0.join(".leptos-static-metadata"), 0o755);
         }
     }
 }
@@ -176,7 +170,6 @@ struct Observation {
     second: ResponseData,
     disk_body: Option<Vec<u8>>,
     second_renders: usize,
-    write_denied: bool,
 }
 
 fn run_case(case: RequestCase) -> Observation {
@@ -292,24 +285,17 @@ async fn observe(case: RequestCase) -> Observation {
         #[cfg(unix)]
         Artifact::UnreadableLock => {}
     }
-    let mut write_denied = false;
     #[cfg(unix)]
     if case.read_only {
         root.make_read_only();
         if matches!(case.artifact, Artifact::UnreadableLock) {
-            use std::os::unix::fs::PermissionsExt;
             for lock in &lock_files {
-                std::fs::set_permissions(lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+                support::mode::set(lock, 0o000).unwrap();
             }
         }
-        write_denied = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(root.0.join("write-probe"))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
     }
     #[cfg(not(unix))]
-    let _ = (&mut write_denied, case.read_only);
+    let _ = case.read_only;
     let request = match case.operation {
         Operation::Get => Call::get("/page"),
         Operation::Head => Call::head("/page"),
@@ -327,7 +313,6 @@ async fn observe(case: RequestCase) -> Observation {
         second,
         disk_body,
         second_renders: renders.load(Ordering::Relaxed) - before,
-        write_denied,
     }
 }
 
@@ -874,7 +859,6 @@ mod read_only {
             && actual.second.body == actual.first.body
             && actual.disk_body.as_ref() == Some(&actual.first.body)
             && actual.second_renders == 0
-            && actual.write_denied
         {
             Ok(())
         } else {
@@ -887,7 +871,6 @@ mod read_only {
     fn reject_snapshot(actual: &Observation) -> AssertionResult {
         if actual.second.status == StatusCode::INTERNAL_SERVER_ERROR
             && actual.second.body.is_empty()
-            && actual.write_denied
         {
             Ok(())
         } else {

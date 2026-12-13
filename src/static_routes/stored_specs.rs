@@ -70,7 +70,6 @@ mod outcome {
     };
     use ntex::http::Method;
     use ntex::web::{App, test};
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::AtomicUsize;
 
     use super::super::report_specs::AtRead;
@@ -239,7 +238,7 @@ mod outcome {
     impl Drop for Permitted {
         fn drop(&mut self) {
             for path in &self.0 {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+                let _ = crate::tests::support::mode::set(path, 0o755);
             }
         }
     }
@@ -248,15 +247,7 @@ mod outcome {
     /// the process can still open it.
     fn deny(path: &Path, permitted: &mut Permitted) {
         permitted.0.push(path.to_path_buf());
-        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-        assert_eq!(
-            fs::File::open(path)
-                .map(|_| ())
-                .map_err(|error| error.kind()),
-            Err(io::ErrorKind::PermissionDenied),
-            "the fixture must deny {} to the process",
-            path.display()
-        );
+        crate::tests::support::mode::set(path, 0o000).unwrap();
     }
 
     /// The route `/pages/*tail` with one regeneration stream, counting its
@@ -1019,7 +1010,6 @@ mod taken_after_the_lookup {
     impl Made {
         /// Makes the step in `folder`.
         fn make(self, folder: &Path) -> io::Result<()> {
-            use std::os::unix::fs::PermissionsExt;
             let record = folder.join(metadata_name(Path::new("page.html")));
             match self {
                 Self::TheHtmlRelinkedTo(to) => {
@@ -1030,9 +1020,7 @@ mod taken_after_the_lookup {
                     fs::remove_file(&record)?;
                     fs::create_dir(&record)
                 }
-                Self::ItsRecordUnreadable => {
-                    fs::set_permissions(&record, fs::Permissions::from_mode(0o0))
-                }
+                Self::ItsRecordUnreadable => crate::tests::support::mode::set(&record, 0o0),
                 Self::TheLockADirectory => fs::create_dir(folder.join(PUBLICATION_LOCK)),
                 Self::TheTargetRemoved => fs::remove_file(folder.join("target.html")),
             }

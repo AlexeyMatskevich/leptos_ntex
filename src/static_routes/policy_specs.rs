@@ -2062,7 +2062,6 @@ lets_expect! {
 /// opened for its root.
 #[cfg(all(test, unix))]
 mod site_root {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -2093,7 +2092,7 @@ mod site_root {
     struct Searchable(PathBuf);
     impl Drop for Searchable {
         fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            let _ = crate::tests::support::mode::set(&self.0, 0o700);
         }
     }
 
@@ -2156,8 +2155,7 @@ mod site_root {
                 Root::BelowAnUnsearchableDirectory => {
                     let locked = parent.join("locked");
                     std::fs::create_dir_all(locked.join("site")).unwrap();
-                    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0))
-                        .unwrap();
+                    crate::tests::support::mode::set(&locked, 0o0).unwrap();
                     searchable = Some(Searchable(locked.clone()));
                     let site = locked.join("site");
                     (site.clone(), site)

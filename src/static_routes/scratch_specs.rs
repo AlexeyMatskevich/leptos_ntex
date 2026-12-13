@@ -414,8 +414,7 @@ lets_expect! {
 struct Writable(PathBuf);
 impl Drop for Writable {
     fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        let _ = crate::tests::support::mode::set(&self.0, 0o755);
     }
 }
 #[derive(Debug)]
@@ -441,13 +440,12 @@ struct PublicationsOverAFixedRemnant {
 fn over_a_remnant_that_cannot_be_removed(
     limits: Option<StaticStorageLimits>,
 ) -> PublicationsOverAFixedRemnant {
-    use std::os::unix::fs::PermissionsExt;
     let root = TempRoot::new("staging_over_a_fixed_remnant");
     let pages = root.join("pages");
     fs::create_dir(&pages).unwrap();
     fs::write(pages.join(lock_name(Path::new("page.html"))), b"").unwrap();
     fs::write(pages.join(PAGE_STAGING_NAME), [0; 17]).unwrap();
-    fs::set_permissions(&pages, fs::Permissions::from_mode(0o555)).unwrap();
+    crate::tests::support::mode::set(&pages, 0o555).unwrap();
     let _writable = Writable(pages.clone());
     let options = LeptosOptions::builder()
         .output_name("staging_over_a_fixed_remnant")
@@ -479,7 +477,7 @@ fn over_a_remnant_that_cannot_be_removed(
         .err()
         .map(|error| storage(error).to_string());
         let kept_the_staged_file = fs::symlink_metadata(pages.join(PAGE_STAGING_NAME)).is_ok();
-        fs::set_permissions(&pages, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tests::support::mode::set(&pages, 0o755).unwrap();
         fs::remove_file(pages.join(PAGE_STAGING_NAME)).unwrap();
         let published_once_removed = write_at_site_root(
             &options,

@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "tests/support/fifo.rs"
-find = "    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap_or_else(|error| {\n        panic!(\n            \"the FIFO fixture at {}: cannot set its mode to {mode:o}: {error}\",\n            path.display()\n        )\n    });\n"
-replace = "    let _ = (mode, fs::Permissions::from_mode);\n"
+find = "    super::mode::set(path, mode).unwrap_or_else(|error| {\n        panic!(\n            \"the FIFO fixture at {}: cannot set its mode to {mode:o}: {error}\",\n            path.display()\n        )\n    });\n"
+replace = "    let _ = mode;\n"

@@ -4,8 +4,9 @@
 //! `support::collection`, the peers and the server of `support::wire`, the
 //! WebSocket frames of `support::ws`, the bounded blocking work and attempts of
 //! `support::blocking`, the child processes of `support::process`, the
-//! FIFOs of `support::fifo`, the sockets of `support::socket`, the roots of
-//! `support::root` and the sites that `support::taken` lays out.
+//! FIFOs of `support::fifo`, the permission bits of `support::mode`, the
+//! sockets of `support::socket`, the roots of `support::root` and the sites
+//! that `support::taken` lays out.
 
 mod support;
 
@@ -2892,8 +2893,7 @@ fn closed_below(root: &Path, directory: &Path) -> Vec<String> {
             .strip_prefix(root)
             .expect("a directory below the root");
         closed.push(path.display().to_string());
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-            .expect("the permissions of the owner");
+        support::mode::set(directory, 0o700).expect("the permissions of the owner");
     }
     for entry in std::fs::read_dir(directory).expect("the entries of a directory") {
         let entry = entry.expect("an entry of a directory");
@@ -5603,5 +5603,234 @@ lets_expect! {
                 equal(Ended::Failed("the FIFO fixture at <path>: cannot set its mode to 600: No such file or directory (os error 2)".to_owned()))
             }
         }
+    }
+}
+
+/// The kind of the entry whose permission bits [`modes_set`] sets.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum EntryKind {
+    Directory,
+    RegularFile,
+    Fifo,
+}
+
+/// What changes the permission bits in [`modes_set`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum ModeChange {
+    /// `support::mode::set`, whose bits bind this process.
+    BindingThisProcess,
+    /// `support::mode::set_by` with a change that leaves the entry with the
+    /// mode `0o700`, as a process whom the bits do not bind sees it.
+    LeavingEveryPermissionOfTheOwner,
+}
+
+/// How each mode set by `change` on a new entry of `kind` ends, and the
+/// entries that the calls leave.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+struct ModesSet {
+    /// Each mode from `0o000` to `0o700` that gives the owner one of the
+    /// eight sets of permissions and nothing to the others, with the mode
+    /// of the entry after the call or the kind of its error, or the message
+    /// of its failure with the path of the entry written as `<path>`.
+    ends: Vec<(u32, Ended<Result<u32, ErrorKind>>)>,
+    /// The paths below the root of each mode, but the entry itself, as
+    /// `<mode>: <path relative to the root>`.
+    left: Vec<String>,
+}
+
+/// Sets each mode of [`ModesSet::ends`] with `change` on an entry of `kind`
+/// that has the mode `0o700`, each in a root of its own.
+#[cfg(unix)]
+fn modes_set(kind: EntryKind, change: ModeChange) -> ModesSet {
+    use std::os::unix::fs::PermissionsExt;
+    let mut set = ModesSet {
+        ends: Vec::new(),
+        left: Vec::new(),
+    };
+    for mode in (0..8).map(|owner| owner << 6) {
+        let root = TempRoot::new("support_mode");
+        let path = root.join("entry");
+        match kind {
+            EntryKind::Directory => std::fs::create_dir(&path).expect("the directory"),
+            EntryKind::RegularFile => std::fs::write(&path, "file").expect("the file"),
+            EntryKind::Fifo => support::fifo::fifo(&path, 0o700),
+        }
+        support::mode::set(&path, 0o700).expect("the entry has the mode 0o700");
+        let ended = support::panics::quiet(|| {
+            ended(|| {
+                match change {
+                    ModeChange::BindingThisProcess => support::mode::set(&path, mode),
+                    ModeChange::LeavingEveryPermissionOfTheOwner => {
+                        support::mode::set_by(|_, _| Ok(()), &path, mode)
+                    }
+                }
+                .map(|()| {
+                    let status = std::fs::symlink_metadata(&path).expect("the status of the entry");
+                    status.permissions().mode() & 0o7777
+                })
+                .map_err(|error| error.kind())
+            })
+        });
+        support::mode::set(&path, 0o700).expect("the entry gets the mode 0o700 back");
+        set.ends.push((
+            mode,
+            match ended {
+                Ended::Failed(message) => {
+                    Ended::Failed(message.replace(&path.display().to_string(), "<path>"))
+                }
+                returned => returned,
+            },
+        ));
+        let mut directories = vec![root.to_path_buf()];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory).expect("the entries of a directory") {
+                let below = entry.expect("an entry of a directory").path();
+                if below.is_dir() {
+                    directories.push(below.clone());
+                }
+                if below != path {
+                    let relative = below.strip_prefix(&*root).expect("a path below the root");
+                    set.left.push(format!("{mode:03o}: {}", relative.display()));
+                }
+            }
+        }
+    }
+    set
+}
+
+/// The end of a mode `mode` set by [`modes_set`] that takes from the owner
+/// the permissions `kept`, which this process still has.
+#[cfg(unix)]
+fn kept_by_the_process(mode: &str, kept: &str) -> Ended<Result<u32, ErrorKind>> {
+    Ended::Failed(format!(
+        "the fixture at <path>: the mode {mode} takes the permission to {kept} from the owner, and this process still has it; a leaf that takes a permission runs as a user whom the permission bits bind, not as root"
+    ))
+}
+
+/// How `support::mode::set` ends at a path that names no entry.
+#[cfg(unix)]
+fn a_mode_set_at_a_missing_path() -> Ended<Result<(), ErrorKind>> {
+    let root = TempRoot::new("support_mode");
+    let path = root.join("missing");
+    ended(|| support::mode::set(&path, 0o000).map_err(|error| error.kind()))
+}
+
+#[cfg(unix)]
+lets_expect! {
+    expect(modes_set(kind, change)) as the_permission_bits_that_a_fixture_sets {
+        let change = ModeChange::BindingThisProcess;
+        let kind = EntryKind::Directory;
+        to are_the_mode_at_each_set_of_permissions_of_the_owner {
+            equal(ModesSet {
+                ends: vec![
+                    (0o000, Ended::Returned(Ok(0o000))),
+                    (0o100, Ended::Returned(Ok(0o100))),
+                    (0o200, Ended::Returned(Ok(0o200))),
+                    (0o300, Ended::Returned(Ok(0o300))),
+                    (0o400, Ended::Returned(Ok(0o400))),
+                    (0o500, Ended::Returned(Ok(0o500))),
+                    (0o600, Ended::Returned(Ok(0o600))),
+                    (0o700, Ended::Returned(Ok(0o700))),
+                ],
+                left: vec![],
+            })
+        }
+        when it_is_a_regular_file {
+            let kind = EntryKind::RegularFile;
+            to are_the_mode_at_each_set_of_permissions_of_the_owner {
+                equal(ModesSet {
+                    ends: vec![
+                        (0o000, Ended::Returned(Ok(0o000))),
+                        (0o100, Ended::Returned(Ok(0o100))),
+                        (0o200, Ended::Returned(Ok(0o200))),
+                        (0o300, Ended::Returned(Ok(0o300))),
+                        (0o400, Ended::Returned(Ok(0o400))),
+                        (0o500, Ended::Returned(Ok(0o500))),
+                        (0o600, Ended::Returned(Ok(0o600))),
+                        (0o700, Ended::Returned(Ok(0o700))),
+                    ],
+                    left: vec![],
+                })
+            }
+        }
+        when it_is_a_fifo {
+            let kind = EntryKind::Fifo;
+            to are_the_mode_at_each_set_of_permissions_of_the_owner {
+                equal(ModesSet {
+                    ends: vec![
+                        (0o000, Ended::Returned(Ok(0o000))),
+                        (0o100, Ended::Returned(Ok(0o100))),
+                        (0o200, Ended::Returned(Ok(0o200))),
+                        (0o300, Ended::Returned(Ok(0o300))),
+                        (0o400, Ended::Returned(Ok(0o400))),
+                        (0o500, Ended::Returned(Ok(0o500))),
+                        (0o600, Ended::Returned(Ok(0o600))),
+                        (0o700, Ended::Returned(Ok(0o700))),
+                    ],
+                    left: vec![],
+                })
+            }
+        }
+        when the_bits_do_not_bind_the_process {
+            let change = ModeChange::LeavingEveryPermissionOfTheOwner;
+            to fail_naming_each_permission_taken_from_the_owner_and_leave_no_entry {
+                equal(ModesSet {
+                    ends: vec![
+                        (0o000, kept_by_the_process("000", "read, write and search")),
+                        (0o100, kept_by_the_process("100", "read and write")),
+                        (0o200, kept_by_the_process("200", "read and search")),
+                        (0o300, kept_by_the_process("300", "read")),
+                        (0o400, kept_by_the_process("400", "write and search")),
+                        (0o500, kept_by_the_process("500", "write")),
+                        (0o600, kept_by_the_process("600", "search")),
+                        (0o700, Ended::Returned(Ok(0o700))),
+                    ],
+                    left: vec![],
+                })
+            }
+            when it_is_a_regular_file {
+                let kind = EntryKind::RegularFile;
+                to fail_naming_each_permission_to_read_or_write_taken_from_the_owner {
+                    equal(ModesSet {
+                        ends: vec![
+                            (0o000, kept_by_the_process("000", "read and write")),
+                            (0o100, kept_by_the_process("100", "read and write")),
+                            (0o200, kept_by_the_process("200", "read")),
+                            (0o300, kept_by_the_process("300", "read")),
+                            (0o400, kept_by_the_process("400", "write")),
+                            (0o500, kept_by_the_process("500", "write")),
+                            (0o600, Ended::Returned(Ok(0o700))),
+                            (0o700, Ended::Returned(Ok(0o700))),
+                        ],
+                        left: vec![],
+                    })
+                }
+            }
+            when it_is_a_fifo {
+                let kind = EntryKind::Fifo;
+                to fail_naming_each_permission_to_read_or_write_taken_from_the_owner {
+                    equal(ModesSet {
+                        ends: vec![
+                            (0o000, kept_by_the_process("000", "read and write")),
+                            (0o100, kept_by_the_process("100", "read and write")),
+                            (0o200, kept_by_the_process("200", "read")),
+                            (0o300, kept_by_the_process("300", "read")),
+                            (0o400, kept_by_the_process("400", "write")),
+                            (0o500, kept_by_the_process("500", "write")),
+                            (0o600, Ended::Returned(Ok(0o700))),
+                            (0o700, Ended::Returned(Ok(0o700))),
+                        ],
+                        left: vec![],
+                    })
+                }
+            }
+        }
+    }
+
+    expect(a_mode_set_at_a_missing_path()) as the_permission_bits_set_at_a_path_without_an_entry {
+        to are_the_error_of_the_change { equal(Ended::Returned(Err(ErrorKind::NotFound))) }
     }
 }

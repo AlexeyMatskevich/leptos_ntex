@@ -26,8 +26,7 @@ impl Drop for Root {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            let _ = support::mode::set(&self.0, 0o755);
         }
     }
 }
@@ -96,7 +95,6 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
         let body = test::read_body(first).await.to_vec();
         #[cfg(unix)]
         if read_only {
-            use std::os::unix::fs::PermissionsExt;
             for entry in std::fs::read_dir(&root.0).unwrap() {
                 let path = entry.unwrap().path();
                 if path
@@ -106,11 +104,7 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
                     std::fs::remove_file(path).unwrap();
                 }
             }
-            std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o555)).unwrap();
-            assert!(
-                std::fs::write(root.0.join("write-probe"), "denied")
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
-            );
+            support::mode::set(&root.0, 0o555).unwrap();
         }
         #[cfg(not(unix))]
         let _ = read_only;

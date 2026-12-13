@@ -2929,7 +2929,6 @@ mod lookup {
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
     use crate::{LeptosRoutes, NtexRouteListing};
     use leptos_router::{Method as Listed, SsrMode};
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3184,13 +3183,13 @@ mod lookup {
     struct RestoreMode(PathBuf);
     impl Drop for RestoreMode {
         fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            let _ = crate::tests::support::mode::set(&self.0, 0o700);
         }
     }
 
     /// Takes every permission from `path`; the guard gives them back.
     fn without_permissions(path: &Path) -> RestoreMode {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        crate::tests::support::mode::set(path, 0o0).unwrap();
         RestoreMode(path.to_path_buf())
     }
 
