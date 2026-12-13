@@ -1,0 +1,11 @@
+about = "the body that a server function reads is not held to the payload limit, so the entry of a body read beyond the limit is not answered 413 over HTTP/2"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_of_the_adapter::when_over_http_2::to_are_each_answered_by_their_own_handler",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > limit => {"
+replace = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > usize::MAX => {"

@@ -1,0 +1,11 @@
+about = "RequestBody::new takes the body of an HTTP/2 stream whose request declares a length as a finite body, so a route that refuses such a call waits for that body before it answers"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_method_is_not_that_of_the_function::when_the_declared_length_is_that_of_the_body::to_is_answered_405_without_waiting_for_the_body_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            payload @ Payload::H2(_) => passthrough(payload),\n"
+replace = "            payload @ Payload::H2(_) if !req.headers().contains_key(header::CONTENT_LENGTH) => {\n                passthrough(payload)\n            }\n"

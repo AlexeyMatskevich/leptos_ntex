@@ -1,5 +1,6 @@
 use super::*;
 use crate::server_fn::{request::NtexRequest, response::NtexServerResponse};
+use crate::tests::support::h2::{H2Peer, StreamEnd};
 use crate::tests::support::http::{
     Call, Snapshot, Taken, contain, have_body, have_header, have_header_lines, have_header_members,
     have_status, omit,
@@ -152,8 +153,8 @@ fn watch() -> Watch {
 }
 
 // A function that counts its runs and the runs of its middleware in
-// [`WATCHED_RUNS`] and answers the length of `name`. Only the specification
-// of the declared length of a call calls it.
+// [`WATCHED_RUNS`] and answers the length of `name`. Only the specifications
+// of the declared length of a call call it.
 #[server(name = Watched, prefix = "/api", endpoint = "watched", server = crate::NtexServerFnBackend)]
 #[middleware(watch())]
 async fn watched(name: String) -> Result<usize, ServerFnError> {
@@ -929,21 +930,29 @@ async fn served(spec: RequestSpec, registration: Registration) -> Snapshot {
     served_call(spec.call(), limit, registration).await
 }
 
-/// The response to `call` from an application with the payload limit
-/// `limit` whose server functions `registration` serves.
-async fn served_call(call: Call, limit: usize, registration: Registration) -> Snapshot {
+/// An application with the payload limit `limit` whose server functions
+/// `registration` serves.
+fn application(
+    limit: usize,
+    registration: Registration,
+) -> ntex::web::AppServices<(), (), (), ntex::service::Identity, ntex::web::stack::Filter<(), ()>> {
     let app = NtexApp::new().with_config(
         ntex::web::WebAppConfig::new()
             .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
     );
-    let app = match registration {
+    match registration {
         Registration::Mounted(mount) => mount.on(app),
         Registration::OwnHandler => app.route(
             "/api/{tail}*",
             ntex::web::post().to(applications_own_handler),
         ),
-    };
-    let app = test::init_service(app).await;
+    }
+}
+
+/// The response to `call` from [`application`] of `limit` and
+/// `registration`.
+async fn served_call(call: Call, limit: usize, registration: Registration) -> Snapshot {
+    let app = test::init_service(application(limit, registration)).await;
     support::http::call(&app, call).await
 }
 
@@ -1382,47 +1391,195 @@ async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
     HeadThenGet { head, get }
 }
 
-/// The version of HTTP over which a call reaches the service of ntex.
-#[derive(Clone, Copy)]
-enum Protocol {
-    Http1,
-    Http2,
-}
-
 /// The status of the response to a `POST` of the path of [`Counted`], sent
-/// over `protocol` to the route of `handle_server_fns` without a body and
-/// with `value` as its `Content-Length`, and the runs of the middleware
-/// factory of [`Counted`] up to that response.
-async fn answer_to_a_declared_length(protocol: Protocol, value: &'static str) -> (u16, usize) {
-    let app = || NtexApp::new().route("/api/{tail}*", handle_server_fns());
+/// over HTTP/1.1 to the route of `handle_server_fns` without a body and with
+/// `value` as its `Content-Length`, and the runs of the middleware factory
+/// of [`Counted`] up to that response.
+async fn answer_to_a_declared_length(value: &'static str) -> (u16, usize) {
+    let app = NtexApp::new().route("/api/{tail}*", handle_server_fns());
     let call = Call::post(Counted::PATH)
         .header("host", "example.test")
         .header("content-type", "application/x-www-form-urlencoded");
     let before = factory_runs();
-    let status = match protocol {
-        Protocol::Http1 => {
-            let mut peer = wire::MemoryPeer::serve(app()).await;
-            peer.send(
-                format!(
-                    "POST {} HTTP/1.1\r\nhost: example.test\r\n\
-                     content-type: application/x-www-form-urlencoded\r\n\
-                     content-length: {value}\r\n\r\n",
-                    Counted::PATH
-                )
-                .as_bytes(),
-            );
-            peer.response(&call).await.head.status
-        }
-        Protocol::Http2 => {
-            let call = call.header("content-length", value);
-            crate::tests::support::h2::H2Peer::connector(app())()
-                .response(&call)
-                .await
-                .head
-                .status
-        }
-    };
+    let mut peer = wire::MemoryPeer::serve(app).await;
+    peer.send(
+        format!(
+            "POST {} HTTP/1.1\r\nhost: example.test\r\n\
+             content-type: application/x-www-form-urlencoded\r\n\
+             content-length: {value}\r\n\r\n",
+            Counted::PATH
+        )
+        .as_bytes(),
+    );
+    let status = peer.response(&call).await.head.status;
     (status, factory_runs() - before)
+}
+
+/// What a call of [`Watched`] over HTTP/2 shows.
+#[derive(Clone, Debug, PartialEq)]
+struct OverHttp2 {
+    /// The status, the `Content-Type` and the body of the response; `None`
+    /// when the stream ended before a response head.
+    answer: Option<(u16, Option<String>, String)>,
+    /// How the stream of the call ended for the client.
+    end: StreamEnd,
+    /// The chunks of the body that the stream refused to take.
+    unsent: usize,
+    /// The runs of [`WatchedRuns`] during the call.
+    runs: WatchedRuns,
+    /// Whether a later call on the same connection got a response head.
+    next_call_answered: bool,
+}
+
+/// A call of [`Watched`] with `method`, the `content-length` `declared` and
+/// the DATA frames `body`, sent over HTTP/2 to [`application`] of a payload
+/// limit of 64 bytes and of each way of `ways`, each over a connection of
+/// its own.
+async fn watched_over_http_2(
+    method: &'static str,
+    declared: Option<&'static str>,
+    body: Vec<String>,
+    ways: &'static [Registration],
+) -> Vec<(Registration, OverHttp2)> {
+    let mut call = Call {
+        method,
+        target: Watched::PATH.to_owned(),
+        ..Call::default()
+    }
+    .header("content-type", "application/x-www-form-urlencoded")
+    .header("accept", "application/json");
+    if let Some(value) = declared {
+        call = call.header("content-length", value);
+    }
+    let call = call.body(body);
+    let mut answers = Vec::new();
+    for &registration in ways {
+        let peer = H2Peer::connector(application(64, registration))();
+        let before = WATCHED_RUNS.with(std::cell::Cell::get);
+        let exchange = peer.exchange(&call).await;
+        support::runtime::settle().await;
+        // Touches no counter; its response head shows that the connection
+        // still serves calls, and it orders the read of the counters after
+        // what the server did on the stream of the call.
+        let next_call_answered = peer.exchange(&Call::get("/missing")).await.head.is_some();
+        let after = WATCHED_RUNS.with(std::cell::Cell::get);
+        answers.push((
+            registration,
+            OverHttp2 {
+                answer: exchange.head.map(|head| {
+                    (
+                        head.status,
+                        head.field("content-type"),
+                        String::from_utf8_lossy(&exchange.data).into_owned(),
+                    )
+                }),
+                end: exchange.end,
+                unsent: exchange.unsent,
+                runs: (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                next_call_answered,
+            },
+        ));
+    }
+    answers
+}
+
+/// `call` from each way of [`Registration::ALL`] over HTTP/2.
+fn each_way_over_http_2(call: OverHttp2) -> Vec<(Registration, OverHttp2)> {
+    Registration::ALL
+        .into_iter()
+        .map(|registration| (registration, call.clone()))
+        .collect()
+}
+
+/// A call of [`Watched`] over HTTP/2 that ran with its middleware and
+/// answered `length`.
+fn ran_over_http_2(length: &str) -> OverHttp2 {
+    OverHttp2 {
+        answer: Some((200, Some("application/json".to_owned()), length.to_owned())),
+        end: StreamEnd::Data,
+        unsent: 0,
+        runs: (1, 1, 1),
+        next_call_answered: true,
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 whose middleware ran and whose
+/// function had no arguments to read.
+fn missing_arguments() -> OverHttp2 {
+    OverHttp2 {
+        answer: Some((
+            500,
+            Some("text/plain".to_owned()),
+            "Args|missing field `name`".to_owned(),
+        )),
+        end: StreamEnd::Data,
+        unsent: 0,
+        runs: (1, 1, 0),
+        next_call_answered: true,
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 that is refused as too large before
+/// its middleware, with `unsent` chunks of its body not sent.
+fn refused_over_http_2(unsent: usize) -> OverHttp2 {
+    OverHttp2 {
+        answer: Some((
+            413,
+            Some("text/plain; charset=utf-8".to_owned()),
+            "payload exceeds limit of 64 bytes".to_owned(),
+        )),
+        end: StreamEnd::Data,
+        unsent,
+        runs: (0, 0, 0),
+        next_call_answered: true,
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 whose function reads a body beyond the
+/// limit, answered by a route of the adapter.
+fn read_beyond_the_limit() -> OverHttp2 {
+    OverHttp2 {
+        runs: (1, 1, 0),
+        ..refused_over_http_2(0)
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 whose stream is reset with
+/// `PROTOCOL_ERROR` before any route runs, with `unsent` chunks of its body
+/// not sent.
+fn reset_before_the_route(unsent: usize) -> OverHttp2 {
+    OverHttp2 {
+        answer: None,
+        end: StreamEnd::Reset(ntex_h2::frame::Reason::PROTOCOL_ERROR),
+        unsent,
+        runs: (0, 0, 0),
+        next_call_answered: true,
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 whose stream is reset with
+/// `PROTOCOL_ERROR` after its middleware ran.
+fn reset_after_the_middleware() -> OverHttp2 {
+    OverHttp2 {
+        runs: (1, 1, 0),
+        ..reset_before_the_route(0)
+    }
+}
+
+/// A call of [`Watched`] over HTTP/2 with another method than `POST`,
+/// answered by a route of the adapter while its body is not sent.
+fn wrong_method_over_http_2() -> OverHttp2 {
+    OverHttp2 {
+        answer: Some((
+            405,
+            None,
+            "Server function at route /api/watched does not accept method PUT.".to_owned(),
+        )),
+        end: StreamEnd::Data,
+        unsent: 1,
+        runs: (0, 0, 0),
+        next_call_answered: true,
+    }
 }
 
 /// On a thread without an ntex System, the status of the answer of an
@@ -1986,10 +2143,8 @@ lets_expect! {
     }
     // A `Content-Length` that is not a number within the range of `u64`. The
     // HTTP/1 service of ntex answers it with 400 before any route (RFC 9112
-    // §6.3); the HTTP/2 service of ntex hands a route a request whose
-    // `content-length` is empty, and the route refuses it as too large.
-    expect(support::runtime::run(move || answer_to_a_declared_length(protocol, value))) as a_call_of_a_server_function_whose_declared_length_is_unreadable {
-        let protocol = Protocol::Http1;
+    // §6.3).
+    expect(support::runtime::run(move || answer_to_a_declared_length(value))) as a_call_of_a_server_function_whose_declared_length_is_unreadable {
         let value = "abc";
         to is_answered_400_without_running_the_function { equal((400, 0)) }
         when the_length_is_a_number_beyond_u64 {
@@ -1999,16 +2154,6 @@ lets_expect! {
         when the_length_is_empty {
             let value = "";
             to is_answered_400_without_running_the_function { equal((400, 0)) }
-        }
-        // Only the empty value: the HTTP/2 service of ntex fails the stream
-        // of a value that is not digits or has more than 19 of them, and the
-        // HTTP/2 stand fails the leaf on a failed stream.
-        when it_arrives_over_http_2 {
-            let protocol = Protocol::Http2;
-            when the_length_is_empty {
-                let value = "";
-                to is_refused_as_too_large_without_running_the_function { equal((413, 0)) }
-            }
         }
     }
     expect(support::runtime::run(factory_runs_for_two_calls)) as a_middleware_factory {
@@ -2345,6 +2490,167 @@ lets_expect! {
                     (Registration::Mounted(Mount::PerPathApp), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
                     (Registration::OwnHandler, (500, Some("text/plain".to_owned()), None, "Args|payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
                 ])
+            }
+        }
+    }
+    // A call over HTTP/2 through the HTTP/2 service of ntex, against a
+    // payload limit of 64 bytes, on each way of serving the function. The
+    // classes follow the rules that decide the call: ntex-h2 reads the
+    // `content-length` of the HEADERS frame (not digits or more than 19 of
+    // them, or a number other than zero on HEADERS that end the stream,
+    // reset the stream) and holds the DATA frames to it; ntex hands the
+    // route no body when the HEADERS end the stream and the body of the
+    // stream otherwise; the adapter refuses a declared length beyond the
+    // limit or one that `u64` does not read, and the function refuses a body
+    // that it reads beyond the limit. ntex-h2 hands over each DATA frame
+    // apart and keeps the rest of the declared length from frame to frame,
+    // and the function counts what it read over all frames. The stand sends
+    // each DATA frame after the server has acted on what came before it.
+    expect(support::runtime::run(move || watched_over_http_2(method, declared, body, ways))) as a_call_of_a_server_function_over_http_2 {
+        let method = "POST";
+        let declared = None;
+        let body = Vec::<String>::new();
+        let ways: &'static [Registration] = &Registration::ALL;
+        when its_headers_end_the_stream {
+            to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
+            when the_declared_length_is_zero {
+                let declared = Some("0");
+                to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
+            }
+            when the_declared_length_is_zero_in_19_digits {
+                let declared = Some("0000000000000000000");
+                to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
+            }
+            when the_declared_length_is_zero_in_20_digits {
+                let declared = Some("00000000000000000000");
+                to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
+            }
+            when the_declared_length_is_not_digits {
+                let declared = Some("abc");
+                to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
+            }
+            when the_declared_length_is_a_number_within_the_limit {
+                let declared = Some("10");
+                to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
+            }
+            when the_declared_length_exceeds_the_limit {
+                let declared = Some("65");
+                to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
+            }
+            when the_declared_length_is_empty {
+                let declared = Some("");
+                to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(0))) }
+            }
+        }
+        when data_follows_its_headers {
+            let body = vec!["name=Alice".to_owned()];
+            to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
+            when the_declared_length_is_that_of_the_body {
+                let declared = Some("10");
+                to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
+            }
+            when the_declared_length_is_shorter_than_the_body {
+                let declared = Some("5");
+                to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
+            }
+            when the_declared_length_is_empty {
+                let declared = Some("");
+                to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(1))) }
+            }
+            when the_declared_length_is_not_digits {
+                let declared = Some("abc");
+                to is_reset_before_the_route_and_takes_no_body_on_every_way { equal(each_way_over_http_2(reset_before_the_route(1))) }
+            }
+            // Three frames, as two do not tell the sum of all frames from the
+            // sum of the last two. A declared length beyond the limit is
+            // refused before the body is read, so it meets no frames here.
+            when the_body_arrives_in_three_frames {
+                let body = vec!["na".to_owned(), "me=Alic".to_owned(), "e".to_owned()];
+                to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
+                when the_declared_length_is_that_of_the_body {
+                    let declared = Some("10");
+                    to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
+                }
+                when the_declared_length_is_shorter_than_the_body {
+                    let declared = Some("5");
+                    to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(OverHttp2 { unsent: 1, ..reset_after_the_middleware() })) }
+                }
+                when the_declared_length_is_longer_than_the_body {
+                    let declared = Some("11");
+                    to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
+                }
+            }
+            when the_body_equals_the_limit {
+                let body = vec![format!("name={}", "A".repeat(59))];
+                let declared = Some("64");
+                to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("59"))) }
+                when it_arrives_in_three_frames {
+                    let body = vec!["name=".to_owned(), "A".repeat(58), "A".to_owned()];
+                    to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("59"))) }
+                }
+            }
+            when the_body_exceeds_the_limit {
+                let body = vec![format!("name={}", "A".repeat(60))];
+                // The routes answer the overflow 413; the service returns the
+                // error of the function, whose arguments it could not read.
+                to fails_as_the_function_reads_the_body_after_the_middleware_ran {
+                    equal(vec![
+                        (Registration::Mounted(Mount::CatchAll), read_beyond_the_limit()),
+                        (Registration::Mounted(Mount::PerPathConfig), read_beyond_the_limit()),
+                        (Registration::Mounted(Mount::PerPathApp), read_beyond_the_limit()),
+                        (Registration::OwnHandler, OverHttp2 { answer: Some((500, Some("text/plain".to_owned()), "Args|payload exceeds limit of 64 bytes".to_owned())), ..read_beyond_the_limit() }),
+                    ])
+                }
+                when the_declared_length_is_that_of_the_body {
+                    let declared = Some("65");
+                    to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(1))) }
+                }
+                when it_arrives_in_three_frames {
+                    let body = vec!["name=".to_owned(), "A".repeat(59), "A".to_owned()];
+                    to fails_as_the_function_reads_the_body_after_the_middleware_ran {
+                        equal(vec![
+                            (Registration::Mounted(Mount::CatchAll), read_beyond_the_limit()),
+                            (Registration::Mounted(Mount::PerPathConfig), read_beyond_the_limit()),
+                            (Registration::Mounted(Mount::PerPathApp), read_beyond_the_limit()),
+                            (Registration::OwnHandler, OverHttp2 { answer: Some((500, Some("text/plain".to_owned()), "Args|payload exceeds limit of 64 bytes".to_owned())), ..read_beyond_the_limit() }),
+                        ])
+                    }
+                }
+            }
+            when the_body_is_one_empty_frame {
+                let body = vec![String::new()];
+                to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
+                when the_declared_length_is_zero {
+                    let declared = Some("0");
+                    to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
+                }
+                when the_declared_length_is_longer_than_the_body {
+                    let declared = Some("10");
+                    to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
+                }
+            }
+            // Only the routes of the adapter: the handler of the application
+            // takes only `POST`.
+            when the_method_is_not_that_of_the_function {
+                let method = "PUT";
+                let ways: &'static [Registration] = &[Registration::Mounted(Mount::CatchAll), Registration::Mounted(Mount::PerPathConfig), Registration::Mounted(Mount::PerPathApp)];
+                to is_answered_405_without_waiting_for_the_body_on_every_mount {
+                    equal(vec![
+                        (Registration::Mounted(Mount::CatchAll), wrong_method_over_http_2()),
+                        (Registration::Mounted(Mount::PerPathConfig), wrong_method_over_http_2()),
+                        (Registration::Mounted(Mount::PerPathApp), wrong_method_over_http_2()),
+                    ])
+                }
+                when the_declared_length_is_that_of_the_body {
+                    let declared = Some("10");
+                    to is_answered_405_without_waiting_for_the_body_on_every_mount {
+                        equal(vec![
+                            (Registration::Mounted(Mount::CatchAll), wrong_method_over_http_2()),
+                            (Registration::Mounted(Mount::PerPathConfig), wrong_method_over_http_2()),
+                            (Registration::Mounted(Mount::PerPathApp), wrong_method_over_http_2()),
+                        ])
+                    }
+                }
             }
         }
     }

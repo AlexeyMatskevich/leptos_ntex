@@ -6,6 +6,7 @@ fails = [
     "tests::server_fn_http::expect_bytes_payload::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_the_accumulated_body",
     "tests::server_fn_http::expect_drained_stream_payload::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_before_response",
     "tests::server_fn_http::expect_a_stream_payload_whose_failure_the_function_ignores::when_size_is_one_above_limit::when_it_arrives_in_several_chunks::to_reject_before_response",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_body_exceeds_the_limit::when_it_arrives_in_three_frames::to_fails_as_the_function_reads_the_body_after_the_middleware_ran",
 ]
 
 [[edit]]

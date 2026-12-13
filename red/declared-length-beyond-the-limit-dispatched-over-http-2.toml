@@ -1,0 +1,11 @@
+about = "a call of a server function whose content-length declares more than the payload limit is taken as within it, so over HTTP/2 its middleware runs before the body is refused"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_body_exceeds_the_limit::when_the_declared_length_is_that_of_the_body::to_is_refused_as_too_large_before_the_middleware_on_every_way",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Number(length) => length > limit as u64,\n"
+replace = "        DeclaredLength::Number(_) => false,\n"

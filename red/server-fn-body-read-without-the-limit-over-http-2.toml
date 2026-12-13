@@ -1,0 +1,11 @@
+about = "the body that a server function reads is not held to the payload limit, so over HTTP/2 a body beyond the limit without a declared length reaches the function"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_body_exceeds_the_limit::to_fails_as_the_function_reads_the_body_after_the_middleware_ran",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > limit => {"
+replace = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > usize::MAX => {"

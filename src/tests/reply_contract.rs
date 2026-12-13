@@ -1800,17 +1800,39 @@ where
     })
 }
 
-/// The entries among `entries` whose request is answered with another
-/// status than [`answer`] names, each with what was observed.
-fn misanswered(entries: &[Entry]) -> Vec<(Entry, String)> {
+/// The entries among `entries` whose request, sent over `protocol`, is
+/// answered with another status than [`answer`] names, each with what was
+/// observed. Over HTTP/2 an entry whose request has a `connection` line is
+/// not sent, as HTTP/2 does not carry that field (RFC 9113 §8.2.2).
+fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
     entries
         .iter()
         .filter_map(|&entry| {
             let (call, framing) = request(entry);
-            let observed = exchanged(entry, move |mut peer| async move {
-                peer.send(&wire::request(&call, Version::Http11, framing));
-                peer.response(&call).await.head.status
-            });
+            let observed = match protocol {
+                Protocol::Http11 => exchanged(entry, move |mut peer| async move {
+                    peer.send(&wire::request(&call, Version::Http11, framing));
+                    peer.response(&call).await.head.status
+                }),
+                Protocol::Http2 => {
+                    if call
+                        .headers
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("connection"))
+                    {
+                        return None;
+                    }
+                    let call = over_http_2(call, framing);
+                    on_stand(entry, move || async move {
+                        let site = site(entry).await;
+                        let root = site.root.clone();
+                        let peer = H2Peer::connector(application!(entry, site))();
+                        let status = peer.response(&call).await.head.status;
+                        drop(root);
+                        status
+                    })
+                }
+            };
             match observed {
                 Ok(status) if status == answer(entry) => None,
                 Ok(status) => Some((entry, format!("answered {status}, not {}", answer(entry)))),
@@ -1818,6 +1840,20 @@ fn misanswered(entries: &[Entry]) -> Vec<(Entry, String)> {
             }
         })
         .collect()
+}
+
+/// `call` as HTTP/2 carries a request of `framing`: with
+/// [`Framing::ContentLength`] and a body, a `content-length` line of the
+/// length of its chunks together; otherwise no line. Each chunk is a DATA
+/// frame.
+fn over_http_2(call: Call, framing: Framing) -> Call {
+    let length: usize = call.body.iter().map(Vec::len).sum();
+    match framing {
+        Framing::ContentLength if !call.body.is_empty() => {
+            call.header("content-length", length.to_string())
+        }
+        Framing::ContentLength | Framing::Chunked => call,
+    }
 }
 
 /// How a response head delimits its body.
@@ -1965,7 +2001,8 @@ fn pairing(entry: Entry) -> Pairing {
     }
 }
 
-/// The protocol over which [`paired`] sends HEAD and GET.
+/// The protocol over which [`paired`] sends HEAD and GET, and over which
+/// [`misanswered`] sends the request of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Protocol {
     /// HTTP/1.1, to the HTTP/1 service of ntex over [`MemoryPeer`].
@@ -4421,8 +4458,13 @@ fn answered_otherwise_after_the_service_of_a_function_that_took_a_part(
 }
 
 lets_expect! {
-    expect(misanswered(Entry::ALL)) as the_entries_of_the_adapter {
+    expect(misanswered(Entry::ALL, protocol)) as the_entries_of_the_adapter {
+        let protocol = Protocol::Http11;
         to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
+        when over_http_2 {
+            let protocol = Protocol::Http2;
+            to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
+        }
     }
     expect(heads_unlike_get(Entry::ALL, protocol, layer)) as the_entries_answering_get_and_head {
         let protocol = Protocol::Http11;

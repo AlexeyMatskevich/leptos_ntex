@@ -2,7 +2,8 @@ about = "a call of a server function whose content-length arrives empty over HTT
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_a_call_of_a_server_function_whose_declared_length_is_unreadable::when_it_arrives_over_http_2::when_the_length_is_empty::to_is_refused_as_too_large_without_running_the_function",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_its_headers_end_the_stream::when_the_declared_length_is_empty::to_is_refused_as_too_large_before_the_middleware_on_every_way",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_declared_length_is_empty::to_is_refused_as_too_large_before_the_middleware_on_every_way",
 ]
 
 [[edit]]
