@@ -1,0 +1,21 @@
+about = "the merge of a field whose values replace those of the response keeps only the last value that the application set"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_list_header_cardinality::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_list_header_cardinality::when_no_existing_value::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_list_header_cardinality::when_multiple_existing_values::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_encoding::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_accept_ranges::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_digest::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_repr_digest::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_digest::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_referrer_policy::to_holds_only_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_an_unknown_content_field::to_holds_only_the_values_set",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "                headers.remove(key);\n                for value in values {\n"
+replace = "                headers.remove(key);\n                if let Some(value) = values.last() {\n"

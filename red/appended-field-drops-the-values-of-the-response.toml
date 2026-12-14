@@ -1,0 +1,18 @@
+about = "the merge of a field whose values follow those of the response removes the values of that field from the response first"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_appended_header_cardinality::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_appended_header_cardinality::when_one_incoming_value::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_appended_header_cardinality::when_multiple_existing_values::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_appended_header_cardinality::when_multiple_existing_values::when_one_incoming_value::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_a_content_security_policy::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_set_cookie::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_vary::to_holds_the_values_of_the_response_and_then_the_values_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_custom::to_holds_the_values_of_the_response_and_then_the_values_set",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "            Merge::Append => {\n"
+replace = "            Merge::Append => {\n                headers.remove(key);\n"

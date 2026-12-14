@@ -1,0 +1,24 @@
+about = "the merge of a field whose last value replaces those of the response takes the first value that the application set"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_singleton_header_cardinality::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_singleton_header_cardinality::when_no_existing_value::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_singleton_header_cardinality::when_multiple_existing_values::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_type::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_location::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_etag::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_last_modified::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_expires::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_disposition::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_range::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_content_location::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_retry_after::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_strict_transport_security::to_holds_only_the_last_value_set",
+    "entry::fields::specs::expect_header_field_contract::when_the_field_is_access_control_allow_origin::to_holds_only_the_last_value_set",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "                if let Some(value) = values.last() {\n"
+replace = "                if let Some(value) = values.take(1).last() {\n"
