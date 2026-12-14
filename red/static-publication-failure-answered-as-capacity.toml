@@ -1,0 +1,14 @@
+about = "the callers of a static generation whose publication fails are refused as for exhausted capacity"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_they_enter_together_before_the_work_starts::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_after_the_work_ended::when_the_publication_failed::to_is_answered_with_the_failure_of_a_publication_of_its_own",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "let refusal = if err.is_admission() {"
+replace = "let refusal = if true || err.is_admission() {"

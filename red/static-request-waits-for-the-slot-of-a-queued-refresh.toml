@@ -1,0 +1,11 @@
+about = "a request that finds the work of its page waiting in the queue for a render slot waits with it instead of being refused"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_a_refresh_waits_for_a_render_slot::when_the_stored_page_was_removed::to_is_refused_for_capacity_and_the_refresh_goes_on",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Err(refusal) => {\n                return Joining::Refused {\n                    refusal: NotAdmitted::Capacity(refusal),\n                    unused: callbacks,\n                };\n            }\n        }\n    }\n    let offers"
+replace = "            Err(_refusal) => {}\n        }\n    }\n    let offers"

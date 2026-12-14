@@ -1,0 +1,11 @@
+about = "a policy without a limit of waiting callers admits one waiting caller per work"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_publication_exceeds_the_storage_of_the_policy::to_are_each_refused_for_capacity_after_that_one_render",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "waiters: PermitPool::new(\"waiters\", work.waiters),"
+replace = "waiters: PermitPool::new(\"waiters\", work.waiters.or(Some(1))),"

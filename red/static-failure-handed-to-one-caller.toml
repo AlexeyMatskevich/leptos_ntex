@@ -1,0 +1,16 @@
+about = "a static generation that fails hands its failure to the first caller only, and the others wait for another render"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_render_panics::to_are_each_answered_with_the_panic_of_that_one_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_publication_exceeds_the_storage_of_the_policy::to_are_each_refused_for_capacity_after_that_one_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_they_enter_together_before_the_work_starts::when_the_render_panics::to_are_each_answered_with_the_panic_of_that_one_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_they_enter_together_before_the_work_starts::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_the_publication_fails::to_are_each_answered_with_the_failure_of_that_one_publication",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    .drain(..)\n"
+replace = "                    .drain(..if result.is_err() { self.waiting.len().min(1) } else { self.waiting.len() })\n"

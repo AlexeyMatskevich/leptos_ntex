@@ -3,6 +3,8 @@ spec = "tests/static_concurrency.rs"
 target = "static_concurrency"
 fails = [
     "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_render_gives_an_error_page::to_are_each_answered_with_that_one_error_page",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_they_enter_together_before_the_work_starts::when_the_render_gives_an_error_page::to_are_each_answered_with_that_one_error_page",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_after_the_work_ended::when_the_render_gave_an_error_page::to_is_answered_with_an_error_page_of_its_own",
 ]
 
 [[edit]]

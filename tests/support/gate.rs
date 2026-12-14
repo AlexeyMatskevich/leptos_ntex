@@ -7,7 +7,7 @@ use std::{
     task::{Poll, Waker},
 };
 
-use super::runtime::{no_progress, step_deadline, within};
+use super::runtime::{happened, no_progress, step_deadline, within};
 
 /// A closed gate: the specification keeps the [`Gate`] and gives the
 /// [`Pass`] to the participant.
@@ -93,19 +93,25 @@ impl Gate {
     ///
     /// As [`within`].
     pub async fn reached(&mut self, step: &'static str) {
-        within(
-            step,
-            poll_fn(|cx| {
-                let mut state = self.0.state();
-                if state.arrived {
-                    Poll::Ready(())
-                } else {
-                    state.arrival = Some(cx.waker().clone());
-                    Poll::Pending
-                }
-            }),
-        )
-        .await;
+        within(step, self.arrival()).await;
+    }
+
+    /// [`Gate::reached`] that returns the message of [`happened`] instead of
+    /// failing the leaf.
+    pub async fn arrived(&mut self, step: &'static str) -> Result<(), String> {
+        happened(step, self.arrival()).await
+    }
+
+    fn arrival(&self) -> impl Future<Output = ()> + '_ {
+        poll_fn(|cx| {
+            let mut state = self.0.state();
+            if state.arrived {
+                Poll::Ready(())
+            } else {
+                state.arrival = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
     }
 
     /// [`Gate::reached`] that blocks the calling thread while it waits.

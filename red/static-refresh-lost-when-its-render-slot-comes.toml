@@ -1,0 +1,12 @@
+about = "a refresh that waits in the queue for a render slot gives the slot back and renders nothing once the slot comes"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_a_refresh_waits_for_a_render_slot::to_is_answered_with_the_stored_page_before_the_refresh_publishes",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_a_refresh_waits_for_a_render_slot::when_the_stored_page_was_removed::to_is_refused_for_capacity_and_the_refresh_goes_on",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "match ticket.redeem() {\n                    Some(slot) => {\n                        open.render_slot = Some(slot);\n                        Step::Stay(Poll::Ready(begin(open)))\n"
+replace = "match ticket.redeem() {\n                    Some(slot) => {\n                        drop(slot);\n                        open.refresh_due = false;\n                        open.turn = Turn::Idle;\n                        Step::Stay(Poll::Ready(Begin::Nothing))\n"

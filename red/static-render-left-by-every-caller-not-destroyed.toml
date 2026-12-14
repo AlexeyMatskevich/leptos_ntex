@@ -1,0 +1,11 @@
+about = "a static render that the work gives up is kept alive instead of being destroyed"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_every_request_leaves_before_the_render_ends::to_gives_the_render_up_and_answers_the_next_request_with_a_render_of_its_own",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                drop(render);\n"
+replace = "                std::mem::forget(render);\n"
