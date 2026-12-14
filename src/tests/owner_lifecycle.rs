@@ -61,9 +61,17 @@ enum EndStage {
     ContextPanic,
 }
 
-/// The runs of the cleanup hook of a page that ends at `stage`, and whether
-/// a panic left the future of `handle_response_inner`.
-fn cleanup_at(stage: EndStage) -> (usize, bool) {
+/// What the end of a page shows.
+#[derive(Debug, PartialEq)]
+struct PageEnd {
+    /// How often the cleanup hook of the page ran.
+    cleanups: usize,
+    /// Whether a panic left the future of `handle_response_inner`.
+    panic_left_the_adapter: bool,
+}
+
+/// The end of a page that ends at `stage`.
+fn cleanup_at(stage: EndStage) -> PageEnd {
     let panics = usize::from(matches!(stage, EndStage::AppPanic | EndStage::ContextPanic));
     support::runtime::run_expecting_panics(panics, move || async move {
         let cleaned = Arc::new(AtomicUsize::new(0));
@@ -156,41 +164,44 @@ fn cleanup_at(stage: EndStage) -> (usize, bool) {
             .take()
             .unwrap()
             .unset_with_forced_cleanup();
-        (observed, panicked)
+        PageEnd {
+            cleanups: observed,
+            panic_left_the_adapter: panicked,
+        }
     })
 }
 
 lets_expect! {
     expect(cleanup_at(stage)) as ssr_owner_lifetime {
         let stage = EndStage::Complete;
-        to cleans_once_after_body_completion { equal((1_usize, false)) }
+        to cleans_once_after_body_completion { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         when the_body_is_dropped_early {
             let stage = EndStage::EarlyBody;
-            to cleans_once_on_cancellation { equal((1_usize, false)) }
+            to cleans_once_on_cancellation { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when the_stream_builder_is_pending {
             let stage = EndStage::BuilderPending;
-            to cleans_once_on_cancellation { equal((1_usize, false)) }
+            to cleans_once_on_cancellation { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when deferred_work_is_pending {
             let stage = EndStage::DeferredPending;
-            to cleans_once_on_cancellation { equal((1_usize, false)) }
+            to cleans_once_on_cancellation { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when the_metadata_tick_is_pending {
             let stage = EndStage::MetadataPending;
-            to cleans_once_on_cancellation { equal((1_usize, false)) }
+            to cleans_once_on_cancellation { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when the_first_body_chunk_is_pending {
             let stage = EndStage::FirstChunkPending;
-            to cleans_once_on_cancellation { equal((1_usize, false)) }
+            to cleans_once_on_cancellation { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when the_application_panics {
             let stage = EndStage::AppPanic;
-            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal((1_usize, false)) }
+            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
         when additional_context_panics {
             let stage = EndStage::ContextPanic;
-            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal((1_usize, false)) }
+            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal(PageEnd { cleanups: 1, panic_left_the_adapter: false }) }
         }
     }
 }
@@ -240,7 +251,17 @@ fn destructible_builder(
         Box::pin(async { Box::pin(probe) as PinnedStream<String> })
     }
 }
-fn destructor_observation(pending_builder: bool) -> (bool, Option<i32>) {
+/// What the drop of a page shows whose stream, or the future that builds
+/// it, reads a `StoredValue` in its destructor.
+#[derive(Debug, PartialEq)]
+struct Destruction {
+    /// Whether the drop finished without a panic.
+    dropped_without_panic: bool,
+    /// The value that the destructor read.
+    value_seen_by_the_destructor: Option<i32>,
+}
+
+fn destructor_observation(pending_builder: bool) -> Destruction {
     support::runtime::run(move || async move {
         let seen = Arc::new(Mutex::new(None));
         let seen_context = seen.clone();
@@ -262,16 +283,19 @@ fn destructor_observation(pending_builder: bool) -> (bool, Option<i32>) {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(body))).is_ok()
         };
         let value = *seen.lock().unwrap();
-        (dropped_without_panic, value)
+        Destruction {
+            dropped_without_panic,
+            value_seen_by_the_destructor: value,
+        }
     })
 }
 lets_expect! {
     expect(destructor_observation(pending_builder)) as reactive_destructor_lifetime {
         let pending_builder = false;
-        to keeps_values_live_until_the_stream_destructor_finishes { equal((true, Some(42))) }
+        to keeps_values_live_until_the_stream_destructor_finishes { equal(Destruction { dropped_without_panic: true, value_seen_by_the_destructor: Some(42) }) }
         when the_stream_builder_is_still_pending {
             let pending_builder = true;
-            to keeps_values_live_until_the_future_destructor_finishes { equal((true, Some(42))) }
+            to keeps_values_live_until_the_future_destructor_finishes { equal(Destruction { dropped_without_panic: true, value_seen_by_the_destructor: Some(42) }) }
         }
     }
 }
@@ -339,8 +363,26 @@ async fn caller_scope_probe() -> Result<(), ServerFnError> {
     Ok(())
 }
 
-type ContextObservation = (Option<u8>, Option<u8>, Option<u8>, bool, bool, bool, usize);
-fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> ContextObservation {
+/// What the caller of an entry of the adapter sees around its first poll.
+#[derive(Debug, PartialEq)]
+struct CallerScope {
+    /// The `CallerMarker` that the caller reads before the poll.
+    marker_before: Option<u8>,
+    /// The `CallerMarker` that the caller reads after the poll.
+    marker_after_the_poll: Option<u8>,
+    /// The `CallerMarker` that the caller reads after it dropped the entry.
+    marker_after_the_drop: Option<u8>,
+    /// Whether an Owner is current after the poll.
+    owner_after_the_poll: bool,
+    /// Whether an Owner is current after the caller dropped the entry.
+    owner_after_the_drop: bool,
+    /// Whether the poll panicked.
+    panic_reached_the_caller: bool,
+    /// How often the cleanup hook that the context callback registers ran.
+    cleanups: usize,
+}
+
+fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> CallerScope {
     if !matches!(entry, CallerEntry::HandleResponseInner) {
         return support::runtime::run(move || served_caller_context(entry, caller_present));
     }
@@ -381,15 +423,15 @@ fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> C
             drop(result);
             drop(response);
             let after_drop = use_context::<CallerMarker>().map(|marker| marker.0);
-            (
-                before,
-                after_poll,
-                after_drop,
-                owner_after_poll,
-                Owner::current().is_some(),
-                panicked,
-                cleaned.load(Ordering::SeqCst),
-            )
+            CallerScope {
+                marker_before: before,
+                marker_after_the_poll: after_poll,
+                marker_after_the_drop: after_drop,
+                owner_after_the_poll: owner_after_poll,
+                owner_after_the_drop: Owner::current().is_some(),
+                panic_reached_the_caller: panicked,
+                cleanups: cleaned.load(Ordering::SeqCst),
+            }
         };
         if caller_present {
             Owner::new().with(|| {
@@ -404,7 +446,7 @@ fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> C
 
 /// [`caller_context`] of the entry of a service, which the caller polls
 /// until the context callback has run, or until it answers or panics.
-async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> ContextObservation {
+async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> CallerScope {
     use crate::LeptosRoutes;
     let ran = Arc::new(AtomicBool::new(false));
     let cleaned = Arc::new(AtomicUsize::new(0));
@@ -464,7 +506,9 @@ async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> Cont
     under(&mut || before = marker());
     let mut call = Some(Box::pin(test::call_service(&app, request)));
     let mut answer = None;
-    let mut after_poll = (None, false, false);
+    let mut marker_after_the_poll = None;
+    let mut owner_after_the_poll = false;
+    let mut panic_reached_the_caller = false;
     futures::future::poll_fn(|cx| {
         let mut polled = Poll::Pending;
         under(&mut || {
@@ -477,7 +521,9 @@ async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> Cont
             let panicked = result.is_err();
             let ready = !matches!(result, Ok(Poll::Pending));
             if ready || ran.load(Ordering::SeqCst) {
-                after_poll = (marker(), Owner::current().is_some(), panicked);
+                marker_after_the_poll = marker();
+                owner_after_the_poll = Owner::current().is_some();
+                panic_reached_the_caller = panicked;
                 answer = result.ok();
                 polled = Poll::Ready(());
             }
@@ -493,15 +539,15 @@ async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> Cont
         after_drop = marker();
         owner_after_drop = Owner::current().is_some();
     });
-    (
-        before,
-        after_poll.0,
-        after_drop,
-        after_poll.1,
-        owner_after_drop,
-        after_poll.2,
-        cleaned.load(Ordering::SeqCst),
-    )
+    CallerScope {
+        marker_before: before,
+        marker_after_the_poll,
+        marker_after_the_drop: after_drop,
+        owner_after_the_poll,
+        owner_after_the_drop: owner_after_drop,
+        panic_reached_the_caller,
+        cleanups: cleaned.load(Ordering::SeqCst),
+    }
 }
 
 lets_expect! {
@@ -509,57 +555,57 @@ lets_expect! {
         let entry = CallerEntry::HandleResponseInner;
         let caller_present = true;
         let end = FirstPoll::Pending;
-        to preserves_the_caller_during_cancellation { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+        to preserves_the_caller_during_cancellation { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
         when the_application_panics {
             let end = FirstPoll::AppPanic;
-            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_cleaning_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
         }
         when additional_context_panics {
             let end = FirstPoll::ContextPanic;
-            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_cleaning_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
         }
         when there_is_no_caller_owner {
             let caller_present = false;
-            to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+            to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             when the_application_panics {
                 let end = FirstPoll::AppPanic;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
             when additional_context_panics {
                 let end = FirstPoll::ContextPanic;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
         }
         when the_entry_is_a_route_of_leptos_routes {
             let entry = CallerEntry::ListedRoute;
-            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_serving_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
             when there_is_no_caller_owner {
                 let caller_present = false;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
         }
         when the_entry_is_the_shell_of_the_file_fallback {
             let entry = CallerEntry::Shell;
-            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_serving_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
             when there_is_no_caller_owner {
                 let caller_present = false;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
         }
         when the_entry_serves_a_found_file {
             let entry = CallerEntry::FoundFile;
-            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_serving_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
             when there_is_no_caller_owner {
                 let caller_present = false;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
         }
         when the_entry_dispatches_a_server_function {
             let entry = CallerEntry::ServerFn;
-            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            to preserves_the_caller_while_serving_the_request { equal(CallerScope { marker_before: Some(7), marker_after_the_poll: Some(7), marker_after_the_drop: Some(7), owner_after_the_poll: true, owner_after_the_drop: true, panic_reached_the_caller: false, cleanups: 1 }) }
             when there_is_no_caller_owner {
                 let caller_present = false;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+                to leaves_no_request_owner_current { equal(CallerScope { marker_before: None, marker_after_the_poll: None, marker_after_the_drop: None, owner_after_the_poll: false, owner_after_the_drop: false, panic_reached_the_caller: false, cleanups: 1 }) }
             }
         }
     }
@@ -615,7 +661,18 @@ fn body_context_builder(
         }) as PinnedStream<String>
     })
 }
-fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
+/// What a caller that drops the body of a page sees when the body fails.
+#[derive(Debug, PartialEq)]
+struct BodyFailureScope {
+    /// Whether the panic of the body reached the caller.
+    panic_reached_the_caller: bool,
+    /// The `CallerMarker` that the caller reads after the drop.
+    caller_marker_after: Option<u8>,
+    /// How often the cleanup hook that the context callback registers ran.
+    cleanups: usize,
+}
+
+fn body_caller_context(failure: BodyFailure) -> BodyFailureScope {
     support::runtime::run_expecting_panics(1, move || async move {
         let armed = Arc::new(AtomicBool::new(false));
         let arm_context = armed.clone();
@@ -654,25 +711,25 @@ fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
                 }
                 drop(response);
             }));
-            (
-                result.is_err(),
-                use_context::<CallerMarker>().map(|v| v.0),
-                cleaned.load(Ordering::SeqCst),
-            )
+            BodyFailureScope {
+                panic_reached_the_caller: result.is_err(),
+                caller_marker_after: use_context::<CallerMarker>().map(|v| v.0),
+                cleanups: cleaned.load(Ordering::SeqCst),
+            }
         })
     })
 }
 lets_expect! {
     expect(body_caller_context(failure)) as response_body_caller_scope {
         let failure = BodyFailure::Poll;
-        to contains_the_body_poll_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
+        to contains_the_body_poll_panic_and_restores_the_caller { equal(BodyFailureScope { panic_reached_the_caller: false, caller_marker_after: Some(7), cleanups: 1 }) }
         when the_stream_destructor_panics {
             let failure = BodyFailure::Drop;
-            to contains_the_destructor_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
+            to contains_the_destructor_panic_and_restores_the_caller { equal(BodyFailureScope { panic_reached_the_caller: false, caller_marker_after: Some(7), cleanups: 1 }) }
         }
         when the_cleanup_hook_panics {
             let failure = BodyFailure::Cleanup;
-            to contains_the_hook_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
+            to contains_the_hook_panic_and_restores_the_caller { equal(BodyFailureScope { panic_reached_the_caller: false, caller_marker_after: Some(7), cleanups: 1 }) }
         }
     }
 }
@@ -1327,16 +1384,34 @@ enum PageWaits {
     InItsBody,
 }
 
+/// A response that a fixture got.
+#[derive(Debug, PartialEq)]
+struct Answered {
+    /// The status of the response.
+    status: u16,
+    /// Whether the body of the response is empty.
+    empty_body: bool,
+}
+
 /// What the task that polls the future of `handle_response_inner`, or the
 /// body of its response, next gets.
 #[derive(Debug, PartialEq)]
 enum Next {
     /// It waits.
     Pending,
-    /// The response, with its status and whether its body is empty.
-    Response(u16, bool),
+    /// The response.
+    Response(Answered),
     /// An error of the body.
     BodyError,
+}
+
+/// What the task that polls a page sees when the request scope closes.
+#[derive(Debug, PartialEq)]
+struct AfterTheClose {
+    /// Whether the close woke the task.
+    task_woken: bool,
+    /// What the task gets at its next poll.
+    next: Next,
 }
 
 /// Counts the wakes of a task.
@@ -1348,12 +1423,11 @@ impl std::task::Wake for Wakes {
     }
 }
 
-/// Whether the close of a `RequestScope` opened before the request, in the
-/// future that a System of `runner` polls, wakes the task that polls the
-/// page of `handle_response_inner`, which waits as `waits` says, and what
-/// that task gets at its next poll. The application registers a
-/// `PanicResponse` that answers `418`.
-fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool, Next) {
+/// What the close of a `RequestScope` opened before the request, in the
+/// future that a System of `runner` polls, does to the task that polls the
+/// page of `handle_response_inner`, which waits as `waits` says. The
+/// application registers a `PanicResponse` that answers `418`.
+fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> AfterTheClose {
     use ntex::http::body::MessageBody as _;
     runner.run(move || async move {
         let scope = crate::RequestScope::new();
@@ -1388,7 +1462,10 @@ fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool
                 match response.as_mut().poll(&mut cx) {
                     Poll::Ready(mut response) => {
                         let body = test::load_stream(response.take_body()).await.unwrap();
-                        Next::Response(response.status().as_u16(), body.is_empty())
+                        Next::Response(Answered {
+                            status: response.status().as_u16(),
+                            empty_body: body.is_empty(),
+                        })
                     }
                     Poll::Pending => Next::Pending,
                 }
@@ -1417,7 +1494,10 @@ fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool
                 }
             }
         };
-        (woken, next)
+        AfterTheClose {
+            task_woken: woken,
+            next,
+        }
     })
 }
 
@@ -1425,17 +1505,17 @@ lets_expect! {
     expect(after_the_request_scope_closes(waits, runner)) as the_page_of_a_request_whose_scope_closes {
         let waits = PageWaits::ForItsResponse;
         let runner = SystemRuns::WithARequestRuntime;
-        to wakes_its_task_and_answers_500_with_an_empty_body { equal((true, Next::Response(500, true))) }
+        to wakes_its_task_and_answers_500_with_an_empty_body { equal(AfterTheClose { task_woken: true, next: Next::Response(Answered { status: 500, empty_body: true }) }) }
         when its_body_waits_for_its_next_chunk {
             let waits = PageWaits::InItsBody;
-            to wakes_its_task_and_ends_its_body_with_an_error { equal((true, Next::BodyError)) }
+            to wakes_its_task_and_ends_its_body_with_an_error { equal(AfterTheClose { task_woken: true, next: Next::BodyError }) }
         }
         when the_system_runs_without_a_request_runtime {
             let runner = SystemRuns::WithoutARequestRuntime;
-            to wakes_its_task_and_answers_500_with_an_empty_body { equal((true, Next::Response(500, true))) }
+            to wakes_its_task_and_answers_500_with_an_empty_body { equal(AfterTheClose { task_woken: true, next: Next::Response(Answered { status: 500, empty_body: true }) }) }
             when its_body_waits_for_its_next_chunk {
                 let waits = PageWaits::InItsBody;
-                to wakes_its_task_and_ends_its_body_with_an_error { equal((true, Next::BodyError)) }
+                to wakes_its_task_and_ends_its_body_with_an_error { equal(AfterTheClose { task_woken: true, next: Next::BodyError }) }
             }
         }
     }
@@ -1456,12 +1536,12 @@ async fn waiting_probe() -> Result<(), ServerFnError> {
     Ok(())
 }
 
-/// The status of the response to a request of a server function that
-/// `handle_server_fns_with_context` dispatches, and whether its body is
-/// empty, when a `RequestScope` opened before the request closes, in the
-/// future that a System of `runner` polls, while the function waits. The
-/// application registers a `PanicResponse` that answers `418`.
-fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> (u16, bool) {
+/// The response to a request of a server function that
+/// `handle_server_fns_with_context` dispatches, when a `RequestScope` opened
+/// before the request closes, in the future that a System of `runner` polls,
+/// while the function waits. The application registers a `PanicResponse`
+/// that answers `418`.
+fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> Answered {
     runner.run(move || async move {
         let scope = crate::RequestScope::new();
         let (waits, dispatch_waits) = futures::channel::oneshot::channel();
@@ -1500,17 +1580,20 @@ fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> (u16, bool) {
                 .await;
         let status = response.status().as_u16();
         let body = test::read_body(response).await;
-        (status, body.is_empty())
+        Answered {
+            status,
+            empty_body: body.is_empty(),
+        }
     })
 }
 
 lets_expect! {
     expect(dispatch_after_the_request_scope_closes(runner)) as the_dispatch_of_a_server_function_whose_request_scope_closes {
         let runner = SystemRuns::WithARequestRuntime;
-        to answers_500_with_an_empty_body { equal((500, true)) }
+        to answers_500_with_an_empty_body { equal(Answered { status: 500, empty_body: true }) }
         when the_system_runs_without_a_request_runtime {
             let runner = SystemRuns::WithoutARequestRuntime;
-            to answers_500_with_an_empty_body { equal((500, true)) }
+            to answers_500_with_an_empty_body { equal(Answered { status: 500, empty_body: true }) }
         }
     }
 }
@@ -1519,14 +1602,21 @@ lets_expect! {
 #[derive(Clone, Default)]
 struct Runs(Arc<AtomicUsize>);
 
-/// What the future of `handle_response_inner` gave at its first poll, which
-/// an `on_cleanup` hook of a page made while a `RequestScope` opened by hand
-/// in the future that a System of `runner` polls was dropped, for a second
-/// page of the native request of that page, and how many times the `app_fn`
-/// of that second page ran. The application registers a `PanicResponse`
-/// that answers `418`; the first poll gives the status of the response and
-/// whether its body is empty, or `None` while it waits.
-fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, bool)>, usize) {
+/// What a second page shows, which an `on_cleanup` hook of a page renders.
+#[derive(Debug, PartialEq)]
+struct RenderedByAHook {
+    /// The response that the first poll of the second page gave, or `None`
+    /// while it waits.
+    first_poll: Option<Answered>,
+    /// How many times the `app_fn` of the second page ran.
+    app_runs: usize,
+}
+
+/// The second page that an `on_cleanup` hook of a page renders for the
+/// native request of that page, while a `RequestScope` opened by hand in the
+/// future that a System of `runner` polls is dropped. The application
+/// registers a `PanicResponse` that answers `418`.
+fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> RenderedByAHook {
     use ntex::http::body::{BodySize, MessageBody as _};
     runner.run(move || async move {
         let scope = crate::RequestScope::new();
@@ -1554,13 +1644,13 @@ fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, boo
                     );
                     let mut cx = Context::from_waker(std::task::Waker::noop());
                     let first_poll = match response.as_mut().poll(&mut cx) {
-                        Poll::Ready(response) => Some((
-                            response.status().as_u16(),
-                            matches!(
+                        Poll::Ready(response) => Some(Answered {
+                            status: response.status().as_u16(),
+                            empty_body: matches!(
                                 response.body().size(),
                                 BodySize::None | BodySize::Empty | BodySize::Sized(0)
                             ),
-                        )),
+                        }),
                         Poll::Pending => None,
                     };
                     *answered.lock().unwrap() = Some(first_poll);
@@ -1588,7 +1678,10 @@ fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, boo
             .unwrap()
             .take()
             .expect("the hook of the page ran when its request scope closed");
-        (answered, runs.0.load(Ordering::SeqCst))
+        RenderedByAHook {
+            first_poll: answered,
+            app_runs: runs.0.load(Ordering::SeqCst),
+        }
     })
 }
 
@@ -1624,16 +1717,24 @@ impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
     }
 }
 
-/// The status of the response to a request of `closed_by_its_middleware`
-/// that `handle_server_fns_with_context` dispatches in a `RequestScope`
-/// opened by hand in the future that a System of `runner` polls, which the
-/// middleware of the function drops, whether its body is empty, how many
-/// times the context callback of the handler ran, and how many times the
-/// body of the function ran. The application registers a `PanicResponse`
-/// that answers `418`.
-fn dispatched_after_its_middleware_closed_its_scope(
-    runner: SystemRuns,
-) -> (u16, bool, usize, usize) {
+/// What the dispatch of a server function shows when its middleware closed
+/// its `RequestScope`.
+#[derive(Debug, PartialEq)]
+struct DispatchOfAClosedScope {
+    /// The response to the request.
+    answer: Answered,
+    /// How many times the context callback of the handler ran.
+    context_callback_runs: usize,
+    /// How many times the body of the function ran.
+    body_runs: usize,
+}
+
+/// The dispatch of a request of `closed_by_its_middleware` by
+/// `handle_server_fns_with_context` in a `RequestScope` opened by hand in
+/// the future that a System of `runner` polls, which the middleware of the
+/// function drops. The application registers a `PanicResponse` that answers
+/// `418`.
+fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> DispatchOfAClosedScope {
     runner.run(move || async move {
         CLOSED_BY_THE_MIDDLEWARE
             .with(|scope| *scope.borrow_mut() = Some(crate::RequestScope::new()));
@@ -1671,34 +1772,44 @@ fn dispatched_after_its_middleware_closed_its_scope(
         let status = response.status().as_u16();
         let body = test::read_body(response).await;
         drop(CLOSED_BY_THE_MIDDLEWARE.with(|scope| scope.borrow_mut().take()));
-        (
-            status,
-            body.is_empty(),
-            context_runs.0.load(Ordering::SeqCst),
-            runs.0.load(Ordering::SeqCst),
-        )
+        DispatchOfAClosedScope {
+            answer: Answered {
+                status,
+                empty_body: body.is_empty(),
+            },
+            context_callback_runs: context_runs.0.load(Ordering::SeqCst),
+            body_runs: runs.0.load(Ordering::SeqCst),
+        }
     })
 }
 
 lets_expect! {
     expect(answered_by_a_cleanup_hook_of_a_page(runner)) as a_page_that_a_cleanup_hook_renders_while_its_request_scope_closes {
         let runner = SystemRuns::WithARequestRuntime;
-        to answers_500_with_an_empty_body_without_running_its_app { equal((Some((500, true)), 0)) }
+        to answers_500_with_an_empty_body_without_running_its_app { equal(RenderedByAHook { first_poll: Some(Answered { status: 500, empty_body: true }), app_runs: 0 }) }
         when the_system_runs_without_a_request_runtime {
             let runner = SystemRuns::WithoutARequestRuntime;
-            to answers_500_with_an_empty_body_without_running_its_app { equal((Some((500, true)), 0)) }
+            to answers_500_with_an_empty_body_without_running_its_app { equal(RenderedByAHook { first_poll: Some(Answered { status: 500, empty_body: true }), app_runs: 0 }) }
         }
     }
 
     expect(dispatched_after_its_middleware_closed_its_scope(runner)) as a_server_function_whose_middleware_closes_its_request_scope {
         let runner = SystemRuns::WithARequestRuntime;
         to answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body {
-            equal((500, true, 0, 0))
+            equal(DispatchOfAClosedScope {
+                answer: Answered { status: 500, empty_body: true },
+                context_callback_runs: 0,
+                body_runs: 0,
+            })
         }
         when the_system_runs_without_a_request_runtime {
             let runner = SystemRuns::WithoutARequestRuntime;
             to answers_500_with_an_empty_body_without_running_its_context_callback_or_its_body {
-                equal((500, true, 0, 0))
+                equal(DispatchOfAClosedScope {
+                answer: Answered { status: 500, empty_body: true },
+                context_callback_runs: 0,
+                body_runs: 0,
+            })
             }
         }
     }
