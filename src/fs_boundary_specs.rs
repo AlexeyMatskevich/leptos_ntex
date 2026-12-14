@@ -17,13 +17,15 @@
 //! what [`open_lock_entry`] returns for a lock entry, by what its name holds
 //! and what becomes of the name after its lookup; what [`Anchor::accept`]
 //! returns, by the result of the open that it is given and what the name
-//! holds after the open; what [`Anchor::open`] by the path of a directory
-//! opens for a lock entry, by what its name holds; and what
+//! holds after the open; what [`Anchor::open`] through either [`Anchor`]
+//! opens for a lock entry, by what its name holds and the access asked; and
+//! what
 //! [`FileLock::acquire`] and [`FileLock::try_acquire`] return, by what the
 //! locking thread holds.
 
 use super::*;
 use crate::LeptosRoutes;
+use crate::platform::Access;
 use crate::tests::support::{self, root::TempRoot, taken::Taken};
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_router::{
@@ -3270,6 +3272,8 @@ enum Planted {
     Absent,
     /// A symlink to the regular file `target` ("TARGET").
     Symlink,
+    /// A symlink to the regular file `outside` ("OUTSIDE") beside `site`.
+    SymlinkOutside,
     /// A directory.
     Directory,
     /// A regular file that holds "ENTRY" and has the second name `alias`.
@@ -3362,6 +3366,10 @@ fn plant_lock_entry(site: &Path, planted: Planted) {
             fs::write(site.join("target"), "TARGET").unwrap();
             std::os::unix::fs::symlink("target", &path).unwrap();
         }
+        Planted::SymlinkOutside => {
+            fs::write(site.with_file_name("outside"), "OUTSIDE").unwrap();
+            std::os::unix::fs::symlink("../outside", &path).unwrap();
+        }
         Planted::Directory => fs::create_dir(&path).unwrap(),
         Planted::HardLink => {
             fs::write(&path, "ENTRY").unwrap();
@@ -3371,15 +3379,90 @@ fn plant_lock_entry(site: &Path, planted: Planted) {
     }
 }
 
-/// What [`Anchor::open`] by the path of `site` gives for `.probe.lock`,
-/// which holds what `planted` says, opened for reading, and for writing
-/// when `write` is set, without being created: what the opened file is,
-/// `symlink` for an error for which [`crate::platform::names_a_symlink`]
-/// holds, or the kind of another error.
-fn opened_by_path(planted: Planted, write: bool) -> Result<OpenedEntry, String> {
-    let site = TempRoot::new("lock_entry_by_path");
+/// The opens of one file, watched by inotify.
+#[cfg(all(test, target_os = "linux"))]
+struct OpensOf(std::os::fd::OwnedFd);
+
+#[cfg(all(test, target_os = "linux"))]
+impl OpensOf {
+    /// Starts to watch the opens of the file at `path`.
+    fn watch(path: &Path) -> Self {
+        use rustix::fs::inotify;
+        let fd = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+            .expect("an inotify descriptor");
+        inotify::add_watch(&fd, path, inotify::WatchFlags::OPEN)
+            .expect("an inotify watch of the opens of the file");
+        Self(fd)
+    }
+
+    /// Whether the file has been opened since the previous call, or since
+    /// the watch began.
+    fn seen(&self) -> bool {
+        use rustix::fs::inotify;
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = inotify::Reader::new(&self.0, &mut buffer);
+        let mut opened = false;
+        loop {
+            match events.next() {
+                Ok(event) => opened |= event.events().contains(inotify::ReadFlags::OPEN),
+                Err(rustix::io::Errno::AGAIN) => return opened,
+                Err(error) => panic!("cannot read the inotify events: {error}"),
+            }
+        }
+    }
+}
+
+/// Outside Linux, no event tells of an open of a file, so no open is seen.
+#[cfg(all(test, not(target_os = "linux")))]
+struct OpensOf;
+
+#[cfg(all(test, not(target_os = "linux")))]
+impl OpensOf {
+    fn watch(_: &Path) -> Self {
+        Self
+    }
+
+    fn seen(&self) -> bool {
+        false
+    }
+}
+
+/// What [`Anchor::open`] through `via` gives for `.probe.lock` of the
+/// directory `site`, which holds what `planted` says, opened as `access`
+/// asks: `opened the file that the symlink names` when, on Linux, the open
+/// opened the regular file that a symlink at the name names, what the
+/// opened file is, `symlink` for an error for which
+/// [`crate::platform::names_a_symlink`] holds, or the kind of another error.
+fn opened_by_its_name(via: Via, planted: Planted, access: Access) -> Result<OpenedEntry, String> {
+    let root = TempRoot::new("lock_entry_by_name");
+    let site = root.join("site");
+    fs::create_dir(&site).unwrap();
     plant_lock_entry(&site, planted);
-    match Anchor::Ambient(&site).open(Path::new(".probe.lock"), write, false) {
+    let dir = Dir::open_ambient_dir(&site, ambient_authority()).unwrap();
+    let anchor = match via {
+        Via::Capability => Anchor::Capability(&dir),
+        Via::Ambient => Anchor::Ambient(&site),
+    };
+    let target = match planted {
+        Planted::Symlink => Some(site.join("target")),
+        Planted::SymlinkOutside => Some(site.with_file_name("outside")),
+        _ => None,
+    };
+    let watch = target.as_deref().map(OpensOf::watch);
+    let opened = anchor.open(Path::new(".probe.lock"), access);
+    if watch.as_ref().is_some_and(OpensOf::seen) {
+        return Err("opened the file that the symlink names".to_owned());
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    if let (Some(target), Some(watch)) = (&target, &watch) {
+        drop(fs::File::open(target).expect("the file that the symlink names"));
+        assert!(
+            watch.seen(),
+            "the watch saw no open of {}",
+            target.display()
+        );
+    }
+    match opened {
         Ok(file) => OpenedEntry::of(file),
         Err(error) if crate::platform::names_a_symlink(&error) => Err("symlink".to_owned()),
         Err(error) => Err(format!("{:?}", error.kind())),
@@ -3602,19 +3685,67 @@ lets_expect! {
     }
 }
 
-// Only the open by the path of the directory is described: whether an open
-// through a capability follows a symlink at the last name depends on how
-// cap-std resolves the path on the target.
 lets_expect! {
-    expect(support::blocking::bounded("the open of a lock entry by path", move || opened_by_path(planted, write))) as the_lock_entry_opened_by_the_path_of_its_directory {
+    expect(support::blocking::bounded("the open of a lock entry by its name", move || opened_by_its_name(via, planted, access))) as the_lock_entry_opened_by_its_name {
+        let via = Via::Capability;
         let planted = Planted::Regular;
-        let write = false;
+        let access = Access::Read;
         to opens_the_regular_file { equal(nonblocking("ENTRY")) }
-        when it_is_opened_for_writing { let write = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
-        when a_symlink_to_a_regular_file_holds_the_name {
+        when it_is_opened_for_writing { let access = Access::ReadWrite; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
+        when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+        when a_symlink_to_a_regular_file_of_its_directory_holds_the_name {
             let planted = Planted::Symlink;
             to refuses_to_follow_it { equal(Err("symlink".to_owned())) }
-            when it_is_opened_for_writing { let write = true; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
+            when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
+            when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+        }
+        when a_symlink_to_a_regular_file_outside_its_directory_holds_the_name {
+            let planted = Planted::SymlinkOutside;
+            to refuses_to_follow_it { equal(Err("symlink".to_owned())) }
+            when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
+            when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+        }
+        when a_directory_holds_the_name {
+            let planted = Planted::Directory;
+            to opens_the_directory { equal(Err("unreadable IsADirectory".to_owned())) }
+            when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_it { equal(Err("IsADirectory".to_owned())) } }
+            when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+        }
+        when the_entry_is_absent {
+            let planted = Planted::Absent;
+            to reports_not_found { equal(Err("NotFound".to_owned())) }
+            when it_is_opened_for_writing { let access = Access::ReadWrite; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+            when it_is_created { let access = Access::CreateNew; to creates_it { equal(nonblocking_writable("")) } }
+        }
+        when the_entry_is_opened_by_the_path_of_its_directory {
+            let via = Via::Ambient;
+            to opens_the_regular_file { equal(nonblocking("ENTRY")) }
+            when it_is_opened_for_writing { let access = Access::ReadWrite; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
+            when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+            when a_symlink_to_a_regular_file_of_its_directory_holds_the_name {
+                let planted = Planted::Symlink;
+                to refuses_to_follow_it { equal(Err("symlink".to_owned())) }
+                when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
+                when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+            }
+            when a_symlink_to_a_regular_file_outside_its_directory_holds_the_name {
+                let planted = Planted::SymlinkOutside;
+                to refuses_to_follow_it { equal(Err("symlink".to_owned())) }
+                when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_to_follow_it { equal(Err("symlink".to_owned())) } }
+                when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+            }
+            when a_directory_holds_the_name {
+                let planted = Planted::Directory;
+                to opens_the_directory { equal(Err("unreadable IsADirectory".to_owned())) }
+                when it_is_opened_for_writing { let access = Access::ReadWrite; to refuses_it { equal(Err("IsADirectory".to_owned())) } }
+                when it_is_created { let access = Access::CreateNew; to finds_the_name_taken { equal(Err("AlreadyExists".to_owned())) } }
+            }
+            when the_entry_is_absent {
+                let planted = Planted::Absent;
+                to reports_not_found { equal(Err("NotFound".to_owned())) }
+                when it_is_opened_for_writing { let access = Access::ReadWrite; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+                when it_is_created { let access = Access::CreateNew; to creates_it { equal(nonblocking_writable("")) } }
+            }
         }
     }
 }
@@ -3678,10 +3809,10 @@ fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
         Opened::TheOther => fs::File::open(site.join("other")),
         Opened::ADirectory => fs::File::open(site.join("folder")),
         Opened::ASymlinkRefused => Err(by_path
-            .open(Path::new("link"), false, false)
+            .open(Path::new("link"), Access::Read)
             .expect_err("an open by path does not follow a symlink")),
         Opened::AMissingEntry => Err(by_path
-            .open(Path::new("missing"), false, false)
+            .open(Path::new("missing"), Access::Read)
             .expect_err("the entry is missing")),
     };
     match after {

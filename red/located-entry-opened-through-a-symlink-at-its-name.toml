@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/platform.rs"
-find = "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
-replace = "OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC"
+find = "asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
+replace = "asked | OFlags::NONBLOCK | OFlags::CLOEXEC"

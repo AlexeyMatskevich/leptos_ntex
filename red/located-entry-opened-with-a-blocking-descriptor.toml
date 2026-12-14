@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/platform.rs"
-find = "        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"
-replace = "        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n"
+find = "        let flags = asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"
+replace = "        let flags = asked | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n"

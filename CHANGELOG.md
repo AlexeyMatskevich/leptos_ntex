@@ -1407,6 +1407,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   .leptos-<digest>.tmp beside the static page <page file>, a temporary file
   that its publication staged: <error>`. In 0.8.0, the file was left without
   a report.
+- Refuse a lock or control file of static pages whose name a symlink took
+  after its lookup without opening the file that the symlink names, also on
+  Unix targets where cap-std resolves the path itself, such as macOS. There,
+  0.8.0 opened that file when it opened the lock or control file through a
+  handle of its directory and the symlink was relative and did not leave the
+  directory.
 
 ### Changed
 

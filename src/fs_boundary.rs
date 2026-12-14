@@ -1261,7 +1261,7 @@ pub(crate) fn open_or_make_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
 ) -> Result<(fs::File, bool), LockEntryError> {
-    match anchor.open(name, true, true) {
+    match anchor.open(name, crate::platform::Access::CreateNew) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             open_existing(anchor, name, true).map(|file| (file, false))
         }
@@ -1284,7 +1284,12 @@ fn open_existing(anchor: Anchor<'_>, name: &Path, write: bool) -> Result<fs::Fil
         crate::checkpoint::BlockingStep::LockEntryClassified,
         anchor.key(),
     )?;
-    anchor.accept(name, anchor.open(name, write, false))
+    let access = if write {
+        crate::platform::Access::ReadWrite
+    } else {
+        crate::platform::Access::Read
+    };
+    anchor.accept(name, anchor.open(name, access))
 }
 
 /// What the lookup of a lock entry by its name reads, without following a
@@ -1370,20 +1375,14 @@ impl Anchor<'_> {
         Ok(file)
     }
 
-    fn open(self, name: &Path, write: bool, create_new: bool) -> io::Result<fs::File> {
+    /// The lock entry `name`, opened as `access` asks by
+    /// [`crate::platform::open_entry_as`] through a capability and by
+    /// [`crate::platform::open_entry_by_path`] by path; on Unix, neither
+    /// follows a symlink at `name`.
+    fn open(self, name: &Path, access: crate::platform::Access) -> io::Result<fs::File> {
         match self {
-            Self::Capability(dir) => {
-                let mut options = OpenOptions::new();
-                options.read(true).write(write).create_new(create_new);
-                crate::platform::unfollowed(&mut options);
-                Ok(dir.open_with(name, &options)?.into_std())
-            }
-            Self::Ambient(path) => {
-                let mut options = fs::OpenOptions::new();
-                options.read(true).write(write).create_new(create_new);
-                crate::platform::unfollowed_by_path(&mut options);
-                options.open(path.join(name))
-            }
+            Self::Capability(dir) => crate::platform::open_entry_as(dir, name.as_os_str(), access),
+            Self::Ambient(path) => crate::platform::open_entry_by_path(&path.join(name), access),
         }
     }
 }

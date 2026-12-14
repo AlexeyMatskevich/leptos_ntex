@@ -1,0 +1,18 @@
+about = "a lock entry is opened through a symlink that holds its name"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_a_symlink_to_a_regular_file_of_its_directory_holds_the_name::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_a_symlink_to_a_regular_file_of_its_directory_holds_the_name::when_it_is_opened_for_writing::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_a_symlink_to_a_regular_file_outside_its_directory_holds_the_name::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_a_symlink_to_a_regular_file_outside_its_directory_holds_the_name::when_it_is_opened_for_writing::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_of_its_directory_holds_the_name::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_of_its_directory_holds_the_name::when_it_is_opened_for_writing::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_outside_its_directory_holds_the_name::to_refuses_to_follow_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_outside_its_directory_holds_the_name::when_it_is_opened_for_writing::to_refuses_to_follow_it",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "        let flags = asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"
+replace = "        let flags = asked | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"

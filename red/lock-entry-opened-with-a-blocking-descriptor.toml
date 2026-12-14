@@ -16,11 +16,15 @@ fails = [
     "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_inode_has_another_name::when_creation_is_requested::to_opens_the_regular_file",
     "fs_boundary::specs::expect_the_lock_entry::when_the_inode_has_another_name::to_opens_the_regular_file",
     "fs_boundary::specs::expect_the_lock_entry::when_the_inode_has_another_name::when_creation_is_requested::to_opens_the_regular_file",
-    "fs_boundary::specs::expect_the_lock_entry_opened_by_the_path_of_its_directory::to_opens_the_regular_file",
-    "fs_boundary::specs::expect_the_lock_entry_opened_by_the_path_of_its_directory::when_it_is_opened_for_writing::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_it_is_opened_for_writing::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_absent::when_it_is_created::to_creates_it",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_it_is_opened_for_writing::to_opens_the_regular_file",
+    "fs_boundary::specs::expect_the_lock_entry_opened_by_its_name::when_the_entry_is_opened_by_the_path_of_its_directory::when_the_entry_is_absent::when_it_is_created::to_creates_it",
 ]
 
 [[edit]]
 file = "src/platform.rs"
-find = "        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32\n"
-replace = "        rustix::fs::OFlags::NOFOLLOW.bits() as i32\n"
+find = "        let flags = asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"
+replace = "        let flags = asked | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n"
