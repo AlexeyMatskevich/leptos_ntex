@@ -14,10 +14,10 @@ fails = [
 [[edit]]
 file = "src/server_fn/mod.rs"
 find = """
-                    _ = scope.cancelled.fuse() => {},
+                    _ = scope.cancelled().fuse() => {},
 """
 replace = """
-                    _ = scope.cancelled.fuse() => {
+                    _ = scope.cancelled().fuse() => {
                         if let Some(owner) = leptos::reactive::owner::Owner::current() {
                             owner.unset();
                         }

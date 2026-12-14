@@ -1,0 +1,23 @@
+about = "the dispatch of a server function that neither spawns a task through the backend nor upgrades builds the cancellation channel of its ConnectionScope"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_cancellation_channel_of_the_dispatch_of_a_server_function::to_is_not_built_for_a_function_that_does_not_ask_for_it",
+    "tests::websocket::expect_the_cancellation_channel_of_the_dispatch_of_a_server_function::when_the_call_is_a_handshake::to_is_not_built_by_the_check_of_the_handshake",
+    "tests::websocket::expect_the_cancellation_channel_of_the_dispatch_of_a_server_function::when_the_function_spawns_a_task_through_the_backend::to_is_built_by_the_spawn",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    pub(crate) fn new() -> Self {
+        Self(Arc::default())
+    }
+"""
+replace = """
+    pub(crate) fn new() -> Self {
+        let scope = Self(Arc::default());
+        scope.wire();
+        scope
+    }
+"""

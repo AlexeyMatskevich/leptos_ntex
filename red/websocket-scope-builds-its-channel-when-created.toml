@@ -1,0 +1,21 @@
+about = "a ConnectionScope builds its cancellation channel when it is created"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::to_is_not_built_while_nothing_asks_for_it",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    pub(crate) fn new() -> Self {
+        Self(Arc::default())
+    }
+"""
+replace = """
+    pub(crate) fn new() -> Self {
+        let scope = Self(Arc::default());
+        scope.wire();
+        scope
+    }
+"""

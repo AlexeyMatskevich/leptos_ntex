@@ -2036,6 +2036,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the routes do with each body. 0.8.0 read the body of such a
   request, whichever service had made it, as far as the payload limit
   before the route gave either answer.
+- In a dispatch of a server function by the handlers of this crate, build
+  the channel that cancels the tasks of `NtexServerFnBackend::spawn` only
+  when such a task waits for it or `try_into_websocket` of `NtexRequest`
+  prepares a connection for the handshake. 0.8.0 built it at the start of
+  each such dispatch.
 
 ### Removed
 

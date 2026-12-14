@@ -1,0 +1,23 @@
+about = "an upgrade takes the sender of a ConnectionScope only when a waiting task has built the channel, and gets none otherwise"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::to_is_built_and_gives_the_sender_away",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_another_upgrade_asks_for_it::to_gives_the_second_upgrade_no_sender",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_a_task_waits::to_keeps_the_task_waiting_while_the_upgrade_holds_it",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_a_task_waits::when_and_then_the_upgrade_drops_it::to_ends_the_wait_of_the_task",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_the_upgrade_drops_it::to_stays_built_without_its_sender",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_the_upgrade_drops_it::when_and_then_a_task_waits::to_finds_the_wait_over",
+    "server_fn::websocket::specs::expect_the_cancellation_scope_of_a_handshake::to_gives_its_sender_to_the_upgrade_and_stays_uncancelled",
+    "server_fn::websocket::specs::expect_the_cancellation_scope_of_a_handshake::when_the_upgrade_is_dropped::to_is_cancelled",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_a_task_waits::when_and_then_the_task_is_polled::when_and_then_the_upgrade_drops_it::to_wakes_the_task_and_ends_its_wait",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        self.wire().sender.lock().or_poisoned().take()
+"""
+replace = """
+        self.0.wire.get()?.sender.lock().or_poisoned().take()
+"""

@@ -2,6 +2,7 @@ use super::{
     scope_probe::{Destroyed, ScopeProbe},
     *,
 };
+use crate::server_fn::websocket::ConnectionScope;
 use crate::{NtexRequest, NtexServerResponse, handle_server_fns};
 use lets_expect::*;
 use ntex::web::{App as NtexApp, ws};
@@ -3866,6 +3867,156 @@ lets_expect! {
             let place = PollPlace::ItsThreadAfterTheScopeClosed;
             to lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_close {
                 equal(Some((true, true, "Err(Closed)".to_owned(), false)))
+            }
+        }
+    }
+}
+
+/// The `ConnectionScope` of a dispatch, after whether it had built its
+/// cancellation channel when the body of the function sent it.
+type SentScope = (bool, ConnectionScope);
+
+/// Where the body of a function of [`Called`] sends the [`SentScope`] of
+/// its dispatch; the route gives it through the context.
+#[derive(Clone)]
+struct ScopeSink(Arc<Mutex<Option<futures::channel::oneshot::Sender<SentScope>>>>);
+
+/// Sends the `ConnectionScope` of the context to the [`ScopeSink`] of the
+/// context, once.
+fn send_the_scope() {
+    let sink = use_context::<ScopeSink>().expect("the route provides the sink");
+    let scope = use_context::<ConnectionScope>();
+    if let (Some(sender), Some(scope)) = (sink.0.lock().unwrap().take(), scope) {
+        let _ = sender.send((scope.has_a_channel(), scope));
+    }
+}
+
+#[server(
+    name = ScopeOfAnOrdinaryCall,
+    prefix = "/api",
+    endpoint = "scope_of_an_ordinary_call",
+    input = server_fn::codec::GetUrl,
+    server = crate::NtexServerFnBackend
+)]
+async fn scope_of_an_ordinary_call() -> Result<(), ServerFnError> {
+    send_the_scope();
+    Ok(())
+}
+
+#[server(
+    name = ScopeOfACallThatSpawns,
+    prefix = "/api",
+    endpoint = "scope_of_a_call_that_spawns",
+    input = server_fn::codec::GetUrl,
+    server = crate::NtexServerFnBackend
+)]
+async fn scope_of_a_call_that_spawns() -> Result<(), ServerFnError> {
+    use server_fn::server::Server;
+    send_the_scope();
+    <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(async {})?;
+    Ok(())
+}
+
+#[server(
+    name = ScopeOfAWebsocketCall,
+    prefix = "/api",
+    endpoint = "scope_of_a_websocket_call",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+async fn scope_of_a_websocket_call(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    send_the_scope();
+    Ok(input)
+}
+
+/// The function that a call of [`the_channel_of_the_scope_of`] calls.
+#[derive(Clone, Copy, Debug)]
+enum Called {
+    /// A function that does nothing with its scope.
+    Ordinary,
+    /// The function of `Ordinary`, called with a handshake.
+    OrdinaryWithAHandshake,
+    /// A function that spawns a task through `Server::spawn`.
+    Spawning,
+    /// A WebSocket function, called with a handshake.
+    Websocket,
+}
+
+/// Whether the `ConnectionScope` of a dispatch had built its cancellation
+/// channel.
+#[derive(Debug, PartialEq)]
+struct ChannelBuilt {
+    /// When the body of the function sent the scope.
+    in_the_body: bool,
+    /// Once the response arrived.
+    after_the_response: bool,
+}
+
+/// Whether the `ConnectionScope` of the dispatch of `called`, served by the
+/// route of `handle_server_fns_with_context`, had built its cancellation
+/// channel; `None` when the body of the function sent no scope.
+fn the_channel_of_the_scope_of(called: Called) -> Option<ChannelBuilt> {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        let (sender, mut receiver) = futures::channel::oneshot::channel();
+        let sink = ScopeSink(Arc::new(Mutex::new(Some(sender))));
+        let mut peer = MemoryPeer::serve(NtexApp::new().route(
+            "/api/{tail}*",
+            crate::handle_server_fns_with_context(move || provide_context(sink.clone())),
+        ))
+        .await;
+        let call = match called {
+            Called::Ordinary => {
+                support::http::Call::get(ScopeOfAnOrdinaryCall::PATH).header("host", "example.test")
+            }
+            Called::OrdinaryWithAHandshake => support::ws::handshake(ScopeOfAnOrdinaryCall::PATH),
+            Called::Spawning => support::http::Call::get(ScopeOfACallThatSpawns::PATH)
+                .header("host", "example.test"),
+            Called::Websocket => support::ws::handshake(ScopeOfAWebsocketCall::PATH),
+        };
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        peer.response(&call).await;
+        let seen = receiver
+            .try_recv()
+            .ok()
+            .flatten()
+            .map(|(in_the_body, scope)| ChannelBuilt {
+                in_the_body,
+                after_the_response: scope.has_a_channel(),
+            });
+        drop(peer);
+        seen
+    })
+}
+
+lets_expect! {
+    expect(the_channel_of_the_scope_of(called)) as the_cancellation_channel_of_the_dispatch_of_a_server_function {
+        let called = Called::Ordinary;
+        to is_not_built_for_a_function_that_does_not_ask_for_it {
+            equal(Some(ChannelBuilt { in_the_body: false, after_the_response: false }))
+        }
+        when the_call_is_a_handshake {
+            let called = Called::OrdinaryWithAHandshake;
+            to is_not_built_by_the_check_of_the_handshake {
+                equal(Some(ChannelBuilt { in_the_body: false, after_the_response: false }))
+            }
+        }
+        when the_function_spawns_a_task_through_the_backend {
+            let called = Called::Spawning;
+            to is_built_by_the_spawn {
+                equal(Some(ChannelBuilt { in_the_body: false, after_the_response: true }))
+            }
+        }
+        when the_function_is_a_websocket_function {
+            let called = Called::Websocket;
+            to is_built_before_the_body_of_the_function_runs {
+                equal(Some(ChannelBuilt { in_the_body: true, after_the_response: true }))
             }
         }
     }

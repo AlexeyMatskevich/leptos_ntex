@@ -1,0 +1,23 @@
+about = "the cancellation of a ConnectionScope ends only the waits that were not polled before it"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_an_upgrade_takes_the_sender::when_and_then_the_task_is_polled::when_and_then_the_upgrade_drops_it::to_wakes_the_task_and_ends_its_wait",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_an_upgrade_takes_the_sender::when_and_then_another_task_waits::when_and_then_the_tasks_are_polled::when_and_then_the_upgrade_drops_it::to_wakes_each_task_and_ends_its_wait",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_an_upgrade_takes_the_sender::when_and_then_a_task_waits::when_and_then_the_task_is_polled::when_and_then_the_upgrade_drops_it::to_wakes_the_task_and_ends_its_wait",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            cancelled: async {
+                let _ = receiver.await;
+            }
+"""
+replace = """
+            cancelled: async {
+                if receiver.now_or_never().is_none() {
+                    std::future::pending::<()>().await;
+                }
+            }
+"""

@@ -1511,8 +1511,8 @@ fn the_scope_after_prepare(offered: Offered, afterwards: Afterwards) -> ScopeAft
                         drop(upgrade.take());
                     }
                     let seen = ScopeAfterPrepare {
-                        holds_its_sender: scope.sender.lock().or_poisoned().is_some(),
-                        cancelled: scope.cancelled.clone().now_or_never().is_some(),
+                        holds_its_sender: scope.holds_its_sender(),
+                        cancelled: scope.clone().cancelled().now_or_never().is_some(),
                     };
                     drop(upgrade);
                     seen
@@ -1560,6 +1560,251 @@ lets_expect! {
             let offered = Offered::WithoutItsKey;
             to keeps_its_sender_and_stays_uncancelled {
                 equal(ScopeAfterPrepare { holds_its_sender: true, cancelled: false })
+            }
+        }
+    }
+}
+
+/// What one step of a dispatch does with its [`ConnectionScope`].
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// A task waits for the cancellation, as a task of `Server::spawn` does;
+    /// its wait is not polled yet.
+    Wait,
+    /// Each task whose wait is not over is polled once, as its executor
+    /// polls it.
+    Poll,
+    /// An upgrade takes the sender, as [`Upgrade::prepare`] does.
+    Take,
+    /// Each sender taken so far is dropped, as with its upgrade.
+    DropTaken,
+    /// Every holder of the scope but the waiting tasks lets it go.
+    ReleaseTheScope,
+}
+
+/// What one waiting task saw of its wait.
+#[derive(Debug, PartialEq)]
+struct Waited {
+    /// How many polls of [`Step::Poll`] found the wait not over.
+    pending: usize,
+    /// How many wakes the waker of the task got by the last step.
+    wakes: usize,
+    /// Whether the wait is over after the last step.
+    over: bool,
+}
+
+/// The [`ConnectionScope`] of a dispatch after its steps.
+#[derive(Debug, PartialEq)]
+struct ScopeAfterSteps {
+    /// Whether the scope built its channel, read after every other read;
+    /// `None` once only the waiting tasks hold the scope.
+    built: Option<bool>,
+    /// Whether no upgrade took the sender; `None` as for `built`.
+    holds_its_sender: Option<bool>,
+    /// Whether each take, in order, got a sender.
+    taken: Vec<bool>,
+    /// What each waiting task, in the order of its wait, saw.
+    waits: Vec<Waited>,
+}
+
+/// A waker that counts its wakes.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The wait of one task, polled with the waker of that task.
+struct Waiting {
+    /// The wait, until a poll finds it over.
+    wait: Option<BoxFuture<'static, ()>>,
+    wakes: Arc<Wakes>,
+    /// How many polls of [`Step::Poll`] found the wait not over.
+    pending: usize,
+}
+
+impl Waiting {
+    /// Polls the wait unless a poll found it over, and tells whether it is
+    /// over.
+    fn poll(&mut self) -> bool {
+        let Some(wait) = self.wait.as_mut() else {
+            return true;
+        };
+        let waker = std::task::Waker::from(Arc::clone(&self.wakes));
+        let over = wait.poll_unpin(&mut Context::from_waker(&waker)).is_ready();
+        if over {
+            self.wait = None;
+        }
+        over
+    }
+}
+
+/// A new [`ConnectionScope`] after `steps`, in order.
+fn the_scope_after(steps: &[Step]) -> ScopeAfterSteps {
+    const HELD: &str = "a step after ReleaseTheScope only waits or polls";
+    let mut scope = Some(ConnectionScope::new());
+    let mut waits = Vec::new();
+    let mut senders = Vec::new();
+    let mut taken = Vec::new();
+    for step in steps {
+        match step {
+            Step::Wait => waits.push(Waiting {
+                wait: Some(scope.clone().expect(HELD).cancelled().boxed()),
+                wakes: Arc::default(),
+                pending: 0,
+            }),
+            Step::Poll => {
+                for waiting in &mut waits {
+                    if waiting.wait.is_some() && !waiting.poll() {
+                        waiting.pending += 1;
+                    }
+                }
+            }
+            Step::Take => {
+                let sender = scope.as_ref().expect(HELD).take_sender();
+                taken.push(sender.is_some());
+                senders.extend(sender);
+            }
+            Step::DropTaken => senders.clear(),
+            Step::ReleaseTheScope => scope = None,
+        }
+    }
+    // The handshake check of a dispatch reads `holds_its_sender`, so the
+    // channel is read after it and after the last polls.
+    let holds_its_sender = scope.as_ref().map(ConnectionScope::holds_its_sender);
+    let waits = waits
+        .iter_mut()
+        .map(|waiting| Waited {
+            pending: waiting.pending,
+            wakes: waiting.wakes.0.load(std::sync::atomic::Ordering::SeqCst),
+            over: waiting.poll(),
+        })
+        .collect();
+    let built = scope.as_ref().map(ConnectionScope::has_a_channel);
+    ScopeAfterSteps {
+        built,
+        holds_its_sender,
+        taken,
+        waits,
+    }
+}
+
+lets_expect! {
+    expect(the_scope_after(steps)) as the_cancellation_channel_of_a_dispatch {
+        let steps: &[Step] = &[];
+        to is_not_built_while_nothing_asks_for_it {
+            equal(ScopeAfterSteps { built: Some(false), holds_its_sender: Some(true), taken: vec![], waits: vec![] })
+        }
+        // A Poll after a DropTaken polls as the read after the last step
+        // does, so none follows one. Each waiting task holds the scope by
+        // itself, so a second task does not change what ReleaseTheScope does.
+        when a_task_waits_for_the_cancellation {
+            let steps: &[Step] = &[Step::Wait];
+            to is_built_and_keeps_the_task_waiting {
+                equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(true), taken: vec![], waits: vec![Waited { pending: 0, wakes: 0, over: false }] })
+            }
+            when and_then_the_task_is_polled {
+                let steps: &[Step] = &[Step::Wait, Step::Poll];
+                to keeps_the_task_waiting {
+                    equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(true), taken: vec![], waits: vec![Waited { pending: 1, wakes: 0, over: false }] })
+                }
+                when and_then_every_other_holder_releases_the_scope {
+                    let steps: &[Step] = &[Step::Wait, Step::Poll, Step::ReleaseTheScope];
+                    to keeps_the_task_waiting_without_a_wake {
+                        equal(ScopeAfterSteps { built: None, holds_its_sender: None, taken: vec![], waits: vec![Waited { pending: 1, wakes: 0, over: false }] })
+                    }
+                }
+            }
+            when and_then_every_other_holder_releases_the_scope {
+                let steps: &[Step] = &[Step::Wait, Step::ReleaseTheScope];
+                to keeps_the_task_waiting {
+                    equal(ScopeAfterSteps { built: None, holds_its_sender: None, taken: vec![], waits: vec![Waited { pending: 0, wakes: 0, over: false }] })
+                }
+            }
+            when and_then_an_upgrade_takes_the_sender {
+                let steps: &[Step] = &[Step::Wait, Step::Take];
+                to keeps_the_task_waiting_while_the_upgrade_holds_it {
+                    equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: false }] })
+                }
+                when and_then_the_upgrade_drops_it {
+                    let steps: &[Step] = &[Step::Wait, Step::Take, Step::DropTaken];
+                    to ends_the_wait_of_the_task {
+                        equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: true }] })
+                    }
+                }
+                when and_then_the_task_is_polled {
+                    when and_then_the_upgrade_drops_it {
+                        let steps: &[Step] = &[Step::Wait, Step::Take, Step::Poll, Step::DropTaken];
+                        to wakes_the_task_and_ends_its_wait {
+                            equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 1, wakes: 1, over: true }] })
+                        }
+                    }
+                }
+                // A task of the function that waits from before the upgrade,
+                // and the task of its output that waits from after it.
+                when and_then_another_task_waits {
+                    when and_then_the_upgrade_drops_it {
+                        let steps: &[Step] = &[Step::Wait, Step::Take, Step::Wait, Step::DropTaken];
+                        to ends_the_wait_of_each_task {
+                            equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: true }, Waited { pending: 0, wakes: 0, over: true }] })
+                        }
+                    }
+                    when and_then_the_tasks_are_polled {
+                        when and_then_the_upgrade_drops_it {
+                            let steps: &[Step] = &[Step::Wait, Step::Take, Step::Wait, Step::Poll, Step::DropTaken];
+                            to wakes_each_task_and_ends_its_wait {
+                                equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 1, wakes: 1, over: true }, Waited { pending: 1, wakes: 1, over: true }] })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        when an_upgrade_takes_the_sender {
+            let steps: &[Step] = &[Step::Take];
+            to is_built_and_gives_the_sender_away {
+                equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![] })
+            }
+            when and_then_another_upgrade_asks_for_it {
+                let steps: &[Step] = &[Step::Take, Step::Take];
+                to gives_the_second_upgrade_no_sender {
+                    equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true, false], waits: vec![] })
+                }
+            }
+            when and_then_a_task_waits {
+                let steps: &[Step] = &[Step::Take, Step::Wait];
+                to keeps_the_task_waiting_while_the_upgrade_holds_it {
+                    equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: false }] })
+                }
+                when and_then_the_upgrade_drops_it {
+                    let steps: &[Step] = &[Step::Take, Step::Wait, Step::DropTaken];
+                    to ends_the_wait_of_the_task {
+                        equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: true }] })
+                    }
+                }
+                when and_then_the_task_is_polled {
+                    when and_then_the_upgrade_drops_it {
+                        let steps: &[Step] = &[Step::Take, Step::Wait, Step::Poll, Step::DropTaken];
+                        to wakes_the_task_and_ends_its_wait {
+                            equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 1, wakes: 1, over: true }] })
+                        }
+                    }
+                }
+            }
+            when and_then_the_upgrade_drops_it {
+                let steps: &[Step] = &[Step::Take, Step::DropTaken];
+                to stays_built_without_its_sender {
+                    equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![] })
+                }
+                when and_then_a_task_waits {
+                    let steps: &[Step] = &[Step::Take, Step::DropTaken, Step::Wait];
+                    to finds_the_wait_over {
+                        equal(ScopeAfterSteps { built: Some(true), holds_its_sender: Some(false), taken: vec![true], waits: vec![Waited { pending: 0, wakes: 0, over: true }] })
+                    }
+                }
             }
         }
     }

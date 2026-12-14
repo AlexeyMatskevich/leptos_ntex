@@ -1,0 +1,22 @@
+about = "the check of a handshake to a server function that does not upgrade builds the cancellation channel of its ConnectionScope"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_cancellation_channel_of_the_dispatch_of_a_server_function::when_the_call_is_a_handshake::to_is_not_built_by_the_check_of_the_handshake",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    fn holds_its_sender(&self) -> bool {
+        self.0
+            .wire
+            .get()
+            .is_none_or(|wire| wire.sender.lock().or_poisoned().is_some())
+    }
+"""
+replace = """
+    fn holds_its_sender(&self) -> bool {
+        self.wire().sender.lock().or_poisoned().is_some()
+    }
+"""

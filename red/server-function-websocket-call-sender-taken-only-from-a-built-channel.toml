@@ -1,0 +1,15 @@
+about = "the upgrade of a WebSocket server function takes the sender of its ConnectionScope only when a waiting task has built the channel, so the channel is first built by the task of its output"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_cancellation_channel_of_the_dispatch_of_a_server_function::when_the_function_is_a_websocket_function::to_is_built_before_the_body_of_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        self.wire().sender.lock().or_poisoned().take()
+"""
+replace = """
+        self.0.wire.get()?.sender.lock().or_poisoned().take()
+"""

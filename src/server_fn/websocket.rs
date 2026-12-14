@@ -24,7 +24,7 @@ use std::{
     collections::HashSet,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
 };
 
@@ -41,42 +41,79 @@ use crate::{
     },
 };
 
-/// Shared only within one dispatch. An upgrade takes the sender into its
-/// [`Connection`], and [`Requirement::ConnectionHandedOver`] does not hold in
-/// the dispatch after that.
+/// Shared only within one dispatch. Its cancellation channel is built when a
+/// task first waits for the cancellation or an upgrade first takes the
+/// sender. An upgrade takes the sender into its [`Connection`], and
+/// [`Requirement::ConnectionHandedOver`] does not hold in the dispatch after
+/// that.
 #[derive(Clone)]
-pub(crate) struct ConnectionScope {
-    sender: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    pub(crate) cancelled: Shared<BoxFuture<'static, ()>>,
-    stop: ScopeStop,
+pub(crate) struct ConnectionScope(Arc<Scope>);
+
+/// What a [`ConnectionScope`] and its [`ScopeStop`] share, in one allocation.
+#[derive(Default)]
+struct Scope {
+    stop: Mutex<Option<Stopped>>,
+    wire: OnceLock<Wire>,
 }
 
-impl ConnectionScope {
-    pub(crate) fn new() -> Self {
+/// The cancellation channel of a [`ConnectionScope`].
+struct Wire {
+    sender: Mutex<Option<oneshot::Sender<()>>>,
+    cancelled: Shared<BoxFuture<'static, ()>>,
+}
+
+impl Wire {
+    fn new() -> Self {
         let (sender, receiver) = oneshot::channel();
         Self {
-            sender: Arc::new(Mutex::new(Some(sender))),
+            sender: Mutex::new(Some(sender)),
             cancelled: async {
                 let _ = receiver.await;
             }
             .boxed()
             .shared(),
-            stop: ScopeStop::default(),
         }
+    }
+}
+
+impl ConnectionScope {
+    pub(crate) fn new() -> Self {
+        Self(Arc::default())
+    }
+
+    /// The cancellation channel, built at the first call.
+    fn wire(&self) -> &Wire {
+        self.0.wire.get_or_init(Wire::new)
     }
 
     fn take_sender(&self) -> Option<oneshot::Sender<()>> {
-        self.sender.lock().or_poisoned().take()
+        self.wire().sender.lock().or_poisoned().take()
+    }
+
+    /// Ends once the sender of the scope is dropped; until then it holds the
+    /// scope, and with it a sender that no upgrade took.
+    pub(crate) fn cancelled(self) -> impl Future<Output = ()> + Send + Unpin + 'static {
+        let wait = self.wire().cancelled.clone();
+        wait.map(move |()| drop(self))
     }
 
     /// The [`ScopeStop`] of the dispatch.
     pub(crate) fn stop(&self) -> ScopeStop {
-        self.stop.clone()
+        ScopeStop(Arc::clone(&self.0))
     }
 
     /// Whether no upgrade has taken the sender of the scope yet.
     fn holds_its_sender(&self) -> bool {
-        self.sender.lock().or_poisoned().is_some()
+        self.0
+            .wire
+            .get()
+            .is_none_or(|wire| wire.sender.lock().or_poisoned().is_some())
+    }
+
+    /// Whether the scope has built its cancellation channel.
+    #[cfg(test)]
+    pub(crate) fn has_a_channel(&self) -> bool {
+        self.0.wire.get().is_some()
     }
 }
 
@@ -87,13 +124,13 @@ impl ConnectionScope {
 /// that the dispatch prepared share it, and [`pump`] reads it when it finds
 /// the output of the function ended.
 #[derive(Clone, Default)]
-pub(crate) struct ScopeStop(Arc<Mutex<Option<Stopped>>>);
+pub(crate) struct ScopeStop(Arc<Scope>);
 
 impl ScopeStop {
     /// Marks the stop with `cause`, unless it is marked with
     /// [`Stopped::Panicked`] already.
     pub(crate) fn mark(&self, cause: Stopped) {
-        let mut kept = self.0.lock().or_poisoned();
+        let mut kept = self.0.stop.lock().or_poisoned();
         if *kept != Some(Stopped::Panicked) {
             *kept = Some(cause);
         }
@@ -102,7 +139,7 @@ impl ScopeStop {
     /// [`Stopped::Panicked`] when a mark was a panic, the cause of the marks
     /// otherwise, and `None` while the stop is not marked.
     fn cause(&self) -> Option<Stopped> {
-        *self.0.lock().or_poisoned()
+        *self.0.stop.lock().or_poisoned()
     }
 }
 

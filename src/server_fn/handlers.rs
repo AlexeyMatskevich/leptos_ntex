@@ -207,6 +207,9 @@ async fn dispatch_server_fn(
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(entered.scope()));
     let connection = super::websocket::ConnectionScope::new();
     let stop = connection.stop();
+    // Registered here rather than when an upgrade is prepared: a report
+    // registered on a stopped life gets only the cause that stopped it, and
+    // not a panic that came after.
     life.report_stops(move |cause| stop.mark(cause));
     let res_options = ResponseOptions::default();
     let handshake_request = req.clone();

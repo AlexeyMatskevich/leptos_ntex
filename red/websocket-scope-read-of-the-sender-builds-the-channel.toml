@@ -1,0 +1,22 @@
+about = "reading whether a ConnectionScope holds its sender builds its cancellation channel"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::to_is_not_built_while_nothing_asks_for_it",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    fn holds_its_sender(&self) -> bool {
+        self.0
+            .wire
+            .get()
+            .is_none_or(|wire| wire.sender.lock().or_poisoned().is_some())
+    }
+"""
+replace = """
+    fn holds_its_sender(&self) -> bool {
+        self.wire().sender.lock().or_poisoned().is_some()
+    }
+"""

@@ -68,6 +68,7 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ("src/server_fn/handlers.rs", "impl ChainOutput"),
     ("src/server_fn/response.rs", "fn with<R>"),
     ("src/server_fn/websocket.rs", "fn deferred"),
+    ("src/server_fn/websocket.rs", "fn has_a_channel"),
     ("src/static_routes.rs", "fn len"),
     ("src/static_routes/policy.rs", "fn units_in_use"),
     ("src/static_routes/policy.rs", "fn renders_in_use"),

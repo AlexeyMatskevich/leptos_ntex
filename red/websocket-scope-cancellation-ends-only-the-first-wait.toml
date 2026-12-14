@@ -1,0 +1,21 @@
+about = "the cancellation of a ConnectionScope ends only the first of the waits of its tasks"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_an_upgrade_takes_the_sender::when_and_then_another_task_waits::when_and_then_the_upgrade_drops_it::to_ends_the_wait_of_each_task",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_an_upgrade_takes_the_sender::when_and_then_another_task_waits::when_and_then_the_tasks_are_polled::when_and_then_the_upgrade_drops_it::to_wakes_each_task_and_ends_its_wait",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        let wait = self.wire().cancelled.clone();
+"""
+replace = """
+        let wait = self.wire().cancelled.clone();
+        let wait = if wait.strong_count() == Some(2) {
+            wait
+        } else {
+            futures::future::pending::<()>().boxed().shared()
+        };
+"""

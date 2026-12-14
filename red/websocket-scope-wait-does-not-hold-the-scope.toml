@@ -1,0 +1,19 @@
+about = "the wait for the cancellation of a ConnectionScope lets the scope go, so it ends once every other holder of the scope has let it go without an upgrade"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_every_other_holder_releases_the_scope::to_keeps_the_task_waiting",
+    "server_fn::websocket::specs::expect_the_cancellation_channel_of_a_dispatch::when_a_task_waits_for_the_cancellation::when_and_then_the_task_is_polled::when_and_then_every_other_holder_releases_the_scope::to_keeps_the_task_waiting_without_a_wake",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        let wait = self.wire().cancelled.clone();
+        wait.map(move |()| drop(self))
+"""
+replace = """
+        let wait = self.wire().cancelled.clone();
+        drop(self);
+        wait
+"""

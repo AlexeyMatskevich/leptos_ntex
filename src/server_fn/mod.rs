@@ -361,7 +361,7 @@ where
             if let Some(scope) = scope {
                 futures::pin_mut!(future);
                 futures::select_biased! {
-                    _ = scope.cancelled.fuse() => {},
+                    _ = scope.cancelled().fuse() => {},
                     _ = future.fuse() => {},
                 }
             } else {
