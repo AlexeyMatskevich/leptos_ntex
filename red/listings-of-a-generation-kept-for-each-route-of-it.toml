@@ -1,0 +1,21 @@
+about = "each route of a call of try_generate keeps the listings of the directories of its pages for its own keys, so the routes of one directory list it once each"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_declared_by_three_routes::to_lists_the_directory_of_the_pages_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_declared_by_three_routes::when_a_policy_is_bound::to_lists_the_directory_of_the_pages_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_declared_by_three_routes::when_the_pages_are_in_a_directory_of_the_site_root::to_lists_the_directory_of_the_pages_and_the_site_root_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_declared_by_three_routes::when_the_pages_are_in_a_directory_of_the_site_root::when_a_policy_is_bound::to_lists_the_directory_of_the_pages_and_the_site_root_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                        for route in routes.into_inner() {
+                            if route.static_route().is_none() {
+'''
+replace = '''
+                        for route in routes.into_inner() {
+                            let listings = Arc::new(crate::platform::Listings::default());
+                            if route.static_route().is_none() {
+'''

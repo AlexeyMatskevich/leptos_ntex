@@ -32,22 +32,7 @@ find = '''
             let metadata = dir.symlink_metadata(name).ok()?;
             let identity = capability_identity(&metadata);
             let (_, inode) = identity;
-            #[cfg(test)]
-            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
-                crate::checkpoint::blocking(
-                    crate::checkpoint::BlockingStep::EntryLookedUp,
-                    crate::checkpoint::Key::Object(object),
-                )
-                .ok()?;
-                crate::checkpoint::observed(
-                    crate::checkpoint::Observed::DirectoryListed,
-                    crate::checkpoint::Key::Object(object),
-                );
-            }
-            let mut candidates = dir
-                .entries()
-                .ok()?
-                .flatten()
+            let remembered = last
 '''
 replace = '''
             #[cfg(test)]
@@ -62,10 +47,34 @@ replace = '''
                     crate::checkpoint::Key::Object(object),
                 );
             }
-            let listed = dir.entries().ok()?;
+            let listed_first = dir.entries().ok()?;
             let metadata = dir.symlink_metadata(name).ok()?;
             let identity = capability_identity(&metadata);
             let (_, inode) = identity;
-            let mut candidates = listed
-                .flatten()
+            let remembered = last
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            #[cfg(test)]
+            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::EntryLookedUp,
+                    crate::checkpoint::Key::Object(object),
+                )
+                .ok()?;
+                crate::checkpoint::observed(
+                    crate::checkpoint::Observed::DirectoryListed,
+                    crate::checkpoint::Key::Object(object),
+                );
+            }
+            let mut listed = Names::new();
+            let mut candidates = Vec::new();
+            for entry in dir.entries().ok()?.flatten() {
+'''
+replace = '''
+            let mut listed = Names::new();
+            let mut candidates = Vec::new();
+            for entry in listed_first.flatten() {
 '''

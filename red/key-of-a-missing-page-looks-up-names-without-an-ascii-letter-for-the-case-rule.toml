@@ -1,0 +1,25 @@
+about = "the case rule of a directory looks up each listed name without an ASCII letter, so the key of a page below a missing directory looks up each such entry of the site root"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_directory_of_the_page_is_missing::when_the_other_entries_have_no_ascii_letter::to_reads_their_names_and_looks_up_none",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+    let Some(swapped) = crate::platform::swap_ascii_case(name) else {
+        return CaseRule::Unknown;
+    };
+    let Ok(original) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+'''
+replace = '''
+    let Ok(original) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+    let Some(swapped) = crate::platform::swap_ascii_case(name) else {
+        return CaseRule::Unknown;
+    };
+'''

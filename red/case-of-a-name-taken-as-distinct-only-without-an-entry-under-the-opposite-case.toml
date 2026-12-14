@@ -1,0 +1,15 @@
+about = "a lookup of a name under the opposite ASCII case shows that a directory tells the case apart only when it finds no entry, so a page beside another entry under the opposite case of its name lists the directory at each key"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_directory_holds_another_entry_under_the_opposite_case_of_the_next_page::to_lists_the_directory_once_for_every_key",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+        Ok(_) => OppositeCase::OtherOrNone,
+'''
+replace = '''
+        Ok(_) => OppositeCase::Unknown,
+'''

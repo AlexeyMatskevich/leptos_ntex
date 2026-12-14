@@ -1,0 +1,21 @@
+about = "a kept listing gives the name of an entry without a lookup of the name under the opposite ASCII case, so a key takes the name of a directory without an ASCII letter from the kept listing of the directory that holds it"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_pages_are_in_a_directory_whose_name_has_no_ascii_letter::to_lists_the_site_root_at_each_key",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            if let Some(remembered) = remembered
+                && let Some(swapped) = swap_ascii_case(name)
+                && opposite_case(name, &swapped, &identity, |name| {
+                    dir.symlink_metadata(name)
+                        .map(|metadata| capability_identity(&metadata))
+                }) == OppositeCase::OtherOrNone
+            {
+'''
+replace = '''
+            if let Some(remembered) = remembered {
+'''

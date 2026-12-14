@@ -10,8 +10,12 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = '''
-                let found =
-                    crate::platform::stored_entry_name(holder, name, std::ffi::OsStr::to_os_string);
+                let found = crate::platform::stored_entry_name(
+                    holder,
+                    name,
+                    std::ffi::OsStr::to_os_string,
+                    listings,
+                );
 '''
 replace = '''
                 let _ = holder;

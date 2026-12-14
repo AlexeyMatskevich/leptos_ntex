@@ -1,0 +1,26 @@
+about = "the case rule of a directory looks up an entry whose name has no ASCII letter before it finds that the name cannot show the rule"
+spec = "src/static_routes/case_rule_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::case_rule_specs::expect_the_lookups_of_the_case_rule_of_a_directory_with_one_entry::when_the_entry_has_no_ascii_letter::to_looks_up_nothing",
+    "static_routes::case_rule_specs::expect_the_lookups_of_the_case_rule_of_a_directory_with_one_entry::when_the_directory_is_read_by_its_path::when_the_entry_has_no_ascii_letter::to_looks_up_nothing",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+    let Some(swapped) = crate::platform::swap_ascii_case(name) else {
+        return CaseRule::Unknown;
+    };
+    let Ok(original) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+'''
+replace = '''
+    let Ok(original) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+    let Some(swapped) = crate::platform::swap_ascii_case(name) else {
+        return CaseRule::Unknown;
+    };
+'''

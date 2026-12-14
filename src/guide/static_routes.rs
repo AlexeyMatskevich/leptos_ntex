@@ -133,8 +133,11 @@
 //! a reader verifies the HTML digest, or may skip the check when its process
 //! published or verified the same pair before and each file of the pair keeps the
 //! stamp that the process read of it then (`verified::Stamp` in
-//! `src/static_routes.rs`). Present but unreadable or inconsistent metadata is not
-//! replaced with a guessed status.
+//! `src/static_routes.rs`). A pair replaced or edited in place other than by a
+//! publication of that process, with both stamps repeated within one step of the
+//! file times, is served until two seconds after those times with the status,
+//! header fields and validators held before. Present but unreadable or
+//! inconsistent metadata is not replaced with a guessed status.
 //!
 //! A precompressed `.br` or `.gz` sibling of a file is the file of the same name
 //! with that extension added, in the same directory. For a path at which a
@@ -248,7 +251,10 @@
 //! Spellings that differ outside ASCII case, such as non-ASCII case or Unicode
 //! normalization of a missing entry, and the names of missing directories of the
 //! path, do not fold. Distinct symlinks to one target, including hard-linked
-//! symlink entries, are separate work.
+//! symlink entries, are separate work. While a [`try_generate`] call runs on
+//! Unix, do not rename a page or directory below the directory of `site_root` to
+//! another spelling of its name, such as another Unicode normalization: a request
+//! can then render a page of the call twice or get `503`.
 //!
 //! The page of `/x` is stored in `x.html` and the page of `/x/` in `x/index.html`,
 //! the file names being the percent-decoded segments of the path. Static routes

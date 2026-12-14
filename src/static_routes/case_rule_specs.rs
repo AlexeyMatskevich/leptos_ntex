@@ -36,6 +36,59 @@ fn observed_with_only(rule: NameRule, name: &str, through: Through) -> CaseRule 
     }
 }
 
+/// The passes of [`Observed::CaseRuleEntryLookedUp`] for the directory of
+/// [`observed_with_only`] with [`NameRule::Exact`] while
+/// [`observe_case_rule`] reads it as `through` says.
+#[cfg(all(test, unix))]
+fn lookups_with_only(name: &str, through: Through) -> u64 {
+    let root = TempRoot::with_name_rule("case_rule_lookups", NameRule::Exact);
+    fs::write(root.join(name), "").unwrap();
+    let object = crate::platform::object(&fs::metadata(&*root).unwrap()).unwrap();
+    let lookups = crate::checkpoint::watch(Observed::CaseRuleEntryLookedUp, Key::Object(object));
+    match through {
+        Through::TheCapability => {
+            let dir =
+                cap_std::fs::Dir::open_ambient_dir(&*root, cap_std::ambient_authority()).unwrap();
+            observe_case_rule(&Listing::Held(&dir), None);
+        }
+        Through::ThePath => {
+            observe_case_rule(&Listing::Path(&root), None);
+        }
+    }
+    lookups.passes()
+}
+
+#[cfg(all(test, unix))]
+lets_expect! {
+    expect(lookups_with_only(&name, through)) as the_lookups_of_the_case_rule_of_a_directory_with_one_entry {
+        let name = "Page.html".to_owned();
+        let through = Through::TheCapability;
+
+        to looks_up_the_name_its_opposite_case_and_the_name_again { equal(3) }
+
+        when the_entry_has_no_ascii_letter {
+            let name = "2024".to_owned();
+            to looks_up_nothing { equal(0) }
+        }
+        when the_entry_is_staged_by_a_publication {
+            let name = staging();
+            to looks_up_nothing { equal(0) }
+        }
+        when the_directory_is_read_by_its_path {
+            let through = Through::ThePath;
+            to looks_up_the_name_its_opposite_case_and_the_name_again { equal(3) }
+            when the_entry_has_no_ascii_letter {
+                let name = "2024".to_owned();
+                to looks_up_nothing { equal(0) }
+            }
+            when the_entry_is_staged_by_a_publication {
+                let name = staging();
+                to looks_up_nothing { equal(0) }
+            }
+        }
+    }
+}
+
 lets_expect! {
     expect(observed_with_only(rule, &name, through)) as the_case_rule_of_a_directory_with_one_entry {
         let rule = NameRule::Exact;

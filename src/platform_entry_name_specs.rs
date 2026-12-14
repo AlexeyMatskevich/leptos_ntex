@@ -175,7 +175,7 @@ fn listed_name(entries: Entries, change: Change, fold: Fold, holder: Holder) -> 
     if holder == Holder::SearchableOnly {
         crate::tests::support::mode::set(&path, 0o300).unwrap();
     }
-    let name = stored_entry_name(&dir, OsStr::new(requested), |name| fold.apply(name))
+    let name = stored_entry_name(&dir, OsStr::new(requested), |name| fold.apply(name), None)
         .map(ListedName::into_name);
     drop(readable);
     assert_eq!(
@@ -187,7 +187,111 @@ fn listed_name(entries: Entries, change: Change, fold: Fold, holder: Holder) -> 
     name
 }
 
+/// The entries of the directory before the first of two lookups with one
+/// [`Listings`], and the name looked up.
+#[derive(Clone, Copy, Debug)]
+enum Kept {
+    /// The file `Stored.html`, looked up by that name.
+    File,
+    /// One file under the names `Stored.html` and `Also.html`, looked up by
+    /// `Stored.html`.
+    TwoNames,
+    /// The file `2024`, looked up by that name.
+    NoAsciiLetter,
+    /// The file `Stored.html`; `stored.html` is looked up.
+    AsciiAlias,
+}
+
+impl Kept {
+    /// Makes the entries in `dir`; the name looked up.
+    fn make(self, dir: &Path) -> &'static str {
+        match self {
+            Self::File | Self::AsciiAlias => fs::write(dir.join("Stored.html"), "stored").unwrap(),
+            Self::TwoNames => {
+                fs::write(dir.join("Stored.html"), "stored").unwrap();
+                fs::hard_link(dir.join("Stored.html"), dir.join("Also.html")).unwrap();
+            }
+            Self::NoAsciiLetter => fs::write(dir.join("2024"), "year").unwrap(),
+        }
+        match self {
+            Self::File | Self::TwoNames => "Stored.html",
+            Self::NoAsciiLetter => "2024",
+            Self::AsciiAlias => "stored.html",
+        }
+    }
+}
+
+/// What two calls of `stored_entry_name` with one [`Listings`] read in a
+/// directory that tells names apart byte for byte.
+#[derive(Debug)]
+struct KeptReads {
+    /// The name that each call gives.
+    names: [Option<OsString>; 2],
+    /// The passes of [`crate::checkpoint::Observed::DirectoryListed`] for
+    /// the directory.
+    listings: u64,
+}
+
+fn kept_reads(entries: Kept) -> KeptReads {
+    use crate::tests::support::root::{NameRule, TempRoot};
+    let root = TempRoot::with_name_rule("kept_listing", NameRule::Exact);
+    let path = root.join("dir");
+    fs::create_dir(&path).unwrap();
+    let requested = entries.make(&path);
+    let object = object(&fs::metadata(&path).unwrap()).unwrap();
+    let listed = crate::checkpoint::watch(
+        crate::checkpoint::Observed::DirectoryListed,
+        Key::Object(object),
+    );
+    let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
+    let listings = Listings::default();
+    let read = || {
+        stored_entry_name(
+            &dir,
+            OsStr::new(requested),
+            OsStr::to_os_string,
+            Some(&listings),
+        )
+        .map(ListedName::into_name)
+    };
+    let names = [read(), read()];
+    KeptReads {
+        names,
+        listings: listed.passes(),
+    }
+}
+
 lets_expect! {
+    expect(kept_reads(entries)) as the_name_of_an_entry_from_a_kept_listing {
+        let entries = Kept::File;
+        to is_the_name_of_the_file_from_one_listing {
+            have(&names) equal([Some(OsString::from("Stored.html")), Some(OsString::from("Stored.html"))]),
+            have(listings) equal(1)
+        }
+        when the_entry_has_two_names {
+            let entries = Kept::TwoNames;
+            to is_the_name_looked_up_from_one_listing {
+                have(&names) equal([Some(OsString::from("Stored.html")), Some(OsString::from("Stored.html"))]),
+                have(listings) equal(1)
+            }
+        }
+        // Without an ASCII letter, no lookup tells whether the directory
+        // folds case.
+        when the_name_has_no_ascii_letter {
+            let entries = Kept::NoAsciiLetter;
+            to is_the_name_of_the_file_from_a_listing_at_each_lookup {
+                have(&names) equal([Some(OsString::from("2024")), Some(OsString::from("2024"))]),
+                have(listings) equal(2)
+            }
+        }
+        when the_name_is_an_ascii_case_alias_of_the_entry {
+            let entries = Kept::AsciiAlias;
+            to is_none_without_a_listing {
+                have(&names) equal([None, None]),
+                have(listings) equal(0)
+            }
+        }
+    }
     expect(listed_name(entries, change, fold, holder)) as the_name_of_an_entry_listed_by_its_directory {
         let entries = Entries::File;
         let change = Change::None;

@@ -72,7 +72,7 @@ fn file(name: impl AsRef<Path>) -> crate::path::Relative {
 
 /// The key of the work of the page file `name` below `root`.
 fn key(root: &Arc<crate::fs_boundary::SiteRoot>, name: impl AsRef<Path>) -> StaticWorkKey {
-    StaticWorkKey::of(root, &file(name))
+    StaticWorkKey::of(root, &file(name), None)
 }
 
 /// The key of the stored spelling of the entry below the site root of the
@@ -277,6 +277,8 @@ enum Others {
     None,
     /// The regular files `w1.html`, `w2.html` and `w3.html`.
     Three,
+    /// The directories `101`, `102` and `103`.
+    ThreeWithoutLetters,
 }
 
 /// The spelling of the last name of the page file that the key is taken
@@ -298,6 +300,8 @@ struct Reads {
     listings: u64,
     /// The passes of [`Observed::CaseRuleNameRead`] for the directory.
     rule_names: u64,
+    /// The passes of [`Observed::CaseRuleEntryLookedUp`] for the directory.
+    rule_lookups: u64,
     /// The passes of [`Observed::DirectoryListed`] for the directory that
     /// holds the directory.
     listings_above: u64,
@@ -335,6 +339,12 @@ fn reads(rule: NameRule, place: Place, kind: Kind, others: Others, request: Requ
             expected.insert(name);
         }
     }
+    if matches!(others, Others::ThreeWithoutLetters) {
+        for name in ["101", "102", "103"] {
+            fs::create_dir(dir.join(name)).unwrap();
+            expected.insert(name);
+        }
+    }
     let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
     let listed = fs::read_dir(&dir)
         .unwrap()
@@ -356,12 +366,15 @@ fn reads(rule: NameRule, place: Place, kind: Kind, others: Others, request: Requ
     let object = crate::platform::object(&fs::metadata(&dir).unwrap()).unwrap();
     let listings = crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object));
     let rule_names = crate::checkpoint::watch(Observed::CaseRuleNameRead, Key::Object(object));
+    let rule_lookups =
+        crate::checkpoint::watch(Observed::CaseRuleEntryLookedUp, Key::Object(object));
     let above = crate::platform::object(&fs::metadata(dir.parent().unwrap()).unwrap()).unwrap();
     let listings_above = crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(above));
     key(&root, page);
     Reads {
         listings: listings.passes(),
         rule_names: rule_names.passes(),
+        rule_lookups: rule_lookups.passes(),
         listings_above: listings_above.passes(),
     }
 }
@@ -572,6 +585,333 @@ fn listings_above(above: Above) -> ListingsAbove {
         root: root_listings.passes(),
         a: a_listings.as_ref().map(crate::checkpoint::Watch::passes),
     }
+}
+
+/// The directory of the pages of [`shared_reads`].
+#[derive(Clone, Copy, Debug)]
+enum PagesIn {
+    /// The site root.
+    TheRoot,
+    /// The directory `sub` of the site root.
+    Sub,
+    /// The directory `2024` of the site root, whose name has no ASCII
+    /// letter.
+    Year,
+}
+
+impl PagesIn {
+    /// The name of the directory in the site root, unless it is the site
+    /// root.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::TheRoot => None,
+            Self::Sub => Some("sub"),
+            Self::Year => Some("2024"),
+        }
+    }
+}
+
+/// The pages of the directory of the pages before the first key.
+#[derive(Clone, Copy, Debug)]
+enum Pages {
+    /// The regular files `Page1.html`, `Page2.html` and `Page3.html`.
+    Three,
+    /// The regular files `Page1.html` to `Page5.html`.
+    Five,
+    /// The directories `Page1.html`, `Page2.html` and `Page3.html`.
+    Directories,
+    /// The symlinks `Page1.html`, `Page2.html` and `Page3.html`, each to a
+    /// missing target.
+    Symlinks,
+    /// [`Pages::Three`], where `Page2.html` has the second name
+    /// `Also.html`.
+    SecondName,
+    /// [`Pages::Three`], where each page has a second name in the directory
+    /// `links` beside the site root.
+    SecondNamesOutside,
+    /// [`Pages::Three`] and the other regular file `pAGE2.HTML`.
+    OppositeCaseBeside,
+}
+
+impl Pages {
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Five => &[
+                "Page1.html",
+                "Page2.html",
+                "Page3.html",
+                "Page4.html",
+                "Page5.html",
+            ],
+            _ => &["Page1.html", "Page2.html", "Page3.html"],
+        }
+    }
+
+    /// Makes the pages in `dir`, and the second names of
+    /// [`Pages::SecondNamesOutside`] in `beside`.
+    fn make(self, dir: &Path, beside: &Path) {
+        for name in self.names() {
+            let entry = dir.join(name);
+            match self {
+                Self::Directories => fs::create_dir(&entry).unwrap(),
+                Self::Symlinks => symlink(format!("missing-{name}"), &entry).unwrap(),
+                Self::Three
+                | Self::Five
+                | Self::SecondName
+                | Self::SecondNamesOutside
+                | Self::OppositeCaseBeside => fs::write(&entry, name).unwrap(),
+            }
+        }
+        match self {
+            Self::SecondName => {
+                fs::hard_link(dir.join("Page2.html"), dir.join("Also.html")).unwrap();
+            }
+            Self::SecondNamesOutside => {
+                let links = beside.join("links");
+                fs::create_dir(&links).unwrap();
+                for name in self.names() {
+                    fs::hard_link(dir.join(name), links.join(name)).unwrap();
+                }
+            }
+            Self::OppositeCaseBeside => fs::write(dir.join("pAGE2.HTML"), "other").unwrap(),
+            Self::Three | Self::Five | Self::Directories | Self::Symlinks => {}
+        }
+    }
+}
+
+/// What happens to the directory of the pages while or after the page
+/// keyed first is keyed, and which page is keyed next. The page keyed
+/// first is `Page1.html`, unless the variant says otherwise.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    /// Nothing; `Page2.html` is keyed next.
+    Nothing,
+    /// A new file is renamed over `Page2.html`, which is keyed next.
+    Replaced,
+    /// The file `New.html` is made, and keyed next.
+    Created,
+    /// `Page2.html` is renamed to `Moved.html`, which is keyed next.
+    Renamed,
+    /// `Page2.html` gets the second name `Linked.html`, which is keyed
+    /// next.
+    Linked,
+    /// While the key of `Page1.html` lists the directory, the key of
+    /// `Page2.html` starts on another thread; `Page2.html` is keyed next.
+    KeyedWhileListed,
+    /// The directory `sub` of the pages is renamed through another name to
+    /// `SUB`; `Page2.html` is keyed next, below `sub`. Only a directory
+    /// that folds case finds the pages below `sub` then.
+    #[cfg_attr(
+        all(test, not(leptos_ntex_case_folding_directory)),
+        expect(
+            dead_code,
+            reason = "only the leaves of a directory that folds case take it"
+        )
+    )]
+    DirectoryRespelled,
+    /// The file `caf\u{e9}.html`, made with the pages, is keyed first, then
+    /// renamed through another name to `cafe\u{301}.html`, and keyed next as
+    /// `caf\u{e9}.html`. Only a directory that folds case finds it then.
+    #[cfg_attr(
+        all(test, not(leptos_ntex_case_folding_directory)),
+        expect(
+            dead_code,
+            reason = "only the leaves of a directory that folds case take it"
+        )
+    )]
+    FirstPageRespelled,
+}
+
+/// The spelling that the page keyed next is requested by.
+#[derive(Clone, Copy, Debug)]
+enum Next {
+    Stored,
+    /// Its name in ASCII lower case.
+    AsciiAlias,
+}
+
+/// How the key of the page keyed next on another thread met the listing
+/// of the directory by the key of `Page1.html`, for
+/// [`Meanwhile::KeyedWhileListed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Met {
+    /// It found that listing under way and waited for it.
+    WaitedForTheListing,
+    /// It listed the directory too.
+    ListedTheDirectoryToo,
+}
+
+/// What the keys of the pages of one call of `try_generate` read, taken one
+/// after another with one [`crate::platform::Listings`]: the key of the
+/// page keyed first, the key of the page keyed next twice, and the keys of
+/// the other pages after `Page2.html`.
+#[derive(Debug)]
+struct SharedReads {
+    /// The names below the site root of the entry of each key, in the order
+    /// of the keys.
+    keys: Vec<PathBuf>,
+    /// The passes of [`Observed::DirectoryListed`] for the directory of the
+    /// pages.
+    listings: u64,
+    /// The passes of [`Observed::DirectoryListed`] for the site root, when
+    /// the directory of the pages is a directory of it.
+    listings_above: Option<u64>,
+    /// For [`Meanwhile::KeyedWhileListed`], the first [`Met`] within the
+    /// step deadline.
+    met: Option<Met>,
+}
+
+/// Renames `from` to `to` through another name in the directory of `from`.
+fn respell(from: &Path, to: &Path) {
+    let through = from.with_file_name("respelling");
+    fs::rename(from, &through).unwrap();
+    fs::rename(&through, to).unwrap();
+}
+
+fn shared_reads(
+    rule: NameRule,
+    place: PagesIn,
+    pages: Pages,
+    meanwhile: Meanwhile,
+    next: Next,
+) -> SharedReads {
+    let site = site(rule, false);
+    let dir = place
+        .name()
+        .map_or_else(|| site.dir.clone(), |name| site.dir.join(name));
+    fs::create_dir_all(&dir).unwrap();
+    pages.make(&dir, site.dir.parent().unwrap());
+    let first = match meanwhile {
+        Meanwhile::FirstPageRespelled => {
+            fs::write(dir.join("caf\u{e9}.html"), "accented").unwrap();
+            "caf\u{e9}.html"
+        }
+        _ => "Page1.html",
+    };
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    let listings = Arc::new(crate::platform::Listings::default());
+    let page = |name: &str| {
+        place
+            .name()
+            .map_or_else(|| PathBuf::from(name), |dir| Path::new(dir).join(name))
+    };
+    let keyed = |name: &str| {
+        entry_of(&StaticWorkKey::of(
+            &root,
+            &file(page(name)),
+            Some(&listings),
+        ))
+        .1
+        .clone()
+    };
+    let watch = |dir: &Path| {
+        let object = crate::platform::object(&fs::metadata(dir).unwrap()).unwrap();
+        crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object))
+    };
+    let listed = watch(&dir);
+    let listed_above = place.name().map(|_| watch(&site.dir));
+    let object = crate::platform::object(&fs::metadata(&dir).unwrap()).unwrap();
+    let met = Arc::new(std::sync::OnceLock::new());
+    let (keyed_meanwhile, meanwhile_key) = std::sync::mpsc::channel();
+    let _armed = matches!(meanwhile, Meanwhile::KeyedWhileListed).then(|| {
+        let root = Arc::clone(&root);
+        let listings = Arc::clone(&listings);
+        let second = page("Page2.html");
+        let met = Arc::clone(&met);
+        let (meeting, meetings) = std::sync::mpsc::channel();
+        let listed_too = meeting.clone();
+        let listing = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::EntryLookedUp,
+            Key::Object(object),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
+                std::thread::spawn(move || {
+                    let key = entry_of(&StaticWorkKey::of(&root, &file(second), Some(&listings)))
+                        .1
+                        .clone();
+                    let _ = keyed_meanwhile.send(key);
+                });
+                if let Ok(how) = meetings.recv_timeout(crate::tests::step_deadline()) {
+                    let _ = met.set(how);
+                }
+                Ok(())
+            })),
+        );
+        let awaited = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::ListingAwaited,
+            Key::Object(object),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
+                let _ = meeting.send(Met::WaitedForTheListing);
+                Ok(())
+            })),
+        );
+        let other = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::EntryLookedUp,
+            Key::Object(object),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
+                let _ = listed_too.send(Met::ListedTheDirectoryToo);
+                Ok(())
+            })),
+        );
+        (listing, awaited, other)
+    });
+    let mut keys = vec![keyed(first)];
+    let name = match meanwhile {
+        Meanwhile::Nothing => "Page2.html",
+        Meanwhile::Replaced => {
+            fs::write(dir.join("replacement"), "replacement").unwrap();
+            fs::rename(dir.join("replacement"), dir.join("Page2.html")).unwrap();
+            "Page2.html"
+        }
+        Meanwhile::Created => {
+            fs::write(dir.join("New.html"), "new").unwrap();
+            "New.html"
+        }
+        Meanwhile::Renamed => {
+            fs::rename(dir.join("Page2.html"), dir.join("Moved.html")).unwrap();
+            "Moved.html"
+        }
+        Meanwhile::Linked => {
+            fs::hard_link(dir.join("Page2.html"), dir.join("Linked.html")).unwrap();
+            "Linked.html"
+        }
+        Meanwhile::KeyedWhileListed => {
+            if let Ok(other) = meanwhile_key.recv_timeout(crate::tests::step_deadline()) {
+                keys.push(other);
+            }
+            "Page2.html"
+        }
+        Meanwhile::DirectoryRespelled => {
+            assert!(matches!(place, PagesIn::Sub), "the pages are in sub");
+            respell(&dir, &site.dir.join("SUB"));
+            "Page2.html"
+        }
+        Meanwhile::FirstPageRespelled => {
+            respell(&dir.join(first), &dir.join("cafe\u{301}.html"));
+            first
+        }
+    };
+    let next = match next {
+        Next::Stored => name.to_owned(),
+        Next::AsciiAlias => name.to_ascii_lowercase(),
+    };
+    keys.push(keyed(&next));
+    if !matches!(meanwhile, Meanwhile::KeyedWhileListed) {
+        keys.push(keyed(&next));
+    }
+    for name in pages.names().iter().skip(2) {
+        keys.push(keyed(name));
+    }
+    SharedReads {
+        keys,
+        listings: listed.passes(),
+        listings_above: listed_above.as_ref().map(crate::checkpoint::Watch::passes),
+        met: met.get().copied(),
+    }
+}
+
+/// `names` as the names below the site root of the entries of keys.
+fn keyed(names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(PathBuf::from).collect()
 }
 
 lets_expect! {
@@ -880,6 +1220,13 @@ lets_expect! {
                         have(listings_above) equal(0)
                     }
                 }
+                when the_other_entries_have_no_ascii_letter {
+                    let others = Others::ThreeWithoutLetters;
+                    to reads_their_names_and_looks_up_none {
+                        have(rule_names) equal(3),
+                        have(rule_lookups) equal(0)
+                    }
+                }
             }
         }
     }
@@ -1016,6 +1363,187 @@ lets_expect! {
             }
         }
     }
+    // The keys of the pages of one call of `try_generate` share the
+    // listings of their directories: a key takes the stored spelling of a
+    // name from the last listing of its directory when that listing gives
+    // the name as requested and the lookup of the name under the opposite
+    // ASCII case finds another entry or none; otherwise it lists the
+    // directory again.
+    expect(shared_reads(rule, place, pages, meanwhile, next)) as the_directory_reads_of_the_keys_of_one_generation {
+        let rule = NameRule::Exact;
+        let place = PagesIn::TheRoot;
+        let pages = Pages::Three;
+        let meanwhile = Meanwhile::Nothing;
+        let next = Next::Stored;
+        to lists_the_directory_once_for_every_key {
+            have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+            have(listings) equal(1)
+        }
+        when the_directory_holds_five_pages {
+            let pages = Pages::Five;
+            to lists_the_directory_once_for_every_key {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html", "Page4.html", "Page5.html"])),
+                have(listings) equal(1)
+            }
+        }
+        when the_pages_are_directories {
+            let pages = Pages::Directories;
+            to lists_the_directory_once_for_every_key {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(1)
+            }
+        }
+        when the_pages_are_symlinks {
+            let pages = Pages::Symlinks;
+            to lists_the_directory_once_for_every_key {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(1)
+            }
+        }
+        when the_next_page_has_a_second_name {
+            let pages = Pages::SecondName;
+            // The case rule of a page with two names is read from a listing
+            // at each of its keys.
+            to lists_the_directory_once_for_the_stored_spellings {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(3)
+            }
+        }
+        when the_pages_have_second_names_outside_the_directory {
+            let pages = Pages::SecondNamesOutside;
+            // One listing for the stored spellings, and one for the case rule
+            // of a page with two names at each of the four keys.
+            to lists_the_directory_once_for_the_stored_spellings {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(5)
+            }
+        }
+        when the_directory_holds_another_entry_under_the_opposite_case_of_the_next_page {
+            let pages = Pages::OppositeCaseBeside;
+            to lists_the_directory_once_for_every_key {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(1)
+            }
+        }
+        when the_next_page_is_requested_by_its_ascii_case_alias {
+            let next = Next::AsciiAlias;
+            // The alias names a missing entry, whose key takes no stored
+            // spelling and reads the case rule from a listing.
+            to keys_the_alias_as_requested {
+                have(&keys) equal(keyed(&["Page1.html", "page2.html", "page2.html", "Page3.html"])),
+                have(listings) equal(3)
+            }
+        }
+        when the_next_page_is_replaced_after_the_first_key {
+            let meanwhile = Meanwhile::Replaced;
+            to lists_the_directory_again_for_the_replacing_file {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(2)
+            }
+        }
+        when a_page_is_created_after_the_first_key {
+            let meanwhile = Meanwhile::Created;
+            to lists_the_directory_again_for_the_new_page {
+                have(&keys) equal(keyed(&["Page1.html", "New.html", "New.html", "Page3.html"])),
+                have(listings) equal(2)
+            }
+        }
+        when the_next_page_is_renamed_after_the_first_key {
+            let meanwhile = Meanwhile::Renamed;
+            to keys_the_page_by_its_new_name_from_a_new_listing {
+                have(&keys) equal(keyed(&["Page1.html", "Moved.html", "Moved.html", "Page3.html"])),
+                have(listings) equal(2)
+            }
+        }
+        when the_next_page_gets_a_second_name_after_the_first_key {
+            let meanwhile = Meanwhile::Linked;
+            // One listing for the first key, one for the new name, and one
+            // for the case rule of the page with two names at each of its
+            // keys.
+            to keys_the_page_by_its_new_name_from_a_new_listing {
+                have(&keys) equal(keyed(&["Page1.html", "Linked.html", "Linked.html", "Page3.html"])),
+                have(listings) equal(4)
+            }
+        }
+        when the_next_page_is_keyed_while_the_first_key_lists_the_directory {
+            let meanwhile = Meanwhile::KeyedWhileListed;
+            to lists_the_directory_once_for_both_keys {
+                have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
+                have(listings) equal(1),
+                have(met) equal(Some(Met::WaitedForTheListing))
+            }
+        }
+        // The kind of a page decides how its own directory is listed, not
+        // how the site root is listed for `sub`: the kinds stay in the site
+        // root.
+        when the_pages_are_in_a_subdirectory {
+            let place = PagesIn::Sub;
+            to lists_the_directory_and_the_site_root_once_for_every_key {
+                have(&keys) equal(keyed(&["sub/Page1.html", "sub/Page2.html", "sub/Page2.html", "sub/Page3.html"])),
+                have(listings) equal(1),
+                have(listings_above) equal(Some(1))
+            }
+            when the_directory_holds_five_pages {
+                let pages = Pages::Five;
+                to lists_the_directory_and_the_site_root_once_for_every_key {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/Page2.html", "sub/Page2.html", "sub/Page3.html", "sub/Page4.html", "sub/Page5.html"])),
+                    have(listings) equal(1),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+            when the_next_page_is_replaced_after_the_first_key {
+                let meanwhile = Meanwhile::Replaced;
+                to lists_the_directory_again_for_the_replacing_file {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/Page2.html", "sub/Page2.html", "sub/Page3.html"])),
+                    have(listings) equal(2),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+            when a_page_is_created_after_the_first_key {
+                let meanwhile = Meanwhile::Created;
+                to lists_the_directory_again_for_the_new_page {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/New.html", "sub/New.html", "sub/Page3.html"])),
+                    have(listings) equal(2),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+            when the_next_page_is_renamed_after_the_first_key {
+                let meanwhile = Meanwhile::Renamed;
+                to keys_the_page_by_its_new_name_from_a_new_listing {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/Moved.html", "sub/Moved.html", "sub/Page3.html"])),
+                    have(listings) equal(2),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+            when the_next_page_gets_a_second_name_after_the_first_key {
+                let meanwhile = Meanwhile::Linked;
+                to keys_the_page_by_its_new_name_from_a_new_listing {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/Linked.html", "sub/Linked.html", "sub/Page3.html"])),
+                    have(listings) equal(4),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+            when the_next_page_is_keyed_while_the_first_key_lists_the_directory {
+                let meanwhile = Meanwhile::KeyedWhileListed;
+                to lists_the_directory_and_the_site_root_once_for_every_key {
+                    have(&keys) equal(keyed(&["sub/Page1.html", "sub/Page2.html", "sub/Page2.html", "sub/Page3.html"])),
+                    have(listings) equal(1),
+                    have(listings_above) equal(Some(1)),
+                    have(met) equal(Some(Met::WaitedForTheListing))
+                }
+            }
+        }
+        // Without an ASCII letter, the lookup of a name cannot tell whether
+        // the site root folds case.
+        when the_pages_are_in_a_directory_whose_name_has_no_ascii_letter {
+            let place = PagesIn::Year;
+            to lists_the_site_root_at_each_key {
+                have(&keys) equal(keyed(&["2024/Page1.html", "2024/Page2.html", "2024/Page2.html", "2024/Page3.html"])),
+                have(listings) equal(1),
+                have(listings_above) equal(Some(4))
+            }
+        }
+    }
 }
 
 /// The leaves that need a directory with [`NameRule::Folding`]. They
@@ -1135,6 +1663,50 @@ mod in_a_directory_that_folds_case {
                 to lists_the_directory_only_for_the_stored_spelling {
                     have(listings) equal(1),
                     have(rule_names) equal(0)
+                }
+            }
+        }
+        expect(shared_reads(rule, place, pages, meanwhile, next)) as the_directory_reads_of_the_keys_of_one_generation {
+            let rule = NameRule::Folding;
+            let place = PagesIn::TheRoot;
+            let pages = Pages::Three;
+            let meanwhile = Meanwhile::Nothing;
+            let next = Next::Stored;
+            // A lookup in a directory that folds case finds an entry under
+            // a former spelling of its name too, so a listing kept from an
+            // earlier key cannot give the spelling that the entry has now.
+            to lists_the_directory_at_each_key {
+                have(&keys) equal(keyed(&["page1.html", "page2.html", "page2.html", "page3.html"])),
+                have(listings) equal(4)
+            }
+            when the_next_page_is_requested_by_its_ascii_case_alias {
+                let next = Next::AsciiAlias;
+                to lists_the_directory_at_each_key {
+                    have(&keys) equal(keyed(&["page1.html", "page2.html", "page2.html", "page3.html"])),
+                    have(listings) equal(4)
+                }
+            }
+            when the_first_page_is_respelled_after_its_key {
+                let meanwhile = Meanwhile::FirstPageRespelled;
+                to keys_the_page_by_its_new_spelling {
+                    have(&keys) equal(keyed(&["caf\u{e9}.html", "cafe\u{301}.html", "cafe\u{301}.html", "page3.html"])),
+                    have(listings) equal(4)
+                }
+            }
+            when the_pages_are_in_a_subdirectory {
+                let place = PagesIn::Sub;
+                to lists_the_directory_and_the_site_root_at_each_key {
+                    have(&keys) equal(keyed(&["sub/page1.html", "sub/page2.html", "sub/page2.html", "sub/page3.html"])),
+                    have(listings) equal(4),
+                    have(listings_above) equal(Some(4))
+                }
+                when the_subdirectory_is_respelled_in_upper_case_after_the_first_key {
+                    let meanwhile = Meanwhile::DirectoryRespelled;
+                    to keys_the_directory_by_its_new_spelling {
+                        have(&keys) equal(keyed(&["sub/page1.html", "SUB/page2.html", "SUB/page2.html", "SUB/page3.html"])),
+                        have(listings) equal(4),
+                        have(listings_above) equal(Some(4))
+                    }
                 }
             }
         }

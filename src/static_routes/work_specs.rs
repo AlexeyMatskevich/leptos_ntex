@@ -438,6 +438,136 @@ fn refuse_one_of_the_two_paths_that_declare_a_stream(seen: &Startup) -> Assertio
     }
 }
 
+/// Where the pages of [`slugs_shell`] lie below the site root.
+#[derive(Clone, Copy, Debug)]
+enum SlugsIn {
+    /// `alpha.html`, `beta.html` and `gamma.html` in the site root.
+    TheRoot,
+    /// The same files in the directory `docs` of the site root.
+    ADirectory,
+}
+
+/// Whether a policy is bound to the generator.
+#[derive(Clone, Copy, Debug)]
+enum Bound {
+    /// No policy: the pages start together.
+    Nothing,
+    /// A policy: the pages start one after another, each after the
+    /// publication of the page before it.
+    APolicy,
+}
+
+/// How [`slugs_shell`] declares its pages.
+#[derive(Clone, Copy, Debug)]
+enum Declared {
+    /// One route `/:slug`, or `/docs/:slug`, whose prerendered values are
+    /// `alpha`, `beta` and `gamma`.
+    OneRoute,
+    /// The three routes `/alpha`, `/beta` and `/gamma`, or the same below
+    /// `/docs`.
+    ThreeRoutes,
+}
+
+/// The static routes of the pages `alpha`, `beta` and `gamma`, in `place`,
+/// as `declared` says.
+fn slugs_shell(place: SlugsIn, declared: Declared) -> impl IntoView {
+    let route = StaticRoute::new().prerender_params(|| async {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert(
+            "slug",
+            ["alpha", "beta", "gamma"].map(str::to_owned).to_vec(),
+        );
+        params
+    });
+    let page = || SsrMode::Static(StaticRoute::new());
+    match (place, declared) {
+        (SlugsIn::TheRoot, Declared::OneRoute) => view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/:slug") ssr=SsrMode::Static(route) view=|| "slug"/>
+            </Routes></Router>
+        }
+        .into_any(),
+        (SlugsIn::ADirectory, Declared::OneRoute) => view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/docs/:slug") ssr=SsrMode::Static(route) view=|| "slug"/>
+            </Routes></Router>
+        }
+        .into_any(),
+        (SlugsIn::TheRoot, Declared::ThreeRoutes) => view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/alpha") ssr=page() view=|| "alpha"/>
+                <LeptosRoute path=path!("/beta") ssr=page() view=|| "beta"/>
+                <LeptosRoute path=path!("/gamma") ssr=page() view=|| "gamma"/>
+            </Routes></Router>
+        }
+        .into_any(),
+        (SlugsIn::ADirectory, Declared::ThreeRoutes) => view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/docs/alpha") ssr=page() view=|| "alpha"/>
+                <LeptosRoute path=path!("/docs/beta") ssr=page() view=|| "beta"/>
+                <LeptosRoute path=path!("/docs/gamma") ssr=page() view=|| "gamma"/>
+            </Routes></Router>
+        }
+        .into_any(),
+    }
+}
+
+/// What a second `try_generate` of [`slugs_shell`] read, after a first one
+/// stored its pages.
+#[derive(Debug)]
+struct SecondGeneration {
+    completed: usize,
+    /// The passes of [`Observed::DirectoryListed`] for the directory of the
+    /// pages.
+    listings: u64,
+    /// The passes of [`Observed::DirectoryListed`] for the site root, for
+    /// [`SlugsIn::ADirectory`].
+    listings_above: Option<u64>,
+}
+
+async fn second_generation(place: SlugsIn, declared: Declared, bound: Bound) -> SecondGeneration {
+    let root = crate::tests::support::root::TempRoot::with_name_rule(
+        "static_generation_listings",
+        crate::tests::support::root::NameRule::Exact,
+    );
+    let policy = match bound {
+        Bound::Nothing => None,
+        Bound::APolicy => Some(
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .unwrap(),
+        ),
+    };
+    let generator = || {
+        let (_, generator) =
+            crate::generate_route_list_with_ssg(move || slugs_shell(place, declared));
+        if let Some(policy) = &policy {
+            policy.configure_generator(&generator).unwrap();
+        }
+        generator
+    };
+    let first = generated(generator().try_generate(&options(&root)).await);
+    assert_eq!(first.completed, 3, "the first generation stores the pages");
+    let dir = match place {
+        SlugsIn::TheRoot => root.to_path_buf(),
+        SlugsIn::ADirectory => root.join("docs"),
+    };
+    let watch = |dir: &Path| {
+        let object = crate::platform::object(&fs::metadata(dir).unwrap()).unwrap();
+        crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object))
+    };
+    let listings = watch(&dir);
+    let listings_above = matches!(place, SlugsIn::ADirectory).then(|| watch(&root));
+    let completed = generated(generator().try_generate(&options(&root)).await).completed;
+    SecondGeneration {
+        completed,
+        listings: listings.passes(),
+        listings_above: listings_above
+            .as_ref()
+            .map(crate::checkpoint::Watch::passes),
+    }
+}
+
 /// Holds the render of `/one` that follows the installation of its
 /// regeneration stream until the specification releases it.
 #[derive(Default)]
@@ -1037,6 +1167,72 @@ lets_expect! {
                 }
             }
             to holds_no_refresh { have(as_ref().map(EarlyRefresh::refresh)) equal(Ok(&Refresh::NotArmed)) }
+        }
+    }
+    // try_generate over pages that a generation stored before, for the
+    // application author who runs it at each start: in a site root that
+    // tells names apart byte for byte, the keys of its pages list the
+    // directory of the pages, and each directory above it, once.
+    expect(run(move || second_generation(place, declared, bound))) as a_generation_over_stored_pages {
+        let place = SlugsIn::TheRoot;
+        let declared = Declared::OneRoute;
+        let bound = Bound::Nothing;
+        to lists_the_directory_of_the_pages_once {
+            have(completed) equal(3),
+            have(listings) equal(1)
+        }
+        when a_policy_is_bound {
+            let bound = Bound::APolicy;
+            to lists_the_directory_of_the_pages_once {
+                have(completed) equal(3),
+                have(listings) equal(1)
+            }
+        }
+        when the_pages_are_in_a_directory_of_the_site_root {
+            let place = SlugsIn::ADirectory;
+            to lists_the_directory_of_the_pages_and_the_site_root_once {
+                have(completed) equal(3),
+                have(listings) equal(1),
+                have(listings_above) equal(Some(1))
+            }
+            when a_policy_is_bound {
+                let bound = Bound::APolicy;
+                to lists_the_directory_of_the_pages_and_the_site_root_once {
+                    have(completed) equal(3),
+                    have(listings) equal(1),
+                    have(listings_above) equal(Some(1))
+                }
+            }
+        }
+        when the_pages_are_declared_by_three_routes {
+            let declared = Declared::ThreeRoutes;
+            to lists_the_directory_of_the_pages_once {
+                have(completed) equal(3),
+                have(listings) equal(1)
+            }
+            when a_policy_is_bound {
+                let bound = Bound::APolicy;
+                to lists_the_directory_of_the_pages_once {
+                    have(completed) equal(3),
+                    have(listings) equal(1)
+                }
+            }
+            when the_pages_are_in_a_directory_of_the_site_root {
+                let place = SlugsIn::ADirectory;
+                to lists_the_directory_of_the_pages_and_the_site_root_once {
+                    have(completed) equal(3),
+                    have(listings) equal(1),
+                    have(listings_above) equal(Some(1))
+                }
+                when a_policy_is_bound {
+                    let bound = Bound::APolicy;
+                    to lists_the_directory_of_the_pages_and_the_site_root_once {
+                        have(completed) equal(3),
+                        have(listings) equal(1),
+                        have(listings_above) equal(Some(1))
+                    }
+                }
+            }
         }
     }
 }

@@ -7,14 +7,14 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = """        crate::platform::map_ascii_case(name, |byte| {
+file = "src/platform.rs"
+find = """        OppositeSpelling(map_ascii_case(name, |byte| {
             if byte.is_ascii_uppercase() {
                 byte.to_ascii_lowercase()
             } else {
                 byte.to_ascii_uppercase()
             }
-        })
+        }))
 """
-replace = """        crate::platform::map_ascii_case(name, |byte| byte.to_ascii_uppercase())
+replace = """        OppositeSpelling(map_ascii_case(name, |byte| byte.to_ascii_uppercase()))
 """

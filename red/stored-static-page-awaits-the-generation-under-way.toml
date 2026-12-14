@@ -27,6 +27,7 @@ replace = """
                             app_fn,
                             additional_context,
                             regenerate,
+                            listings: None,
                         })
                         .await;
                     first

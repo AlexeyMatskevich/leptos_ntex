@@ -11,16 +11,70 @@ use std::{fs, io, time::SystemTime};
 
 pub(crate) use imp::*;
 
+/// What [`opposite_case`] finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OppositeCase {
+    SameEntry,
+    OtherOrNone,
+    Unknown,
+}
+
+/// What `lookup` finds of `name`, which found `found`, under `swapped`:
+/// `Unknown` when that lookup fails other than with `NotFound`, or when
+/// `name` then does not find `found`.
+pub(crate) fn opposite_case<I: PartialEq>(
+    name: &std::ffi::OsStr,
+    swapped: &OppositeSpelling,
+    found: &I,
+    lookup: impl Fn(&std::ffi::OsStr) -> io::Result<I>,
+) -> OppositeCase {
+    let alias = lookup(&swapped.0);
+    // The entry must outlive both lookups: a removal in between would
+    // make a missing swapped name look like a case-distinct namespace.
+    if !lookup(name).is_ok_and(|retained| retained == *found) {
+        return OppositeCase::Unknown;
+    }
+    match alias {
+        Ok(alias) if alias == *found => OppositeCase::SameEntry,
+        Ok(_) => OppositeCase::OtherOrNone,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => OppositeCase::OtherOrNone,
+        Err(_) => OppositeCase::Unknown,
+    }
+}
+
+fn has_ascii_letter(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().iter().any(u8::is_ascii_alphabetic)
+}
+
+/// A name under the opposite ASCII case, made only by [`swap_ascii_case`].
+pub(crate) struct OppositeSpelling(std::ffi::OsString);
+
+/// `None` when `name` has no ASCII letter.
+pub(crate) fn swap_ascii_case(name: &std::ffi::OsStr) -> Option<OppositeSpelling> {
+    has_ascii_letter(name).then(|| {
+        OppositeSpelling(map_ascii_case(name, |byte| {
+            if byte.is_ascii_uppercase() {
+                byte.to_ascii_lowercase()
+            } else {
+                byte.to_ascii_uppercase()
+            }
+        }))
+    })
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;
+    use or_poisoned::OrPoisoned;
     use std::{
+        collections::HashMap,
         ffi::{OsStr, OsString},
         os::unix::{
             ffi::{OsStrExt, OsStringExt},
             fs::{DirEntryExt, MetadataExt},
         },
         path::Path,
+        sync::{Arc, Mutex},
     };
 
     /// Whether this target implements the storage of a static route policy.
@@ -249,6 +303,7 @@ mod imp {
 
         /// The name of an entry as an entry of the listing of its directory
         /// gives it: [`ListedName::of`] is its only constructor.
+        #[derive(Clone)]
         pub(crate) struct ListedName(OsString);
 
         impl ListedName {
@@ -260,15 +315,42 @@ mod imp {
             pub(crate) fn into_name(self) -> OsString {
                 self.0
             }
+
+            pub(crate) fn as_os_str(&self) -> &std::ffi::OsStr {
+                &self.0
+            }
         }
     }
 
     pub(crate) use listed::ListedName;
 
+    /// The last listing of each directory that [`stored_entry_name`] read
+    /// through this value.
+    #[derive(Default)]
+    pub(crate) struct Listings(Mutex<HashMap<DirIdentity, Arc<Mutex<Option<Names>>>>>);
+
+    /// The names of the entries of one listing, by their inode.
+    type Names = HashMap<u64, Vec<ListedName>>;
+
+    impl Listings {
+        /// The cell of the last listing of `dir`.
+        fn of(&self, dir: &Dir) -> Option<Arc<Mutex<Option<Names>>>> {
+            let identity = dir_identity(dir, Path::new("")).ok()?;
+            Some(Arc::clone(
+                self.0.lock().or_poisoned().entry(identity).or_default(),
+            ))
+        }
+    }
+
     /// The name of the entry `name` of `dir`, without following a symlink,
     /// as the entry of the listing of `dir` gives it whose metadata has the
     /// identity of the metadata of `name`: of several such entries, the one
     /// that is `name`, otherwise the only one whose `fold` is `fold(name)`.
+    ///
+    /// With `listings`, the name is `name`, without a listing, when the last
+    /// listing of `dir` there gives the inode of `name` under `name` and
+    /// [`opposite_case`] of `name` is `OtherOrNone`; otherwise a new listing
+    /// replaces it.
     ///
     /// `None` when the metadata of `name` or the listing of `dir` does not
     /// read, when after each of two lookups of `name` the listing shows no
@@ -278,13 +360,47 @@ mod imp {
         dir: &Dir,
         name: &OsStr,
         fold: impl Fn(&OsStr) -> OsString,
+        listings: Option<&Listings>,
     ) -> Option<ListedName> {
+        let cell = listings.and_then(|listings| listings.of(dir));
+        #[cfg(test)]
+        if let Some(cell) = &cell
+            && matches!(cell.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            && let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object)
+        {
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::ListingAwaited,
+                crate::checkpoint::Key::Object(object),
+            )
+            .ok()?;
+        }
+        // Held through the listing, so that the keys that start together
+        // read the directory once.
+        let mut last = cell.as_ref().map(|cell| cell.lock().or_poisoned());
+        let has = |candidate: &ListedName, identity| {
+            dir.symlink_metadata(candidate.as_os_str())
+                .is_ok_and(|listed| capability_identity(&listed) == identity)
+        };
         // A concurrent replacement between the lookup and the listing yields
         // a new identity; the second attempt observes the replaced entry.
         for _ in 0..2 {
             let metadata = dir.symlink_metadata(name).ok()?;
             let identity = capability_identity(&metadata);
             let (_, inode) = identity;
+            let remembered = last
+                .as_deref()
+                .and_then(Option::as_ref)
+                .and_then(|names| names.get(&inode))
+                .and_then(|names| names.iter().find(|listed| listed.as_os_str() == name));
+            if let Some(remembered) = remembered
+                && let Some(swapped) = swap_ascii_case(name)
+                && opposite_case(name, &swapped, &identity, |name| {
+                    dir.symlink_metadata(name)
+                        .map(|metadata| capability_identity(&metadata))
+                }) == OppositeCase::OtherOrNone
+            {
+                return Some(remembered.clone());
+            }
             #[cfg(test)]
             if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
                 crate::checkpoint::blocking(
@@ -297,39 +413,55 @@ mod imp {
                     crate::checkpoint::Key::Object(object),
                 );
             }
-            let mut candidates = dir
-                .entries()
-                .ok()?
-                .flatten()
-                .filter(|entry| {
-                    entry.ino() == inode
-                        && dir
-                            .symlink_metadata(entry.file_name())
-                            .is_ok_and(|listed| capability_identity(&listed) == identity)
-                })
-                .collect::<Vec<_>>();
-            match candidates.len() {
-                0 => continue,
-                1 => return candidates.pop().as_ref().map(ListedName::of),
-                _ => {}
+            let mut listed = Names::new();
+            let mut candidates = Vec::new();
+            for entry in dir.entries().ok()?.flatten() {
+                let entry_inode = entry.ino();
+                if entry_inode != inode && last.is_none() {
+                    continue;
+                }
+                let entry = ListedName::of(&entry);
+                if entry_inode == inode && has(&entry, identity) {
+                    candidates.push(entry.clone());
+                }
+                if last.is_some() {
+                    listed.entry(entry_inode).or_default().push(entry);
+                }
             }
-            // Hard links: the requested spelling selects one of the entries.
-            if let Some(exact) = candidates
-                .iter()
-                .find(|candidate| candidate.file_name() == name)
-            {
-                return Some(ListedName::of(exact));
+            if let Some(last) = last.as_deref_mut() {
+                *last = Some(listed);
             }
-            let folded = fold(name);
-            let mut matching = candidates
-                .iter()
-                .filter(|candidate| fold(&candidate.file_name()) == folded);
-            return match (matching.next(), matching.next()) {
-                (Some(candidate), None) => Some(ListedName::of(candidate)),
-                _ => None,
-            };
+            if !candidates.is_empty() {
+                return select(candidates, name, &fold);
+            }
         }
         None
+    }
+
+    /// The name that [`stored_entry_name`] selects of `candidates`.
+    fn select(
+        mut candidates: Vec<ListedName>,
+        name: &OsStr,
+        fold: impl Fn(&OsStr) -> OsString,
+    ) -> Option<ListedName> {
+        if candidates.len() == 1 {
+            return candidates.pop();
+        }
+        // Hard links: the requested spelling selects one of the entries.
+        if let Some(exact) = candidates
+            .iter()
+            .position(|candidate| candidate.as_os_str() == name)
+        {
+            return Some(candidates.swap_remove(exact));
+        }
+        let folded = fold(name);
+        let mut matching = candidates
+            .into_iter()
+            .filter(|candidate| fold(candidate.as_os_str()) == folded);
+        match (matching.next(), matching.next()) {
+            (Some(candidate), None) => Some(candidate),
+            _ => None,
+        }
     }
 }
 
@@ -511,11 +643,16 @@ mod imp {
         }
     }
 
+    /// Holds nothing on this target.
+    #[derive(Default)]
+    pub(crate) struct Listings;
+
     /// `None`.
     pub(crate) fn stored_entry_name(
         _dir: &Dir,
         _name: &OsStr,
         _fold: impl Fn(&OsStr) -> OsString,
+        _listings: Option<&Listings>,
     ) -> Option<ListedName> {
         None
     }

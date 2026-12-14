@@ -26,17 +26,17 @@ replace = '''
 [[edit]]
 file = "src/platform.rs"
 find = '''
-                (Some(candidate), None) => Some(ListedName::of(candidate)),
-                _ => None,
-            };
+            if !candidates.is_empty() {
+                return select(candidates, name, &fold);
+            }
         }
         None
     }
 '''
 replace = '''
-                (Some(candidate), None) => Some(ListedName::of(candidate)),
-                _ => Some(ListedName::requested(name)),
-            };
+            if !candidates.is_empty() {
+                return select(candidates, name, &fold).or_else(|| Some(ListedName::requested(name)));
+            }
         }
         Some(ListedName::requested(name))
     }

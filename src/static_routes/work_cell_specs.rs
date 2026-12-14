@@ -469,6 +469,7 @@ impl Bench {
             key: StaticWorkKey::of(
                 &crate::fs_boundary::SiteRoot::existing(&self.root).unwrap(),
                 &crate::path::ArtifactPath::from("/cell").file().clone(),
+                None,
             ),
             path: "/cell".into(),
             demand,
@@ -1171,6 +1172,7 @@ fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
         key: StaticWorkKey::of(
             &crate::fs_boundary::SiteRoot::existing(&bench.root).unwrap(),
             &crate::path::ArtifactPath::from("/other").file().clone(),
+            None,
         ),
         path: "/other".into(),
         demand: Demand::Request,
@@ -1219,6 +1221,7 @@ fn closing_reports(destructor: Destructor) -> Closing {
         key: StaticWorkKey::of(
             &crate::fs_boundary::SiteRoot::existing(&bench.root).unwrap(),
             &crate::path::ArtifactPath::from("/other").file().clone(),
+            None,
         ),
         path: "/other".into(),
         demand: Demand::Request,

@@ -1,0 +1,16 @@
+about = "a key that finds the name it looks up in the kept listing of its directory gives no name"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::to_is_the_name_of_the_file_from_one_listing",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_two_names::to_is_the_name_looked_up_from_one_listing",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                return Some(remembered.clone());
+'''
+replace = '''
+                return Some(remembered.clone()).filter(|_| false);
+'''

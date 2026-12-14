@@ -340,9 +340,13 @@ impl StaticWorkKey {
         self.keys.iter()
     }
 
-    /// The key of the work of the page file `file` below `root`. Blocking
-    /// I/O.
-    fn of(root: &Arc<crate::fs_boundary::SiteRoot>, file: &crate::path::Relative) -> Self {
+    /// The key of the work of the page file `file` below `root`, through
+    /// `listings`. Blocking I/O.
+    fn of(
+        root: &Arc<crate::fs_boundary::SiteRoot>,
+        file: &crate::path::Relative,
+        listings: Option<&crate::platform::Listings>,
+    ) -> Self {
         let own = RootKey::of_root(root);
         let requested = file.as_path();
         let directory = root.directory();
@@ -375,7 +379,12 @@ impl StaticWorkKey {
                 .missing
                 .is_empty()
                 .then(|| {
-                    crate::platform::stored_entry_name(&probe.deepest, name, |name| rule.fold(name))
+                    crate::platform::stored_entry_name(
+                        &probe.deepest,
+                        name,
+                        |name| rule.fold(name),
+                        listings,
+                    )
                 })
                 .flatten(),
             name,
@@ -389,8 +398,12 @@ impl StaticWorkKey {
                 let holder = index
                     .checked_sub(1)
                     .map_or(directory.dir(), |above| &lineage[above].1);
-                let found =
-                    crate::platform::stored_entry_name(holder, name, std::ffi::OsStr::to_os_string);
+                let found = crate::platform::stored_entry_name(
+                    holder,
+                    name,
+                    std::ffi::OsStr::to_os_string,
+                    listings,
+                );
                 named(found, name)
             })
             .collect::<Vec<_>>();
@@ -456,22 +469,6 @@ impl CaseRule {
             CaseRule::Distinct | CaseRule::Unknown => name.to_os_string(),
         }
     }
-}
-
-fn has_ascii_letter(name: &std::ffi::OsStr) -> bool {
-    name.as_encoded_bytes().iter().any(u8::is_ascii_alphabetic)
-}
-
-fn swap_ascii_case(name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    has_ascii_letter(name).then(|| {
-        crate::platform::map_ascii_case(name, |byte| {
-            if byte.is_ascii_uppercase() {
-                byte.to_ascii_lowercase()
-            } else {
-                byte.to_ascii_uppercase()
-            }
-        })
-    })
 }
 
 /// Whether `name` starts with `.leptos-` and ends with `.tmp` or contains
@@ -600,6 +597,10 @@ impl Listing<'_> {
 
     /// The [`Status`] of the entry `name`, without following a symlink.
     fn status(&self, name: &std::ffi::OsStr) -> io::Result<Status> {
+        #[cfg(test)]
+        if let Some(object) = self.object() {
+            crate::checkpoint::observed(Observed::CaseRuleEntryLookedUp, Key::Object(object));
+        }
         Ok(match self {
             Self::Held(dir) => {
                 let metadata = dir.symlink_metadata(name)?;
@@ -661,7 +662,7 @@ fn case_witness(dir: &Listing<'_>, name: &std::ffi::OsStr) -> CaseRule {
     if is_transient_publication_name(name) {
         return CaseRule::Unknown;
     }
-    let Some(swapped) = swap_ascii_case(name) else {
+    let Some(swapped) = crate::platform::swap_ascii_case(name) else {
         return CaseRule::Unknown;
     };
     let Ok(original) = dir.status(name) else {
@@ -670,20 +671,12 @@ fn case_witness(dir: &Listing<'_>, name: &std::ffi::OsStr) -> CaseRule {
     if !original.single {
         return CaseRule::Unknown;
     }
-    let swapped = dir.status(&swapped);
-    // The entry must outlive both lookups: a removal in between would
-    // make a missing swapped name look like a case-distinct namespace.
-    let Ok(retained) = dir.status(name) else {
-        return CaseRule::Unknown;
-    };
-    if retained.identity != original.identity {
-        return CaseRule::Unknown;
-    }
-    match swapped {
-        Ok(alias) if alias.identity == original.identity => CaseRule::Folds,
-        Ok(_) => CaseRule::Distinct,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => CaseRule::Distinct,
-        Err(_) => CaseRule::Unknown,
+    match crate::platform::opposite_case(name, &swapped, &original.identity, |name| {
+        dir.status(name).map(|status| status.identity)
+    }) {
+        crate::platform::OppositeCase::SameEntry => CaseRule::Folds,
+        crate::platform::OppositeCase::OtherOrNone => CaseRule::Distinct,
+        crate::platform::OppositeCase::Unknown => CaseRule::Unknown,
     }
 }
 
@@ -696,6 +689,8 @@ struct PageRender<A, C> {
     app_fn: A,
     additional_context: AppContext<C>,
     regenerate: Vec<RegenerationFn>,
+    /// Shared by the keys of one `try_generate`.
+    listings: Option<Arc<crate::platform::Listings>>,
 }
 
 impl StaticRuntime {
@@ -710,8 +705,9 @@ impl StaticRuntime {
     /// file in the root, or [`Place::unstorable`] of it in the place, and
     /// an error that it gives ends the call before the place is made and
     /// before a render as the refusal [`NotAdmitted::Fault`] with that
-    /// error. The task then takes the key of the work in that root, and the
-    /// runtime starts generating into the root.
+    /// error. The task then takes the key of the work in that root, through
+    /// the listings of `page` when it has them, and the runtime starts
+    /// generating into the root.
     ///
     /// [`SiteRoot::of`]: crate::fs_boundary::SiteRoot::of
     /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
@@ -730,6 +726,7 @@ impl StaticRuntime {
             app_fn,
             additional_context,
             regenerate,
+            listings,
         } = page;
         let path: Arc<str> = artifact.route().as_str().into();
         let site_root = caller_root.clone();
@@ -764,7 +761,7 @@ impl StaticRuntime {
                         .0
                 }
             };
-            let key = StaticWorkKey::of(&root, &file);
+            let key = StaticWorkKey::of(&root, &file, listings.as_deref());
             Ok::<_, StaticStorageError>(Ok((root, key)))
         })
         .await
@@ -1134,6 +1131,9 @@ impl StaticRouteGenerator {
                         Ok(crate::fs_boundary::Resolution::Missing(_)) => GenerationStart::Pending,
                     };
                     Box::pin(async move {
+                        // The keys of the pages of this call share the
+                        // listings of their directories.
+                        let listings = Arc::new(crate::platform::Listings::default());
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
                         // callback panics, no route resolves its paths.
@@ -1212,6 +1212,7 @@ impl StaticRouteGenerator {
                                             app_fn: app_fn.clone(),
                                             additional_context: additional_context.clone(),
                                             regenerate: regenerate.clone(),
+                                            listings: Some(listings.clone()),
                                         }));
                                         let path = path.clone();
                                         futures::future::Either::Left(async move {
@@ -1599,7 +1600,9 @@ mod verified {
         }
     }
 
-    /// The window of the memory that [`Memo::default`] makes.
+    /// The window of the memory that [`Memo::default`] makes: until it ends,
+    /// an entry recorded inside it answers for a pair replaced under equal
+    /// stamps.
     pub(super) const SETTLE: Duration = Duration::from_secs(2);
     /// The capacity of the memory that [`Memo::default`] makes.
     pub(super) const CAPACITY: usize = 4096;
@@ -1877,6 +1880,8 @@ fn read_paired_static_file(
                 Err(error) => Err(Unread::Failed(error)),
             })
         };
+        // Under the lock, the HTML and the record that this pass opens belong
+        // to one publication, so a pair that fails its check is damaged.
         let lock = shared_lock()?;
         let lockless = lock.is_none();
         #[cfg(test)]
@@ -1938,6 +1943,8 @@ fn read_paired_static_file(
             )?;
             // Even a failed snapshot can overlap the first publisher. Recheck and
             // reopen both formats under its lock before returning that failure.
+            // A snapshot that passes can overlap it too: with equal bodies, the
+            // HTML of the generation before passes against its record.
             if let Some(lock) = shared_lock()? {
                 let pinned = pin_snapshot(false)??;
                 drop(lock);
@@ -2190,6 +2197,7 @@ where
                             app_fn,
                             additional_context,
                             regenerate,
+                            listings: None,
                         })
                         .await;
                     // The generation reports its outcome; the response only

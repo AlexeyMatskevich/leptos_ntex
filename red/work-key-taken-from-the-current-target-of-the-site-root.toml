@@ -9,7 +9,7 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = '''
-            let key = StaticWorkKey::of(&root, &file);
+            let key = StaticWorkKey::of(&root, &file, listings.as_deref());
 '''
 replace = '''
             let current = crate::fs_boundary::SiteRoot::made(
@@ -18,5 +18,5 @@ replace = '''
                 |_| Ok(()),
             )?
             .0;
-            let key = StaticWorkKey::of(&current, &file);
+            let key = StaticWorkKey::of(&current, &file, listings.as_deref());
 '''

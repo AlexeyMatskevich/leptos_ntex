@@ -333,6 +333,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::OpenFailed
         | BlockingStep::EntryLocated
         | BlockingStep::EntryLookedUp
+        | BlockingStep::ListingAwaited
         | BlockingStep::Inventory(_) => (),
     }
 }
@@ -360,6 +361,7 @@ const fn listed_observed(point: Observed) {
         | Observed::InventoryTaken
         | Observed::DirectoryListed
         | Observed::CaseRuleNameRead
+        | Observed::CaseRuleEntryLookedUp
         | Observed::ServerFnDisplaced => (),
     }
 }

@@ -71,6 +71,7 @@ impl<A, C> RenderCase<A, C> {
                 app_fn: self.app,
                 additional_context: AppContext::new(self.context),
                 regenerate: self.regenerate,
+                listings: None,
             })
             .await
     }

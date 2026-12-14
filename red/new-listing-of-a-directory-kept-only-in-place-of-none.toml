@@ -1,0 +1,24 @@
+about = "a listing of a directory is kept only when no listing of it was kept before, so after a page changed each key of the changed page lists the directory again"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_next_page_is_replaced_after_the_first_key::to_lists_the_directory_again_for_the_replacing_file",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_a_page_is_created_after_the_first_key::to_lists_the_directory_again_for_the_new_page",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_next_page_is_renamed_after_the_first_key::to_keys_the_page_by_its_new_name_from_a_new_listing",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_pages_are_in_a_subdirectory::when_the_next_page_is_replaced_after_the_first_key::to_lists_the_directory_again_for_the_replacing_file",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_pages_are_in_a_subdirectory::when_a_page_is_created_after_the_first_key::to_lists_the_directory_again_for_the_new_page",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_the_keys_of_one_generation::when_the_pages_are_in_a_subdirectory::when_the_next_page_is_renamed_after_the_first_key::to_keys_the_page_by_its_new_name_from_a_new_listing",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            if let Some(last) = last.as_deref_mut() {
+                *last = Some(listed);
+            }
+'''
+replace = '''
+            if let Some(last @ None) = last.as_deref_mut() {
+                *last = Some(listed);
+            }
+'''

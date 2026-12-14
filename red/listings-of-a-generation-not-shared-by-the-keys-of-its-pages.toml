@@ -1,0 +1,18 @@
+about = "the key of each page of a call of try_generate lists the directories of the page on its own, without the listings of the other keys of the call"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::to_lists_the_directory_of_the_pages_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_a_policy_is_bound::to_lists_the_directory_of_the_pages_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_in_a_directory_of_the_site_root::to_lists_the_directory_of_the_pages_and_the_site_root_once",
+    "static_routes::work_specs::expect_a_generation_over_stored_pages::when_the_pages_are_in_a_directory_of_the_site_root::when_a_policy_is_bound::to_lists_the_directory_of_the_pages_and_the_site_root_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                                            listings: Some(listings.clone()),
+'''
+replace = '''
+                                            listings: None,
+'''

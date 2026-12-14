@@ -128,6 +128,9 @@ pub(crate) enum BlockingStep {
     /// the directory of the entry next; the key is the [`Key::Object`] of
     /// the directory.
     EntryLookedUp,
+    /// [`crate::platform::stored_entry_name`] waits next for the listing of
+    /// its directory that another call holds; the key is as above.
+    ListingAwaited,
     /// A step of the inventory of a site root on an entry that the listing
     /// of its directory named starts; the key is the name of the entry as
     /// that listing gives it.
@@ -217,6 +220,9 @@ pub(crate) enum Observed {
     /// The listing of a directory for its case rule hands out the name of
     /// an entry; the key is the [`Key::Object`] of the directory.
     CaseRuleNameRead,
+    /// A reading of the case rule of a directory looks up an entry of it by
+    /// name; the key is the [`Key::Object`] of the directory.
+    CaseRuleEntryLookedUp,
     /// The registry of server functions hands the report that an entry of
     /// another function replaced an entry to [`crate::diag::report`] next;
     /// the key is the path of the entry, and the line of the pass is the
