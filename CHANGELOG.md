@@ -602,7 +602,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to build a route.
 - Remove the compile errors of 0.8.0 on non-Unix targets. 0.8.0 called two
   Unix-only storage methods from portable code, so the crate did not compile
-  for Windows. Outside Unix the crate is not supported, as README, "Static
+  for Windows. Outside Linux the crate is not supported, as README, "Static
   routes and deployment", says.
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
@@ -1412,7 +1412,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Unix targets where cap-std resolves the path itself, such as macOS. There,
   0.8.0 opened that file when it opened the lock or control file through a
   handle of its directory and the symlink was relative and did not leave the
-  directory.
+  directory. No job of this repository runs on such a target; README, "Static
+  routes and deployment", says what is checked.
 
 ### Changed
 
