@@ -2,9 +2,8 @@ about = "NtexServerResponse::error_response answers 500 without the serverfnerro
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_failed_form_fallback::when_the_accept_does_not_contain_html::to_answer_with_the_error_of_the_function",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_the_accept_does_not_contain_html::to_answer_with_the_error_of_the_function",
     "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_has_other_origin::to_answer_with_the_error_of_the_function",
-    "tests::server_fn_http::expect_form_redirect_of_a_service_run_by_the_application::when_the_referer_belongs_to_another_origin::when_the_function_fails::to_answer_with_the_error_of_the_function",
 ]
 
 [[edit]]

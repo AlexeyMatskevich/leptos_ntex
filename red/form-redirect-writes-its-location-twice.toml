@@ -2,7 +2,7 @@ about = "the form redirect to a page of the origin writes its Location twice, so
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_successful_form_fallback::to_normalize_same_origin",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::to_return_to_the_form_page",
 ]
 
 [[edit]]

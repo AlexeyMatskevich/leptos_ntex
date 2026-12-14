@@ -4,8 +4,7 @@ target = "lib"
 fails = [
     "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::to_keep_its_location",
     "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::to_keep_its_location",
-    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::when_registration_is_per_path::to_keep_its_location",
-    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::when_the_service_is_run_by_the_applications_own_handler::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_location",
 ]
 
 [[edit]]

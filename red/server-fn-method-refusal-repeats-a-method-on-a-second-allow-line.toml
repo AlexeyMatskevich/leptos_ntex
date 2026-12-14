@@ -2,7 +2,7 @@ about = "the refusal of a method that no server function of the path takes adds 
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_a_wrong_method_at_a_path_of_two_functions::to_is_answered_405_with_both_methods_on_every_mount",
+    "tests::server_fn_http::expect_a_call_of_a_path_of_two_functions::when_the_method_is_put::to_is_answered_405_with_both_methods_on_every_mount",
     "tests::server_fn_http::expect_a_function_registered_after_the_build::to_is_the_function_that_answers_on_every_mount",
     "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_method_to_the_path_of_a_function::to_is_served_and_allowed_on_every_mount",
     "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_path::to_is_served_by_the_catch_all_alone",

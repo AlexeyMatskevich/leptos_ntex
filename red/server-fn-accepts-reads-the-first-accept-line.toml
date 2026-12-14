@@ -2,7 +2,7 @@ about = "the accepts of NtexRequest gives server_fn the first field line of Acce
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_form_fallback_with_html_on_the_second_accept_line::to_normalize_same_origin",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_html_is_on_the_second_accept_line::to_return_to_the_form_page",
 ]
 
 [[edit]]

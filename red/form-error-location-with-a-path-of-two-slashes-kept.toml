@@ -1,7 +1,7 @@
 about = "the path and query of an absolute URI of the origin is emitted without the check of an emitted reference, so the error redirect of a form request from a page whose path begins with // keeps its Location"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
-fails = ["tests::server_fn_http::expect_failed_form_fallback::when_referer_path_begins_with_two_slashes::to_preserve_error_status", "tests::server_fn_http::expect_failed_form_fallback::when_registration_is_per_path::when_referer_path_begins_with_two_slashes::to_preserve_error_status"]
+fails = ["tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_path_begins_with_two_slashes::to_answer_with_the_result_of_the_function", "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_path_begins_with_two_slashes::to_answer_with_the_error_of_the_function"]
 
 [[edit]]
 file = "src/server_fn/handlers.rs"

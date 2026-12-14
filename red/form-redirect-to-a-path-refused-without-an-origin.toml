@@ -2,7 +2,7 @@ about = "the form redirect of a server function removes a Location that begins w
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_form_fallback_with_two_host_lines::when_referer_is_a_path::to_keep_the_path",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_request_has_two_host_lines::when_referer_is_a_path::to_return_to_the_form_page",
 ]
 
 [[edit]]

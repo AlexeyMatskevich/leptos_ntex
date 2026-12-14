@@ -2,9 +2,11 @@ about = "settle_form_redirect keeps the Location of a form redirect only up to t
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_failed_form_fallback::to_preserve_form_error",
-    "tests::server_fn_http::expect_failed_form_fallback::when_html_has_zero_quality::to_preserve_form_error",
     "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::to_return_to_the_form_page_with_the_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_html_has_zero_quality::to_return_to_the_form_page_with_the_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_has_a_query::to_return_to_the_form_page_with_its_query_and_the_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_carries_the_error_of_an_earlier_post::to_add_the_error_after_the_earlier_one",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_query_of_the_page_before_the_error",
 ]
 
 [[edit]]

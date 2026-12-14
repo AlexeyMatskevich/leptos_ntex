@@ -2,9 +2,11 @@ about = "the referer of a server-fn request that carries the field __err loses i
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_after_the_error::to_keep_the_parameter_of_the_page",
-    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_parameters_of_the_page_in_their_order",
-    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_before_the_error::to_keep_the_parameter_of_the_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_after_the_error::to_keep_the_parameter_of_the_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_parameters_of_the_page_in_their_order",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_a_parameter_of_its_own_before_the_error::to_keep_the_parameter_of_the_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_carries_the_error_of_an_earlier_post::to_add_the_error_after_the_earlier_one",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_the_function_fails::when_referer_carries_the_error_of_an_earlier_post::when_the_page_has_parameters_of_its_own_around_each_field_of_the_error::to_keep_the_query_of_the_page_before_the_error",
 ]
 
 [[edit]]

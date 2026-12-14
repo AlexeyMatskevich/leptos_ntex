@@ -435,14 +435,10 @@ async fn count_read_bytes(input: server_fn::codec::TextStream) -> Result<usize, 
 
 // --- Middleware short-circuit fixtures ------------------------------------
 //
-// A server_fn middleware `Layer` that short-circuits `service.run` with its OWN
-// response (an auth-redirect `302`, or a conditional `304`), never calling the
-// inner server fn. Drives the `middleware_redirect` and
-// `middleware_not_modified` contracts in `server_fn_http`.
-//
-// One generic `Layer` carries a builder fn pointer so each guarded server fn
-// can short-circuit with a different response without duplicating the
-// `Service`/`Layer` boilerplate.
+// A server_fn middleware `Layer` that answers `service.run` with the response
+// of its builder fn pointer, never calling the inner server fn.
+// `GuardedByRedirect` answers with a `302` to `/login`; other specifications
+// give it builders of their own.
 use crate::server_fn::request::NtexRequest as MwReq;
 use crate::server_fn::response::NtexServerResponse as MwRes;
 
@@ -479,10 +475,6 @@ fn mw_redirect_to_login() -> MwRes {
     )
 }
 
-fn mw_not_modified() -> MwRes {
-    MwRes::from(ntex::web::HttpResponse::NotModified().build())
-}
-
 #[server(
     name = GuardedByRedirect,
     prefix = "/api",
@@ -491,17 +483,6 @@ fn mw_not_modified() -> MwRes {
 )]
 #[middleware(ShortCircuitLayer(mw_redirect_to_login))]
 async fn guarded_by_redirect() -> Result<String, ServerFnError> {
-    Ok("unreachable: the middleware short-circuits before the body runs".into())
-}
-
-#[server(
-    name = GuardedByNotModified,
-    prefix = "/api",
-    endpoint = "guarded_by_not_modified",
-    server = crate::NtexServerFnBackend
-)]
-#[middleware(ShortCircuitLayer(mw_not_modified))]
-async fn guarded_by_not_modified() -> Result<String, ServerFnError> {
     Ok("unreachable: the middleware short-circuits before the body runs".into())
 }
 

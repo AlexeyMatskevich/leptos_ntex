@@ -2,13 +2,19 @@ about = "the service of a server function is built without its middleware layers
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_answers_not_modified::to_keep_its_status",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_answers_not_modified::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_status",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_creates_a_resource_elsewhere::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_to_a_path::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_to_a_path::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_to_a_path::when_the_request_is_a_form_post_of_a_page_of_the_origin::when_html_has_zero_quality::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_replaces_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::to_answer_with_that_response",
+    "tests::server_fn_http::expect_middleware_answers::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_keep_its_location",
     "tests::server_fn_http::expect_middleware_layers::when_registration_is_per_path::when_the_function_lists_one_middleware::to_answer_through_that_middleware",
     "tests::server_fn_http::expect_middleware_layers::when_registration_is_per_path::when_the_function_lists_two_middleware::to_answer_through_the_second_around_the_first",
     "tests::server_fn_http::expect_middleware_layers::when_the_function_lists_one_middleware::to_answer_through_that_middleware",
     "tests::server_fn_http::expect_middleware_layers::when_the_function_lists_two_middleware::to_answer_through_the_second_around_the_first",
-    "tests::server_fn_http::expect_middleware_not_modified::to_preserve_middleware_response",
-    "tests::server_fn_http::expect_middleware_redirect::to_preserve_middleware_response",
-    "tests::server_fn_http::expect_middleware_redirect::when_client_is_html_q_zero_form::to_preserve_middleware_response",
 ]
 
 [[edit]]

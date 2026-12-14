@@ -2,9 +2,8 @@ about = "the Location that the form redirect keeps is not cut before a final ? t
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_successful_form_fallback::to_normalize_same_origin",
-    "tests::server_fn_http::expect_form_redirect_of_a_service_run_by_the_application::to_redirect_to_the_page_by_its_path",
-    "tests::server_fn_http::expect_successful_form_fallback::when_referer_carries_the_error_of_an_earlier_post::to_open_the_form_page_without_the_earlier_error",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::to_return_to_the_form_page",
+    "tests::server_fn_http::expect_a_form_post_however_its_function_is_served::when_referer_carries_the_error_of_an_earlier_post::to_open_the_form_page_without_the_earlier_error",
 ]
 
 [[edit]]
