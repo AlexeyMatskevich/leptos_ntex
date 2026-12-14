@@ -1,0 +1,20 @@
+about = "the case rule of a directory looks an entry up under its name with every ASCII letter in upper case, so an entry whose letters are all upper case is looked up under its own name and shows that the directory folds case"
+spec = "src/static_routes/case_rule_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "static_routes::case_rule_specs::expect_the_case_rule_of_a_directory_with_one_entry::when_the_entry_has_only_upper_case_letters::to_shows_that_the_directory_distinguishes_case",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """        crate::platform::map_ascii_case(name, |byte| {
+            if byte.is_ascii_uppercase() {
+                byte.to_ascii_lowercase()
+            } else {
+                byte.to_ascii_uppercase()
+            }
+        })
+"""
+replace = """        crate::platform::map_ascii_case(name, |byte| byte.to_ascii_uppercase())
+"""

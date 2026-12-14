@@ -83,6 +83,46 @@ jobs:
           RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked --no-default-features --features "$FEATURES" --test locked_packages -- --ignored
 
+  # Runs the library tests and tests/static_work_identity.rs with
+  # `--cfg leptos_ntex_case_folding_directory`, which compiles the
+  # specifications of a directory that folds case. They take their
+  # directories in a directory with the casefold flag on a tmpfs. The last
+  # step fails when no such specification passed.
+  case-folding:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: --cfg leptos_ntex_case_folding_directory -D unexpected_cfgs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
+        with:
+          toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
+      - name: Make a directory that folds case
+        run: |
+          volume="$RUNNER_TEMP/case-folding"
+          mkdir "$volume"
+          sudo mount -t tmpfs -o "casefold,uid=$(id -u),gid=$(id -g),mode=0700" tmpfs "$volume"
+          mkdir "$volume/names"
+          chattr +F "$volume/names"
+          echo "LEPTOS_NTEX_CASE_FOLDING_DIRECTORY=$volume/names" >> "$GITHUB_ENV"
+      - name: Test the library and static_work_identity, and show the specifications of a directory that folds case
+        shell: bash
+        run: |
+          cargo test --locked --all-features --lib --test static_work_identity -- --color never 2>&1 | tee "$RUNNER_TEMP/case-folding.log"
+          grep -E 'in_a_directory_that_folds_case.* \.\.\. ok$' "$RUNNER_TEMP/case-folding.log" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Runs `cargo update` on the committed Cargo.lock before the test step
   # below. It also runs on the `schedule` trigger, because a dependency
   # release can change what `cargo update` writes without a commit to this

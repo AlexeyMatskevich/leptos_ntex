@@ -1,6 +1,7 @@
 use super::*;
+use crate::tests::support::root::{NameRule, TempRoot};
 use lets_expect::*;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::symlink;
 
 #[derive(Clone, Copy, Debug)]
 enum Entry {
@@ -17,17 +18,17 @@ enum Spelling {
     DecomposedUnicode,
 }
 
-/// Whether the filesystem under test resolves the alias to the stored entry.
-/// Measured on the fixture itself, never assumed from the platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeNames {
-    Equivalent,
-    Distinct,
-}
-
 #[derive(Debug)]
 struct Observation {
-    names: NativeNames,
+    /// Whether the key of the alias names the entry by the name that the key
+    /// of the stored spelling names it by.
+    alias_keys_the_stored_entry: bool,
+    /// Whether the key of the alias shares a key with the key of the stored
+    /// spelling.
+    alias_shares_the_work: bool,
+    /// The names of the published spelling in the key of the alias, when
+    /// that key has them.
+    published: Option<PathBuf>,
     root: Arc<crate::fs_boundary::SiteRoot>,
     stored: &'static str,
     stored_key: StaticWorkKey,
@@ -37,12 +38,14 @@ struct Observation {
 }
 
 struct Site {
-    _root: crate::tests::support::root::TempRoot,
+    _root: TempRoot,
     dir: PathBuf,
 }
 
-fn site(seeded: bool) -> Site {
-    let root = crate::tests::support::root::TempRoot::new("static_work_key");
+/// The empty directory `site` of a root that matches names as `rule` says,
+/// with the file `seed.html` when `seeded`.
+fn site(rule: NameRule, seeded: bool) -> Site {
+    let root = TempRoot::with_name_rule("static_work_key", rule);
     let dir = root.join("site");
     fs::create_dir(&dir).unwrap();
     if seeded {
@@ -56,18 +59,6 @@ fn spellings(spelling: Spelling) -> (&'static str, &'static str) {
         Spelling::Exact => ("Stored.html", "Stored.html"),
         Spelling::AsciiCase => ("Stored.html", "stored.html"),
         Spelling::DecomposedUnicode => ("caf\u{e9}.html", "cafe\u{301}.html"),
-    }
-}
-
-fn same_entry(dir: &Path, stored: &str, alias: &str) -> NativeNames {
-    let first = fs::symlink_metadata(dir.join(stored)).unwrap();
-    match fs::symlink_metadata(dir.join(alias)) {
-        Ok(second) if (second.dev(), second.ino()) == (first.dev(), first.ino()) => {
-            NativeNames::Equivalent
-        }
-        Ok(_) => NativeNames::Distinct,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => NativeNames::Distinct,
-        Err(error) => panic!("native lookup fixture failed: {error}"),
     }
 }
 
@@ -98,8 +89,8 @@ fn published_of(key: &StaticWorkKey) -> Option<&(RootKey, PathBuf)> {
         .filter(|(anchor, _)| *anchor == entry_of(key).0)
 }
 
-fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
-    let site = site(seeded);
+fn observe(rule: NameRule, entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
+    let site = site(rule, seeded);
     let dir = &site.dir;
     let (stored, alias) = spellings(spelling);
     if !seeded {
@@ -108,15 +99,11 @@ fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
             "only missing entries observe an empty directory"
         );
     }
-    let names = match entry {
-        Entry::Regular => {
-            fs::write(dir.join(stored), "stored").unwrap();
-            same_entry(dir, stored, alias)
-        }
+    match entry {
+        Entry::Regular => fs::write(dir.join(stored), "stored").unwrap(),
         Entry::Symlink => {
             symlink("seed.html", dir.join(stored)).unwrap();
             symlink("seed.html", dir.join("Other.html")).unwrap();
-            same_entry(dir, stored, alias)
         }
         Entry::Hardlinked => {
             symlink("seed.html", dir.join(stored)).unwrap();
@@ -126,29 +113,19 @@ fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
                     .unwrap()
                     .is_symlink()
             );
-            same_entry(dir, stored, alias)
         }
-        Entry::Missing => {
-            // The rule is measured on a short-lived probe and every probe
-            // entry is removed before the subject observes the directory.
-            fs::write(dir.join(stored), "probe").unwrap();
-            let names = same_entry(dir, stored, alias);
-            fs::remove_file(dir.join(stored)).unwrap();
-            for name in [stored, alias] {
-                assert_eq!(
-                    fs::symlink_metadata(dir.join(name)).unwrap_err().kind(),
-                    io::ErrorKind::NotFound
-                );
-            }
-            names
-        }
-    };
+        Entry::Missing => {}
+    }
     let root = crate::fs_boundary::SiteRoot::existing(dir).unwrap();
+    let stored_key = key(&root, stored);
+    let alias_key = key(&root, alias);
     Observation {
-        names,
+        alias_keys_the_stored_entry: entry_of(&alias_key) == entry_of(&stored_key),
+        alias_shares_the_work: share(&alias_key, &stored_key),
+        published: published_of(&alias_key).map(|(_, names)| names.clone()),
         stored,
-        stored_key: key(&root, stored),
-        alias_key: key(&root, alias),
+        stored_key,
+        alias_key,
         other_key: matches!(entry, Entry::Symlink | Entry::Hardlinked)
             .then(|| key(&root, "Other.html")),
         target_key: key(&root, "seed.html"),
@@ -156,20 +133,31 @@ fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
     }
 }
 
-#[derive(Debug)]
-struct Replacement {
-    names: NativeNames,
-    before: StaticWorkKey,
-    alias_after: StaticWorkKey,
-    stored_after: StaticWorkKey,
+/// Whether the keys that each spelling takes later share a key with the key
+/// of a work begun earlier.
+#[derive(Debug, PartialEq)]
+struct PendingWork {
+    reached_through_the_alias: bool,
+    reached_through_the_stored_spelling: bool,
 }
 
-fn observe_replacement(spelling: Spelling, adopts_published_spelling: bool) -> Replacement {
-    let site = site(true);
+/// Whether `alias` and `stored` share a key with `before`.
+fn reached(before: &StaticWorkKey, alias: &StaticWorkKey, stored: &StaticWorkKey) -> PendingWork {
+    PendingWork {
+        reached_through_the_alias: share(before, alias),
+        reached_through_the_stored_spelling: share(before, stored),
+    }
+}
+
+fn observe_replacement(
+    rule: NameRule,
+    spelling: Spelling,
+    adopts_published_spelling: bool,
+) -> PendingWork {
+    let site = site(rule, true);
     let dir = &site.dir;
     let (stored, alias) = spellings(spelling);
     symlink("seed.html", dir.join(stored)).unwrap();
-    let names = same_entry(dir, stored, alias);
     let root = crate::fs_boundary::SiteRoot::existing(dir).unwrap();
     let before = key(&root, alias);
     // Publication prepares a temporary file and renames it over the entry
@@ -189,16 +177,11 @@ fn observe_replacement(spelling: Spelling, adopts_published_spelling: bool) -> R
             .find(|name| name == alias);
         assert_eq!(listed.as_deref(), Some(std::ffi::OsStr::new(alias)));
     }
-    Replacement {
-        names,
-        before,
-        alias_after: key(&root, alias),
-        stored_after: key(&root, stored),
-    }
+    reached(&before, &key(&root, alias), &key(&root, stored))
 }
 
 fn observe_non_directory_parent() -> (Arc<crate::fs_boundary::SiteRoot>, StaticWorkKey) {
-    let site = site(true);
+    let site = site(NameRule::Exact, true);
     let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
     let key = key(&root, "seed.html/child.html");
     (root, key)
@@ -217,23 +200,6 @@ fn be_anchored_in_the_directory(actual: &Observation) -> AssertionResult {
         Err(AssertionError::new(vec![format!(
             "expected the key of {} anchored in the site root; actual {actual:?}",
             actual.stored,
-        )]))
-    }
-}
-
-fn respect_native_names(actual: &Observation) -> AssertionResult {
-    let shared = entry_of(&actual.alias_key) == entry_of(&actual.stored_key);
-    let expected = match actual.names {
-        NativeNames::Equivalent => shared,
-        NativeNames::Distinct => !shared,
-    };
-    if expected {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected {:?} native names to give {} work key; actual {actual:?}",
-            actual.names,
-            if shared { "distinct" } else { "one" }
         )]))
     }
 }
@@ -260,27 +226,6 @@ fn keep_other_entry_distinct(actual: &Observation) -> AssertionResult {
     } else {
         Err(AssertionError::new(vec![format!(
             "expected Other.html keyed apart from the requested entry; actual {actual:?}"
-        )]))
-    }
-}
-
-fn keep_the_key_stable(actual: &Replacement) -> AssertionResult {
-    let shares = |after: &StaticWorkKey| {
-        actual
-            .before
-            .keys()
-            .any(|key| after.keys().any(|after| after == key))
-    };
-    let expected = match actual.names {
-        NativeNames::Equivalent => shares(&actual.alias_after) && shares(&actual.stored_after),
-        NativeNames::Distinct => shares(&actual.alias_after) && !shares(&actual.stored_after),
-    };
-    if expected {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected {:?} names to keep the pending work reachable exactly through its own entry after replacement; actual {actual:?}",
-            actual.names
         )]))
     }
 }
@@ -345,19 +290,21 @@ enum Request {
 }
 
 /// What one [`StaticWorkKey::of`] read of the directory of the page, or of
-/// the site root for [`Place::BelowMissing`].
+/// the site root for [`Place::BelowMissing`], and of the directory that
+/// holds that one.
 #[derive(Debug)]
 struct Reads {
     /// The passes of [`Observed::DirectoryListed`] for the directory.
     listings: u64,
     /// The passes of [`Observed::CaseRuleNameRead`] for the directory.
     rule_names: u64,
-    /// For [`Request::AsciiAlias`], whether the alias names `Stored.html`.
-    names: Option<NativeNames>,
+    /// The passes of [`Observed::DirectoryListed`] for the directory that
+    /// holds the directory.
+    listings_above: u64,
 }
 
-fn reads(place: Place, kind: Kind, others: Others, request: Request) -> Reads {
-    let site = site(false);
+fn reads(rule: NameRule, place: Place, kind: Kind, others: Others, request: Request) -> Reads {
+    let site = site(rule, false);
     let dir = match place {
         Place::Root | Place::BelowMissing => site.dir.clone(),
         Place::Subdirectory => {
@@ -402,8 +349,6 @@ fn reads(place: Place, kind: Kind, others: Others, request: Request) -> Reads {
         Request::Stored => "Stored.html",
         Request::AsciiAlias => "stored.html",
     };
-    let names =
-        matches!(request, Request::AsciiAlias).then(|| same_entry(&dir, "Stored.html", requested));
     let page = match place {
         Place::Root => PathBuf::from(requested),
         Place::Subdirectory | Place::BelowMissing => Path::new("sub").join(requested),
@@ -411,29 +356,13 @@ fn reads(place: Place, kind: Kind, others: Others, request: Request) -> Reads {
     let object = crate::platform::object(&fs::metadata(&dir).unwrap()).unwrap();
     let listings = crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object));
     let rule_names = crate::checkpoint::watch(Observed::CaseRuleNameRead, Key::Object(object));
+    let above = crate::platform::object(&fs::metadata(dir.parent().unwrap()).unwrap()).unwrap();
+    let listings_above = crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(above));
     key(&root, page);
     Reads {
         listings: listings.passes(),
         rule_names: rule_names.passes(),
-        names,
-    }
-}
-
-/// One listing of the directory, with no name read for its case rule where
-/// the alias names `Stored.html`, and one name where it names a missing
-/// entry.
-fn read_as_the_native_names_say(actual: &Reads) -> AssertionResult {
-    let expected = match actual.names {
-        Some(NativeNames::Equivalent) => (1, 0),
-        Some(NativeNames::Distinct) => (1, 1),
-        None => panic!("the fixture measures the names of an alias request"),
-    };
-    if (actual.listings, actual.rule_names) == expected {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected {expected:?} listings and case rule names; actual {actual:?}"
-        )]))
+        listings_above: listings_above.passes(),
     }
 }
 
@@ -485,8 +414,9 @@ enum Page {
 
 #[derive(Debug)]
 struct DirectoryKeys {
-    /// Whether the other spelling names the stored directory.
-    names: NativeNames,
+    /// Whether the key of the other request shares a key with the key of
+    /// the stored spelling.
+    alias_shares_the_work: bool,
     stored_key: StaticWorkKey,
     alias_key: StaticWorkKey,
     /// The key of the page in the existing directory `Other` next to the
@@ -501,8 +431,14 @@ fn share(first: &StaticWorkKey, second: &StaticWorkKey) -> bool {
         .any(|key| second.keys().any(|other| other == key))
 }
 
-fn observe_directory(reach: Reach, spelling: Spelling, depth: Depth, page: Page) -> DirectoryKeys {
-    let site = site(false);
+fn observe_directory(
+    rule: NameRule,
+    reach: Reach,
+    spelling: Spelling,
+    depth: Depth,
+    page: Page,
+) -> DirectoryKeys {
+    let site = site(rule, false);
     let (stored, alias) = directory_spellings(spelling);
     let base = match reach {
         Reach::Direct | Reach::ThroughLink => site.dir.clone(),
@@ -525,50 +461,35 @@ fn observe_directory(reach: Reach, spelling: Spelling, depth: Depth, page: Page)
             fs::write(&file, "page").unwrap();
         }
     }
-    let names = same_entry(&holder, stored, alias);
     let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
-    match reach {
-        Reach::Direct => DirectoryKeys {
-            names,
-            stored_key: key(&root, page_of(stored)),
-            alias_key: key(&root, page_of(alias)),
-            other_key: key(&root, page_of("Other")),
-        },
+    let (stored_key, alias_key, other_key) = match reach {
+        Reach::Direct => (
+            key(&root, page_of(stored)),
+            key(&root, page_of(alias)),
+            key(&root, page_of("Other")),
+        ),
         Reach::ThroughLink => {
             symlink(alias, holder.join("link")).unwrap();
-            DirectoryKeys {
-                names,
-                stored_key: key(&root, page_of(stored)),
-                alias_key: key(&root, page_of("link")),
-                other_key: key(&root, page_of("Other")),
-            }
+            (
+                key(&root, page_of(stored)),
+                key(&root, page_of("link")),
+                key(&root, page_of("Other")),
+            )
         }
         Reach::BelowHeldRoot => {
             let inner = crate::fs_boundary::SiteRoot::existing(&base).unwrap();
-            DirectoryKeys {
-                names,
-                stored_key: key(&root, Path::new("inner").join(page_of(stored))),
-                alias_key: key(&inner, page_of(alias)),
-                other_key: key(&inner, page_of("Other")),
-            }
+            (
+                key(&root, Path::new("inner").join(page_of(stored))),
+                key(&inner, page_of(alias)),
+                key(&inner, page_of("Other")),
+            )
         }
-    }
-}
-
-fn respect_the_native_names_of_the_directory(actual: &DirectoryKeys) -> AssertionResult {
-    let shared = share(&actual.alias_key, &actual.stored_key);
-    let expected = match actual.names {
-        NativeNames::Equivalent => shared,
-        NativeNames::Distinct => !shared,
     };
-    if expected {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected {:?} native names of the directory to give {} work; actual {actual:?}",
-            actual.names,
-            if shared { "two" } else { "one" }
-        )]))
+    DirectoryKeys {
+        alias_shares_the_work: share(&alias_key, &stored_key),
+        stored_key,
+        alias_key,
+        other_key,
     }
 }
 
@@ -583,53 +504,21 @@ fn keep_the_other_directory_apart(actual: &DirectoryKeys) -> AssertionResult {
     }
 }
 
-#[derive(Debug)]
-struct Creation {
-    /// Whether the other spelling names the directory once it exists.
-    names: NativeNames,
-    /// The key taken for the stored spelling before the directory exists.
-    before: StaticWorkKey,
-    alias_after: StaticWorkKey,
-    stored_after: StaticWorkKey,
-}
-
-/// The keys of the page `x.html` in a directory of the site root, taken
-/// for the spelling the directory is then made under before it exists,
-/// and after it is made for both spellings.
-fn observe_creation(spelling: Spelling) -> Creation {
-    let site = site(false);
+/// Whether the keys of the page `x.html` in a directory of the site root,
+/// taken for both spellings after the directory is made, reach the key taken
+/// before it exists for the spelling it is then made under.
+fn observe_creation(rule: NameRule, spelling: Spelling) -> PendingWork {
+    let site = site(rule, false);
     let (stored, alias) = directory_spellings(spelling);
     let page_of = |directory: &str| Path::new(directory).join("x.html");
     let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
     let before = key(&root, page_of(stored));
     fs::create_dir(site.dir.join(stored)).unwrap();
-    Creation {
-        names: same_entry(&site.dir, stored, alias),
-        before,
-        alias_after: key(&root, page_of(alias)),
-        stored_after: key(&root, page_of(stored)),
-    }
-}
-
-fn keep_the_pending_work_reachable(actual: &Creation) -> AssertionResult {
-    let expected = match actual.names {
-        NativeNames::Equivalent => {
-            share(&actual.before, &actual.alias_after)
-                && share(&actual.before, &actual.stored_after)
-        }
-        NativeNames::Distinct => {
-            !share(&actual.before, &actual.alias_after)
-                && share(&actual.before, &actual.stored_after)
-        }
-    };
-    if expected {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected {:?} names to keep the work begun before the directory existed reachable through the spellings of the directory; actual {actual:?}",
-            actual.names
-        )]))
-    }
+    reached(
+        &before,
+        &key(&root, page_of(alias)),
+        &key(&root, page_of(stored)),
+    )
 }
 
 /// How the page `Stored.html` lies below the site root.
@@ -656,7 +545,7 @@ struct ListingsAbove {
 }
 
 fn listings_above(above: Above) -> ListingsAbove {
-    let site = site(false);
+    let site = site(NameRule::Exact, false);
     let directory = match above {
         Above::One | Above::OneThroughASymlink => site.dir.join("sub"),
         Above::Two => site.dir.join("a").join("b"),
@@ -686,18 +575,27 @@ fn listings_above(above: Above) -> ListingsAbove {
 }
 
 lets_expect! {
-    expect(observe(entry, spelling, seeded)) as static_work_entry_key {
+    expect(observe(rule, entry, spelling, seeded)) as static_work_entry_key {
+        let rule = NameRule::Exact;
         let entry = Entry::Regular;
         let spelling = Spelling::Exact;
         let seeded = true;
         to identifies_the_entry_by_its_stored_spelling { be_anchored_in_the_directory }
         when request_uses_ascii_case_alias {
             let spelling = Spelling::AsciiCase;
-            to keys_one_entry_only_where_the_directory_folds_case { respect_native_names }
+            to keys_each_spelling_apart {
+                have(alias_keys_the_stored_entry) equal(false),
+                have(alias_shares_the_work) equal(false),
+                have(&published) equal(None)
+            }
         }
         when request_uses_decomposed_unicode {
             let spelling = Spelling::DecomposedUnicode;
-            to keys_one_entry_only_where_the_directory_normalizes { respect_native_names }
+            to keys_each_spelling_apart {
+                have(alias_keys_the_stored_entry) equal(false),
+                have(alias_shares_the_work) equal(false),
+                have(&published) equal(None)
+            }
         }
         when entry_is_a_symlink {
             let entry = Entry::Symlink;
@@ -707,15 +605,19 @@ lets_expect! {
             }
             when request_uses_ascii_case_alias {
                 let spelling = Spelling::AsciiCase;
-                to keys_one_entry_only_where_the_directory_folds_case {
-                    respect_native_names,
+                to keys_each_spelling_apart {
+                    have(alias_keys_the_stored_entry) equal(false),
+                    have(alias_shares_the_work) equal(false),
+                    have(&published) equal(None),
                     keep_other_entry_distinct
                 }
             }
             when request_uses_decomposed_unicode {
                 let spelling = Spelling::DecomposedUnicode;
-                to keys_one_entry_only_where_the_directory_normalizes {
-                    respect_native_names,
+                to keys_each_spelling_apart {
+                    have(alias_keys_the_stored_entry) equal(false),
+                    have(alias_shares_the_work) equal(false),
+                    have(&published) equal(None),
                     keep_other_entry_distinct
                 }
             }
@@ -725,8 +627,10 @@ lets_expect! {
             to keys_each_entry_by_its_exact_name { keep_other_entry_distinct }
             when request_uses_ascii_case_alias {
                 let spelling = Spelling::AsciiCase;
-                to keys_one_entry_only_where_the_directory_folds_case {
-                    respect_native_names,
+                to keys_each_spelling_apart {
+                    have(alias_keys_the_stored_entry) equal(false),
+                    have(alias_shares_the_work) equal(false),
+                    have(&published) equal(None),
                     keep_other_entry_distinct
                 }
             }
@@ -734,34 +638,64 @@ lets_expect! {
         when entry_is_missing {
             let entry = Entry::Missing;
             let spelling = Spelling::AsciiCase;
-            to keys_one_future_entry_only_where_the_directory_folds_case { respect_native_names }
+            to keys_each_future_spelling_apart {
+                have(alias_keys_the_stored_entry) equal(false),
+                have(alias_shares_the_work) equal(false),
+                have(&published) equal(None)
+            }
             when the_directory_is_empty {
                 let seeded = false;
-                to observes_the_rule_from_the_parent_directory { respect_native_names }
+                to keys_each_future_spelling_apart {
+                    have(alias_keys_the_stored_entry) equal(false),
+                    have(alias_shares_the_work) equal(false),
+                    have(&published) equal(None)
+                }
             }
         }
     }
-    expect(observe_replacement(spelling, adopts_published_spelling)) as static_work_entry_key_after_replacement {
+    expect(observe_replacement(rule, spelling, adopts_published_spelling)) as static_work_entry_key_after_replacement {
+        let rule = NameRule::Exact;
         let spelling = Spelling::AsciiCase;
         let adopts_published_spelling = false;
-        to keeps_the_key_of_the_pending_work { keep_the_key_stable }
+        to keeps_the_pending_work_reachable_only_through_the_alias {
+            equal(PendingWork {
+                reached_through_the_alias: true,
+                reached_through_the_stored_spelling: false,
+            })
+        }
         when the_filesystem_adopts_the_published_spelling {
             let adopts_published_spelling = true;
-            to keeps_the_key_of_the_pending_work { keep_the_key_stable }
+            to keeps_the_pending_work_reachable_only_through_the_alias {
+                equal(PendingWork {
+                    reached_through_the_alias: true,
+                    reached_through_the_stored_spelling: false,
+                })
+            }
         }
         when request_uses_decomposed_unicode {
             let spelling = Spelling::DecomposedUnicode;
-            to keeps_the_key_of_the_pending_work { keep_the_key_stable }
+            to keeps_the_pending_work_reachable_only_through_the_alias {
+                equal(PendingWork {
+                    reached_through_the_alias: true,
+                    reached_through_the_stored_spelling: false,
+                })
+            }
             when the_filesystem_adopts_the_published_spelling {
                 let adopts_published_spelling = true;
-                to keeps_the_key_of_the_pending_work { keep_the_key_stable }
+                to keeps_the_pending_work_reachable_only_through_the_alias {
+                    equal(PendingWork {
+                        reached_through_the_alias: true,
+                        reached_through_the_stored_spelling: false,
+                    })
+                }
             }
         }
     }
     expect(observe_non_directory_parent()) as static_work_entry_key_lookup_error {
         to keeps_the_requested_names_below_the_site_root { keep_the_requested_names_below_the_root }
     }
-    expect(reads(place, kind, others, request)) as the_directory_reads_of_a_static_work_key {
+    expect(reads(rule, place, kind, others, request)) as the_directory_reads_of_a_static_work_key {
+        let rule = NameRule::Exact;
         let place = Place::Root;
         let kind = Kind::Regular;
         let others = Others::None;
@@ -794,10 +728,16 @@ lets_expect! {
         }
         when the_page_is_requested_by_its_ascii_case_alias {
             let request = Request::AsciiAlias;
-            to reads_the_directory_as_its_native_names_say { read_as_the_native_names_say }
+            to reads_one_name_of_the_directory_for_its_case_rule {
+                have(listings) equal(1),
+                have(rule_names) equal(1)
+            }
             when the_directory_holds_three_other_entries {
                 let others = Others::Three;
-                to reads_the_directory_as_its_native_names_say { read_as_the_native_names_say }
+                to reads_one_name_of_the_directory_for_its_case_rule {
+                    have(listings) equal(1),
+                    have(rule_names) equal(1)
+                }
             }
         }
         when the_entry_is_a_directory {
@@ -888,11 +828,17 @@ lets_expect! {
                 have(listings) equal(1),
                 have(rule_names) equal(0)
             }
+            to reads_the_rule_from_the_directory_above_the_site_root {
+                have(listings_above) equal(1)
+            }
             when the_directory_holds_three_other_entries {
                 let others = Others::Three;
                 to reads_one_name_of_the_directory_for_its_case_rule {
                     have(listings) equal(1),
                     have(rule_names) equal(1)
+                }
+                to does_not_list_the_directory_above_the_site_root {
+                    have(listings_above) equal(0)
                 }
             }
             when the_page_is_in_a_subdirectory {
@@ -901,11 +847,17 @@ lets_expect! {
                     have(listings) equal(1),
                     have(rule_names) equal(0)
                 }
+                to lists_the_site_root_for_the_name_of_the_directory_and_for_its_case_rule {
+                    have(listings_above) equal(2)
+                }
                 when the_directory_holds_three_other_entries {
                     let others = Others::Three;
                     to reads_one_name_of_the_directory_for_its_case_rule {
                         have(listings) equal(1),
                         have(rule_names) equal(1)
+                    }
+                    to lists_the_site_root_only_for_the_name_of_the_directory {
+                        have(listings_above) equal(1)
                     }
                 }
             }
@@ -915,63 +867,70 @@ lets_expect! {
                     have(listings) equal(1),
                     have(rule_names) equal(0)
                 }
+                to reads_the_rule_from_the_directory_above_the_site_root {
+                    have(listings_above) equal(1)
+                }
                 when the_directory_holds_three_other_entries {
                     let others = Others::Three;
                     to reads_one_name_of_the_directory_for_its_case_rule {
                         have(listings) equal(1),
                         have(rule_names) equal(1)
                     }
+                    to does_not_list_the_directory_above_the_site_root {
+                        have(listings_above) equal(0)
+                    }
                 }
             }
         }
     }
-    expect(observe_directory(reach, spelling, depth, page)) as static_work_directory_key {
+    expect(observe_directory(rule, reach, spelling, depth, page)) as static_work_directory_key {
+        let rule = NameRule::Exact;
         let reach = Reach::Direct;
         let spelling = Spelling::Exact;
         let depth = Depth::HeldByTheRoot;
         let page = Page::Exists;
         to keys_one_work_for_one_spelling_of_the_directory {
-            respect_the_native_names_of_the_directory,
+            have(alias_shares_the_work) equal(true),
             keep_the_other_directory_apart
         }
         when the_directory_is_requested_by_its_ascii_case_alias {
             let spelling = Spelling::AsciiCase;
-            to keys_one_work_only_where_the_volume_folds_case {
-                respect_the_native_names_of_the_directory,
+            to keys_a_work_for_each_spelling_of_the_directory {
+                have(alias_shares_the_work) equal(false),
                 keep_the_other_directory_apart
             }
             when the_page_is_missing {
                 let page = Page::Missing;
-                to keys_one_work_only_where_the_volume_folds_case {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
             when the_directory_is_held_by_a_directory_below_the_site_root {
                 let depth = Depth::HeldByADirectory;
-                to keys_one_work_only_where_the_volume_folds_case {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
             when the_directory_holds_the_directory_of_the_page {
                 let depth = Depth::AboveTheDirectoryOfThePage;
-                to keys_one_work_only_where_the_volume_folds_case {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
         }
         when the_directory_is_requested_by_its_decomposed_unicode_alias {
             let spelling = Spelling::DecomposedUnicode;
-            to keys_one_work_only_where_the_volume_normalizes {
-                respect_the_native_names_of_the_directory,
+            to keys_a_work_for_each_spelling_of_the_directory {
+                have(alias_shares_the_work) equal(false),
                 keep_the_other_directory_apart
             }
             when the_page_is_missing {
                 let page = Page::Missing;
-                to keys_one_work_only_where_the_volume_normalizes {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
@@ -979,20 +938,20 @@ lets_expect! {
         when the_directory_is_reached_through_a_symlink {
             let reach = Reach::ThroughLink;
             to keys_one_work_by_the_target_directory {
-                respect_the_native_names_of_the_directory,
+                have(alias_shares_the_work) equal(true),
                 keep_the_other_directory_apart
             }
             when the_link_names_the_directory_by_its_ascii_case_alias {
                 let spelling = Spelling::AsciiCase;
-                to keys_one_work_only_where_the_volume_folds_case {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
             when the_link_names_the_directory_by_its_decomposed_unicode_alias {
                 let spelling = Spelling::DecomposedUnicode;
-                to keys_one_work_only_where_the_volume_normalizes {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
@@ -1000,34 +959,41 @@ lets_expect! {
         when the_directory_is_below_a_site_root_the_process_holds {
             let reach = Reach::BelowHeldRoot;
             to keys_one_work_through_either_site_root {
-                respect_the_native_names_of_the_directory,
+                have(alias_shares_the_work) equal(true),
                 keep_the_other_directory_apart
             }
             when the_directory_is_requested_by_its_ascii_case_alias {
                 let spelling = Spelling::AsciiCase;
-                to keys_one_work_only_where_the_volume_folds_case {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
             when the_directory_is_requested_by_its_decomposed_unicode_alias {
                 let spelling = Spelling::DecomposedUnicode;
-                to keys_one_work_only_where_the_volume_normalizes {
-                    respect_the_native_names_of_the_directory,
+                to keys_a_work_for_each_spelling_of_the_directory {
+                    have(alias_shares_the_work) equal(false),
                     keep_the_other_directory_apart
                 }
             }
         }
     }
-    expect(observe_creation(spelling)) as static_work_directory_key_after_creation {
+    expect(observe_creation(rule, spelling)) as static_work_directory_key_after_creation {
+        let rule = NameRule::Exact;
         let spelling = Spelling::AsciiCase;
-        to keeps_the_key_of_the_pending_work_only_where_the_volume_folds_case {
-            keep_the_pending_work_reachable
+        to keeps_the_pending_work_reachable_only_through_the_spelling_it_began_under {
+            equal(PendingWork {
+                reached_through_the_alias: false,
+                reached_through_the_stored_spelling: true,
+            })
         }
         when the_directory_is_requested_by_its_decomposed_unicode_alias {
             let spelling = Spelling::DecomposedUnicode;
-            to keeps_the_key_of_the_pending_work_only_where_the_volume_normalizes {
-                keep_the_pending_work_reachable
+            to keeps_the_pending_work_reachable_only_through_the_spelling_it_began_under {
+                equal(PendingWork {
+                    reached_through_the_alias: false,
+                    reached_through_the_stored_spelling: true,
+                })
             }
         }
     }
@@ -1047,6 +1013,222 @@ lets_expect! {
             let above = Above::OneThroughASymlink;
             to lists_the_site_root_once_for_the_name_of_the_target_directory {
                 have(root) equal(1)
+            }
+        }
+    }
+}
+
+/// The leaves that need a directory with [`NameRule::Folding`]. They
+/// compile with `--cfg leptos_ntex_case_folding_directory` and take their
+/// directories in the directory that
+/// [`crate::tests::support::root::CASE_FOLDING_DIRECTORY_VARIABLE`] names.
+#[cfg(all(test, unix, leptos_ntex_case_folding_directory))]
+mod in_a_directory_that_folds_case {
+    use super::*;
+
+    lets_expect! {
+        expect(observe(rule, entry, spelling, seeded)) as static_work_entry_key {
+            let rule = NameRule::Folding;
+            let entry = Entry::Regular;
+            let spelling = Spelling::AsciiCase;
+            let seeded = true;
+            to keys_one_entry {
+                have(alias_keys_the_stored_entry) equal(true),
+                have(&published) equal(None)
+            }
+            when request_uses_decomposed_unicode {
+                let spelling = Spelling::DecomposedUnicode;
+                to keys_one_entry_and_the_published_spelling {
+                    have(alias_keys_the_stored_entry) equal(true),
+                    have(&published) equal(Some(PathBuf::from("cafe\u{301}.html")))
+                }
+            }
+            when entry_is_a_symlink {
+                let entry = Entry::Symlink;
+                to keys_one_entry {
+                    have(alias_keys_the_stored_entry) equal(true),
+                    have(&published) equal(None),
+                    keep_other_entry_distinct
+                }
+                when request_uses_decomposed_unicode {
+                    let spelling = Spelling::DecomposedUnicode;
+                    to keys_one_entry_and_the_published_spelling {
+                        have(alias_keys_the_stored_entry) equal(true),
+                        have(&published) equal(Some(PathBuf::from("cafe\u{301}.html"))),
+                        keep_other_entry_distinct
+                    }
+                }
+            }
+            when entries_are_hardlinked {
+                let entry = Entry::Hardlinked;
+                to keys_one_entry {
+                    have(alias_keys_the_stored_entry) equal(true),
+                    have(&published) equal(None),
+                    keep_other_entry_distinct
+                }
+            }
+            when entry_is_missing {
+                let entry = Entry::Missing;
+                to keys_one_future_entry {
+                    have(alias_keys_the_stored_entry) equal(true),
+                    have(&published) equal(None)
+                }
+                when the_directory_is_empty {
+                    let seeded = false;
+                    to keys_one_future_entry {
+                        have(alias_keys_the_stored_entry) equal(true),
+                        have(&published) equal(None)
+                    }
+                }
+            }
+        }
+        expect(observe_replacement(rule, spelling, adopts_published_spelling)) as static_work_entry_key_after_replacement {
+            let rule = NameRule::Folding;
+            let spelling = Spelling::AsciiCase;
+            let adopts_published_spelling = false;
+            to keeps_the_pending_work_reachable_through_both_spellings {
+                equal(PendingWork {
+                    reached_through_the_alias: true,
+                    reached_through_the_stored_spelling: true,
+                })
+            }
+            when the_filesystem_adopts_the_published_spelling {
+                let adopts_published_spelling = true;
+                to keeps_the_pending_work_reachable_through_both_spellings {
+                    equal(PendingWork {
+                        reached_through_the_alias: true,
+                        reached_through_the_stored_spelling: true,
+                    })
+                }
+            }
+            when request_uses_decomposed_unicode {
+                let spelling = Spelling::DecomposedUnicode;
+                to keeps_the_pending_work_reachable_through_both_spellings {
+                    equal(PendingWork {
+                        reached_through_the_alias: true,
+                        reached_through_the_stored_spelling: true,
+                    })
+                }
+                when the_filesystem_adopts_the_published_spelling {
+                    let adopts_published_spelling = true;
+                    to keeps_the_pending_work_reachable_through_both_spellings {
+                        equal(PendingWork {
+                            reached_through_the_alias: true,
+                            reached_through_the_stored_spelling: true,
+                        })
+                    }
+                }
+            }
+        }
+        expect(reads(rule, place, kind, others, request)) as the_directory_reads_of_a_static_work_key {
+            let rule = NameRule::Folding;
+            let place = Place::Root;
+            let kind = Kind::Regular;
+            let others = Others::None;
+            let request = Request::AsciiAlias;
+            to lists_the_directory_only_for_the_stored_spelling {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+            }
+        }
+        expect(observe_directory(rule, reach, spelling, depth, page)) as static_work_directory_key {
+            let rule = NameRule::Folding;
+            let reach = Reach::Direct;
+            let spelling = Spelling::AsciiCase;
+            let depth = Depth::HeldByTheRoot;
+            let page = Page::Exists;
+            to keys_one_work_for_both_spellings_of_the_directory {
+                have(alias_shares_the_work) equal(true),
+                keep_the_other_directory_apart
+            }
+            when the_page_is_missing {
+                let page = Page::Missing;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_is_held_by_a_directory_below_the_site_root {
+                let depth = Depth::HeldByADirectory;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_holds_the_directory_of_the_page {
+                let depth = Depth::AboveTheDirectoryOfThePage;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_is_requested_by_its_decomposed_unicode_alias {
+                let spelling = Spelling::DecomposedUnicode;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+                when the_page_is_missing {
+                    let page = Page::Missing;
+                    to keys_one_work_for_both_spellings_of_the_directory {
+                        have(alias_shares_the_work) equal(true),
+                        keep_the_other_directory_apart
+                    }
+                }
+            }
+            when the_directory_is_reached_through_a_symlink {
+                let reach = Reach::ThroughLink;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+                when the_link_names_the_directory_by_its_decomposed_unicode_alias {
+                    let spelling = Spelling::DecomposedUnicode;
+                    to keys_one_work_for_both_spellings_of_the_directory {
+                        have(alias_shares_the_work) equal(true),
+                        keep_the_other_directory_apart
+                    }
+                }
+            }
+            when the_directory_is_below_a_site_root_the_process_holds {
+                let reach = Reach::BelowHeldRoot;
+                to keys_one_work_for_both_spellings_of_the_directory {
+                    have(alias_shares_the_work) equal(true),
+                    keep_the_other_directory_apart
+                }
+                when the_directory_is_requested_by_its_decomposed_unicode_alias {
+                    let spelling = Spelling::DecomposedUnicode;
+                    to keys_one_work_for_both_spellings_of_the_directory {
+                        have(alias_shares_the_work) equal(true),
+                        keep_the_other_directory_apart
+                    }
+                }
+            }
+        }
+        expect(observe_creation(rule, spelling)) as static_work_directory_key_after_creation {
+            let rule = NameRule::Folding;
+            let spelling = Spelling::AsciiCase;
+            to keeps_the_pending_work_reachable_through_both_spellings {
+                equal(PendingWork {
+                    reached_through_the_alias: true,
+                    reached_through_the_stored_spelling: true,
+                })
+            }
+            when the_directory_is_requested_by_its_decomposed_unicode_alias {
+                let spelling = Spelling::DecomposedUnicode;
+                to keeps_the_pending_work_reachable_through_both_spellings {
+                    equal(PendingWork {
+                        reached_through_the_alias: true,
+                        reached_through_the_stored_spelling: true,
+                    })
+                }
             }
         }
     }

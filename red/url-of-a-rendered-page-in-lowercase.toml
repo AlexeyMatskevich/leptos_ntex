@@ -1,0 +1,10 @@
+about = "the URL that a page is rendered for has its path in lowercase, so where the directory distinguishes case the pages of /files/About and /files/about both show about"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+os = "linux"
+fails = ["tests::static_routes::expect_the_static_spelling_alias_request::to_serves_each_spelling_its_own_page"]
+
+[[edit]]
+file = "src/render.rs"
+find = "        let path = route.as_str();\n"
+replace = "        let path = route.as_str().to_lowercase();\n"

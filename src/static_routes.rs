@@ -2950,20 +2950,23 @@ mod metadata_directory_specs {
 #[cfg(all(test, unix))]
 mod publication_namespace_specs {
     use super::*;
-    use crate::tests::support::{self, root::TempRoot};
+    use crate::tests::support::{
+        self,
+        root::{NameRule, TempRoot},
+    };
     use lets_expect::*;
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::symlink;
 
     #[derive(Clone, Copy)]
     enum Names {
         ShortCase,
         LongCase,
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
         Unicode,
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
         ShortThenLong,
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
         LongThenShort,
     }
     impl Names {
@@ -2974,46 +2977,13 @@ mod publication_namespace_specs {
                     format!("P{}", "a".repeat(249)),
                     format!("p{}", "a".repeat(249)),
                 ),
-                #[cfg(all(test, target_os = "macos"))]
+                #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
                 Self::Unicode => ("é".repeat(125), "e\u{301}".repeat(125)),
-                #[cfg(all(test, target_os = "macos"))]
+                #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
                 Self::ShortThenLong => ("é".repeat(110), "e\u{301}".repeat(110)),
-                #[cfg(all(test, target_os = "macos"))]
+                #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
                 Self::LongThenShort => ("e\u{301}".repeat(110), "é".repeat(110)),
             }
-        }
-    }
-    #[derive(Debug)]
-    enum NativeIdentity {
-        Alias,
-        DistinctEntries,
-    }
-    fn same_entry(root: &Path, first: &str, second: &str) -> io::Result<NativeIdentity> {
-        let probe = root.join("identity-probe");
-        fs::create_dir(&probe)?;
-        let first_path = probe.join(format!("{first}.html"));
-        let second_path = probe.join(format!("{second}.html"));
-        fs::write(&first_path, b"identity")?;
-        let first = fs::symlink_metadata(&first_path)?;
-        match fs::symlink_metadata(&second_path) {
-            Ok(second) if first.dev() == second.dev() && first.ino() == second.ino() => {
-                Ok(NativeIdentity::Alias)
-            }
-            Ok(_) => Err(io::Error::other("unexpected existing control entry")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::write(&second_path, b"second-identity")?;
-                let second = fs::symlink_metadata(&second_path)?;
-                if (first.dev(), first.ino()) == (second.dev(), second.ino())
-                    || fs::read(&first_path)? != b"identity"
-                    || fs::read(&second_path)? != b"second-identity"
-                {
-                    return Err(io::Error::other(
-                        "filesystem did not preserve distinct control entries",
-                    ));
-                }
-                Ok(NativeIdentity::DistinctEntries)
-            }
-            Err(error) => Err(error),
         }
     }
     fn snapshot(root: &Path, segment: &str) -> io::Result<(String, Option<StatusCode>)> {
@@ -3041,34 +3011,17 @@ mod publication_namespace_specs {
         )
         .await
     }
-    #[derive(Debug)]
-    struct Identity {
-        identity: NativeIdentity,
-        first: (String, Option<StatusCode>),
-        second: (String, Option<StatusCode>),
-    }
-    impl Identity {
-        fn check(&self) -> Result<(), String> {
-            let old = ("first-body".into(), Some(StatusCode::CREATED));
-            let new = ("second-body".into(), Some(StatusCode::ACCEPTED));
-            let expected_first = match self.identity {
-                NativeIdentity::Alias => &new,
-                NativeIdentity::DistinctEntries => &old,
-            };
-            if &self.first == expected_first && self.second == new {
-                Ok(())
-            } else {
-                Err(format!(
-                    "filesystem identity={:?}, expected first={expected_first:?}, second={new:?}; observed {self:?}",
-                    self.identity
-                ))
-            }
-        }
-    }
-    async fn successive_publications(names: Names) -> Result<(), String> {
-        let root = TempRoot::new("publication_namespace");
+    /// A snapshot of a page: its body and its status.
+    type Snapshot = (String, Option<StatusCode>);
+    /// The snapshots read through the spellings of `names`, after a
+    /// publication under the first and then one under the second, in a site
+    /// root that matches names as `rule` says.
+    async fn successive_publications(
+        rule: NameRule,
+        names: Names,
+    ) -> Result<(Snapshot, Snapshot), String> {
+        let root = TempRoot::with_name_rule("publication_namespace", rule);
         let (first, second) = names.pair();
-        let identity = same_entry(&root, &first, &second).map_err(|error| error.to_string())?;
         let options = LeptosOptions::builder()
             .output_name("publication_namespace")
             .site_root(root.to_string_lossy().into_owned())
@@ -3079,35 +3032,92 @@ mod publication_namespace_specs {
         publish(&options, &second, false)
             .await
             .map_err(|error| error.to_string())?;
-        Identity {
-            identity,
-            first: snapshot(&root, &first).map_err(|error| error.to_string())?,
-            second: snapshot(&root, &second).map_err(|error| error.to_string())?,
-        }
-        .check()
+        Ok((
+            snapshot(&root, &first).map_err(|error| error.to_string())?,
+            snapshot(&root, &second).map_err(|error| error.to_string())?,
+        ))
     }
     lets_expect! {
-        expect(support::runtime::run(move || successive_publications(names))) as successive_static_publications {
+        expect(support::runtime::run(move || successive_publications(rule, names))) as successive_static_publications {
+            let rule = NameRule::Exact;
             let names = Names::ShortCase;
-            to preserves_the_filesystems_name_identity { equal(Ok(())) }
+            to keeps_a_snapshot_for_each_spelling {
+                equal(Ok((
+                    ("first-body".into(), Some(StatusCode::CREATED)),
+                    ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                )))
+            }
             when the_names_need_bounded_metadata {
                 let names = Names::LongCase;
-                to preserves_the_filesystems_name_identity { equal(Ok(())) }
+                to keeps_a_snapshot_for_each_spelling {
+                    equal(Ok((
+                        ("first-body".into(), Some(StatusCode::CREATED)),
+                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                    )))
+                }
             }
         }
     }
-    #[cfg(all(test, target_os = "macos"))]
-    lets_expect! {
-        expect(support::runtime::run(move || successive_publications(names))) as unicode_static_publications {
-            let names = Names::Unicode;
-            to preserves_the_filesystems_normalization_identity { equal(Ok(())) }
-            when the_second_spelling_is_longer {
-                let names = Names::ShortThenLong;
-                to reads_the_latest_snapshot_through_both_spellings { equal(Ok(())) }
+
+    /// The leaves that need a directory with [`NameRule::Folding`]. They
+    /// compile with `--cfg leptos_ntex_case_folding_directory` and take
+    /// their directories in the directory that
+    /// [`crate::tests::support::root::CASE_FOLDING_DIRECTORY_VARIABLE`]
+    /// names.
+    #[cfg(all(test, unix, leptos_ntex_case_folding_directory))]
+    mod in_a_directory_that_folds_case {
+        use super::*;
+
+        lets_expect! {
+            expect(support::runtime::run(move || successive_publications(rule, names))) as successive_static_publications {
+                let rule = NameRule::Folding;
+                let names = Names::ShortCase;
+                to reads_the_latest_snapshot_through_both_spellings {
+                    equal(Ok((
+                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                    )))
+                }
+                when the_names_need_bounded_metadata {
+                    let names = Names::LongCase;
+                    to reads_the_latest_snapshot_through_both_spellings {
+                        equal(Ok((
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                        )))
+                    }
+                }
             }
-            when the_first_spelling_is_longer {
-                let names = Names::LongThenShort;
-                to reads_the_latest_snapshot_through_both_spellings { equal(Ok(())) }
+        }
+        #[cfg(all(test, target_os = "macos", leptos_ntex_case_folding_directory))]
+        lets_expect! {
+            expect(support::runtime::run(move || successive_publications(rule, names))) as unicode_static_publications {
+                let rule = NameRule::Folding;
+                let names = Names::Unicode;
+                to reads_the_latest_snapshot_through_both_spellings {
+                    equal(Ok((
+                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                    )))
+                }
+                when the_second_spelling_is_longer {
+                    let names = Names::ShortThenLong;
+                    to reads_the_latest_snapshot_through_both_spellings {
+                        equal(Ok((
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                        )))
+                    }
+                }
+                when the_first_spelling_is_longer {
+                    let names = Names::LongThenShort;
+                    to reads_the_latest_snapshot_through_both_spellings {
+                        equal(Ok((
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
+                        )))
+                    }
+                }
             }
         }
     }

@@ -1,0 +1,13 @@
+about = "the walk for the case rule of an entry passes over the directory that holds the site root and reads the next one above"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::to_reads_the_rule_from_the_directory_above_the_site_root",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_directory_of_the_page_is_missing::to_reads_the_rule_from_the_directory_above_the_site_root",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    let mut dir = root.to_path_buf();\n    while dir.pop() {\n"
+replace = "    let mut dir = root.to_path_buf();\n    dir.pop();\n    while dir.pop() {\n"

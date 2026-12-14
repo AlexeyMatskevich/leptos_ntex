@@ -1,0 +1,19 @@
+about = "the key of the work of a page names its published spelling with its ASCII letters in lowercase whatever the case rule of its directory, so where the directory distinguishes case the works of two spellings share a key"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "static_routes::work_key_specs::expect_static_work_entry_key::to_identifies_the_entry_by_its_stored_spelling",
+    "static_routes::work_key_specs::expect_static_work_entry_key::when_request_uses_ascii_case_alias::to_keys_each_spelling_apart",
+    "static_routes::work_key_specs::expect_static_work_entry_key::when_entry_is_a_symlink::when_request_uses_ascii_case_alias::to_keys_each_spelling_apart",
+    "static_routes::work_key_specs::expect_static_work_entry_key::when_entries_are_hardlinked::when_request_uses_ascii_case_alias::to_keys_each_spelling_apart",
+    "static_routes::work_key_specs::expect_static_work_entry_key::when_entry_is_missing::to_keys_each_future_spelling_apart",
+    "static_routes::work_key_specs::expect_static_work_entry_key::when_entry_is_missing::when_the_directory_is_empty::to_keys_each_future_spelling_apart",
+    "static_routes::work_key_specs::expect_static_work_entry_key_after_replacement::to_keeps_the_pending_work_reachable_only_through_the_alias",
+    "static_routes::work_key_specs::expect_static_work_entry_key_after_replacement::when_the_filesystem_adopts_the_published_spelling::to_keeps_the_pending_work_reachable_only_through_the_alias",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let published = rule.fold(name);\n"
+replace = "        let published = CaseRule::Folds.fold(name);\n"

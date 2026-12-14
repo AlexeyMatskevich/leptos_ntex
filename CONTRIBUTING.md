@@ -45,7 +45,10 @@ machine of which each of these holds:
   path that is UTF-8 and short enough for the path of a socket that a
   fixture binds under it to fit in a socket address, on a file system that
   keeps the permission bits of Unix, symbolic links, FIFOs, sockets and, on
-  Linux, a name that is not UTF-8.
+  Linux, a name that is not UTF-8. It matches a name byte for byte: neither
+  the case of a letter nor Unicode normalization makes two names one, and a
+  leaf that takes a root there with `TempRoot::with_name_rule` fails with
+  this condition otherwise.
 - A port of `127.0.0.1` can be bound.
 
 `cargo fmt --all -- --check` and
@@ -272,6 +275,20 @@ because `after` does not execute after a panic. The
 directory as `TMPDIR` and fails when the suite leaves an entry in it; to make
 that check of a run of yours, set `TMPDIR` to a new empty directory and list
 it after the run.
+
+The specifications of a directory that folds case, in the modules
+`in_a_directory_that_folds_case`, compile with
+`--cfg leptos_ntex_case_folding_directory` and take their roots in the
+directory that `LEPTOS_NTEX_CASE_FOLDING_DIRECTORY` names, which must match
+names regardless of the case of a letter and of Unicode normalization. The
+`case-folding` job of `.github/workflows/rust.yml` makes such a directory on
+a tmpfs and runs them:
+
+```sh
+RUSTFLAGS="--cfg leptos_ntex_case_folding_directory" \
+LEPTOS_NTEX_CASE_FOLDING_DIRECTORY=/path/to/directory \
+cargo test --locked --all-features --lib --test static_work_identity in_a_directory_that_folds_case
+```
 
 Keep investigation notes and command logs outside product documentation. In
 PRs, report the exact test commands and results, including filters that select

@@ -39,7 +39,15 @@ const SITE: &str = "site";
 struct Root(PathBuf, TempRoot);
 impl Root {
     fn new(existing: bool) -> Self {
-        let parent = TempRoot::new("static_work_identity");
+        Self::in_parent(TempRoot::new("static_work_identity"), existing)
+    }
+    /// An existing site root in a directory that matches names as `rule`
+    /// says.
+    #[cfg(unix)]
+    fn with_name_rule(rule: support::root::NameRule) -> Self {
+        Self::in_parent(TempRoot::with_name_rule("static_work_identity", rule), true)
+    }
+    fn in_parent(parent: TempRoot, existing: bool) -> Self {
         let path = parent.join(SITE);
         if existing {
             std::fs::create_dir(&path).unwrap();
@@ -403,27 +411,53 @@ lets_expect! {
 #[cfg(unix)]
 mod file_alias {
     use super::*;
+    use crate::support::root::NameRule;
+
+    impl Signals {
+        /// The names of the subscriptions whose stream is not dropped.
+        fn live(&self) -> Vec<String> {
+            self.senders
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, sender)| !sender.is_closed())
+                .map(|(name, _)| name.clone())
+                .collect()
+        }
+    }
 
     #[derive(Debug, PartialEq)]
-    enum NativeNames {
-        Equivalent,
-        Distinct,
-    }
-    #[derive(Debug, PartialEq)]
     struct Observation {
-        names: NativeNames,
-        first_params: String,
-        second_params: String,
         statuses: [StatusCode; 2],
         bodies: [bool; 2],
         subscriptions: Vec<String>,
+        /// The subscriptions whose stream is not dropped after the second
+        /// response.
+        live: Vec<String>,
         final_is_regular: bool,
         seed_unchanged: bool,
     }
-    fn observe(symlink: bool, unicode: bool) -> Observation {
+    /// Both pages published and served, the seed kept, and the
+    /// subscriptions made for the names in `subscriptions`, each of them
+    /// still live after the second response.
+    fn published_with(subscriptions: &[&str]) -> Observation {
+        let subscriptions = subscriptions
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        Observation {
+            statuses: [StatusCode::OK; 2],
+            bodies: [true; 2],
+            live: subscriptions.clone(),
+            subscriptions,
+            final_is_regular: true,
+            seed_unchanged: true,
+        }
+    }
+    fn observe(rule: NameRule, symlink: bool, unicode: bool) -> Observation {
         crate::support::runtime::run(move || async move {
             let routes = listings();
-            let root = Root::new(true);
+            let root = Root::with_name_rule(rule);
             let (stored, alias) = if unicode {
                 ("éclair", "e\u{301}clair")
             } else {
@@ -442,15 +476,9 @@ mod file_alias {
                 .unwrap();
                 damaged_metadata(&root.0, &format!("{stored}.html"));
             }
-            // The only named fixture entry is `stored`; an existing alias
-            // therefore witnesses filesystem equivalence independently of
-            // the adapter's key algorithm. Distinct names remain two routes.
-            let names = if root.0.join(format!("{alias}.html")).exists() {
-                NativeNames::Equivalent
-            } else {
-                NativeNames::Distinct
-            };
-            let first_segment = if symlink && names == NativeNames::Equivalent {
+            // Where the directory folds case, the first request for a
+            // symlink takes the alias, which names the symlink too.
+            let first_segment = if symlink && rule == NameRule::Folding {
                 alias
             } else {
                 stored
@@ -495,6 +523,7 @@ mod file_alias {
             let second_status = second.status();
             let second_body = String::from_utf8(test::read_body(second).await.to_vec()).unwrap();
             let subscriptions = signals.labels.lock().unwrap().clone();
+            let live = signals.live();
             let final_is_regular = [stored, alias].iter().all(|name| {
                 std::fs::symlink_metadata(root.0.join(format!("{name}.html")))
                     .unwrap()
@@ -504,56 +533,74 @@ mod file_alias {
                 std::fs::read_to_string(root.0.join("seed.html")).unwrap() == "seed-original";
             signals.close().await;
             Observation {
-                names,
-                first_params: first_segment.to_owned(),
-                second_params: alias.to_owned(),
                 statuses: [first_status, second_status],
                 bodies: [
                     first_body.contains(&format!("path:{first_uri};revision:1")),
                     second_body.contains(&format!("path:{second_uri};revision:2")),
                 ],
                 subscriptions,
+                live,
                 final_is_regular,
                 seed_unchanged,
             }
         })
     }
-    fn respects_native_names(actual: &Observation) -> AssertionResult {
-        let expected_subscriptions = match actual.names {
-            NativeNames::Equivalent => vec![actual.first_params.clone()],
-            NativeNames::Distinct => {
-                vec![actual.first_params.clone(), actual.second_params.clone()]
-            }
-        };
-        if actual.statuses == [StatusCode::OK; 2]
-            && actual.bodies == [true; 2]
-            && actual.subscriptions == expected_subscriptions
-            && actual.final_is_regular
-            && actual.seed_unchanged
-        {
-            Ok(())
-        } else {
-            Err(AssertionError::new(vec![format!(
-                "expected correct published bodies, regular entries, preserved seed and subscriptions {expected_subscriptions:?} for {:?}; received {actual:?}",
-                actual.names
-            )]))
-        }
-    }
     lets_expect! {
-        expect(observe(symlink, unicode)) as static_work_file_alias {
+        expect(observe(rule, symlink, unicode)) as static_work_file_alias {
+            let rule = NameRule::Exact;
             let symlink = false;
             let unicode = false;
-            to shares_the_existing_regular_entry { respects_native_names }
+            to keeps_a_subscription_for_each_spelling { equal(published_with(&["First", "first"])) }
             when alias_uses_decomposed_unicode {
                 let unicode = true;
-                to shares_the_existing_regular_entry { respects_native_names }
+                to keeps_a_subscription_for_each_spelling {
+                    equal(published_with(&["éclair", "e\u{301}clair"]))
+                }
             }
             when entry_starts_as_symlink {
                 let symlink = true;
-                to retains_the_subscription_after_replacement { respects_native_names }
+                to keeps_a_subscription_for_each_spelling_after_replacement {
+                    equal(published_with(&["First", "first"]))
+                }
                 when alias_uses_decomposed_unicode {
                     let unicode = true;
-                    to retains_the_subscription_after_replacement { respects_native_names }
+                    to keeps_a_subscription_for_each_spelling_after_replacement {
+                        equal(published_with(&["éclair", "e\u{301}clair"]))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The leaves that need a directory with [`NameRule::Folding`]. They
+    /// compile with `--cfg leptos_ntex_case_folding_directory` and take
+    /// their directories in the directory that
+    /// [`crate::support::root::CASE_FOLDING_DIRECTORY_VARIABLE`] names.
+    #[cfg(all(unix, leptos_ntex_case_folding_directory))]
+    mod in_a_directory_that_folds_case {
+        use super::*;
+
+        lets_expect! {
+            expect(observe(rule, symlink, unicode)) as static_work_file_alias {
+                let rule = NameRule::Folding;
+                let symlink = false;
+                let unicode = false;
+                to shares_the_existing_regular_entry { equal(published_with(&["First"])) }
+                when alias_uses_decomposed_unicode {
+                    let unicode = true;
+                    to shares_the_existing_regular_entry { equal(published_with(&["éclair"])) }
+                }
+                when entry_starts_as_symlink {
+                    let symlink = true;
+                    to retains_the_subscription_after_replacement {
+                        equal(published_with(&["first"]))
+                    }
+                    when alias_uses_decomposed_unicode {
+                        let unicode = true;
+                        to retains_the_subscription_after_replacement {
+                            equal(published_with(&["e\u{301}clair"]))
+                        }
+                    }
                 }
             }
         }

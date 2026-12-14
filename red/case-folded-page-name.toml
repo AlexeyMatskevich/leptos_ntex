@@ -2,7 +2,7 @@ about = "a static page path names its file by its decoded segments in lowercase,
 spec = "src/tests/static_routes.rs"
 target = "lib"
 os = "linux"
-fails = ["tests::static_routes::expect_the_static_spelling_alias_request::to_serves_the_page_of_the_first_spelling_where_the_file_system_folds_case"]
+fails = ["tests::static_routes::expect_the_static_spelling_alias_request::to_serves_each_spelling_its_own_page"]
 
 [[edit]]
 file = "src/path.rs"

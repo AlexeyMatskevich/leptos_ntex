@@ -2303,45 +2303,15 @@ lets_expect::lets_expect! {
     }
 }
 
-/// A request to [`StaticRestApp`] and the value of `rest` that it names.
-type RestRequest = (&'static str, &'static str);
-
-/// Whether the file system of the site root opens one file for two names.
-/// Measured on the site root of the fixture, not assumed from the platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileNames {
-    OneFile,
-    Distinct,
-}
-
-#[derive(Debug)]
-struct SpellingAliasObservation {
-    /// The values of `rest` that the two requests name, in order.
-    values: (&'static str, &'static str),
-    /// Whether the file system of the site root opens a file that the
-    /// fixture names by the first value for the second value.
-    names: FileNames,
-    /// The status of the response to the first request.
-    first: StatusCode,
-    /// The value that the page served for the second request shows.
-    second: Option<String>,
-}
-
-/// Requests `first` and then `second` from [`StaticRestApp`] on an empty site
-/// root.
+/// The status of the response to `first` and the value that its page shows,
+/// then the same of the response to `second`, where [`StaticRestApp`] has an
+/// empty site root in a directory that matches names as `rule` says.
 async fn spelling_alias_request(
-    first: RestRequest,
-    second: RestRequest,
-) -> SpellingAliasObservation {
-    let root = crate::tests::support::root::TempRoot::new("static_spelling_alias");
-    let probe = root.join("probe");
-    std::fs::create_dir(&probe).unwrap();
-    std::fs::write(probe.join(first.1), "").unwrap();
-    let names = if probe.join(second.1).exists() {
-        FileNames::OneFile
-    } else {
-        FileNames::Distinct
-    };
+    rule: crate::tests::support::root::NameRule,
+    first: &'static str,
+    second: &'static str,
+) -> [(StatusCode, Option<String>); 2] {
+    let root = crate::tests::support::root::TempRoot::with_name_rule("static_spelling_alias", rule);
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticRestApp);
     let app = test::init_service(
         NtexApp::new()
@@ -2349,53 +2319,70 @@ async fn spelling_alias_request(
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticRestApp)),
     )
     .await;
-    let first_status = test::call_service(&app, test::TestRequest::with_uri(first.0).to_request())
-        .await
-        .status();
-    let response =
-        test::call_service(&app, test::TestRequest::with_uri(second.0).to_request()).await;
-    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-    SpellingAliasObservation {
-        values: (first.1, second.1),
-        names,
-        first: first_status,
-        second: shown_rest(&body),
+    let mut served = Vec::new();
+    for uri in [first, second] {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        served.push((status, shown_rest(&body)));
     }
-}
-
-/// The first page is served, and the page served for the second request
-/// shows the value of the first where the file system opens one file for both
-/// names, and its own value otherwise.
-fn show_the_first_value_where_the_names_open_one_file(
-    actual: &SpellingAliasObservation,
-) -> lets_expect::AssertionResult {
-    let expected = match actual.names {
-        FileNames::OneFile => actual.values.0,
-        FileNames::Distinct => actual.values.1,
-    };
-    if actual.first == StatusCode::OK && actual.second.as_deref() == Some(expected) {
-        Ok(())
-    } else {
-        Err(lets_expect::AssertionError {
-            message: vec![format!(
-                "Expected the first page to be served with 200 and the second page to show {expected:?}; received {actual:?}"
-            )],
-        })
-    }
+    served.try_into().unwrap()
 }
 
 lets_expect::lets_expect! {
-    expect(support::runtime::run(move || spelling_alias_request(first, second))) as the_static_spelling_alias_request {
-        let first = ("/files/About", "About");
-        let second = ("/files/about", "about");
-        to serves_the_page_of_the_first_spelling_where_the_file_system_folds_case {
-            show_the_first_value_where_the_names_open_one_file
+    expect(support::runtime::run(move || spelling_alias_request(rule, first, second))) as the_static_spelling_alias_request {
+        let rule = crate::tests::support::root::NameRule::Exact;
+        let first = "/files/About";
+        let second = "/files/about";
+        to serves_each_spelling_its_own_page {
+            equal([
+                (StatusCode::OK, Some("About".to_owned())),
+                (StatusCode::OK, Some("about".to_owned())),
+            ])
         }
         when the_spellings_differ_in_unicode_normalization {
-            let first = ("/files/cafe%CC%81", "cafe\u{301}");
-            let second = ("/files/caf%C3%A9", "caf\u{e9}");
-            to serves_the_page_of_the_first_spelling_where_the_file_system_normalizes {
-                show_the_first_value_where_the_names_open_one_file
+            let first = "/files/cafe%CC%81";
+            let second = "/files/caf%C3%A9";
+            to serves_each_spelling_its_own_page {
+                equal([
+                    (StatusCode::OK, Some("cafe\u{301}".to_owned())),
+                    (StatusCode::OK, Some("caf\u{e9}".to_owned())),
+                ])
+            }
+        }
+    }
+}
+
+/// The leaves that need a directory with
+/// [`crate::tests::support::root::NameRule::Folding`]. They compile with
+/// `--cfg leptos_ntex_case_folding_directory` and take their directories in
+/// the directory that
+/// [`crate::tests::support::root::CASE_FOLDING_DIRECTORY_VARIABLE`] names.
+#[cfg(all(test, unix, leptos_ntex_case_folding_directory))]
+mod in_a_directory_that_folds_case {
+    use super::*;
+
+    lets_expect::lets_expect! {
+        expect(support::runtime::run(move || spelling_alias_request(rule, first, second))) as the_static_spelling_alias_request {
+            let rule = crate::tests::support::root::NameRule::Folding;
+            let first = "/files/About";
+            let second = "/files/about";
+            to serves_the_page_of_the_first_spelling {
+                equal([
+                    (StatusCode::OK, Some("About".to_owned())),
+                    (StatusCode::OK, Some("About".to_owned())),
+                ])
+            }
+            when the_spellings_differ_in_unicode_normalization {
+                let first = "/files/cafe%CC%81";
+                let second = "/files/caf%C3%A9";
+                to serves_the_page_of_the_first_spelling {
+                    equal([
+                        (StatusCode::OK, Some("cafe\u{301}".to_owned())),
+                        (StatusCode::OK, Some("cafe\u{301}".to_owned())),
+                    ])
+                }
             }
         }
     }

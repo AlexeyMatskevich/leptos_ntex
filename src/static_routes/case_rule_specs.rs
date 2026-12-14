@@ -1,7 +1,7 @@
 //! The case rule of a directory, read from one entry of it.
 
 use super::*;
-use crate::tests::support::root::TempRoot;
+use crate::tests::support::root::{NameRule, TempRoot};
 use lets_expect::*;
 
 /// The staging name that a publication of `page.html` stages under.
@@ -21,9 +21,10 @@ enum Through {
 }
 
 /// What [`observe_case_rule`] reads, as `through` says, from a directory
-/// whose only entry is an empty file named `name`.
-fn observed_with_only(name: &str, through: Through) -> CaseRule {
-    let root = TempRoot::new("case_rule_observation");
+/// that matches names as `rule` says and whose only entry is an empty file
+/// named `name`.
+fn observed_with_only(rule: NameRule, name: &str, through: Through) -> CaseRule {
+    let root = TempRoot::with_name_rule("case_rule_observation", rule);
     fs::write(root.join(name), "").unwrap();
     match through {
         Through::TheCapability => {
@@ -36,12 +37,17 @@ fn observed_with_only(name: &str, through: Through) -> CaseRule {
 }
 
 lets_expect! {
-    expect(observed_with_only(&name, through)) as the_case_rule_of_a_directory_with_one_entry {
+    expect(observed_with_only(rule, &name, through)) as the_case_rule_of_a_directory_with_one_entry {
+        let rule = NameRule::Exact;
         let name = "page.html".to_owned();
         let through = Through::TheCapability;
 
-        to is_read_from_that_entry { not_equal(CaseRule::Unknown) }
+        to shows_that_the_directory_distinguishes_case { equal(CaseRule::Distinct) }
 
+        when the_entry_has_only_upper_case_letters {
+            let name = "PAGE.HTML".to_owned();
+            to shows_that_the_directory_distinguishes_case { equal(CaseRule::Distinct) }
+        }
         when the_entry_is_staged_by_a_publication {
             let name = staging();
             to is_not_read_from_it { equal(CaseRule::Unknown) }
@@ -53,18 +59,50 @@ lets_expect! {
         }
         when the_entry_has_the_suffix_of_a_staging_name_without_its_prefix {
             let name = staging().replacen(".leptos-", ".page-", 1);
-            to is_read_from_that_entry { not_equal(CaseRule::Unknown) }
+            to shows_that_the_directory_distinguishes_case { equal(CaseRule::Distinct) }
         }
         when the_entry_has_the_prefix_of_a_staging_name_and_another_suffix {
             let name = format!("{}x", staging());
-            to is_read_from_that_entry { not_equal(CaseRule::Unknown) }
+            to shows_that_the_directory_distinguishes_case { equal(CaseRule::Distinct) }
         }
         when the_directory_is_read_by_its_path {
             let through = Through::ThePath;
-            to is_read_from_that_entry { not_equal(CaseRule::Unknown) }
+            to shows_that_the_directory_distinguishes_case { equal(CaseRule::Distinct) }
             when the_entry_is_staged_by_a_publication {
                 let name = staging();
                 to is_not_read_from_it { equal(CaseRule::Unknown) }
+            }
+        }
+    }
+}
+
+/// The leaves that need a directory with [`NameRule::Folding`]. They
+/// compile with `--cfg leptos_ntex_case_folding_directory` and take their
+/// directories in the directory that
+/// [`crate::tests::support::root::CASE_FOLDING_DIRECTORY_VARIABLE`] names.
+#[cfg(all(test, unix, leptos_ntex_case_folding_directory))]
+mod in_a_directory_that_folds_case {
+    use super::*;
+
+    lets_expect! {
+        expect(observed_with_only(rule, &name, through)) as the_case_rule_of_a_directory_with_one_entry {
+            let rule = NameRule::Folding;
+            let name = "page.html".to_owned();
+            let through = Through::TheCapability;
+
+            to shows_that_the_directory_folds_case { equal(CaseRule::Folds) }
+
+            when the_entry_has_the_suffix_of_a_staging_name_without_its_prefix {
+                let name = staging().replacen(".leptos-", ".page-", 1);
+                to shows_that_the_directory_folds_case { equal(CaseRule::Folds) }
+            }
+            when the_entry_has_the_prefix_of_a_staging_name_and_another_suffix {
+                let name = format!("{}x", staging());
+                to shows_that_the_directory_folds_case { equal(CaseRule::Folds) }
+            }
+            when the_directory_is_read_by_its_path {
+                let through = Through::ThePath;
+                to shows_that_the_directory_folds_case { equal(CaseRule::Folds) }
             }
         }
     }
