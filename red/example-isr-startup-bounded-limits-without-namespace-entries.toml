@@ -1,0 +1,11 @@
+about = "StaticStorageLimits::with_namespace_entries sets no limit of namespace entries"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::to_installs_the_storage_limits_that_its_text_names",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        self.namespace_entries = Some(maximum);\n"
+replace = "        let _ = maximum;\n        self.namespace_entries = None;\n"

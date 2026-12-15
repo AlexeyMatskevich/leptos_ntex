@@ -1055,21 +1055,64 @@ lets_expect! {
 /// An extension put on the request passed to `generate_request_and_parts`.
 struct Marked;
 
-/// The rustdoc of `generate_request_and_parts` calls `head` a clone of the
-/// request passed in, and a clone of an ntex `HttpRequest` shares its head, so
-/// an extension put on that request after the call is seen in `head`.
-fn head_sees_an_extension_put_on_the_request_after_the_call() -> bool {
+/// An output of `generate_request_and_parts`.
+#[derive(Clone, Copy)]
+enum Output {
+    Head,
+    ServerFnRequest,
+}
+
+/// The body passed to `generate_request_and_parts`.
+#[derive(Clone, Copy)]
+enum PassedBody {
+    None,
+    Stream,
+}
+
+/// The rustdoc of `generate_request_and_parts` makes both of its outputs of
+/// the request passed in, and a clone of an ntex `HttpRequest` shares its
+/// head, so an extension put on that request after the call is seen in
+/// `output`.
+fn sees_an_extension_put_on_the_request_after_the_call(output: Output, body: PassedBody) -> bool {
     let req = test::TestRequest::default().to_http_request();
     let passed = req.clone();
+    let payload = match body {
+        PassedBody::None => ntex::http::Payload::None,
+        PassedBody::Stream => ntex::http::Payload::from_stream(futures::stream::iter([Ok::<
+            _,
+            ntex::http::error::PayloadError,
+        >(
+            Bytes::from_static(b"body"),
+        )])),
+    };
     let _scope = crate::RequestScope::new();
-    let (_, head) = crate::generate_request_and_parts(req, ntex::http::Payload::None)
-        .expect("a request scope is open");
+    let (server_fn_request, head) =
+        crate::generate_request_and_parts(req, payload).expect("a request scope is open");
     passed.extensions_mut().insert(Marked);
-    head.extensions().contains::<Marked>()
+    match output {
+        Output::Head => head.extensions().contains::<Marked>(),
+        Output::ServerFnRequest => server_fn_request.take().0.extensions().contains::<Marked>(),
+    }
 }
 lets_expect! {
-    expect(head_sees_an_extension_put_on_the_request_after_the_call()) as the_head_of_generate_request_and_parts {
-        to shares_the_extensions_of_the_request_passed_in { equal(true) }
+    expect(sees_an_extension_put_on_the_request_after_the_call(output, body)) as the_outputs_of_generate_request_and_parts {
+        let body = PassedBody::None;
+        when the_output_is_the_head {
+            let output = Output::Head;
+            to shares_the_extensions_of_the_request_passed_in { equal(true) }
+            when the_request_carries_a_body {
+                let body = PassedBody::Stream;
+                to shares_the_extensions_of_the_request_passed_in { equal(true) }
+            }
+        }
+        when the_output_is_the_request_of_the_server_function {
+            let output = Output::ServerFnRequest;
+            to shares_the_extensions_of_the_request_passed_in { equal(true) }
+            when the_request_carries_a_body {
+                let body = PassedBody::Stream;
+                to shares_the_extensions_of_the_request_passed_in { equal(true) }
+            }
+        }
     }
 }
 

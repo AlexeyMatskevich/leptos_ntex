@@ -4,6 +4,8 @@ target = "examples"
 fails = [
     "expect_the_isr_startup_example::when_a_refresh_is_posted::to_accepts_the_refresh",
     "expect_the_isr_startup_example::when_its_admission_is_bounded::when_a_refresh_is_posted::to_accepts_the_refresh",
+    "expect_the_isr_startup_example::when_a_path_without_a_route_is_requested::to_has_stored_the_page_before_any_request_for_it",
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::when_a_path_without_a_route_is_requested::to_has_stored_the_page_before_any_request_for_it",
 ]
 
 [[edit]]

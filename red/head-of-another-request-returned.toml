@@ -2,7 +2,7 @@ about = "generate_request_and_parts returns the head of another request in place
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
-    "tests::rendering::expect_the_head_of_generate_request_and_parts::to_shares_the_extensions_of_the_request_passed_in",
+    "tests::rendering::expect_the_outputs_of_generate_request_and_parts::when_the_output_is_the_head::to_shares_the_extensions_of_the_request_passed_in",
 ]
 
 [[edit]]

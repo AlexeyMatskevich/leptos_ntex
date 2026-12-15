@@ -1,4 +1,4 @@
-about = "a caller of a static work that leaves withdraws every caller of the work, so the render is given up while another request still waits for it"
+about = "a caller of a static work that leaves withdraws every caller of the work, so the render is given up while another request or a path of try_generate still waits for it"
 spec = "tests/static_concurrency.rs"
 target = "static_concurrency"
 fails = [
@@ -6,6 +6,8 @@ fails = [
     "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_request_that_started_it_leaves_before_the_render_ends::to_answers_the_request_that_joined_with_the_page_of_that_render",
     "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_the_request_that_joined_leaves_before_the_publication_ends::to_answers_the_request_that_started_it_with_the_published_page",
     "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_the_request_that_started_it_leaves_before_the_publication_ends::to_answers_the_request_that_joined_with_the_published_page",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_try_generate_started_it::when_the_stored_page_was_removed::when_the_request_leaves_before_the_generation_ends::to_goes_on_and_publishes_the_page_for_the_next_request",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_try_generate_started_it::when_the_stored_page_was_removed::when_the_request_leaves_before_the_generation_ends::to_goes_on_and_publishes_the_page_for_the_next_request",
 ]
 
 [[edit]]

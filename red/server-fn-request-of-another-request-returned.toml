@@ -1,0 +1,11 @@
+about = "generate_request_and_parts builds its NtexRequest from another request in place of the request passed in"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_outputs_of_generate_request_and_parts::when_the_output_is_the_request_of_the_server_function::to_shares_the_extensions_of_the_request_passed_in",
+]
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = "    Ok((NtexRequest::try_new(req, payload)?, head))\n"
+replace = "    Ok((NtexRequest::try_new(ntex::web::test::TestRequest::default().to_http_request(), payload)?, head))\n"

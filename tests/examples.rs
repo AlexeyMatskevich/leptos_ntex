@@ -6,13 +6,20 @@
 //! [`example_role`], which binds a port of its own, sends its address and
 //! calls the `serve` of the example of its case. The leaf sends one request
 //! on a connection to that address, reads the response and kills the child.
+//! A leaf of `isr_startup` then also reads the site root of the child.
 
 mod support;
 
 use leptos_ntex_unofficial as adapter;
 
+use leptos_ntex_unofficial::{
+    StaticPolicyError, StaticRoutePolicy, StaticStorageError, StaticStorageLimits, StaticWorkLimits,
+};
 use lets_expect::*;
-use std::net::{SocketAddr, TcpListener};
+use std::{
+    net::{SocketAddr, TcpListener},
+    path::PathBuf,
+};
 use support::{
     http::Call,
     process,
@@ -127,7 +134,12 @@ struct Answer {
 /// The answer of `example`, served in a child with an empty site root, to
 /// `call`.
 fn answer(example: Example, call: &Call) -> Answer {
-    let site = TempRoot::new("example");
+    answer_in(&TempRoot::new("example"), example, call)
+}
+
+/// The answer of `example`, served in a child with the empty site root
+/// `site`, to `call`; the child has ended when it returns.
+fn answer_in(site: &TempRoot, example: Example, call: &Call) -> Answer {
     let mut holder = process::held_in(site.path(), "example_role", example.case());
     let line = holder
         .received("sends the address of its listener")
@@ -158,6 +170,94 @@ fn answer(example: Example, call: &Call) -> Answer {
     }
 }
 
+/// What the `isr_startup` example answers, and what its site root holds
+/// once its child ended.
+#[derive(Debug)]
+struct IsrAnswer {
+    status: u16,
+    body: String,
+    isr_values: Vec<String>,
+    /// The text of the stored page of `/`, `None` when none is stored.
+    page: Option<String>,
+    policy: Installed,
+}
+
+/// The storage limits of the policy that a site root carries.
+#[derive(Debug, PartialEq)]
+enum Installed {
+    /// No policy, or one without limits.
+    NoLimits,
+    /// 1 MiB of logical file bytes and no limit of namespace entries.
+    OnlyTheBytesOfTheExample,
+    /// 64 namespace entries and no limit of logical file bytes.
+    OnlyTheEntriesOfTheExample,
+    /// 1 MiB of logical file bytes and 64 namespace entries, as the text of
+    /// `isr_startup` names them.
+    TheLimitsOfTheExample,
+    OtherLimits,
+}
+
+/// The answer of `isr_startup` in `mode` to `call`.
+fn isr_answer(mode: Mode, call: &Call) -> IsrAnswer {
+    let site = TempRoot::new("example");
+    let Answer {
+        status,
+        body,
+        isr_values,
+    } = answer_in(&site, Example::IsrStartup(mode), call);
+    // Read before the probes: the first one installs a policy into a site
+    // root that carries none.
+    let page = match std::fs::read_to_string(site.path().join("index.html")) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("read the stored page of the site root: {error}"),
+    };
+    let policy = installed(site.path().to_path_buf());
+    IsrAnswer {
+        status,
+        body,
+        isr_values,
+        page,
+        policy,
+    }
+}
+
+/// The policy that `site` carries, told by installing into it the policies
+/// of these storage limits in turn: none; only the logical file bytes of the
+/// example; only its namespace entries; both. Installation refuses with
+/// `PolicyMismatch` exactly when the site root carries other storage limits,
+/// so the first probe that it does not refuse names the limits, and no probe
+/// follows it; `OtherLimits` when it refuses all of them.
+fn installed(site: PathBuf) -> Installed {
+    support::runtime::run(move || async move {
+        let probes = [
+            (Installed::NoLimits, StaticStorageLimits::new()),
+            (
+                Installed::OnlyTheBytesOfTheExample,
+                StaticStorageLimits::new().with_logical_file_bytes(1024 * 1024),
+            ),
+            (
+                Installed::OnlyTheEntriesOfTheExample,
+                StaticStorageLimits::new().with_namespace_entries(64),
+            ),
+            (
+                Installed::TheLimitsOfTheExample,
+                StaticStorageLimits::new()
+                    .with_logical_file_bytes(1024 * 1024)
+                    .with_namespace_entries(64),
+            ),
+        ];
+        for (installed, storage) in probes {
+            match StaticRoutePolicy::open(site.clone(), storage, StaticWorkLimits::new()).await {
+                Ok(_) => return installed,
+                Err(StaticPolicyError::Storage(StaticStorageError::PolicyMismatch)) => {}
+                Err(error) => panic!("the probe of the policy of the site root fails: {error}"),
+            }
+        }
+        Installed::OtherLimits
+    })
+}
+
 /// The body contains `expected`.
 fn contain(expected: &'static str) -> impl Fn(&String) -> AssertionResult {
     move |body| {
@@ -168,6 +268,16 @@ fn contain(expected: &'static str) -> impl Fn(&String) -> AssertionResult {
                 "expected the body to contain {expected:?}, got {body:?}"
             )]))
         }
+    }
+}
+
+/// The stored page contains `expected`.
+fn hold_a_page_with(expected: &'static str) -> impl Fn(&Option<String>) -> AssertionResult {
+    move |page| match page {
+        Some(text) if text.contains(expected) => Ok(()),
+        _ => Err(AssertionError::new(vec![format!(
+            "expected a stored page that contains {expected:?}, got {page:?}"
+        )])),
     }
 }
 
@@ -219,7 +329,11 @@ lets_expect! {
 
     // A refresh is the only request of its child: it is accepted when the
     // page was rendered, and its regeneration subscribed, before any request.
-    expect(answer(Example::IsrStartup(mode), &call)) as the_isr_startup_example {
+    // A path without a route renders nothing and starts no regeneration, and
+    // the child answers it only once its startup ended, so a page stored
+    // after it was stored at startup. The policy is installed before the
+    // child accepts a connection, so its leaves do not depend on the request.
+    expect(isr_answer(mode, &call)) as the_isr_startup_example {
         let mode = Mode::Live;
         let call = Call::get("/");
         to serves_the_public_page {
@@ -228,11 +342,23 @@ lets_expect! {
             have(&body) contain("Revision 0,"),
             have(isr_values) equal(vec!["revision-0".to_owned(), "public".to_owned()])
         }
+        to installs_no_storage_limits {
+            have(policy) equal(Installed::NoLimits)
+        }
         when a_refresh_is_posted {
             let call = Call::post("/refresh").body([Vec::<u8>::new()]);
             to accepts_the_refresh {
                 have(status) equal(202),
                 have(body) equal("Refresh requested".to_owned())
+            }
+        }
+        when a_path_without_a_route_is_requested {
+            let call = Call::get("/no-such-route");
+            to has_no_route_for_it {
+                have(status) equal(404)
+            }
+            to has_stored_the_page_before_any_request_for_it {
+                have(&page) hold_a_page_with("Revision 0,")
             }
         }
         when the_site_is_prebuilt {
@@ -243,11 +369,23 @@ lets_expect! {
                 have(&body) contain("Revision 0,"),
                 have(isr_values) equal(vec!["revision-0".to_owned(), "public".to_owned()])
             }
+            to installs_no_storage_limits {
+                have(policy) equal(Installed::NoLimits)
+            }
             when a_refresh_is_posted {
                 let call = Call::post("/refresh").body([Vec::<u8>::new()]);
                 to has_no_refresh_route {
                     have(status) equal(404),
                     have(body) equal(String::new())
+                }
+            }
+            when a_path_without_a_route_is_requested {
+                let call = Call::get("/no-such-route");
+                to has_no_route_for_it {
+                    have(status) equal(404)
+                }
+                to has_stored_no_page {
+                    have(page) equal(None)
                 }
             }
         }
@@ -259,11 +397,23 @@ lets_expect! {
                 have(&body) contain("Revision 0,"),
                 have(isr_values) equal(vec!["revision-0".to_owned(), "public".to_owned()])
             }
+            to installs_the_storage_limits_that_its_text_names {
+                have(policy) equal(Installed::TheLimitsOfTheExample)
+            }
             when a_refresh_is_posted {
                 let call = Call::post("/refresh").body([Vec::<u8>::new()]);
                 to accepts_the_refresh {
                     have(status) equal(202),
                     have(body) equal("Refresh requested".to_owned())
+                }
+            }
+            when a_path_without_a_route_is_requested {
+                let call = Call::get("/no-such-route");
+                to has_no_route_for_it {
+                    have(status) equal(404)
+                }
+                to has_stored_the_page_before_any_request_for_it {
+                    have(&page) hold_a_page_with("Revision 0,")
                 }
             }
         }

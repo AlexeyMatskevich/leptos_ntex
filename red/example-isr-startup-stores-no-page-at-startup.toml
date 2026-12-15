@@ -1,0 +1,12 @@
+about = "the generation at startup subscribes the regeneration of a page that it does not write"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_a_path_without_a_route_is_requested::to_has_stored_the_page_before_any_request_for_it",
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::when_a_path_without_a_route_is_requested::to_has_stored_the_page_before_any_request_for_it",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                let result = Self::write(&self.destination, &life, html, render_slot).await;\n"
+replace = "                let result = if for_startup {\n                    drop((html, render_slot));\n                    Ok(StaticOutcome::Published)\n                } else {\n                    Self::write(&self.destination, &life, html, render_slot).await\n                };\n"

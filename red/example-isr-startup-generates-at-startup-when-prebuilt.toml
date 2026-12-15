@@ -1,0 +1,11 @@
+about = "the isr_startup example generates its pages at startup also in the prebuilt mode"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_the_site_is_prebuilt::when_a_path_without_a_route_is_requested::to_has_stored_no_page",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = "        if prebuilt {\n            drop(generator);"
+replace = "        if false {\n            drop(generator);"

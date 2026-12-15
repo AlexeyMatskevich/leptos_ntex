@@ -1,0 +1,11 @@
+about = "the isr_startup example installs in the bounded mode a policy of other storage limits than its text names"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::to_installs_the_storage_limits_that_its_text_names",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = ".with_namespace_entries(64)"
+replace = ".with_namespace_entries(65)"

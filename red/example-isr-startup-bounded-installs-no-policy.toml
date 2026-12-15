@@ -1,0 +1,11 @@
+about = "the isr_startup example installs no policy in the bounded mode"
+spec = "tests/examples.rs"
+target = "examples"
+fails = [
+    "expect_the_isr_startup_example::when_its_admission_is_bounded::to_installs_the_storage_limits_that_its_text_names",
+]
+
+[[edit]]
+file = "examples/isr_startup.rs"
+find = "        if bounded {\n            let policy"
+replace = "        if false {\n            let policy"

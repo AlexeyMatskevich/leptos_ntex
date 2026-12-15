@@ -115,6 +115,9 @@ enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leaving {
     Nobody,
+    /// Nobody leaves; the request that joined declared a body of two bytes,
+    /// sent one before it reached the work and the other after it.
+    NobodyWhileTheRequestThatJoinedSendsItsBodyLate,
     TheRequestThatJoined,
     TheRequestThatStartedIt,
     Everybody,
@@ -151,8 +154,8 @@ enum Watched {
     RendersAgain,
     /// It declared a body, the poll of its handler in which it gave up
     /// the render that it offered returned pending, and its handler ended
-    /// with 400: its body failed while its answer was pending.
-    LeavesWhileItWaits,
+    /// with 400.
+    EndsWith400AfterPending,
 }
 
 /// The answers of a scenario, the calls of the view of `/page` once the
@@ -415,7 +418,7 @@ where
         {
             self.stage.record(match result {
                 Ok(response) if response.status() == StatusCode::BAD_REQUEST => {
-                    Watched::LeavesWhileItWaits
+                    Watched::EndsWith400AfterPending
                 }
                 Ok(_) | Err(_) => Watched::Answered,
             });
@@ -543,6 +546,31 @@ fn other_page(stage: &Stage) -> impl IntoView + use<> {
     })}</Suspense> }
 }
 
+/// The gate of the render after the held one, and the proof that a scenario
+/// opened it.
+mod late_render {
+    use super::support::gate::Gate;
+
+    /// The gate of the render after the held one.
+    pub struct Late(Gate);
+
+    /// Made only by [`Late::open`].
+    pub struct Released(());
+
+    impl Late {
+        pub fn of(gate: Gate) -> Self {
+            Self(gate)
+        }
+
+        pub fn open(self) -> Released {
+            self.0.open();
+            Released(())
+        }
+    }
+}
+
+use late_render::{Late, Released};
+
 /// A client of the server on its own connection.
 struct Participant {
     peer: TcpPeer,
@@ -550,30 +578,34 @@ struct Participant {
 }
 
 impl Participant {
-    /// Sends `GET` of `path`; with `stalled`, the request declares a body of
-    /// two bytes and sends one.
-    fn send(address: SocketAddr, path: &str, stalled: bool) -> Self {
+    /// Sends `GET` of `path` without a body.
+    fn send(address: SocketAddr, path: &str) -> Self {
         let call = Call::get(path).header("host", address.to_string());
-        let bytes = if stalled {
-            let mut bytes = wire::request(
-                &call.clone().body([vec![b'a'; 2]]),
-                Version::Http11,
-                Framing::ContentLength,
-            );
-            bytes.pop();
-            bytes
-        } else {
-            wire::request(&call, Version::Http11, Framing::ContentLength)
-        };
+        let bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
+        Self::sent(address, call, &bytes)
+    }
+
+    fn sent(address: SocketAddr, call: Call, bytes: &[u8]) -> Self {
         let mut peer = TcpPeer::connect(address);
-        peer.send(&bytes).expect("the server takes the request");
+        peer.send(bytes).expect("the server takes the request");
         Self { peer, call }
+    }
+
+    /// Reads the answer once the render after the held one may run.
+    fn answer(self, _: &Released) -> Answer {
+        self.read()
+    }
+
+    /// Reads the answer while the gates of the scenario still hold renders:
+    /// for a leaf that states that the answer waits for none of them.
+    fn answer_beside_the_held_renders(self) -> Answer {
+        self.read()
     }
 
     /// A step that does not read the answer within its deadline, or that
     /// sees the connection end before the answer, is an `Err` with the
     /// message of the stand.
-    fn answer(mut self) -> Answer {
+    fn read(mut self) -> Answer {
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.peer.response(&self.call)
         }));
@@ -599,22 +631,58 @@ impl Participant {
             .unwrap_or(0);
         Ok((head.status, render))
     }
+}
 
-    /// Ends the request before its body does.
-    fn stop_sending(&mut self) {
-        self.peer.finish_writing();
+/// A request that declared a body of two bytes and sent one: it either
+/// leaves or sends the other, so a request that leaves and one that stays
+/// have sent the same bytes when they reach the work.
+struct Stalled(Participant);
+
+impl Stalled {
+    /// Sends `GET` of `path` with the first byte of its body.
+    fn send(address: SocketAddr, path: &str) -> Self {
+        let call = Call::get(path).header("host", address.to_string());
+        let mut bytes = wire::request(
+            &call.clone().body([vec![b'a'; 2]]),
+            Version::Http11,
+            Framing::ContentLength,
+        );
+        bytes.pop();
+        Self(Participant::sent(address, call, &bytes))
+    }
+
+    /// Ends the request before its body does and awaits the end of its
+    /// handler.
+    async fn leave(self, stage: &Stage) {
+        let Self(mut participant) = self;
+        let left = stage.leaving();
+        participant.peer.finish_writing();
+        within("the handler of the request that left ending", left)
+            .await
+            .expect("the stage keeps the sender until the event");
+        drop(participant);
+    }
+
+    /// Sends the byte of the body that it held back.
+    fn send_the_rest(self) -> Participant {
+        let Self(mut participant) = self;
+        participant
+            .peer
+            .send(b"a")
+            .expect("the server takes the rest of the body");
+        participant
     }
 }
 
-/// Ends the request of `participant` before its body does and awaits the end
-/// of its handler.
-async fn leave(stage: &Stage, mut participant: Participant) {
-    let left = stage.leaving();
-    participant.stop_sending();
-    within("the handler of the request that left ending", left)
+/// Sends a request with `send` and awaits the event of [`Stage::mark`],
+/// which it watches from before the send: the request reached the work.
+async fn arrive<R>(served: &Served, send: impl FnOnce() -> R) -> R {
+    let arrived = served.stage.mark();
+    let request = send();
+    within("the request reaching the generation", arrived)
         .await
         .expect("the stage keeps the sender until the event");
-    drop(participant);
+    request
 }
 
 /// The publication lock of the directory of `/page`, held shared as a reader
@@ -645,7 +713,7 @@ struct Served {
 /// the gate of the render after it, and the generator of the routes.
 struct Held {
     gate: Gate,
-    late: Gate,
+    late: Late,
     generator: StaticRouteGenerator,
 }
 
@@ -681,9 +749,11 @@ async fn serve(arrival: Arrival, start: Start, ending: Ending) -> (Served, Held)
         given_up: Mutex::default(),
     });
     let gate = stage.hold(held);
-    // A render after the held one waits until the generation under way has
-    // ended, so that its page, if it starts, is the page stored last.
-    let late = stage.hold(held + 1);
+    // A render after the held one waits at a gate that a scenario opens
+    // before it reads an answer: while a generation is under way, no such
+    // render starts, and a defect that starts one shows in the count of
+    // renders rather than in a step that runs out of time.
+    let late = Late::of(stage.hold(held + 1));
     let generator_app = {
         let witness = Witness(stage.clone());
         move || shell(witness.0.clone())
@@ -784,12 +854,13 @@ async fn together(served: &Served, held: Held, page: Page, leaving: Leaving) -> 
     }
     match leaving {
         Leaving::Nobody => {}
-        Leaving::TheRequestThatJoined | Leaving::TheRequestThatStartedIt | Leaving::Everybody => {
-            no_such_cell(
-                leaving,
-                "a request that leaves the held render leaves it while it renders",
-            )
-        }
+        Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate
+        | Leaving::TheRequestThatJoined
+        | Leaving::TheRequestThatStartedIt
+        | Leaving::Everybody => no_such_cell(
+            leaving,
+            "a request that holds back its body or leaves does it at a render under way",
+        ),
     }
     let Held {
         mut gate,
@@ -800,17 +871,31 @@ async fn together(served: &Served, held: Held, page: Page, leaving: Leaving) -> 
     let address = served.server.addr();
     let arrived = served.stage.mark();
     served.stage.meet(2);
-    let first = Participant::send(address, PAGE, false);
-    let second = Participant::send(address, PAGE, false);
+    let first = Participant::send(address, PAGE);
+    let second = Participant::send(address, PAGE);
     gate.reached("the render of the work that one of them started")
         .await;
     within("the other request reaching that work", arrived)
         .await
         .expect("the stage keeps the sender until the event");
     gate.open();
-    let first = first.answer();
-    late.open();
-    vec![first, second.answer()]
+    let released = late.open();
+    vec![first.answer(&released), second.answer(&released)]
+}
+
+/// Sends a first request with `first`, and a second with `second` once the
+/// render that the first started reached `gate`; returns both once the
+/// second reached that work.
+async fn at_the_render<A, B>(
+    served: &Served,
+    gate: &mut Gate,
+    first: impl FnOnce() -> A,
+    second: impl FnOnce() -> B,
+) -> (A, B) {
+    let first = first();
+    gate.reached("the render that the first request started")
+        .await;
+    (first, arrive(served, second).await)
 }
 
 /// A second request while the render that a first request started is held.
@@ -831,87 +916,83 @@ async fn beside_a_request(
     } = held;
     drop(generator);
     let address = served.server.addr();
-    let first = Participant::send(
-        address,
-        PAGE,
-        matches!(
-            leaving,
-            Leaving::TheRequestThatStartedIt | Leaving::Everybody
-        ),
-    );
-    gate.reached("the render that the first request started")
-        .await;
-    let arrived = served.stage.mark();
-    let second = Participant::send(
-        address,
-        PAGE,
-        matches!(leaving, Leaving::TheRequestThatJoined | Leaving::Everybody),
-    );
-    within("the second request reaching the generation", arrived)
-        .await
-        .expect("the stage keeps the sender until the event");
+    let whole = || Participant::send(address, PAGE);
+    let stalled = || Stalled::send(address, PAGE);
     match leaving {
         Leaving::Nobody => {
+            let (first, second) = at_the_render(served, &mut gate, whole, whole).await;
             gate.open();
-            let first = first.answer();
-            late.open();
-            vec![first, second.answer()]
+            let released = late.open();
+            vec![first.answer(&released), second.answer(&released)]
+        }
+        Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate => {
+            let (first, second) = at_the_render(served, &mut gate, whole, stalled).await;
+            let second = second.send_the_rest();
+            gate.open();
+            let released = late.open();
+            vec![first.answer(&released), second.answer(&released)]
         }
         Leaving::TheRequestThatJoined => {
-            leave(&served.stage, second).await;
+            let (first, second) = at_the_render(served, &mut gate, whole, stalled).await;
+            second.leave(&served.stage).await;
             gate.open();
-            vec![first.answer()]
+            let released = late.open();
+            vec![first.answer(&released)]
         }
         Leaving::TheRequestThatStartedIt => {
-            leave(&served.stage, first).await;
+            let (first, second) = at_the_render(served, &mut gate, stalled, whole).await;
+            first.leave(&served.stage).await;
             gate.open();
-            late.open();
-            vec![second.answer()]
+            let released = late.open();
+            vec![second.answer(&released)]
         }
         Leaving::Everybody => {
+            let (first, second) = at_the_render(served, &mut gate, stalled, stalled).await;
             // The held render is never let through: a third request gets a
             // page only from a render of its own.
             let given_up = served.stage.giving_up();
-            leave(&served.stage, first).await;
-            leave(&served.stage, second).await;
+            first.leave(&served.stage).await;
+            second.leave(&served.stage).await;
             if let Err(message) =
                 happened("the render that every request left given up", given_up).await
             {
                 return vec![Err(message)];
             }
-            let third = Participant::send(address, PAGE, false);
-            late.open();
-            vec![third.answer()]
+            let third = Participant::send(address, PAGE);
+            let released = late.open();
+            vec![third.answer(&released)]
         }
     }
 }
 
 /// Starts the generation of `start` after a first request published the
-/// page; the returned future ends with it.
+/// page; the returned future ends with it, with the message of the step
+/// that did not end or of the error of `try_generate`.
 fn generation(
     served: &Served,
     generator: StaticRouteGenerator,
     start: Start,
-) -> LocalBoxFuture<'static, ()> {
+) -> LocalBoxFuture<'static, Result<(), String>> {
     match start {
         Start::RegenerationEvent => {
             drop(generator);
             let published = served.stage.published();
             served.stage.trigger();
             Box::pin(async move {
-                within("the publication of the refresh", published)
+                happened("the publication of the refresh", published)
                     .await
-                    .expect("the stage keeps the sender until the event");
+                    .map(|sent| sent.expect("the stage keeps the sender until the event"))
             })
         }
         Start::TryGenerate => {
             let options = served.options.clone();
             let task = ntex::rt::spawn(async move { generator.try_generate(&options).await });
             Box::pin(async move {
-                within("the end of try_generate", task)
-                    .await
+                happened("the end of try_generate", task)
+                    .await?
                     .expect("the task of try_generate ends")
-                    .expect("try_generate generates the page");
+                    .map(drop)
+                    .map_err(|error| format!("try_generate did not generate the page: {error}"))
             })
         }
         Start::AnotherRequest => no_such_cell(start, "a request publishes the page first"),
@@ -920,7 +1001,7 @@ fn generation(
 
 /// The first request, which publishes render 1 of the page.
 fn publish_the_page(served: &Served) {
-    let published = Participant::send(served.server.addr(), PAGE, false).answer();
+    let published = Participant::send(served.server.addr(), PAGE).answer_beside_the_held_renders();
     assert_eq!(
         published,
         Ok((200, 1)),
@@ -938,10 +1019,51 @@ fn remove_the_page(served: &Served, page: Page) {
     }
 }
 
+/// How the request that meets a generation that no request started
+/// reaches it.
+#[derive(Clone, Copy)]
+enum Joining {
+    WithoutABody,
+    /// It holds back its body and sends the rest once it reached the work.
+    SendsItsBodyLate,
+    /// It holds back its body and leaves once it reached the work.
+    Leaves,
+}
+
+/// How the request that meets a generation that no request started reaches
+/// it: it can hold back its body, and leave, where it waits for it.
+fn joining(page: Page, leaving: Leaving) -> Joining {
+    match (leaving, page) {
+        (Leaving::Nobody, _) => Joining::WithoutABody,
+        (Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate, Page::Removed) => {
+            Joining::SendsItsBodyLate
+        }
+        (Leaving::TheRequestThatJoined, Page::Removed) => Joining::Leaves,
+        (
+            Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate
+            | Leaving::TheRequestThatJoined,
+            Page::Stored,
+        ) => no_such_cell(
+            (leaving, page),
+            "the request is answered with the stored page and waits for no generation",
+        ),
+        (Leaving::TheRequestThatStartedIt, _) => {
+            no_such_cell(leaving, "no request started the generation")
+        }
+        (Leaving::Everybody, _) => no_such_cell(
+            leaving,
+            "the request that joined is the only request of the generation",
+        ),
+    }
+}
+
 fn no_request_leaves(start: Start, leaving: Leaving) {
     match leaving {
         Leaving::Nobody => {}
-        Leaving::TheRequestThatJoined | Leaving::TheRequestThatStartedIt | Leaving::Everybody => {
+        Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate
+        | Leaving::TheRequestThatJoined
+        | Leaving::TheRequestThatStartedIt
+        | Leaving::Everybody => {
             no_such_cell((start, leaving), "the fixture holds no request that waits")
         }
     }
@@ -956,7 +1078,7 @@ async fn beside_a_generation(
     page: Page,
     leaving: Leaving,
 ) -> Vec<Answer> {
-    no_request_leaves(start, leaving);
+    let joining = joining(page, leaving);
     let Held {
         mut gate,
         late,
@@ -970,24 +1092,47 @@ async fn beside_a_generation(
     let answer = match page {
         Page::Stored => {
             // The answer is read while the render is held.
-            let answer = Participant::send(address, PAGE, false).answer();
+            let answer = Participant::send(address, PAGE).answer_beside_the_held_renders();
             gate.open();
-            generation.await;
+            if let Err(message) = generation.await {
+                return vec![answer, Err(message)];
+            }
             answer
         }
         Page::Removed => {
-            let arrived = served.stage.mark();
-            let second = Participant::send(address, PAGE, false);
-            within("the request reaching the generation", arrived)
-                .await
-                .expect("the stage keeps the sender until the event");
+            let waiting = joined(served, joining).await;
             gate.open();
-            generation.await;
-            late.open();
-            second.answer()
+            if let Err(message) = generation.await {
+                return vec![Err(message)];
+            }
+            let released = late.open();
+            waiting
+                .unwrap_or_else(|| Participant::send(address, PAGE))
+                .answer(&released)
         }
     };
     vec![answer]
+}
+
+/// A request that reaches the generation of the removed page as `joining`
+/// says and waits for it; `None` when it leaves it then.
+async fn joined(served: &Served, joining: Joining) -> Option<Participant> {
+    let address = served.server.addr();
+    match joining {
+        Joining::WithoutABody => Some(arrive(served, || Participant::send(address, PAGE)).await),
+        Joining::SendsItsBodyLate => Some(
+            arrive(served, || Stalled::send(address, PAGE))
+                .await
+                .send_the_rest(),
+        ),
+        Joining::Leaves => {
+            arrive(served, || Stalled::send(address, PAGE))
+                .await
+                .leave(&served.stage)
+                .await;
+            None
+        }
+    }
 }
 
 /// A regeneration event while the one render slot of the policy is held by
@@ -1006,12 +1151,13 @@ async fn beside_a_queued_refresh(
         late,
         generator,
     } = held;
-    drop((late, generator));
+    let released = late.open();
+    drop(generator);
     let address = served.server.addr();
     let mut other = served.stage.hold_other();
     publish_the_page(served);
     remove_the_page(served, page);
-    let other_request = Participant::send(address, OTHER, false);
+    let other_request = Participant::send(address, OTHER);
     other
         .reached("the render of /other, which holds the slot")
         .await;
@@ -1020,10 +1166,10 @@ async fn beside_a_queued_refresh(
     within("the generation taking the event", taken)
         .await
         .expect("the stage keeps the sender until the event");
-    let met = Participant::send(address, PAGE, false).answer();
+    let met = Participant::send(address, PAGE).answer(&released);
     let refreshed = served.stage.published();
     other.open();
-    let _ = other_request.answer();
+    let _ = other_request.answer(&released);
     if let Err(message) = gate
         .arrived("the render of the refresh, which no request started")
         .await
@@ -1034,7 +1180,7 @@ async fn beside_a_queued_refresh(
     within("the publication of the refresh", refreshed)
         .await
         .expect("the stage keeps the sender until the event");
-    vec![met, Participant::send(address, PAGE, false).answer()]
+    vec![met, Participant::send(address, PAGE).answer(&released)]
 }
 
 /// Fails the leaf for an ending whose render does not wait for the
@@ -1052,6 +1198,26 @@ fn publishes(ending: Ending) {
     }
 }
 
+/// Sends a first request with `first`, lets the render that it started
+/// return to its publication, and sends a second with `second`; returns
+/// both once the second reached that work.
+async fn at_the_publication<A, B>(
+    served: &Served,
+    mut gate: Gate,
+    first: impl FnOnce() -> A,
+    second: impl FnOnce() -> B,
+) -> (A, B) {
+    let first = first();
+    gate.reached("the render that the first request started")
+        .await;
+    let returned = served.stage.returning();
+    gate.open();
+    within("the render returning to its publication", returned)
+        .await
+        .expect("the stage keeps the sender until the event");
+    (first, arrive(served, second).await)
+}
+
 /// A second request once the render that a first request started returned
 /// and its publication waits for the publication lock.
 async fn while_a_request_publishes(
@@ -1067,58 +1233,47 @@ async fn while_a_request_publishes(
         Page::Removed => no_such_cell(page, "no page is stored before the first request"),
     }
     let Held {
-        mut gate,
+        gate,
         late,
         generator,
     } = held;
     drop(generator);
     let address = served.server.addr();
+    let whole = || Participant::send(address, PAGE);
+    let stalled = || Stalled::send(address, PAGE);
     let lock = hold_the_publication(&served.root);
-    let first = Participant::send(
-        address,
-        PAGE,
-        matches!(
-            leaving,
-            Leaving::TheRequestThatStartedIt | Leaving::Everybody
-        ),
-    );
-    gate.reached("the render that the first request started")
-        .await;
-    let returned = served.stage.returning();
-    gate.open();
-    within("the render returning to its publication", returned)
-        .await
-        .expect("the stage keeps the sender until the event");
-    let arrived = served.stage.mark();
-    let second = Participant::send(
-        address,
-        PAGE,
-        matches!(leaving, Leaving::TheRequestThatJoined | Leaving::Everybody),
-    );
-    within("the second request reaching the generation", arrived)
-        .await
-        .expect("the stage keeps the sender until the event");
     match leaving {
         Leaving::Nobody => {
+            let (first, second) = at_the_publication(served, gate, whole, whole).await;
             drop(lock);
-            let first = first.answer();
-            late.open();
-            vec![first, second.answer()]
+            let released = late.open();
+            vec![first.answer(&released), second.answer(&released)]
+        }
+        Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate => {
+            let (first, second) = at_the_publication(served, gate, whole, stalled).await;
+            let second = second.send_the_rest();
+            drop(lock);
+            let released = late.open();
+            vec![first.answer(&released), second.answer(&released)]
         }
         Leaving::TheRequestThatJoined => {
-            leave(&served.stage, second).await;
+            let (first, second) = at_the_publication(served, gate, whole, stalled).await;
+            second.leave(&served.stage).await;
             drop(lock);
-            vec![first.answer()]
+            let released = late.open();
+            vec![first.answer(&released)]
         }
         Leaving::TheRequestThatStartedIt => {
-            leave(&served.stage, first).await;
+            let (first, second) = at_the_publication(served, gate, stalled, whole).await;
+            first.leave(&served.stage).await;
             drop(lock);
-            late.open();
-            vec![second.answer()]
+            let released = late.open();
+            vec![second.answer(&released)]
         }
         Leaving::Everybody => {
-            leave(&served.stage, first).await;
-            leave(&served.stage, second).await;
+            let (first, second) = at_the_publication(served, gate, stalled, stalled).await;
+            first.leave(&served.stage).await;
+            second.leave(&served.stage).await;
             // The work ends once it published and drops the app function of
             // its renders; a request that read the page before then could
             // miss it and render it again after the work ended.
@@ -1127,9 +1282,9 @@ async fn while_a_request_publishes(
             within("the end of the work that every request left", ended)
                 .await
                 .expect("the stage keeps the sender until the event");
-            let third = Participant::send(address, PAGE, false);
-            late.open();
-            vec![third.answer()]
+            let third = Participant::send(address, PAGE);
+            let released = late.open();
+            vec![third.answer(&released)]
         }
     }
 }
@@ -1146,7 +1301,7 @@ async fn while_a_generation_publishes(
     ending: Ending,
 ) -> Vec<Answer> {
     publishes(ending);
-    no_request_leaves(start, leaving);
+    let joining = joining(page, leaving);
     let Held {
         mut gate,
         late,
@@ -1166,21 +1321,23 @@ async fn while_a_generation_publishes(
     let answer = match page {
         Page::Stored => {
             // The answer is read while the publication waits.
-            let answer = Participant::send(address, PAGE, false).answer();
+            let answer = Participant::send(address, PAGE).answer_beside_the_held_renders();
             drop(lock);
-            generation.await;
+            if let Err(message) = generation.await {
+                return vec![answer, Err(message)];
+            }
             answer
         }
         Page::Removed => {
-            let arrived = served.stage.mark();
-            let second = Participant::send(address, PAGE, false);
-            within("the request reaching the generation", arrived)
-                .await
-                .expect("the stage keeps the sender until the event");
+            let waiting = joined(served, joining).await;
             drop(lock);
-            generation.await;
-            late.open();
-            second.answer()
+            if let Err(message) = generation.await {
+                return vec![Err(message)];
+            }
+            let released = late.open();
+            waiting
+                .unwrap_or_else(|| Participant::send(address, PAGE))
+                .answer(&released)
         }
     };
     vec![answer]
@@ -1193,10 +1350,16 @@ fn after_a_request(held: Held, served: &Served, page: Page, leaving: Leaving) ->
         Page::Removed => no_such_cell(page, "no page is stored before the first request"),
     }
     no_request_leaves(Start::AnotherRequest, leaving);
-    drop(held);
+    let Held {
+        gate,
+        late,
+        generator,
+    } = held;
+    drop((gate, generator));
+    let released = late.open();
     let address = served.server.addr();
-    let first = Participant::send(address, PAGE, false).answer();
-    vec![first, Participant::send(address, PAGE, false).answer()]
+    let first = Participant::send(address, PAGE).answer(&released);
+    vec![first, Participant::send(address, PAGE).answer(&released)]
 }
 
 /// A request once the generation that a regeneration event or
@@ -1214,11 +1377,14 @@ async fn after_a_generation(
         late,
         generator,
     } = held;
-    drop((gate, late));
+    drop(gate);
+    let released = late.open();
     publish_the_page(served);
     remove_the_page(served, page);
-    generation(served, generator, start).await;
-    vec![Participant::send(served.server.addr(), PAGE, false).answer()]
+    if let Err(message) = generation(served, generator, start).await {
+        return vec![Err(message)];
+    }
+    vec![Participant::send(served.server.addr(), PAGE).answer(&released)]
 }
 
 async fn scenario(
@@ -1320,10 +1486,17 @@ lets_expect! {
             }
         }
 
+        when the_request_that_joined_sends_its_body_once_it_waits {
+            let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+            to answers_it_with_the_page_of_that_render {
+                equal(Met { answers: vec![Ok((200, 1)), Ok((200, 1))], renders: 1, watched: Some(Watched::Answered) })
+            }
+        }
+
         when the_request_that_joined_leaves_before_the_render_ends {
             let leaving = Leaving::TheRequestThatJoined;
             to answers_the_request_that_started_it_with_the_page_of_that_render {
-                equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::LeavesWhileItWaits) })
+                equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::EndsWith400AfterPending) })
             }
         }
 
@@ -1337,7 +1510,7 @@ lets_expect! {
         when every_request_leaves_before_the_render_ends {
             let leaving = Leaving::Everybody;
             to gives_the_render_up_and_answers_the_next_request_with_a_render_of_its_own {
-                equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::LeavesWhileItWaits) })
+                equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::EndsWith400AfterPending) })
             }
         }
 
@@ -1345,7 +1518,8 @@ lets_expect! {
         // that render publishes it at its end.
 
         when a_regeneration_event_started_it {
-            // No request started it, so none leaves it; how it ends is the
+            // No request started it, so only a request that waits for it can
+            // leave it: one that found no stored page. How it ends is the
             // same for every caller as above.
             let start = Start::RegenerationEvent;
             to is_answered_with_the_stored_page_while_the_refresh_goes_on {
@@ -1356,6 +1530,20 @@ lets_expect! {
                 let page = Page::Removed;
                 to is_answered_with_the_page_of_that_refresh {
                     equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Waits) })
+                }
+
+                when the_request_sends_its_body_once_it_waits {
+                    let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+                    to is_answered_with_the_page_of_that_refresh {
+                        equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Answered) })
+                    }
+                }
+
+                when the_request_leaves_before_the_generation_ends {
+                    let leaving = Leaving::TheRequestThatJoined;
+                    to goes_on_and_publishes_the_page_for_the_next_request {
+                        equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::EndsWith400AfterPending) })
+                    }
                 }
             }
         }
@@ -1371,6 +1559,20 @@ lets_expect! {
                 let page = Page::Removed;
                 to is_answered_with_the_page_of_that_render {
                     equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Waits) })
+                }
+
+                when the_request_sends_its_body_once_it_waits {
+                    let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+                    to is_answered_with_the_page_of_that_render {
+                        equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Answered) })
+                    }
+                }
+
+                when the_request_leaves_before_the_generation_ends {
+                    let leaving = Leaving::TheRequestThatJoined;
+                    to goes_on_and_publishes_the_page_for_the_next_request {
+                        equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::EndsWith400AfterPending) })
+                    }
                 }
             }
         }
@@ -1421,10 +1623,17 @@ lets_expect! {
                 }
             }
 
+            when the_request_that_joined_sends_its_body_once_it_waits {
+                let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+                to answers_it_with_the_published_page {
+                    equal(Met { answers: vec![Ok((200, 1)), Ok((200, 1))], renders: 1, watched: Some(Watched::Answered) })
+                }
+            }
+
             when the_request_that_joined_leaves_before_the_publication_ends {
                 let leaving = Leaving::TheRequestThatJoined;
                 to answers_the_request_that_started_it_with_the_published_page {
-                    equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::LeavesWhileItWaits) })
+                    equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::EndsWith400AfterPending) })
                 }
             }
 
@@ -1438,7 +1647,7 @@ lets_expect! {
             when every_request_leaves_before_the_publication_ends {
                 let leaving = Leaving::Everybody;
                 to publishes_the_page_for_the_next_request {
-                    equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::LeavesWhileItWaits) })
+                    equal(Met { answers: vec![Ok((200, 1))], renders: 1, watched: Some(Watched::EndsWith400AfterPending) })
                 }
             }
 
@@ -1453,6 +1662,20 @@ lets_expect! {
                     to is_answered_with_the_page_of_that_refresh {
                         equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Waits) })
                     }
+
+                    when the_request_sends_its_body_once_it_waits {
+                        let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+                        to is_answered_with_the_page_of_that_refresh {
+                            equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Answered) })
+                        }
+                    }
+
+                    when the_request_leaves_before_the_generation_ends {
+                        let leaving = Leaving::TheRequestThatJoined;
+                        to goes_on_and_publishes_the_page_for_the_next_request {
+                            equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::EndsWith400AfterPending) })
+                        }
+                    }
                 }
             }
 
@@ -1466,6 +1689,20 @@ lets_expect! {
                     let page = Page::Removed;
                     to is_answered_with_the_page_of_that_render {
                         equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Waits) })
+                    }
+
+                    when the_request_sends_its_body_once_it_waits {
+                        let leaving = Leaving::NobodyWhileTheRequestThatJoinedSendsItsBodyLate;
+                        to is_answered_with_the_page_of_that_render {
+                            equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::Answered) })
+                        }
+                    }
+
+                    when the_request_leaves_before_the_generation_ends {
+                        let leaving = Leaving::TheRequestThatJoined;
+                        to goes_on_and_publishes_the_page_for_the_next_request {
+                            equal(Met { answers: vec![Ok((200, 2))], renders: 2, watched: Some(Watched::EndsWith400AfterPending) })
+                        }
                     }
                 }
             }

@@ -1,0 +1,16 @@
+about = "a request for a static page that declares a body is refused with 400 at a cache miss instead of joining the work of that page"
+spec = "tests/static_concurrency.rs"
+target = "static_concurrency"
+fails = [
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_the_request_that_joined_sends_its_body_once_it_waits::to_answers_it_with_the_page_of_that_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_the_request_that_joined_sends_its_body_once_it_waits::to_answers_it_with_the_published_page",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_a_regeneration_event_started_it::when_the_stored_page_was_removed::when_the_request_sends_its_body_once_it_waits::to_is_answered_with_the_page_of_that_refresh",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_try_generate_started_it::when_the_stored_page_was_removed::when_the_request_sends_its_body_once_it_waits::to_is_answered_with_the_page_of_that_render",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_a_regeneration_event_started_it::when_the_stored_page_was_removed::when_the_request_sends_its_body_once_it_waits::to_is_answered_with_the_page_of_that_refresh",
+    "expect_the_requests_for_a_static_page_that_arrive_while_its_generation_is_under_way::when_it_arrives_while_the_render_is_published::when_try_generate_started_it::when_the_stored_page_was_removed::when_the_request_sends_its_body_once_it_waits::to_is_answered_with_the_page_of_that_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Absent | Stored::Damaged(_) => {\n                    if req.headers().contains_key(ntex::http::header::CONTENT_LENGTH) {\n                        return Reply::refused(Refusal::BodyFailed, None);\n                    }\n"
