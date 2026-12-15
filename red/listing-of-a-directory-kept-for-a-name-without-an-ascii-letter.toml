@@ -1,0 +1,40 @@
+about = "a lookup of a name without an ASCII letter keeps the listing of its directory, which no later lookup of that name can take its name from"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_name_has_no_ascii_letter::to_is_the_name_of_the_file_from_a_listing_at_each_lookup",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_directory_holds_a_name_without_an_ascii_letter_beside_one_with_a_letter::when_the_name_without_an_ascii_letter_is_looked_up_first::to_keeps_the_listing_of_the_lookup_of_the_name_with_a_letter",
+    "platform::entry_name_specs::expect_two_lookups_of_one_name_at_once::when_the_name_has_no_ascii_letter::to_lists_the_directory_for_each_without_a_wait",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+        let kept = listings
+            .zip(swap_ascii_case(name))
+            .and_then(|(listings, swapped)| Some((listings, listings.of(dir)?, swapped)));
+'''
+replace = '''
+        let kept = listings
+            .zip(swap_ascii_case(name))
+            .and_then(|(listings, swapped)| Some((listings, listings.of(dir)?, swapped)));
+        let unlettered = listings
+            .filter(|_| swap_ascii_case(name).is_none())
+            .and_then(|listings| Some((listings, listings.of(dir)?)));
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            let (identity, plan) = look_up(dir, name, kept.as_ref())?;
+'''
+replace = '''
+            let (identity, plan) = match &unlettered {
+                Some((listings, cell)) => {
+                    let held = hold(cell, dir)?;
+                    let identity = capability_identity(&dir.symlink_metadata(name).ok()?);
+                    (identity, Plan::Keep(Keeping::start(held, &listings.room)))
+                }
+                None => look_up(dir, name, kept.as_ref())?,
+            };
+'''

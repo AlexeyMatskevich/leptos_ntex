@@ -86,7 +86,10 @@ mod imp {
             fs::{DirEntryExt, MetadataExt},
         },
         path::Path,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex, MutexGuard,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     /// Whether this target implements the storage of a static route policy.
@@ -350,22 +353,310 @@ mod imp {
 
     pub(crate) use listed::ListedName;
 
-    /// The last listing of each directory that [`stored_entry_name`] read
-    /// through this value.
-    #[derive(Default)]
-    pub(crate) struct Listings(Mutex<HashMap<DirIdentity, Arc<Mutex<Option<Names>>>>>);
+    /// What [`stored_entry_name`] keeps of the listings that it read through
+    /// this value, within one room in bytes for all their names.
+    pub(crate) struct Listings {
+        cells: Mutex<HashMap<DirIdentity, Arc<Mutex<Kept>>>>,
+        /// The bytes that kept names may still take.
+        room: Arc<AtomicUsize>,
+    }
 
-    /// The names of the entries of one listing, by their inode.
-    type Names = HashMap<u64, Vec<ListedName>>;
+    /// The room of [`Listings::default`]: about 200 000 names of 32 bytes, a
+    /// bound on what one call keeps whatever the size of its directories.
+    const KEPT_NAMES_ROOM: usize = 32 << 20;
+
+    /// An estimate of what a kept name takes besides its bytes on a 64-bit
+    /// target: its `OsString`, its table slot and its share of a `Vec`.
+    pub(super) const KEPT_NAME_ALLOWANCE: usize = 128;
+
+    impl Default for Listings {
+        fn default() -> Self {
+            Self::with_room(KEPT_NAMES_ROOM)
+        }
+    }
 
     impl Listings {
-        /// The cell of the last listing of `dir`.
-        fn of(&self, dir: &Dir) -> Option<Arc<Mutex<Option<Names>>>> {
+        /// A value whose kept names take at most `bytes`.
+        pub(crate) fn with_room(bytes: usize) -> Self {
+            Self {
+                cells: Mutex::default(),
+                room: Arc::new(AtomicUsize::new(bytes)),
+            }
+        }
+
+        /// The cell of what this value keeps of `dir`.
+        fn of(&self, dir: &Dir) -> Option<Arc<Mutex<Kept>>> {
             let identity = dir_identity(dir, Path::new("")).ok()?;
             Some(Arc::clone(
-                self.0.lock().or_poisoned().entry(identity).or_default(),
+                self.cells.lock().or_poisoned().entry(identity).or_default(),
             ))
         }
+    }
+
+    #[cfg(test)]
+    impl Listings {
+        /// What this value keeps of the listing of `dir`.
+        pub(crate) fn kept(&self, dir: &Dir) -> KeptState {
+            let identity = dir_identity(dir, Path::new("")).unwrap();
+            let cell = self.cells.lock().or_poisoned().get(&identity).cloned();
+            let Some(cell) = cell else {
+                return KeptState::Nothing;
+            };
+            match &*cell.lock().or_poisoned() {
+                Kept::Nothing => KeptState::Nothing,
+                Kept::Names(kept) => KeptState::Names(kept.0.value.values().map(Vec::len).sum()),
+                Kept::Refused => KeptState::Refused,
+            }
+        }
+    }
+
+    /// What a [`Listings`] keeps of a directory.
+    #[cfg(test)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum KeptState {
+        Nothing,
+        Names(usize),
+        Refused,
+    }
+
+    /// What a [`Listings`] keeps of the listing of one directory.
+    #[derive(Default)]
+    enum Kept {
+        #[default]
+        Nothing,
+        Names(KeptNames),
+        /// No listing is kept: the directory folds case, or its names did
+        /// not fit.
+        Refused,
+    }
+
+    /// Bytes taken of a room until this drops.
+    struct Taken {
+        bytes: usize,
+        room: Arc<AtomicUsize>,
+    }
+
+    impl Taken {
+        fn take(&mut self, size: usize) -> bool {
+            let mut left = self.room.load(Ordering::Relaxed);
+            loop {
+                let Some(rest) = left.checked_sub(size) else {
+                    return false;
+                };
+                match self.room.compare_exchange_weak(
+                    left,
+                    rest,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(now) => left = now,
+                }
+            }
+            self.bytes += size;
+            true
+        }
+    }
+
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            self.room.fetch_add(self.bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// A value and the bytes it took of a room.
+    pub(super) struct Roomed<T> {
+        // Fields drop in the order of their declaration: the value before
+        // the room gets its bytes back.
+        value: T,
+        taken: Taken,
+    }
+
+    impl<T> Roomed<T> {
+        pub(super) fn new(value: T, room: &Arc<AtomicUsize>) -> Self {
+            Self {
+                value,
+                taken: Taken {
+                    bytes: 0,
+                    room: Arc::clone(room),
+                },
+            }
+        }
+
+        pub(super) fn take(&mut self, size: usize) -> bool {
+            self.taken.take(size)
+        }
+    }
+
+    /// The names of one listing by inode.
+    struct KeptNames(Roomed<HashMap<u64, Vec<ListedName>>>);
+
+    impl KeptNames {
+        fn new(room: &Arc<AtomicUsize>) -> Self {
+            Self(Roomed::new(HashMap::new(), room))
+        }
+
+        /// Keeps `name` when the room has its size left; `false` otherwise.
+        fn push(&mut self, inode: u64, name: ListedName) -> bool {
+            let size = name.as_os_str().len().saturating_add(KEPT_NAME_ALLOWANCE);
+            if !self.0.take(size) {
+                return false;
+            }
+            self.0.value.entry(inode).or_default().push(name);
+            true
+        }
+
+        fn named(&self, inode: u64, name: &OsStr) -> Option<&ListedName> {
+            let names = self.0.value.get(&inode)?;
+            names.iter().find(|listed| listed.as_os_str() == name)
+        }
+    }
+
+    /// A listing being kept, and the lock of its cell.
+    struct Keeping<'a> {
+        cell: MutexGuard<'a, Kept>,
+        names: KeptNames,
+    }
+
+    impl<'a> Keeping<'a> {
+        fn start(mut cell: MutexGuard<'a, Kept>, room: &Arc<AtomicUsize>) -> Self {
+            // The former listing gives its room back before the next one
+            // takes any.
+            *cell = Kept::Nothing;
+            Self {
+                cell,
+                names: KeptNames::new(room),
+            }
+        }
+
+        fn push(mut self, inode: u64, name: ListedName) -> Option<Self> {
+            if self.names.push(inode, name) {
+                return Some(self);
+            }
+            *self.cell = Kept::Refused;
+            None
+        }
+
+        fn finish(self) {
+            let Self { mut cell, names } = self;
+            *cell = Kept::Names(names);
+        }
+    }
+
+    /// What one lookup of [`stored_entry_name`] does with the kept listing.
+    enum Plan<'a> {
+        /// The kept listing gives this name.
+        Hit(ListedName),
+        /// The listing is kept, the cell locked through it.
+        Keep(Keeping<'a>),
+        /// Not kept; may refuse the cell after the listing.
+        Probe,
+        /// The listing is not kept.
+        Pass,
+    }
+
+    /// The lock of `cell`, which keeps the listing of `_dir`.
+    fn hold<'a>(cell: &'a Mutex<Kept>, _dir: &Dir) -> Option<MutexGuard<'a, Kept>> {
+        #[cfg(test)]
+        if matches!(cell.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            && let Some(object) = _dir
+                .dir_metadata()
+                .ok()
+                .as_ref()
+                .and_then(capability_object)
+        {
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::ListingAwaited,
+                crate::checkpoint::Key::Object(object),
+            )
+            .ok()?;
+        }
+        Some(cell.lock().or_poisoned())
+    }
+
+    type KeptCell<'a> = (&'a Listings, Arc<Mutex<Kept>>, OppositeSpelling);
+
+    /// Looks `name` up once the cell is locked.
+    fn look_up<'a>(
+        dir: &Dir,
+        name: &OsStr,
+        kept: Option<&'a KeptCell<'_>>,
+    ) -> Option<(EntryIdentity, Plan<'a>)> {
+        let lookup = || {
+            dir.symlink_metadata(name)
+                .ok()
+                .map(|metadata| capability_identity(&metadata))
+        };
+        let Some((listings, cell, swapped)) = kept else {
+            return Some((lookup()?, Plan::Pass));
+        };
+        let held = hold(cell, dir)?;
+        if matches!(*held, Kept::Refused) {
+            drop(held);
+            return Some((lookup()?, Plan::Pass));
+        }
+        let identity = lookup()?;
+        let opposite = opposite_case(name, swapped, &identity, |name| {
+            dir.symlink_metadata(name)
+                .map(|metadata| capability_identity(&metadata))
+        });
+        let plan = match opposite {
+            OppositeCase::OtherOrNone => {
+                let (_, inode) = identity;
+                if let Kept::Names(kept) = &*held
+                    && let Some(remembered) = kept.named(inode, name)
+                {
+                    return Some((identity, Plan::Hit(remembered.clone())));
+                }
+                Plan::Keep(Keeping::start(held, &listings.room))
+            }
+            OppositeCase::SameEntry => Plan::Probe,
+            OppositeCase::Unknown => Plan::Pass,
+        };
+        Some((identity, plan))
+    }
+
+    /// The candidates of `identity` in `dir`.
+    fn list(
+        dir: &Dir,
+        identity: EntryIdentity,
+        mut keeping: Option<Keeping<'_>>,
+    ) -> Option<Vec<ListedName>> {
+        #[cfg(test)]
+        if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::EntryLookedUp,
+                crate::checkpoint::Key::Object(object),
+            )
+            .ok()?;
+            crate::checkpoint::observed(
+                crate::checkpoint::Observed::DirectoryListed,
+                crate::checkpoint::Key::Object(object),
+            );
+        }
+        let (_, inode) = identity;
+        let mut candidates = Vec::new();
+        for entry in dir.entries().ok()?.flatten() {
+            let entry_inode = entry.ino();
+            if entry_inode != inode && keeping.is_none() {
+                continue;
+            }
+            let entry = ListedName::of(&entry);
+            if entry_inode == inode
+                && dir
+                    .symlink_metadata(entry.as_os_str())
+                    .is_ok_and(|listed| capability_identity(&listed) == identity)
+            {
+                candidates.push(entry.clone());
+            }
+            // A listing that does not fit gives its room back, and the
+            // listing goes on for the candidates.
+            keeping = keeping.and_then(|keeping| keeping.push(entry_inode, entry));
+        }
+        if let Some(keeping) = keeping {
+            keeping.finish();
+        }
+        Some(candidates)
     }
 
     /// The name of the entry `name` of `dir`, without following a symlink,
@@ -373,10 +664,14 @@ mod imp {
     /// identity of the metadata of `name`: of several such entries, the one
     /// that is `name`, otherwise the only one whose `fold` is `fold(name)`.
     ///
-    /// With `listings`, the name is `name`, without a listing, when the last
-    /// listing of `dir` there gives the inode of `name` under `name` and
-    /// [`opposite_case`] of `name` is `OtherOrNone`; otherwise a new listing
-    /// replaces it.
+    /// With `listings`, the name is `name`, without a listing, when the
+    /// listing of `dir` kept there gives the inode of `name` under `name`
+    /// and [`opposite_case`] of `name`, which needs an ASCII letter, is
+    /// `OtherOrNone`. Otherwise, when it is `OtherOrNone`, the listing
+    /// replaces the kept one if its names fit the room of `listings`. A
+    /// listing that did not fit, or that lacks `name` or its opposite case
+    /// when that is `SameEntry` and nothing is kept, ends the keeping of
+    /// listings of `dir`.
     ///
     /// `None` when the metadata of `name` or the listing of `dir` does not
     /// read, when after each of two lookups of `name` the listing shows no
@@ -388,74 +683,33 @@ mod imp {
         fold: impl Fn(&OsStr) -> OsString,
         listings: Option<&Listings>,
     ) -> Option<ListedName> {
-        let cell = listings.and_then(|listings| listings.of(dir));
-        #[cfg(test)]
-        if let Some(cell) = &cell
-            && matches!(cell.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-            && let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object)
-        {
-            crate::checkpoint::blocking(
-                crate::checkpoint::BlockingStep::ListingAwaited,
-                crate::checkpoint::Key::Object(object),
-            )
-            .ok()?;
-        }
-        // Held through the listing, so that the keys that start together
-        // read the directory once.
-        let mut last = cell.as_ref().map(|cell| cell.lock().or_poisoned());
-        let has = |candidate: &ListedName, identity| {
-            dir.symlink_metadata(candidate.as_os_str())
-                .is_ok_and(|listed| capability_identity(&listed) == identity)
-        };
+        // Without an ASCII letter in `name`, no lookup tells whether `dir`
+        // folds case, so no kept listing can give the name.
+        let kept = listings
+            .zip(swap_ascii_case(name))
+            .and_then(|(listings, swapped)| Some((listings, listings.of(dir)?, swapped)));
         // A concurrent replacement between the lookup and the listing yields
         // a new identity; the second attempt observes the replaced entry.
         for _ in 0..2 {
-            let metadata = dir.symlink_metadata(name).ok()?;
-            let identity = capability_identity(&metadata);
-            let (_, inode) = identity;
-            let remembered = last
-                .as_deref()
-                .and_then(Option::as_ref)
-                .and_then(|names| names.get(&inode))
-                .and_then(|names| names.iter().find(|listed| listed.as_os_str() == name));
-            if let Some(remembered) = remembered
-                && let Some(swapped) = swap_ascii_case(name)
-                && opposite_case(name, &swapped, &identity, |name| {
-                    dir.symlink_metadata(name)
-                        .map(|metadata| capability_identity(&metadata))
-                }) == OppositeCase::OtherOrNone
+            let (identity, plan) = look_up(dir, name, kept.as_ref())?;
+            let (keeping, probe) = match plan {
+                Plan::Hit(remembered) => return Some(remembered),
+                Plan::Keep(keeping) => (Some(keeping), false),
+                Plan::Probe => (None, true),
+                Plan::Pass => (None, false),
+            };
+            let candidates = list(dir, identity, keeping)?;
+            if probe
+                && let Some((_, cell, swapped)) = &kept
+                && !(candidates.iter().any(|listed| listed.as_os_str() == name)
+                    && candidates
+                        .iter()
+                        .any(|listed| listed.as_os_str() == swapped.0))
             {
-                return Some(remembered.clone());
-            }
-            #[cfg(test)]
-            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
-                crate::checkpoint::blocking(
-                    crate::checkpoint::BlockingStep::EntryLookedUp,
-                    crate::checkpoint::Key::Object(object),
-                )
-                .ok()?;
-                crate::checkpoint::observed(
-                    crate::checkpoint::Observed::DirectoryListed,
-                    crate::checkpoint::Key::Object(object),
-                );
-            }
-            let mut listed = Names::new();
-            let mut candidates = Vec::new();
-            for entry in dir.entries().ok()?.flatten() {
-                let entry_inode = entry.ino();
-                if entry_inode != inode && last.is_none() {
-                    continue;
+                let mut kept = hold(cell, dir)?;
+                if matches!(*kept, Kept::Nothing) {
+                    *kept = Kept::Refused;
                 }
-                let entry = ListedName::of(&entry);
-                if entry_inode == inode && has(&entry, identity) {
-                    candidates.push(entry.clone());
-                }
-                if last.is_some() {
-                    listed.entry(entry_inode).or_default().push(entry);
-                }
-            }
-            if let Some(last) = last.as_deref_mut() {
-                *last = Some(listed);
             }
             if !candidates.is_empty() {
                 return select(candidates, name, &fold);

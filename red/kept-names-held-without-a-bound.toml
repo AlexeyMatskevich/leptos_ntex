@@ -1,0 +1,19 @@
+about = "the names of a kept listing take no room of the listings of a call, so a call keeps listings whose names exceed the room"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_room_is_one_byte_short_of_the_names_of_the_directory::to_keeps_no_listing_of_the_directory_from_then_on",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_two_directories_share_the_room::when_the_room_is_one_byte_short_of_their_names::to_keeps_the_listing_of_the_first_only",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_two_directories_share_the_room::when_the_room_holds_the_names_of_the_second_only::to_keeps_the_listing_of_the_second_whole",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                let Some(rest) = left.checked_sub(size) else {
+                    return false;
+                };
+'''
+replace = '''
+                let rest = left.saturating_sub(size);
+'''

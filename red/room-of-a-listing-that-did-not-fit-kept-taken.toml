@@ -1,0 +1,18 @@
+about = "a listing whose names did not fit keeps the room that its names took, so a later directory that fits the room is refused"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_two_directories_share_the_room::when_the_room_holds_the_names_of_the_second_only::to_keeps_the_listing_of_the_second_whole",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            *self.cell = Kept::Refused;
+            None
+'''
+replace = '''
+            *self.cell = Kept::Refused;
+            std::mem::forget(self.names);
+            None
+'''

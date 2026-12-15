@@ -53,6 +53,8 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ),
     ("src/platform.rs", "fn object_of"),
     ("src/platform.rs", "fn object_of"),
+    ("src/platform.rs", "impl Listings"),
+    ("src/platform.rs", "enum KeptState"),
     (
         "src/representation.rs",
         "impl std::ops::Deref for Representation",
@@ -91,7 +93,7 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ("src/files.rs", "if let Err"),
     ("src/fs_boundary.rs", "fn key"),
     ("src/fs_boundary.rs", "if let Some"),
-    ("src/platform.rs", "if let Some"),
+    ("src/platform.rs", "if matches!"),
     ("src/platform.rs", "if let Some"),
     ("src/static_routes.rs", "let object"),
     ("src/static_routes.rs", "if let Some"),

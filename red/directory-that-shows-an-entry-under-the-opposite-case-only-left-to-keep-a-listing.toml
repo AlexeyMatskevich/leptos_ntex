@@ -1,0 +1,20 @@
+about = "a directory whose listing shows the entry that a lookup found under the opposite ASCII case of the name but not under the name is not refused, so later lookups in a directory that folds case look for a kept listing"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::when_the_name_looked_up_is_removed_before_the_listing::to_keeps_no_listing_of_the_directory_from_then_on",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                && !(candidates.iter().any(|listed| listed.as_os_str() == name)
+                    && candidates
+                        .iter()
+                        .any(|listed| listed.as_os_str() == swapped.0))
+'''
+replace = '''
+                && !candidates
+                    .iter()
+                    .any(|listed| listed.as_os_str() == swapped.0)
+'''

@@ -29,10 +29,7 @@ replace = '''
 [[edit]]
 file = "src/platform.rs"
 find = '''
-            let metadata = dir.symlink_metadata(name).ok()?;
-            let identity = capability_identity(&metadata);
-            let (_, inode) = identity;
-            let remembered = last
+            let (identity, plan) = look_up(dir, name, kept.as_ref())?;
 '''
 replace = '''
             #[cfg(test)]
@@ -47,34 +44,27 @@ replace = '''
                     crate::checkpoint::Key::Object(object),
                 );
             }
-            let listed_first = dir.entries().ok()?;
-            let metadata = dir.symlink_metadata(name).ok()?;
-            let identity = capability_identity(&metadata);
-            let (_, inode) = identity;
-            let remembered = last
+            dir.entries().ok()?;
+            let (identity, plan) = look_up(dir, name, kept.as_ref())?;
 '''
 
 [[edit]]
 file = "src/platform.rs"
 find = '''
-            #[cfg(test)]
-            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
-                crate::checkpoint::blocking(
-                    crate::checkpoint::BlockingStep::EntryLookedUp,
-                    crate::checkpoint::Key::Object(object),
-                )
-                .ok()?;
-                crate::checkpoint::observed(
-                    crate::checkpoint::Observed::DirectoryListed,
-                    crate::checkpoint::Key::Object(object),
-                );
-            }
-            let mut listed = Names::new();
-            let mut candidates = Vec::new();
-            for entry in dir.entries().ok()?.flatten() {
+        #[cfg(test)]
+        if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::EntryLookedUp,
+                crate::checkpoint::Key::Object(object),
+            )
+            .ok()?;
+            crate::checkpoint::observed(
+                crate::checkpoint::Observed::DirectoryListed,
+                crate::checkpoint::Key::Object(object),
+            );
+        }
+        let (_, inode) = identity;
 '''
 replace = '''
-            let mut listed = Names::new();
-            let mut candidates = Vec::new();
-            for entry in listed_first.flatten() {
+        let (_, inode) = identity;
 '''

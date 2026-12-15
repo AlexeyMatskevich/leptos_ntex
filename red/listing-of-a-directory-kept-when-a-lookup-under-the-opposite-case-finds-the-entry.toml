@@ -1,0 +1,18 @@
+about = "a lookup that finds the entry under the opposite ASCII case of its name too keeps the listing of the directory, which no later lookup can take the name from"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::to_is_the_name_looked_up_from_a_listing_at_each_lookup_that_none_keeps",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::when_the_second_name_is_removed_before_the_listing::to_keeps_no_listing_of_the_directory_from_then_on",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::when_the_name_looked_up_is_removed_before_the_listing::to_keeps_no_listing_of_the_directory_from_then_on",
+    "platform::entry_name_specs::expect_two_lookups_of_one_name_at_once::when_the_entry_has_a_second_name_under_the_opposite_case::to_lists_the_directory_for_each_without_a_wait",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            OppositeCase::SameEntry => Plan::Probe,
+'''
+replace = '''
+            OppositeCase::SameEntry => Plan::Keep(Keeping::start(held, &listings.room)),
+'''

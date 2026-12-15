@@ -13,12 +13,11 @@ fails = [
 [[edit]]
 file = "src/platform.rs"
 find = '''
-            if let Some(last) = last.as_deref_mut() {
-                *last = Some(listed);
-            }
+                Plan::Keep(Keeping::start(held, &listings.room))
 '''
 replace = '''
-            if let Some(last @ None) = last.as_deref_mut() {
-                *last = Some(listed);
-            }
+                if matches!(*held, Kept::Names(_)) {
+                    return Some((identity, Plan::Pass));
+                }
+                Plan::Keep(Keeping::start(held, &listings.room))
 '''

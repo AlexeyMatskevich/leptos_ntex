@@ -9,47 +9,34 @@ fails = [
 [[edit]]
 file = "src/platform.rs"
 find = '''
-            {
-                return Some(remembered.clone());
-            }
+            let (keeping, probe) = match plan {
 '''
 replace = '''
-            {
-                return Some(remembered.clone());
-            }
-            let held = last.is_some();
-            drop(last.take());
+            let relisted = matches!(plan, Plan::Keep(_));
+            let (keeping, probe) = match plan {
 '''
 
 [[edit]]
 file = "src/platform.rs"
 find = '''
-                if entry_inode != inode && last.is_none() {
+                Plan::Keep(keeping) => (Some(keeping), false),
 '''
 replace = '''
-                if entry_inode != inode && !held {
+                Plan::Keep(keeping) => {
+                    drop(keeping);
+                    (None, false)
+                }
 '''
 
 [[edit]]
 file = "src/platform.rs"
 find = '''
-                if last.is_some() {
-                    listed.entry(entry_inode).or_default().push(entry);
-                }
-            }
-            if let Some(last) = last.as_deref_mut() {
-                *last = Some(listed);
-            }
+            let candidates = list(dir, identity, keeping)?;
 '''
 replace = '''
-                if held {
-                    listed.entry(entry_inode).or_default().push(entry);
-                }
-            }
-            if held {
-                last = cell.as_ref().map(|cell| cell.lock().or_poisoned());
-                if let Some(last) = last.as_deref_mut() {
-                    *last = Some(listed);
-                }
+            let candidates = list(dir, identity, keeping)?;
+            if relisted && let Some((listings, cell, _)) = &kept {
+                let held = hold(cell, dir)?;
+                list(dir, identity, Some(Keeping::start(held, &listings.room)))?;
             }
 '''

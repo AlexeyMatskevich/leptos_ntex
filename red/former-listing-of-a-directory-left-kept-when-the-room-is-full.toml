@@ -1,0 +1,18 @@
+about = "a listing of a directory replaces the kept one only while the room has bytes left, so once the names kept take the whole room each lookup of a replaced entry lists the directory again"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_names_of_the_directory_take_the_room_exactly::when_the_entry_is_replaced_between_the_lookups::to_keeps_the_new_listing_in_place_of_the_former",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                Plan::Keep(Keeping::start(held, &listings.room))
+'''
+replace = '''
+                if matches!(*held, Kept::Names(_)) && listings.room.load(Ordering::Relaxed) == 0 {
+                    return Some((identity, Plan::Pass));
+                }
+                Plan::Keep(Keeping::start(held, &listings.room))
+'''

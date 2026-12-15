@@ -11,8 +11,8 @@ fails = [
 [[edit]]
 file = "src/platform.rs"
 find = '''
-                .and_then(|names| names.iter().find(|listed| listed.as_os_str() == name));
+            names.iter().find(|listed| listed.as_os_str() == name)
 '''
 replace = '''
-                .and_then(|names| names.first());
+            names.first()
 '''

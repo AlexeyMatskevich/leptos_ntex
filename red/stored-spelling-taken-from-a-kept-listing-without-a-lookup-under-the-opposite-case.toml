@@ -8,14 +8,36 @@ fails = [
 [[edit]]
 file = "src/platform.rs"
 find = '''
-            if let Some(remembered) = remembered
-                && let Some(swapped) = swap_ascii_case(name)
-                && opposite_case(name, &swapped, &identity, |name| {
-                    dir.symlink_metadata(name)
-                        .map(|metadata| capability_identity(&metadata))
-                }) == OppositeCase::OtherOrNone
-            {
+        let kept = listings
+            .zip(swap_ascii_case(name))
+            .and_then(|(listings, swapped)| Some((listings, listings.of(dir)?, swapped)));
 '''
 replace = '''
-            if let Some(remembered) = remembered {
+        let kept = listings
+            .zip(swap_ascii_case(name))
+            .and_then(|(listings, swapped)| Some((listings, listings.of(dir)?, swapped)));
+        let unlettered = listings
+            .filter(|_| swap_ascii_case(name).is_none())
+            .and_then(|listings| Some((listings, listings.of(dir)?)));
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            let (identity, plan) = look_up(dir, name, kept.as_ref())?;
+'''
+replace = '''
+            let (identity, plan) = match &unlettered {
+                Some((listings, cell)) => {
+                    let held = hold(cell, dir)?;
+                    let identity = capability_identity(&dir.symlink_metadata(name).ok()?);
+                    if let Kept::Names(names) = &*held
+                        && let Some(remembered) = names.named(identity.1, name)
+                    {
+                        return Some(remembered.clone());
+                    }
+                    (identity, Plan::Keep(Keeping::start(held, &listings.room)))
+                }
+                None => look_up(dir, name, kept.as_ref())?,
+            };
 '''

@@ -1,0 +1,19 @@
+about = "a directory whose listing was refused is listed for keeping again at a later lookup, so its listing is kept once its names fit or once its second name under the opposite case is gone"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::when_the_second_name_is_removed_before_the_listing::to_keeps_no_listing_of_the_directory_from_then_on",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_room_is_one_byte_short_of_the_names_of_the_directory::to_keeps_no_listing_of_the_directory_from_then_on",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+        if matches!(*held, Kept::Refused) {
+            drop(held);
+            return Some((lookup()?, Plan::Pass));
+        }
+'''
+replace = '''
+
+'''

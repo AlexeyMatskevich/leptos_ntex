@@ -9,8 +9,8 @@ fails = [
 [[edit]]
 file = "src/platform.rs"
 find = '''
-                return Some(remembered.clone());
+                Plan::Hit(remembered) => return Some(remembered),
 '''
 replace = '''
-                return Some(remembered.clone()).filter(|_| false);
+                Plan::Hit(_) => return None,
 '''

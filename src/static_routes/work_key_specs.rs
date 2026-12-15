@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::KeptState;
 use crate::tests::support::root::{NameRule, TempRoot};
 use lets_expect::*;
 use std::os::unix::fs::symlink;
@@ -730,6 +731,40 @@ enum Next {
     AsciiAlias,
 }
 
+/// The spelling that the keys request the directory of the pages and the
+/// pages by.
+#[derive(Clone, Copy, Debug)]
+enum Spelled {
+    AsStored,
+    /// Under the opposite ASCII case of the names of the entries.
+    #[cfg_attr(
+        all(test, not(leptos_ntex_case_folding_directory)),
+        expect(
+            dead_code,
+            reason = "only the leaves of a directory that folds case take it"
+        )
+    )]
+    UnderTheOppositeCase,
+}
+
+impl Spelled {
+    fn spell(self, name: &str) -> String {
+        match self {
+            Self::AsStored => name.to_owned(),
+            Self::UnderTheOppositeCase => name
+                .chars()
+                .map(|letter| {
+                    if letter.is_ascii_uppercase() {
+                        letter.to_ascii_lowercase()
+                    } else {
+                        letter.to_ascii_uppercase()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
 /// How the key of the page keyed next on another thread met the listing
 /// of the directory by the key of `Page1.html`, for
 /// [`Meanwhile::KeyedWhileListed`].
@@ -759,6 +794,12 @@ struct SharedReads {
     /// For [`Meanwhile::KeyedWhileListed`], the first [`Met`] within the
     /// step deadline.
     met: Option<Met>,
+    /// What the [`crate::platform::Listings`] keeps of the directory of
+    /// the pages after the last key.
+    kept: KeptState,
+    /// What it keeps of the site root, when the directory of the pages is
+    /// a directory of it.
+    kept_above: Option<KeptState>,
 }
 
 /// Renames `from` to `to` through another name in the directory of `from`.
@@ -774,6 +815,7 @@ fn shared_reads(
     pages: Pages,
     meanwhile: Meanwhile,
     next: Next,
+    spelled: Spelled,
 ) -> SharedReads {
     let site = site(rule, false);
     let dir = place
@@ -790,10 +832,16 @@ fn shared_reads(
     };
     let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
     let listings = Arc::new(crate::platform::Listings::default());
+    let open =
+        |dir: &Path| cap_std::fs::Dir::open_ambient_dir(dir, cap_std::ambient_authority()).unwrap();
+    let held = open(&dir);
+    let held_above = place.name().map(|_| open(&site.dir));
     let page = |name: &str| {
-        place
-            .name()
-            .map_or_else(|| PathBuf::from(name), |dir| Path::new(dir).join(name))
+        let name = spelled.spell(name);
+        place.name().map_or_else(
+            || PathBuf::from(&name),
+            |dir| Path::new(&spelled.spell(dir)).join(&name),
+        )
     };
     let keyed = |name: &str| {
         entry_of(&StaticWorkKey::of(
@@ -906,6 +954,8 @@ fn shared_reads(
         listings: listed.passes(),
         listings_above: listed_above.as_ref().map(crate::checkpoint::Watch::passes),
         met: met.get().copied(),
+        kept: listings.kept(&held),
+        kept_above: held_above.as_ref().map(|above| listings.kept(above)),
     }
 }
 
@@ -1365,19 +1415,21 @@ lets_expect! {
     }
     // The keys of the pages of one call of `try_generate` share the
     // listings of their directories: a key takes the stored spelling of a
-    // name from the last listing of its directory when that listing gives
+    // name from the kept listing of its directory when that listing gives
     // the name as requested and the lookup of the name under the opposite
     // ASCII case finds another entry or none; otherwise it lists the
     // directory again.
-    expect(shared_reads(rule, place, pages, meanwhile, next)) as the_directory_reads_of_the_keys_of_one_generation {
+    expect(shared_reads(rule, place, pages, meanwhile, next, spelled)) as the_directory_reads_of_the_keys_of_one_generation {
         let rule = NameRule::Exact;
         let place = PagesIn::TheRoot;
         let pages = Pages::Three;
         let meanwhile = Meanwhile::Nothing;
         let next = Next::Stored;
+        let spelled = Spelled::AsStored;
         to lists_the_directory_once_for_every_key {
             have(&keys) equal(keyed(&["Page1.html", "Page2.html", "Page2.html", "Page3.html"])),
-            have(listings) equal(1)
+            have(listings) equal(1),
+            have(kept) equal(KeptState::Names(3))
         }
         when the_directory_holds_five_pages {
             let pages = Pages::Five;
@@ -1481,7 +1533,9 @@ lets_expect! {
             to lists_the_directory_and_the_site_root_once_for_every_key {
                 have(&keys) equal(keyed(&["sub/Page1.html", "sub/Page2.html", "sub/Page2.html", "sub/Page3.html"])),
                 have(listings) equal(1),
-                have(listings_above) equal(Some(1))
+                have(listings_above) equal(Some(1)),
+                have(kept) equal(KeptState::Names(3)),
+                have(kept_above) equal(Some(KeptState::Names(1)))
             }
             when the_directory_holds_five_pages {
                 let pages = Pages::Five;
@@ -1540,7 +1594,9 @@ lets_expect! {
             to lists_the_site_root_at_each_key {
                 have(&keys) equal(keyed(&["2024/Page1.html", "2024/Page2.html", "2024/Page2.html", "2024/Page3.html"])),
                 have(listings) equal(1),
-                have(listings_above) equal(Some(4))
+                have(listings_above) equal(Some(4)),
+                have(kept) equal(KeptState::Names(3)),
+                have(kept_above) equal(Some(KeptState::Nothing))
             }
         }
     }
@@ -1666,18 +1722,20 @@ mod in_a_directory_that_folds_case {
                 }
             }
         }
-        expect(shared_reads(rule, place, pages, meanwhile, next)) as the_directory_reads_of_the_keys_of_one_generation {
+        expect(shared_reads(rule, place, pages, meanwhile, next, spelled)) as the_directory_reads_of_the_keys_of_one_generation {
             let rule = NameRule::Folding;
             let place = PagesIn::TheRoot;
             let pages = Pages::Three;
             let meanwhile = Meanwhile::Nothing;
             let next = Next::Stored;
+            let spelled = Spelled::AsStored;
             // A lookup in a directory that folds case finds an entry under
             // a former spelling of its name too, so a listing kept from an
             // earlier key cannot give the spelling that the entry has now.
             to lists_the_directory_at_each_key {
                 have(&keys) equal(keyed(&["page1.html", "page2.html", "page2.html", "page3.html"])),
-                have(listings) equal(4)
+                have(listings) equal(4),
+                have(kept) equal(KeptState::Refused)
             }
             when the_next_page_is_requested_by_its_ascii_case_alias {
                 let next = Next::AsciiAlias;
@@ -1698,7 +1756,9 @@ mod in_a_directory_that_folds_case {
                 to lists_the_directory_and_the_site_root_at_each_key {
                     have(&keys) equal(keyed(&["sub/page1.html", "sub/page2.html", "sub/page2.html", "sub/page3.html"])),
                     have(listings) equal(4),
-                    have(listings_above) equal(Some(4))
+                    have(listings_above) equal(Some(4)),
+                    have(kept) equal(KeptState::Refused),
+                    have(kept_above) equal(Some(KeptState::Refused))
                 }
                 when the_subdirectory_is_respelled_in_upper_case_after_the_first_key {
                     let meanwhile = Meanwhile::DirectoryRespelled;
@@ -1706,6 +1766,19 @@ mod in_a_directory_that_folds_case {
                         have(&keys) equal(keyed(&["sub/page1.html", "SUB/page2.html", "SUB/page2.html", "SUB/page3.html"])),
                         have(listings) equal(4),
                         have(listings_above) equal(Some(4))
+                    }
+                }
+                // Each lookup finds its entry under the spelling that the
+                // entry has, which is the opposite case of the name looked
+                // up.
+                when the_keys_request_each_name_under_the_opposite_case_of_its_entry {
+                    let spelled = Spelled::UnderTheOppositeCase;
+                    to lists_the_directory_and_the_site_root_at_each_key {
+                        have(&keys) equal(keyed(&["sub/page1.html", "sub/page2.html", "sub/page2.html", "sub/page3.html"])),
+                        have(listings) equal(4),
+                        have(listings_above) equal(Some(4)),
+                        have(kept) equal(KeptState::Refused),
+                        have(kept_above) equal(Some(KeptState::Refused))
                     }
                 }
             }

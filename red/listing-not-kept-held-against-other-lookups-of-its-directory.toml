@@ -1,0 +1,32 @@
+about = "a lookup whose listing is not kept holds what the listings of the call keep of the directory through that listing, so another lookup in the directory waits for it"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_two_lookups_of_one_name_at_once::when_the_entry_has_a_second_name_under_the_opposite_case::to_lists_the_directory_for_each_without_a_wait",
+    "platform::entry_name_specs::expect_two_lookups_of_one_name_at_once::when_the_listings_keep_no_more_listings_of_the_directory::to_lists_the_directory_for_each_without_a_wait",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                Plan::Pass => (None, false),
+            };
+'''
+replace = '''
+                Plan::Pass => (None, false),
+            };
+            let held = kept
+                .as_ref()
+                .filter(|_| keeping.is_none())
+                .map(|(_, cell, _)| cell.lock().or_poisoned());
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            let candidates = list(dir, identity, keeping)?;
+'''
+replace = '''
+            let candidates = list(dir, identity, keeping)?;
+            drop(held);
+'''

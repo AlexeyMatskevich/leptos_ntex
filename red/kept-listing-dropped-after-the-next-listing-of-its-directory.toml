@@ -1,0 +1,16 @@
+about = "a listing of a directory replaces the kept one only after the names of both took their room, so a directory whose names take the room once is refused at its second listing"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_names_of_the_directory_take_the_room_exactly::when_the_entry_is_replaced_between_the_lookups::to_keeps_the_new_listing_in_place_of_the_former",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            *cell = Kept::Nothing;
+            Self {
+'''
+replace = '''
+            Self {
+'''

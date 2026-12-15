@@ -2049,9 +2049,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prepares a connection for the handshake. 0.8.0 built it at the start of
   each such dispatch.
 - On Unix, take the stored spelling of a name for the keys of the pages of
-  one `try_generate` call from the last listing of its directory in that
+  one `try_generate` call from a listing of its directory kept in that
   call, when that listing gives the name as requested and a lookup in the
-  directory tells the ASCII case of the name apart. 0.8.0 listed the
+  directory tells the ASCII case of the name apart. A call keeps a listing
+  only for such a name, and only while the names it keeps fit a fixed
+  room. 0.8.0 listed the
   directory of a page twice at each page. The rustdoc of `stored_entry_name`
   in `src/platform.rs` gives the rule.
 

@@ -1,0 +1,19 @@
+about = "a lookup that finds the entry under the opposite ASCII case of its name too drops the listing of the directory that an earlier lookup kept"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_from_a_kept_listing::when_the_entry_has_a_second_name_under_the_opposite_case::when_another_entry_is_looked_up_first::to_leaves_the_listing_of_the_other_entry_kept",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            OppositeCase::SameEntry => Plan::Probe,
+'''
+replace = '''
+            OppositeCase::SameEntry => {
+                let mut held = held;
+                *held = Kept::Nothing;
+                Plan::Probe
+            }
+'''
