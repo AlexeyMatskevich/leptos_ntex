@@ -134,6 +134,7 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
 
 # `--cfg leptos_ntex_case_folding_directory` compiles the specifications
 # that need a directory that folds case; the job `case-folding` of
-# .github/workflows/rust.yml sets it.
+# .github/workflows/rust.yml sets it to run them, and the job `quality` to
+# run clippy over the test code.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(leptos_ntex_case_folding_directory)"] }

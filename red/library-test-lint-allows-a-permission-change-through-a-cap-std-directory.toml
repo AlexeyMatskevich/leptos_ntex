@@ -1,0 +1,11 @@
+about = "the clippy configuration of the library tests does not disallow cap_std::fs::Dir::set_permissions, so a fixture could take a permission from an entry without the proof of support::mode::set"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_permission_setters_that_a_test_lint_disallows::to_are_those_of_std_rustix_and_cap_std",
+]
+
+[[edit]]
+file = "ci/clippy-library-tests/clippy.toml"
+find = "    { path = \"cap_std::fs::Dir::set_permissions\", reason = \"a fixture sets the permission bits of an entry with support::mode::set in tests/support/mode.rs, which proves that the process is refused what the mode takes from the owner\" },\n"
+replace = ""

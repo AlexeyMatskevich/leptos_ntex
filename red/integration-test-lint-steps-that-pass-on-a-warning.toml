@@ -1,0 +1,24 @@
+about = "the clippy steps of job `quality` of the CI workflow over the integration tests pass when a test lint warns"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio -- -D warnings\n"
+replace = "        run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings\n"
+replace = "        run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio -- -D warnings\n"
+replace = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings\n"
+replace = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio\n"

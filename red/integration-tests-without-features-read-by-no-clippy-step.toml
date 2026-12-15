@@ -1,0 +1,14 @@
+about = "job `quality` of the CI workflow runs no clippy with the lints of the integration tests without features"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "      - name: Clippy over the integration tests without features and with ntex/tokio with ci/clippy-integration-tests/clippy.toml\n        run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings\n"
+replace = ""
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "      - name: Clippy over the integration tests without features and with ntex/tokio with ci/clippy-integration-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory\n        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings\n"
+replace = ""

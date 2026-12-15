@@ -885,6 +885,19 @@ const TEST_WORKFLOW: &str = ".github/workflows/rust.yml";
 /// of the `rust-version` of the manifest.
 const PINNED_JOB: &str = "quality";
 
+/// The commands with which clippy reads the test code, two for each test
+/// lint: with every feature and without features.
+const TEST_LINT_RUNS: [&str; 4] = [
+    "CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test \
+     --all-features -- -D warnings",
+    "CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test \
+     --no-default-features -- -D warnings",
+    "CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' \
+     --all-features --features ntex/tokio -- -D warnings",
+    "CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' \
+     --no-default-features --features ntex/tokio -- -D warnings",
+];
+
 /// A workflow file: a tracked `.yml` or `.yaml` file under
 /// `.github/workflows/`.
 struct Workflow {
@@ -1006,12 +1019,23 @@ fn scalar(value: &Yaml) -> bool {
 ///   any depth ([`values_under`]), is that `rust-version` with `.0`,
 ///   `stable`, or `${{ matrix.toolchain }}` of a job whose matrix lists
 ///   toolchains;
+/// - for each command of [`TEST_LINT_RUNS`], job [`PINNED_JOB`] has a step
+///   whose `run` is that command; for each `cfg(NAME)` of `check-cfg` of
+///   `unexpected_cfgs` in `[lints.rust]` and each such command, that job has
+///   a step whose `run` is `RUSTFLAGS="--cfg NAME" ` and the command; each
+///   step whose `run` is one of these has no key but `name` and `run`, and
+///   each step of that job whose `run` contains `RUSTFLAGS=` is one of the
+///   latter; with a declared cfg, neither the `env` of the workflow nor that
+///   job sets `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or
+///   `CARGO_BUILD_RUSTFLAGS` as a key;
 /// - `flake.nix` holds the text `rust-bin.` once, as `rust-bin.stable."<V>".`
 ///   for each value `<V>` that the previous rule admits in job [`PINNED_JOB`];
 ///   a `flake.nix` that is not read is a line.
 ///
 /// Written for a `rust-version` of the form `MAJOR.MINOR` and at most 16
-/// features; otherwise, the one line that names the assumption.
+/// features; otherwise, the one line that names the assumption. Written for
+/// `[lints]` without `workspace` and `check-cfg` entries of the form
+/// `cfg(NAME)`; otherwise, a line that names the assumption.
 fn unexecuted_declarations(root: &Path) -> Vec<String> {
     let manifest: toml::Table = toml::from_str(
         &std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml is read"),
@@ -1290,6 +1314,113 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
             problems.push(format!(
                 "{TEST_WORKFLOW}: job `{PINNED_JOB}` writes no toolchain"
             ));
+        }
+    }
+
+    let lints = manifest.get("lints");
+    if lints.is_some_and(|lints| lints.get("workspace").is_some()) {
+        problems.push(
+            "Cargo.toml: the rule reads `[lints.rust]`; revisit it for `lints.workspace`"
+                .to_string(),
+        );
+    }
+    let check_cfg = (lints.and_then(|lints| lints.get("rust")))
+        .and_then(|rust| rust.get("unexpected_cfgs"))
+        .and_then(|lint| lint.get("check-cfg"));
+    let outside = |value: &toml::Value| {
+        format!(
+            "Cargo.toml: the rule reads `check-cfg` entries of the form `cfg(NAME)`; revisit it \
+             for {value:?}"
+        )
+    };
+    let mut cfgs = Vec::new();
+    match check_cfg.map(|value| (value, value.as_array())) {
+        None => {}
+        Some((value, None)) => problems.push(outside(value)),
+        Some((_, Some(entries))) => {
+            for entry in entries {
+                let name = (entry.as_str())
+                    .and_then(|entry| entry.strip_prefix("cfg("))
+                    .and_then(|entry| entry.strip_suffix(')'))
+                    .filter(|name| {
+                        !name.is_empty()
+                            && (name.chars())
+                                .all(|char| char.is_ascii_alphanumeric() || char == '_')
+                    });
+                match name {
+                    Some(name) => cfgs.push(name),
+                    None => problems.push(outside(entry)),
+                }
+            }
+        }
+    }
+    let pinned = (workflows.iter())
+        .find(|workflow| workflow.path == TEST_WORKFLOW)
+        .map(|workflow| {
+            (
+                &workflow.document["env"],
+                &workflow.document["jobs"][PINNED_JOB],
+            )
+        });
+    let (env, job) = pinned.unwrap_or((&Yaml::BadValue, &Yaml::BadValue));
+    let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
+    let runs: Vec<&str> = (steps.iter())
+        .filter_map(|step| step["run"].as_str())
+        .collect();
+    let twins: Vec<String> = (cfgs.iter())
+        .flat_map(|name| {
+            (TEST_LINT_RUNS.iter()).map(move |run| format!("RUSTFLAGS=\"--cfg {name}\" {run}"))
+        })
+        .collect();
+    let required: Vec<&str> = (TEST_LINT_RUNS.iter().copied())
+        .chain(twins.iter().map(String::as_str))
+        .collect();
+    for run in &required {
+        if !runs.contains(run) {
+            problems.push(format!(
+                "{TEST_WORKFLOW}: job `{PINNED_JOB}` has no step `{run}`"
+            ));
+        }
+    }
+    for step in steps {
+        let (Some(run), Some(keys)) = (step["run"].as_str(), step.as_hash()) else {
+            continue;
+        };
+        if !required.contains(&run) {
+            continue;
+        }
+        for key in keys.keys().map(key_name) {
+            if key != "name" && key != "run" {
+                problems.push(format!(
+                    "{TEST_WORKFLOW}: job `{PINNED_JOB}`: the step `{run}` has the key `{key}`; \
+                     the rule reads a step over a test lint as `name` and `run` only"
+                ));
+            }
+        }
+    }
+    for run in &runs {
+        if run.contains("RUSTFLAGS=") && !twins.iter().any(|twin| twin == run) {
+            problems.push(format!(
+                "{TEST_WORKFLOW}: job `{PINNED_JOB}` runs `{run}`, which is no step over a test \
+                 lint under a declared cfg"
+            ));
+        }
+    }
+    if !cfgs.is_empty() {
+        for flags in [
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_RUSTFLAGS",
+        ] {
+            let set = values_under(env, flags, ".env")
+                .into_iter()
+                .chain(values_under(job, flags, &format!(".jobs.{PINNED_JOB}")));
+            for (at, _) in set {
+                problems.push(format!(
+                    "{TEST_WORKFLOW}: {at} sets the flags of rustc; the rule reads them in the \
+                     `run` of a step of job `{PINNED_JOB}`"
+                ));
+            }
         }
     }
 

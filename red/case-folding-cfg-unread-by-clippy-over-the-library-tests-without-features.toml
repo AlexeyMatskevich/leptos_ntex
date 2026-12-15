@@ -1,0 +1,9 @@
+about = "job `quality` of the CI workflow runs no clippy over the library tests without features under the cfg of the specifications of a directory that folds case"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "      - name: Clippy over the library tests without features with ci/clippy-library-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory\n        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings\n"
+replace = ""

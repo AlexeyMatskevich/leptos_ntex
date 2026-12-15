@@ -1,0 +1,14 @@
+about = "job `quality` of the CI workflow runs no clippy with the lints of the library tests"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "      - name: Clippy over the library tests with ci/clippy-library-tests/clippy.toml\n        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings\n      # Reads the test code under `cfg(not(feature = \"...\"))`, which\n      # --all-features leaves out.\n      - name: Clippy over the library tests without features with ci/clippy-library-tests/clippy.toml\n        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings\n"
+replace = ""
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "      - name: Clippy over the library tests with ci/clippy-library-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory\n        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings\n      - name: Clippy over the library tests without features with ci/clippy-library-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory\n        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings\n"
+replace = ""

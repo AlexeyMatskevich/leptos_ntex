@@ -372,6 +372,16 @@ jobs:
         run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio -- -D warnings
       - name: Clippy over the integration tests without features and with ntex/tokio with ci/clippy-integration-tests/clippy.toml
         run: CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings
+      # Read the specifications of a directory that folds case, which the
+      # steps above do not compile.
+      - name: Clippy over the library tests with ci/clippy-library-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory
+        run: RUSTFLAGS="--cfg leptos_ntex_case_folding_directory" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
+      - name: Clippy over the library tests without features with ci/clippy-library-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory
+        run: RUSTFLAGS="--cfg leptos_ntex_case_folding_directory" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings
+      - name: Clippy over the integration tests with every feature and ntex/tokio with ci/clippy-integration-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory
+        run: RUSTFLAGS="--cfg leptos_ntex_case_folding_directory" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --all-features --features ntex/tokio -- -D warnings
+      - name: Clippy over the integration tests without features and with ntex/tokio with ci/clippy-integration-tests/clippy.toml under --cfg leptos_ntex_case_folding_directory
+        run: RUSTFLAGS="--cfg leptos_ntex_case_folding_directory" CLIPPY_CONF_DIR=ci/clippy-integration-tests cargo clippy --locked --test '*' --no-default-features --features ntex/tokio -- -D warnings
       - name: Documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
       - name: Documentation with the private items

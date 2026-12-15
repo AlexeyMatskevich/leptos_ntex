@@ -1,7 +1,7 @@
 //! What the library sources compile conditionally, where they name an
 //! output function, which state they keep for a process or a thread, which
-//! code they set apart for test builds, and which clock reads and timers
-//! the test lints disallow.
+//! code they set apart for test builds, and which clock reads, timers and
+//! permission setters the test lints disallow.
 //!
 //! The area of the rules on conditionals and output functions is the `.rs`
 //! files under src/ ([`library_sources`]), read as tokens with
@@ -60,7 +60,9 @@
 //! The rule on time reads the clippy.toml of ci/clippy-library-tests and of
 //! ci/clippy-integration-tests: [`clock_reads_and_timers`] names the
 //! entries of `disallowed-methods` whose reason ends with
-//! [`CLOCK_AND_TIMER_REASON_ENDING`].
+//! [`CLOCK_AND_TIMER_REASON_ENDING`]. In the same files,
+//! [`permission_setters`] names those whose reason starts with
+//! [`PERMISSION_SETTER_REASON_START`].
 
 #[path = "platform_conditionals/state.rs"]
 mod state;
@@ -317,6 +319,25 @@ fn clock_reads_and_timers(lint: &str) -> Vec<String> {
         .disallowed_methods
         .into_iter()
         .filter(|entry| entry.reason.ends_with(CLOCK_AND_TIMER_REASON_ENDING))
+        .map(|entry| entry.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The start of the reason of each entry of a test lint that disallows a
+/// function which changes the permission bits of an existing entry.
+const PERMISSION_SETTER_REASON_START: &str = "a fixture sets the permission bits of an entry \
+                                              with support::mode::set in tests/support/mode.rs";
+
+/// The paths, sorted, of the `disallowed-methods` of the clippy
+/// configuration in the directory `lint` whose reason starts with
+/// [`PERMISSION_SETTER_REASON_START`].
+fn permission_setters(lint: &str) -> Vec<String> {
+    let mut paths: Vec<String> = clippy_config(lint)
+        .disallowed_methods
+        .into_iter()
+        .filter(|entry| entry.reason.starts_with(PERMISSION_SETTER_REASON_START))
         .map(|entry| entry.path)
         .collect();
     paths.sort();
@@ -1142,6 +1163,29 @@ lets_expect! {
                     .to_vec(),
                 )
             }
+        }
+    }
+
+    expect(permission_setters(lint)) as the_permission_setters_that_a_test_lint_disallows {
+        let lint = "ci/clippy-library-tests";
+        let setters = [
+            "cap_std::fs::Dir::set_permissions",
+            "cap_std::fs::File::set_permissions",
+            "rustix::fs::chmod",
+            "rustix::fs::chmodat",
+            "rustix::fs::fchmod",
+            "std::fs::File::set_permissions",
+            "std::fs::set_permissions",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        to are_those_of_std_rustix_and_cap_std { equal(setters) }
+
+        when it_is_the_lint_of_the_integration_tests {
+            let lint = "ci/clippy-integration-tests";
+
+            to are_the_same { equal(setters) }
         }
     }
 

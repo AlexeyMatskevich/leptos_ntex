@@ -1,0 +1,24 @@
+about = "the clippy steps of job `quality` of the CI workflow over the library tests pass when a test lint warns"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings\n"
+replace = "        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings\n"
+replace = "        run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings\n"
+replace = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features\n"
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features -- -D warnings\n"
+replace = "        run: RUSTFLAGS=\"--cfg leptos_ntex_case_folding_directory\" CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --no-default-features\n"
