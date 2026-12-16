@@ -2217,11 +2217,23 @@ async fn fallback_below_an_unsearchable_directory() -> u16 {
     test::call_service(&app, request).await.status().as_u16()
 }
 
-/// The status and the body of the answer of `file_and_error_handler` to
-/// `/hello.txt`, whose site root is spelled `site/missing/..`, where
-/// `site/hello.txt` holds "BEFORE" and `site/missing` does not exist; and
-/// whether `site/missing` exists after the answer.
-async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
+/// An answer of the file fallback of a site root spelled through a missing
+/// directory, and that directory afterwards.
+#[derive(Debug, PartialEq)]
+struct ThroughAMissingDirectory {
+    /// The status of the answer.
+    status: u16,
+    /// The body of the answer.
+    body: Body,
+    /// Whether the missing directory exists after the answer.
+    missing_exists_after: bool,
+}
+
+/// The [`ThroughAMissingDirectory`] of the answer of
+/// `file_and_error_handler` to `/hello.txt`, whose site root is spelled
+/// `site/missing/..`, where `site/hello.txt` holds "BEFORE" and
+/// `site/missing` does not exist.
+async fn fallback_through_a_missing_directory() -> ThroughAMissingDirectory {
     let parent = TempRoot::new("site_root_parent_dir");
     let site = parent.join("site");
     fs::create_dir_all(&site).expect("the site root");
@@ -2253,7 +2265,11 @@ async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
         b"BEFORE" => Body::Before,
         _ => Body::Other,
     };
-    (status, body, site.join("missing").exists())
+    ThroughAMissingDirectory {
+        status,
+        body,
+        missing_exists_after: site.join("missing").exists(),
+    }
 }
 
 /// The status of the answer of `file_and_error_handler` to `/absolute.txt`
@@ -2640,7 +2656,7 @@ lets_expect! {
         to fails_the_lookup { equal(500) }
     }
     expect(support::runtime::run(fallback_through_a_missing_directory)) as the_file_fallback_of_a_site_root_spelled_through_a_missing_directory_and_its_parent {
-        to serves_the_file_of_the_directory_above_without_making_the_missing_one { equal((200, Body::Before, false)) }
+        to serves_the_file_of_the_directory_above_without_making_the_missing_one { equal(ThroughAMissingDirectory { status: 200, body: Body::Before, missing_exists_after: false }) }
     }
     expect(support::runtime::run(package_through_a_link)) as the_package_directory_behind_a_link {
         to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }

@@ -631,6 +631,17 @@ lets_expect! {
     }
 }
 
+/// An answer of the shell unlike the status that its context set.
+#[derive(Debug, PartialEq)]
+struct UnlikeTheStatusSet {
+    /// The status that the context set.
+    set: u16,
+    /// The status of the answer.
+    answered: u16,
+    /// Whether the answer carries the shell.
+    shell: bool,
+}
+
 /// Each status from 200 to 999 other than 200, 204, 205 and 304 that the
 /// context of `file_and_error_handler_with_context` at `/{tail}*` over an
 /// empty site root sets for `GET /missing`, whose answer either does not have
@@ -640,7 +651,7 @@ lets_expect! {
 /// `the_shell_of_the_file_fallback` and
 /// `the_responses_whose_status_leaves_them_without_content` of
 /// `reply_contract` specify; an informational status is below the range.
-async fn shell_answers_unlike_the_status_set() -> Vec<(u16, u16, bool)> {
+async fn shell_answers_unlike_the_status_set() -> Vec<UnlikeTheStatusSet> {
     use std::sync::{
         Arc,
         atomic::{AtomicU16, Ordering},
@@ -686,7 +697,11 @@ async fn shell_answers_unlike_the_status_set() -> Vec<(u16, u16, bool)> {
         })
         .await;
         if status != code || !shell {
-            unlike.push((code, status, shell));
+            unlike.push(UnlikeTheStatusSet {
+                set: code,
+                answered: status,
+                shell,
+            });
         }
     }
     unlike
@@ -694,7 +709,7 @@ async fn shell_answers_unlike_the_status_set() -> Vec<(u16, u16, bool)> {
 
 lets_expect! {
     expect(support::runtime::run(shell_answers_unlike_the_status_set)) as the_shell_whose_context_sets_a_status_that_leaves_it_its_content {
-        to answers_with_that_status_and_the_shell { equal(Vec::<(u16, u16, bool)>::new()) }
+        to answers_with_that_status_and_the_shell { equal(Vec::<UnlikeTheStatusSet>::new()) }
     }
 }
 
@@ -2731,16 +2746,43 @@ const PACKAGE_FILES: [&str; 6] = [
 /// [`package_mount_answers`], in the order of its answers.
 const OTHER_METHODS: [&str; 6] = ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
 
+/// The answer to `GET` or `HEAD` of a path below the directory.
+#[derive(Debug, PartialEq)]
+struct FileAnswer {
+    /// The path below the directory.
+    below: &'static str,
+    /// The method of the request.
+    method: &'static str,
+    /// The status of the answer.
+    status: u16,
+    /// The size of the body that the response reports.
+    size: BodySize,
+    /// The body of the answer.
+    body: String,
+}
+
+/// The answer to a method of [`OTHER_METHODS`] of a path below the
+/// directory.
+#[derive(Debug, PartialEq)]
+struct OtherMethodAnswer {
+    /// The path below the directory.
+    below: &'static str,
+    /// The method of the request.
+    method: &'static str,
+    /// The status of the answer.
+    status: u16,
+    /// The `Allow` field of the answer.
+    allow: Option<String>,
+}
+
 /// The answers of [`package_mount_answers`].
 #[derive(Debug)]
 struct MountAnswers {
-    /// For each path below the directory, the method, the status, the size
-    /// of the body that the response reports and the body of the answer to
-    /// `GET` and to `HEAD`.
-    files: Vec<(&'static str, &'static str, u16, BodySize, String)>,
-    /// For each path below the directory, each method of [`OTHER_METHODS`],
-    /// the status and the `Allow` field of the answer.
-    other_methods: Vec<(&'static str, &'static str, u16, Option<String>)>,
+    /// For each path below the directory, the answer to `GET` and to `HEAD`.
+    files: Vec<FileAnswer>,
+    /// For each path below the directory, the answer to each method of
+    /// [`OTHER_METHODS`].
+    other_methods: Vec<OtherMethodAnswer>,
 }
 
 /// The answers to requests of `GET`, `HEAD` and each method of
@@ -2806,9 +2848,20 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
             let allow = field(response.headers(), header::ALLOW);
             let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             if OTHER_METHODS.contains(&method) {
-                answers.other_methods.push((below, method, status, allow));
+                answers.other_methods.push(OtherMethodAnswer {
+                    below,
+                    method,
+                    status,
+                    allow,
+                });
             } else {
-                answers.files.push((below, method, status, size, body));
+                answers.files.push(FileAnswer {
+                    below,
+                    method,
+                    status,
+                    size,
+                    body,
+                });
             }
         }
     }
@@ -2821,8 +2874,7 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
 /// and the body of that file for both methods, and answer the path of the
 /// directory itself, with and without a trailing `/`, with the `404` of the
 /// package scope.
-fn the_files_below_the_package_directory()
--> Vec<(&'static str, &'static str, u16, BodySize, String)> {
+fn the_files_below_the_package_directory() -> Vec<FileAnswer> {
     let mut answers = Vec::new();
     for (below, body) in [
         ("/app.js", "FILE pkg/app.js"),
@@ -2836,12 +2888,36 @@ fn the_files_below_the_package_directory()
         ("/snippets/%2561pp.js", "FILE pkg/snippets/%61pp.js"),
     ] {
         if body.is_empty() {
-            answers.push((below, "GET", 404, BodySize::Empty, String::new()));
-            answers.push((below, "HEAD", 404, BodySize::Empty, String::new()));
+            answers.push(FileAnswer {
+                below,
+                method: "GET",
+                status: 404,
+                size: BodySize::Empty,
+                body: String::new(),
+            });
+            answers.push(FileAnswer {
+                below,
+                method: "HEAD",
+                status: 404,
+                size: BodySize::Empty,
+                body: String::new(),
+            });
         } else {
             let size = BodySize::Sized(body.len() as u64);
-            answers.push((below, "GET", 200, size, body.to_owned()));
-            answers.push((below, "HEAD", 200, size, body.to_owned()));
+            answers.push(FileAnswer {
+                below,
+                method: "GET",
+                status: 200,
+                size,
+                body: body.to_owned(),
+            });
+            answers.push(FileAnswer {
+                below,
+                method: "HEAD",
+                status: 200,
+                size,
+                body: body.to_owned(),
+            });
         }
     }
     answers
@@ -2850,7 +2926,7 @@ fn the_files_below_the_package_directory()
 /// The answers to each method of [`OTHER_METHODS`] of
 /// [`package_mount_answers`]: for each path below the directory, a `405`
 /// that allows `GET` and `HEAD`.
-fn a_405_below_the_package_directory() -> Vec<(&'static str, &'static str, u16, Option<String>)> {
+fn a_405_below_the_package_directory() -> Vec<OtherMethodAnswer> {
     let mut answers = Vec::new();
     for below in [
         "/app.js",
@@ -2861,7 +2937,12 @@ fn a_405_below_the_package_directory() -> Vec<(&'static str, &'static str, u16, 
         "/snippets/%2561pp.js",
     ] {
         for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"] {
-            answers.push((below, method, 405, Some("GET, HEAD".to_owned())));
+            answers.push(OtherMethodAnswer {
+                below,
+                method,
+                status: 405,
+                allow: Some("GET, HEAD".to_owned()),
+            });
         }
     }
     answers

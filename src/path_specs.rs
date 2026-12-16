@@ -1,8 +1,16 @@
 use super::*;
 use lets_expect::lets_expect;
 
-/// Consecutive code points `(first, last, refusal)` with one refusal.
-type Run = (u32, u32, PathRefusal);
+/// Consecutive code points with one refusal.
+#[derive(Debug, PartialEq)]
+struct Run {
+    /// The first code point.
+    first: u32,
+    /// The last code point.
+    last: u32,
+    /// The refusal of each code point.
+    refusal: PathRefusal,
+}
 
 /// The characters of `codes` for which `outcome` is a refusal, as runs.
 fn refusal_runs(
@@ -16,8 +24,16 @@ fn refusal_runs(
             continue;
         };
         match runs.last_mut() {
-            Some((_, last, previous)) if *last + 1 == code && *previous == refusal => *last = code,
-            _ => runs.push((code, code, refusal)),
+            Some(Run {
+                last,
+                refusal: previous,
+                ..
+            }) if *last + 1 == code && *previous == refusal => *last = code,
+            _ => runs.push(Run {
+                first: code,
+                last: code,
+                refusal,
+            }),
         }
     }
     runs
@@ -137,11 +153,11 @@ lets_expect! {
 
         to refuses_controls_separators_and_the_dot {
             equal(vec![
-                (0x00, 0x1F, PathRefusal::ForbiddenCharacter),
-                (0x2E, 0x2E, PathRefusal::Hidden),
-                (0x2F, 0x2F, PathRefusal::ForbiddenCharacter),
-                (0x5C, 0x5C, PathRefusal::ForbiddenCharacter),
-                (0x7F, 0x9F, PathRefusal::ForbiddenCharacter),
+                Run { first: 0x00, last: 0x1F, refusal: PathRefusal::ForbiddenCharacter },
+                Run { first: 0x2E, last: 0x2E, refusal: PathRefusal::Hidden },
+                Run { first: 0x2F, last: 0x2F, refusal: PathRefusal::ForbiddenCharacter },
+                Run { first: 0x5C, last: 0x5C, refusal: PathRefusal::ForbiddenCharacter },
+                Run { first: 0x7F, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
             ])
         }
 
@@ -149,11 +165,11 @@ lets_expect! {
             let directory = true;
             to refuses_controls_separators_and_the_dot {
                 equal(vec![
-                    (0x00, 0x1F, PathRefusal::ForbiddenCharacter),
-                    (0x2E, 0x2E, PathRefusal::Hidden),
-                    (0x2F, 0x2F, PathRefusal::ForbiddenCharacter),
-                    (0x5C, 0x5C, PathRefusal::ForbiddenCharacter),
-                    (0x7F, 0x9F, PathRefusal::ForbiddenCharacter),
+                    Run { first: 0x00, last: 0x1F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x2E, last: 0x2E, refusal: PathRefusal::Hidden },
+                    Run { first: 0x2F, last: 0x2F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x5C, last: 0x5C, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x7F, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
                 ])
             }
         }
@@ -162,11 +178,11 @@ lets_expect! {
             let position = 1_usize;
             to refuses_controls_separators_and_the_dot {
                 equal(vec![
-                    (0x00, 0x1F, PathRefusal::ForbiddenCharacter),
-                    (0x2E, 0x2E, PathRefusal::Hidden),
-                    (0x2F, 0x2F, PathRefusal::ForbiddenCharacter),
-                    (0x5C, 0x5C, PathRefusal::ForbiddenCharacter),
-                    (0x7F, 0x9F, PathRefusal::ForbiddenCharacter),
+                    Run { first: 0x00, last: 0x1F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x2E, last: 0x2E, refusal: PathRefusal::Hidden },
+                    Run { first: 0x2F, last: 0x2F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x5C, last: 0x5C, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x7F, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
                 ])
             }
 
@@ -174,11 +190,11 @@ lets_expect! {
                 let directory = true;
                 to refuses_controls_separators_and_the_dot {
                     equal(vec![
-                        (0x00, 0x1F, PathRefusal::ForbiddenCharacter),
-                        (0x2E, 0x2E, PathRefusal::Hidden),
-                        (0x2F, 0x2F, PathRefusal::ForbiddenCharacter),
-                        (0x5C, 0x5C, PathRefusal::ForbiddenCharacter),
-                        (0x7F, 0x9F, PathRefusal::ForbiddenCharacter),
+                        Run { first: 0x00, last: 0x1F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x2E, last: 0x2E, refusal: PathRefusal::Hidden },
+                        Run { first: 0x2F, last: 0x2F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x5C, last: 0x5C, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x7F, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
                     ])
                 }
             }
@@ -830,20 +846,20 @@ lets_expect! {
         let placement = Placement::Start;
 
         to refuses_only_the_c1_control_characters {
-            equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+            equal(vec![Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter }])
         }
 
         when the_code_point_is_in_the_middle {
             let placement = Placement::Middle;
             to refuses_only_the_c1_control_characters {
-                equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+                equal(vec![Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter }])
             }
         }
 
         when the_code_point_is_at_the_end {
             let placement = Placement::End;
             to refuses_only_the_c1_control_characters {
-                equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+                equal(vec![Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter }])
             }
         }
 
@@ -852,11 +868,11 @@ lets_expect! {
 
             to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
                 equal(vec![
-                    (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                    (0x200C, 0x200F, PathRefusal::ReservedName),
-                    (0x202A, 0x202E, PathRefusal::ReservedName),
-                    (0x206A, 0x206F, PathRefusal::ReservedName),
-                    (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                    Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::ReservedName },
+                    Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::ReservedName },
+                    Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::ReservedName },
+                    Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::ReservedName },
                 ])
             }
 
@@ -864,11 +880,11 @@ lets_expect! {
                 let placement = Placement::Middle;
                 to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
                     equal(vec![
-                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                        (0x200C, 0x200F, PathRefusal::ReservedName),
-                        (0x202A, 0x202E, PathRefusal::ReservedName),
-                        (0x206A, 0x206F, PathRefusal::ReservedName),
-                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                        Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::ReservedName },
                     ])
                 }
             }
@@ -877,11 +893,11 @@ lets_expect! {
                 let placement = Placement::End;
                 to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
                     equal(vec![
-                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                        (0x200C, 0x200F, PathRefusal::ReservedName),
-                        (0x202A, 0x202E, PathRefusal::ReservedName),
-                        (0x206A, 0x206F, PathRefusal::ReservedName),
-                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                        Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::ReservedName },
                     ])
                 }
             }
@@ -893,8 +909,8 @@ lets_expect! {
 
             to reserves_the_name_whatever_code_point_comes_before_the_suffix {
                 equal(vec![
-                    (0x80, 0xD7FF, PathRefusal::ReservedName),
-                    (0xE000, 0xFFFF, PathRefusal::ReservedName),
+                    Run { first: 0x80, last: 0xD7FF, refusal: PathRefusal::ReservedName },
+                    Run { first: 0xE000, last: 0xFFFF, refusal: PathRefusal::ReservedName },
                 ])
             }
 
@@ -902,11 +918,11 @@ lets_expect! {
                 let placement = Placement::Middle;
                 to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
                     equal(vec![
-                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                        (0x200C, 0x200F, PathRefusal::ReservedName),
-                        (0x202A, 0x202E, PathRefusal::ReservedName),
-                        (0x206A, 0x206F, PathRefusal::ReservedName),
-                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                        Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::ReservedName },
                     ])
                 }
             }
@@ -915,11 +931,11 @@ lets_expect! {
                 let placement = Placement::End;
                 to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
                     equal(vec![
-                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                        (0x200C, 0x200F, PathRefusal::ReservedName),
-                        (0x202A, 0x202E, PathRefusal::ReservedName),
-                        (0x206A, 0x206F, PathRefusal::ReservedName),
-                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                        Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::ReservedName },
+                        Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::ReservedName },
+                        Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::ReservedName },
                     ])
                 }
             }
@@ -933,11 +949,11 @@ lets_expect! {
 
             to hides_the_name_with_a_code_point_that_hfs_plus_ignores_before_it {
                 equal(vec![
-                    (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                    (0x200C, 0x200F, PathRefusal::Hidden),
-                    (0x202A, 0x202E, PathRefusal::Hidden),
-                    (0x206A, 0x206F, PathRefusal::Hidden),
-                    (0xFEFF, 0xFEFF, PathRefusal::Hidden),
+                    Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                    Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::Hidden },
+                    Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::Hidden },
+                    Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::Hidden },
+                    Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::Hidden },
                 ])
             }
 
@@ -946,11 +962,11 @@ lets_expect! {
                 let spot = Spot::DirectoryName;
                 to hides_the_name_with_a_code_point_that_hfs_plus_ignores_before_it {
                     equal(vec![
-                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
-                        (0x200C, 0x200F, PathRefusal::Hidden),
-                        (0x202A, 0x202E, PathRefusal::Hidden),
-                        (0x206A, 0x206F, PathRefusal::Hidden),
-                        (0xFEFF, 0xFEFF, PathRefusal::Hidden),
+                        Run { first: 0x80, last: 0x9F, refusal: PathRefusal::ForbiddenCharacter },
+                        Run { first: 0x200C, last: 0x200F, refusal: PathRefusal::Hidden },
+                        Run { first: 0x202A, last: 0x202E, refusal: PathRefusal::Hidden },
+                        Run { first: 0x206A, last: 0x206F, refusal: PathRefusal::Hidden },
+                        Run { first: 0xFEFF, last: 0xFEFF, refusal: PathRefusal::Hidden },
                     ])
                 }
             }
@@ -1248,10 +1264,20 @@ fn artifact_pair(pair: PathPair) -> Option<((String, PathBuf), (String, PathBuf)
     Some((artifact(pair.0).ok()?, artifact(pair.1).ok()?))
 }
 
+/// Pairs of [`ARTIFACT_PAIRS`] by what their artifacts share.
+#[derive(Debug, PartialEq)]
+struct SharedArtifacts {
+    /// The pairs whose artifacts share a file.
+    sharing_a_file: Vec<PathPair>,
+    /// The pairs whose artifacts share a file but not a route or a route but
+    /// not a file.
+    sharing_one_of_file_and_route: Vec<PathPair>,
+}
+
 /// The pairs of [`ARTIFACT_PAIRS`] whose artifacts share a file, and
 /// separately those whose artifacts share a file but not a route or a route
 /// but not a file.
-fn shared_artifacts() -> (Vec<PathPair>, Vec<PathPair>) {
+fn shared_artifacts() -> SharedArtifacts {
     let mut shared = Vec::new();
     let mut split = Vec::new();
     for &pair in ARTIFACT_PAIRS {
@@ -1267,7 +1293,10 @@ fn shared_artifacts() -> (Vec<PathPair>, Vec<PathPair>) {
             split.push(pair);
         }
     }
-    (shared, split)
+    SharedArtifacts {
+        sharing_a_file: shared,
+        sharing_one_of_file_and_route: split,
+    }
 }
 
 /// The pairs of [`ARTIFACT_PAIRS`] where the file of one artifact is a
@@ -1287,8 +1316,8 @@ fn nested_artifacts() -> Vec<PathPair> {
 lets_expect! {
     expect(shared_artifacts()) as the_artifact_identity {
         to shares_the_file_exactly_where_the_route_is_shared {
-            equal((
-                vec![
+            equal(SharedArtifacts {
+                sharing_a_file: vec![
                     ("/about", "/%61bout"),
                     ("/about", "/abou%74"),
                     ("/r%C3%A9sum%C3%A9", "/r%c3%a9sum%c3%a9"),
@@ -1298,8 +1327,8 @@ lets_expect! {
                     ("/50%", "/50%25"),
                     ("/", ""),
                 ],
-                Vec::new(),
-            ))
+                sharing_one_of_file_and_route: Vec::new(),
+            })
         }
     }
 }

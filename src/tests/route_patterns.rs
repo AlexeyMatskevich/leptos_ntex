@@ -949,14 +949,22 @@ async fn answer_after_a_wildcard_before_a_text() -> Answer {
     }
 }
 
-/// The status, the `Allow` field and what answered `method /files` with the
-/// listings of [`Form::FilesWildcard`], for `GET`, and the route of
+/// An answer at the prefix of a wildcard beside the file fallback.
+#[derive(Debug, PartialEq)]
+struct BesideTheFileFallback {
+    /// The status of the answer.
+    status: u16,
+    /// The `Allow` field of the answer.
+    allow: Option<String>,
+    /// What answered.
+    answer: Answer,
+}
+
+/// What answered `method /files` with the listings of
+/// [`Form::FilesWildcard`], for `GET`, and the route of
 /// `file_and_error_handler` at `/{tail}*` registered after them, in a site
 /// whose root holds a file named `files` when `file` is set.
-async fn answer_beside_the_file_fallback(
-    method: Method,
-    file: bool,
-) -> (u16, Option<String>, Answer) {
+async fn answer_beside_the_file_fallback(method: Method, file: bool) -> BesideTheFileFallback {
     let root = crate::tests::support::root::TempRoot::new("route_patterns");
     if file {
         std::fs::write(root.join("files"), "FILE-OF-THE-SITE").unwrap();
@@ -986,7 +994,11 @@ async fn answer_beside_the_file_fallback(
         Answer::Other(status, body)
     };
     drop(root);
-    (status, allow, answer)
+    BesideTheFileFallback {
+        status,
+        allow,
+        answer,
+    }
 }
 
 /// The body of an answer of [`listed_answer`].
@@ -1103,16 +1115,16 @@ lets_expect! {
         let method = Method::GET;
         let file = false;
 
-        to is_the_page_of_the_wildcard { equal((200, None, Answer::Page)) }
+        to is_the_page_of_the_wildcard { equal(BesideTheFileFallback { status: 200, allow: None, answer: Answer::Page }) }
 
         when the_site_holds_a_file_at_that_path {
             let file = true;
-            to is_the_page_of_the_wildcard { equal((200, None, Answer::Page)) }
+            to is_the_page_of_the_wildcard { equal(BesideTheFileFallback { status: 200, allow: None, answer: Answer::Page }) }
         }
         when the_request_is_a_post {
             let method = Method::POST;
             to is_a_405_that_allows_the_methods_of_the_wildcard {
-                equal((405, Some("GET, HEAD".to_owned()), Answer::Other(405, String::new())))
+                equal(BesideTheFileFallback { status: 405, allow: Some("GET, HEAD".to_owned()), answer: Answer::Other(405, String::new()) })
             }
         }
     }

@@ -974,26 +974,37 @@ lets_expect! {
     }
 }
 
+/// The answers of a page to `GET` and to `HEAD` side by side.
+#[derive(Debug, PartialEq)]
+struct HeadParity {
+    /// The status of the answer to `GET`.
+    get_status: StatusCode,
+    /// The status of the answer to `HEAD`.
+    head_status: StatusCode,
+    /// Whether both answers carry the same `Content-Type`.
+    same_content_type: bool,
+}
+
 // The in-memory service bypasses the wire encoder. Body suppression for HEAD
 // is checked over a real connection in integration.rs.
-fn head_parity(uri: &'static str) -> (StatusCode, StatusCode, bool) {
+fn head_parity(uri: &'static str) -> HeadParity {
     support::runtime::run(move || async move {
         let get = registered_page(MixedApp, mixed_shell, uri, HttpMethod::GET).await;
         let head = registered_page(MixedApp, mixed_shell, uri, HttpMethod::HEAD).await;
-        (
-            get.status,
-            head.status,
-            get.content_type == head.content_type,
-        )
+        HeadParity {
+            get_status: get.status,
+            head_status: head.status,
+            same_content_type: get.content_type == head.content_type,
+        }
     })
 }
 lets_expect! {
     expect(head_parity(uri)) as head_response_parity {
         let uri = "/out";
-        to mirrors_get_status_and_content_type { equal((StatusCode::OK, StatusCode::OK, true)) }
+        to mirrors_get_status_and_content_type { equal(HeadParity { get_status: StatusCode::OK, head_status: StatusCode::OK, same_content_type: true }) }
         when the_route_is_missing {
             let uri = "/totally-bogus-path";
-            to preserves_the_not_found_result { equal((StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, true)) }
+            to preserves_the_not_found_result { equal(HeadParity { get_status: StatusCode::NOT_FOUND, head_status: StatusCode::NOT_FOUND, same_content_type: true }) }
         }
     }
 }

@@ -1618,12 +1618,21 @@ async fn panics_once_released(
     std::panic::resume_unwind(Box::new(payload))
 }
 
-/// The boundaries that reported the panic of a task spawned at `place`;
-/// whether the task of `Server::spawn` that keeps the scope of the page ran
-/// to its end, `None` at a place without one; and what the run returned
-/// once the tasks were destroyed: `Ok(7)`, or the text of a panic that left
-/// it.
-fn detached_panic(place: Detached) -> (Vec<Boundary>, Option<bool>, Result<u8, String>) {
+/// What a panic of a task that no answer waits for leaves.
+#[derive(Debug, PartialEq)]
+struct DetachedPanic {
+    /// The boundaries that reported the panic.
+    reports: Vec<Boundary>,
+    /// Whether the task of `Server::spawn` that keeps the scope of the page
+    /// ran to its end, `None` at a place without one.
+    keeper_ran_to_its_end: Option<bool>,
+    /// What the run returned once the tasks were destroyed: `Ok(7)`, or the
+    /// text of a panic that left it.
+    returned: Result<u8, String>,
+}
+
+/// The [`DetachedPanic`] of a task spawned at `place`.
+fn detached_panic(place: Detached) -> DetachedPanic {
     let payload = place.payload();
     let panicking = payload.clone();
     let returned = std::panic::catch_unwind(move || {
@@ -1720,8 +1729,16 @@ fn detached_panic(place: Detached) -> (Vec<Boundary>, Option<bool>, Result<u8, S
             .unwrap_or_else(|| "a payload that is not a String".to_owned())
     });
     match returned {
-        Ok((ran, finished)) => (reports_of(&payload), finished, Ok(ran)),
-        Err(left) => (reports_of(&payload), None, Err(left)),
+        Ok((ran, finished)) => DetachedPanic {
+            reports: reports_of(&payload),
+            keeper_ran_to_its_end: finished,
+            returned: Ok(ran),
+        },
+        Err(left) => DetachedPanic {
+            reports: reports_of(&payload),
+            keeper_ran_to_its_end: None,
+            returned: Err(left),
+        },
     }
 }
 
@@ -2053,22 +2070,22 @@ lets_expect! {
 
     expect(detached_panic(place)) as a_panic_of_a_task_that_no_answer_waits_for {
         let place = Detached::Outside;
-        to is_reported_once_by_the_task_and_the_run_goes_on { equal((vec![Boundary::Task], None, Ok(7))) }
+        to is_reported_once_by_the_task_and_the_run_goes_on { equal(DetachedPanic { reports: vec![Boundary::Task], keeper_ran_to_its_end: None, returned: Ok(7) }) }
         when the_task_was_spawned_by_a_page_whose_response_ended {
             let place = Detached::AfterTheResponse;
-            to is_reported_once_by_the_task_and_the_run_goes_on { equal((vec![Boundary::Task], None, Ok(7))) }
+            to is_reported_once_by_the_task_and_the_run_goes_on { equal(DetachedPanic { reports: vec![Boundary::Task], keeper_ran_to_its_end: None, returned: Ok(7) }) }
             when a_task_of_the_server_function_backend_still_keeps_the_scope_of_the_page {
                 let place = Detached::KeptAfterTheResponse;
-                to is_reported_once_by_the_task_and_cancels_the_task_that_keeps_the_scope { equal((vec![Boundary::Task], Some(false), Ok(7))) }
+                to is_reported_once_by_the_task_and_cancels_the_task_that_keeps_the_scope { equal(DetachedPanic { reports: vec![Boundary::Task], keeper_ran_to_its_end: Some(false), returned: Ok(7) }) }
             }
         }
         when the_task_was_spawned_through_the_server_function_backend {
             let place = Detached::ServerSpawnOutside;
-            to is_reported_once_by_the_task_and_the_run_goes_on { equal((vec![Boundary::Task], None, Ok(7))) }
+            to is_reported_once_by_the_task_and_the_run_goes_on { equal(DetachedPanic { reports: vec![Boundary::Task], keeper_ran_to_its_end: None, returned: Ok(7) }) }
         }
         when the_future_of_the_task_panics_when_it_is_destroyed_after_it_ended {
             let place = Detached::DestroyedAfterItEnds;
-            to is_reported_once_as_a_destructor_and_the_run_goes_on { equal((vec![Boundary::Destructor], None, Ok(7))) }
+            to is_reported_once_as_a_destructor_and_the_run_goes_on { equal(DetachedPanic { reports: vec![Boundary::Destructor], keeper_ran_to_its_end: None, returned: Ok(7) }) }
         }
     }
 

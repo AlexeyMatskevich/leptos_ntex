@@ -253,12 +253,22 @@ impl MessageBody for Counted {
     }
 }
 
-/// The sizes that the body of the response that [`Life::attach`] made for
-/// a [`Counted`] body reports when it is asked three times, the calls of
-/// `size` of the [`Counted`] body, and whether the life that `attach` was
-/// given, a life of a request scope or a branch of it as `sizing` says, was
-/// stopped afterwards.
-fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>, usize, bool) {
+/// What the size of the body of the response that [`Life::attach`] made
+/// for a [`Counted`] body shows.
+#[derive(Debug, PartialEq)]
+struct AttachedSizes {
+    /// The sizes that the body reports when it is asked three times.
+    sizes: Result<Vec<BodySize>, Stopped>,
+    /// The calls of `size` of the [`Counted`] body.
+    calls: usize,
+    /// Whether the life that `attach` was given was stopped afterwards.
+    life_stopped: bool,
+}
+
+/// The [`AttachedSizes`] of the body of the response that [`Life::attach`]
+/// made for a [`Counted`] body, when the life that `attach` was given is a
+/// life of a request scope or a branch of it as `sizing` says.
+fn sizes_of_an_attached_body(sizing: Sizing) -> AttachedSizes {
     use ntex::http::body::MessageBody as _;
     let scope = crate::RequestScope::new();
     let trunk = Life::root(Tasks::Run, None, Some(scope.lives()));
@@ -283,7 +293,11 @@ fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>,
         let body = response.take_body();
         (0..3).map(|_| body.size()).collect()
     });
-    (sizes, calls.get(), observer.0.stopped.get().is_some())
+    AttachedSizes {
+        sizes,
+        calls: calls.get(),
+        life_stopped: observer.0.stopped.get().is_some(),
+    }
 }
 
 /// What a life holds, which a task polls.
@@ -1576,22 +1590,22 @@ lets_expect! {
 
     expect(sizes_of_an_attached_body(sizing)) as the_size_of_the_body_of_a_life {
         let sizing = Sizing::Answers;
-        to is_asked_once_and_then_reported_from_memory { equal((Ok(vec![BodySize::Sized(4); 3]), 1, false)) }
+        to is_asked_once_and_then_reported_from_memory { equal(AttachedSizes { sizes: Ok(vec![BodySize::Sized(4); 3]), calls: 1, life_stopped: false }) }
         when the_body_panics_while_it_is_asked {
             let sizing = Sizing::Panics;
-            to stops_the_life_and_is_its_cause { equal((Err(Stopped::Panicked), 1, true)) }
+            to stops_the_life_and_is_its_cause { equal(AttachedSizes { sizes: Err(Stopped::Panicked), calls: 1, life_stopped: true }) }
         }
         when its_life_stopped_before_the_body_was_attached {
             let sizing = Sizing::StoppedBefore;
-            to is_not_asked_and_is_the_cause_of_the_stop { equal((Err(Stopped::Panicked), 0, true)) }
+            to is_not_asked_and_is_the_cause_of_the_stop { equal(AttachedSizes { sizes: Err(Stopped::Panicked), calls: 0, life_stopped: true }) }
         }
         when the_request_scope_of_its_life_closed_before_the_body_was_attached {
             let sizing = Sizing::ScopeClosedBefore;
-            to is_not_asked_and_is_the_close_of_that_scope { equal((Err(Stopped::ScopeClosed), 0, true)) }
+            to is_not_asked_and_is_the_close_of_that_scope { equal(AttachedSizes { sizes: Err(Stopped::ScopeClosed), calls: 0, life_stopped: true }) }
         }
         when its_life_is_a_branch_and_the_request_scope_of_its_trunk_closed_before_the_body_was_attached {
             let sizing = Sizing::ScopeOfTheTrunkClosedBefore;
-            to is_not_asked_and_is_the_close_of_that_scope_without_stopping_the_branch { equal((Err(Stopped::ScopeClosed), 0, false)) }
+            to is_not_asked_and_is_the_close_of_that_scope_without_stopping_the_branch { equal(AttachedSizes { sizes: Err(Stopped::ScopeClosed), calls: 0, life_stopped: false }) }
         }
     }
 

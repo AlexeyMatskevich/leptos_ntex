@@ -117,18 +117,46 @@ async fn counted() -> Result<String, ServerFnError> {
 thread_local! {
     /// The runs, on this thread, of the `#[middleware]` expression of
     /// [`Watched`], of the `layer` of its middleware and of its body.
-    static WATCHED_RUNS: std::cell::Cell<WatchedRuns> = const { std::cell::Cell::new((0, 0, 0)) };
+    static WATCHED_RUNS: std::cell::Cell<WatchedRuns> = const {
+        std::cell::Cell::new(WatchedRuns {
+            expression: 0,
+            layer: 0,
+            body: 0,
+        })
+    };
 }
 
-/// The runs of the `#[middleware]` expression of [`Watched`], of the `layer`
-/// of its middleware and of its body.
-type WatchedRuns = (usize, usize, usize);
+/// The runs of the parts of [`Watched`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WatchedRuns {
+    /// The runs of the `#[middleware]` expression of [`Watched`].
+    expression: usize,
+    /// The runs of the `layer` of its middleware.
+    layer: usize,
+    /// The runs of its body.
+    body: usize,
+}
+
+impl WatchedRuns {
+    /// The runs counted since `before`.
+    fn since(self, before: Self) -> Self {
+        Self {
+            expression: self.expression - before.expression,
+            layer: self.layer - before.layer,
+            body: self.body - before.body,
+        }
+    }
+}
 
 /// Adds `runs` to [`WATCHED_RUNS`].
 fn count_watched(runs: WatchedRuns) {
     WATCHED_RUNS.with(|cell| {
-        let (factory, layer, body) = cell.get();
-        cell.set((factory + runs.0, layer + runs.1, body + runs.2));
+        let counted = cell.get();
+        cell.set(WatchedRuns {
+            expression: counted.expression + runs.expression,
+            layer: counted.layer + runs.layer,
+            body: counted.body + runs.body,
+        });
     });
 }
 
@@ -141,14 +169,22 @@ impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Watch {
         &self,
         inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
     ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
-        count_watched((0, 1, 0));
+        count_watched(WatchedRuns {
+            expression: 0,
+            layer: 1,
+            body: 0,
+        });
         inner
     }
 }
 
 /// The `#[middleware]` expression of [`Watched`]: counts its run.
 fn watch() -> Watch {
-    count_watched((1, 0, 0));
+    count_watched(WatchedRuns {
+        expression: 1,
+        layer: 0,
+        body: 0,
+    });
     Watch
 }
 
@@ -158,7 +194,11 @@ fn watch() -> Watch {
 #[server(name = Watched, prefix = "/api", endpoint = "watched", server = crate::NtexServerFnBackend)]
 #[middleware(watch())]
 async fn watched(name: String) -> Result<usize, ServerFnError> {
-    count_watched((0, 0, 1));
+    count_watched(WatchedRuns {
+        expression: 0,
+        layer: 0,
+        body: 1,
+    });
     Ok(name.len())
 }
 
@@ -761,10 +801,20 @@ async fn served_each_way(spec: RequestSpec) -> Vec<(Registration, Snapshot)> {
     answers
 }
 
-/// What a call of [`Watched`] shows: the status, the `Content-Type` and the
-/// `Cache-Control` of its answer, the body of that answer, and the runs of
-/// [`WatchedRuns`] during the call.
-type WatchedCall = (u16, Option<String>, Option<String>, String, WatchedRuns);
+/// What a call of [`Watched`] shows.
+#[derive(Clone, Debug, PartialEq)]
+struct WatchedCall {
+    /// The status of its answer.
+    status: u16,
+    /// The `Content-Type` of its answer.
+    content_type: Option<String>,
+    /// The `Cache-Control` of its answer.
+    cache_control: Option<String>,
+    /// The body of its answer.
+    body: String,
+    /// The runs of [`WatchedRuns`] during the call.
+    runs: WatchedRuns,
+}
 
 /// The answer to a call of [`Watched`] with `body` and the `Content-Length`
 /// lines `declared`, under a payload limit of 64 bytes, from each way of
@@ -785,16 +835,16 @@ async fn watched_each_way(
         let before = WATCHED_RUNS.with(std::cell::Cell::get);
         let answer = served(spec.clone(), registration).await;
         let after = WATCHED_RUNS.with(std::cell::Cell::get);
-        let runs = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+        let runs = after.since(before);
         answers.push((
             registration,
-            (
-                answer.head.status,
-                answer.head.field("content-type"),
-                answer.head.field("cache-control"),
-                String::from_utf8_lossy(&answer.body).into_owned(),
+            WatchedCall {
+                status: answer.head.status,
+                content_type: answer.head.field("content-type"),
+                cache_control: answer.head.field("cache-control"),
+                body: String::from_utf8_lossy(&answer.body).into_owned(),
                 runs,
-            ),
+            },
         ));
     }
     answers
@@ -844,7 +894,7 @@ async fn one_service_answers(
         let before = WATCHED_RUNS.with(std::cell::Cell::get);
         let answer = support::http::call(&app, spec.call()).await;
         let after = WATCHED_RUNS.with(std::cell::Cell::get);
-        let runs = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+        let runs = after.since(before);
         answers.push((answer.head.status, runs));
     }
     answers
@@ -861,25 +911,33 @@ fn each_way_shows(call: WatchedCall) -> Vec<(Registration, WatchedCall)> {
 /// The answer that refuses a call of [`Watched`] as too large under a limit
 /// of 64 bytes, before the middleware and the function run.
 fn refused_as_too_large() -> WatchedCall {
-    (
-        413,
-        Some("text/plain; charset=utf-8".to_owned()),
-        Some("no-store".to_owned()),
-        "payload exceeds limit of 64 bytes".to_owned(),
-        (0, 0, 0),
-    )
+    WatchedCall {
+        status: 413,
+        content_type: Some("text/plain; charset=utf-8".to_owned()),
+        cache_control: Some("no-store".to_owned()),
+        body: "payload exceeds limit of 64 bytes".to_owned(),
+        runs: WatchedRuns {
+            expression: 0,
+            layer: 0,
+            body: 0,
+        },
+    }
 }
 
 /// The answer of [`Watched`] that ran with its middleware and answered
 /// `length`.
 fn ran_answering(length: &str) -> WatchedCall {
-    (
-        200,
-        Some("application/json".to_owned()),
-        None,
-        length.to_owned(),
-        (1, 1, 1),
-    )
+    WatchedCall {
+        status: 200,
+        content_type: Some("application/json".to_owned()),
+        cache_control: None,
+        body: length.to_owned(),
+        runs: WatchedRuns {
+            expression: 1,
+            layer: 1,
+            body: 1,
+        },
+    }
 }
 
 /// `assertion` over the response of each mount, naming the mounts on which
@@ -1357,12 +1415,20 @@ async fn factory_runs_for_two_calls() -> Vec<(Mount, usize)> {
     runs
 }
 
-/// The status and the `Allow` lines of the answer to a call of the path of
-/// [`CountedGet`] with `method` on each mount of [`Mount::ALL`], each from an
-/// application of its own, and the runs of [`CountedGet`] during that call.
-async fn runs_of_the_function_of_get(
-    method: &'static str,
-) -> Vec<(Mount, (u16, Vec<String>, usize))> {
+/// What a call of the path of [`CountedGet`] shows.
+#[derive(Debug, PartialEq)]
+struct CallOfGet {
+    /// The status of the answer.
+    status: u16,
+    /// The `Allow` lines of the answer.
+    allow: Vec<String>,
+    /// The runs of [`CountedGet`] during the call.
+    runs: usize,
+}
+
+/// The [`CallOfGet`] of a call of the path of [`CountedGet`] with `method`
+/// on each mount of [`Mount::ALL`], each from an application of its own.
+async fn runs_of_the_function_of_get(method: &'static str) -> Vec<(Mount, CallOfGet)> {
     let mut answers = Vec::new();
     for mount in Mount::ALL {
         let spec = RequestSpec {
@@ -1379,7 +1445,14 @@ async fn runs_of_the_function_of_get(
             .into_iter()
             .map(|line| String::from_utf8_lossy(line).into_owned())
             .collect();
-        answers.push((mount, (answer.head.status, allow, get_runs() - before)));
+        answers.push((
+            mount,
+            CallOfGet {
+                status: answer.head.status,
+                allow,
+                runs: get_runs() - before,
+            },
+        ));
     }
     answers
 }
@@ -1390,8 +1463,21 @@ async fn runs_of_the_function_of_get(
 /// [`CountedGet`] from the start up to that response.
 #[derive(Debug, PartialEq)]
 struct HeadThenGet {
-    head: (u16, Vec<String>, wire::Body, usize),
-    get: (u16, Vec<String>, wire::Body, usize),
+    head: OnTheConnection,
+    get: OnTheConnection,
+}
+
+/// A response that the connection of [`HeadThenGet`] carried.
+#[derive(Debug, PartialEq)]
+struct OnTheConnection {
+    /// The status of the response.
+    status: u16,
+    /// The `Allow` lines of the response.
+    allow: Vec<String>,
+    /// The body of the response.
+    body: wire::Body,
+    /// The runs of [`CountedGet`] from the start up to the response.
+    runs: usize,
 }
 
 /// [`HeadThenGet`] of a connection that sends `GET` once the response to
@@ -1417,7 +1503,12 @@ async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
             .into_iter()
             .map(|line| String::from_utf8_lossy(line).into_owned())
             .collect();
-        read.push((answer.head.status, allow, answer.body, get_runs() - start));
+        read.push(OnTheConnection {
+            status: answer.head.status,
+            allow,
+            body: answer.body,
+            runs: get_runs() - start,
+        });
     }
     let [head, get] = <[_; 2]>::try_from(read).expect("two calls give two responses");
     HeadThenGet { head, get }
@@ -1507,7 +1598,7 @@ async fn watched_over_http_2(
                 }),
                 end: exchange.end,
                 unsent: exchange.unsent,
-                runs: (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                runs: after.since(before),
                 next_call_answered,
             },
         ));
@@ -1530,7 +1621,11 @@ fn ran_over_http_2(length: &str) -> OverHttp2 {
         answer: Some((200, Some("application/json".to_owned()), length.to_owned())),
         end: StreamEnd::Data,
         unsent: 0,
-        runs: (1, 1, 1),
+        runs: WatchedRuns {
+            expression: 1,
+            layer: 1,
+            body: 1,
+        },
         next_call_answered: true,
     }
 }
@@ -1546,7 +1641,11 @@ fn missing_arguments() -> OverHttp2 {
         )),
         end: StreamEnd::Data,
         unsent: 0,
-        runs: (1, 1, 0),
+        runs: WatchedRuns {
+            expression: 1,
+            layer: 1,
+            body: 0,
+        },
         next_call_answered: true,
     }
 }
@@ -1562,7 +1661,11 @@ fn refused_over_http_2(unsent: usize) -> OverHttp2 {
         )),
         end: StreamEnd::Data,
         unsent,
-        runs: (0, 0, 0),
+        runs: WatchedRuns {
+            expression: 0,
+            layer: 0,
+            body: 0,
+        },
         next_call_answered: true,
     }
 }
@@ -1571,7 +1674,11 @@ fn refused_over_http_2(unsent: usize) -> OverHttp2 {
 /// limit, answered by a route of the adapter.
 fn read_beyond_the_limit() -> OverHttp2 {
     OverHttp2 {
-        runs: (1, 1, 0),
+        runs: WatchedRuns {
+            expression: 1,
+            layer: 1,
+            body: 0,
+        },
         ..refused_over_http_2(0)
     }
 }
@@ -1584,7 +1691,11 @@ fn reset_before_the_route(unsent: usize) -> OverHttp2 {
         answer: None,
         end: StreamEnd::Reset(ntex_h2::frame::Reason::PROTOCOL_ERROR),
         unsent,
-        runs: (0, 0, 0),
+        runs: WatchedRuns {
+            expression: 0,
+            layer: 0,
+            body: 0,
+        },
         next_call_answered: true,
     }
 }
@@ -1593,7 +1704,11 @@ fn reset_before_the_route(unsent: usize) -> OverHttp2 {
 /// `PROTOCOL_ERROR` after its middleware ran.
 fn reset_after_the_middleware() -> OverHttp2 {
     OverHttp2 {
-        runs: (1, 1, 0),
+        runs: WatchedRuns {
+            expression: 1,
+            layer: 1,
+            body: 0,
+        },
         ..reset_before_the_route(0)
     }
 }
@@ -1609,16 +1724,29 @@ fn wrong_method_over_http_2() -> OverHttp2 {
         )),
         end: StreamEnd::Data,
         unsent: 1,
-        runs: (0, 0, 0),
+        runs: WatchedRuns {
+            expression: 0,
+            layer: 0,
+            body: 0,
+        },
         next_call_answered: true,
     }
+}
+
+/// What a call of [`Counted`] without a request scope shows.
+#[derive(Debug, PartialEq)]
+struct CallWithoutAScope {
+    /// The status of the answer.
+    status: StatusCode,
+    /// The runs of the middleware factory of [`Counted`] during the call.
+    factory_runs: usize,
 }
 
 /// On a thread without an ntex System, the status of the answer of an
 /// application on each mount to a call of [`Counted`] after the
 /// `RequestScope` open while the application was built closed, with the runs
 /// of the middleware factory of [`Counted`] during that call.
-fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))> {
+fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, CallWithoutAScope)> {
     std::thread::spawn(|| {
         Mount::ALL
             .into_iter()
@@ -1633,7 +1761,13 @@ fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))>
                     let _ = test::read_body(response).await;
                     status
                 });
-                (mount, (status, factory_runs() - before))
+                (
+                    mount,
+                    CallWithoutAScope {
+                        status,
+                        factory_runs: factory_runs() - before,
+                    },
+                )
             })
             .collect()
     })
@@ -1669,10 +1803,16 @@ impl WithContext {
     const ALL: [Self; 2] = [Self::CatchAll, Self::PerPath];
 }
 
-/// What a call of [`context_runs_of`] came to: the status of the answer,
-/// the runs of the callback during the call, and the number that the answer
-/// of a status 200 holds.
-type ContextOutcome = (StatusCode, usize, Option<usize>);
+/// What a call of [`context_runs_of`] came to.
+#[derive(Clone, Debug, PartialEq)]
+struct ContextOutcome {
+    /// The status of the answer.
+    status: StatusCode,
+    /// The runs of the callback during the call.
+    runs: usize,
+    /// The number that the answer of a status 200 holds.
+    seen: Option<usize>,
+}
 
 /// The outcome of each of `calls`, sent in order to one application with the
 /// payload limit `limit` whose route of server functions `registration`
@@ -1715,7 +1855,11 @@ async fn context_runs_of(
         let seen = (status == StatusCode::OK)
             .then(|| String::from_utf8_lossy(&answer.body).parse().ok())
             .flatten();
-        outcomes.push((status, runs.load(Ordering::SeqCst) - before, seen));
+        outcomes.push(ContextOutcome {
+            status,
+            runs: runs.load(Ordering::SeqCst) - before,
+            seen,
+        });
     }
     outcomes
 }
@@ -1778,12 +1922,20 @@ fn context_runs_of_a_call_without_a_scope() -> Vec<(WithContext, Vec<ContextOutc
 /// A call that the route dispatched, whose function saw the run `run` of
 /// the callback.
 fn seeing_the_run(run: usize) -> ContextOutcome {
-    (StatusCode::OK, 1, Some(run))
+    ContextOutcome {
+        status: StatusCode::OK,
+        runs: 1,
+        seen: Some(run),
+    }
 }
 
 /// A call refused with `status` without a run of the callback.
 fn refused_without_a_run(status: StatusCode) -> ContextOutcome {
-    (status, 0, None)
+    ContextOutcome {
+        status,
+        runs: 0,
+        seen: None,
+    }
 }
 
 /// `outcomes` on each registration of [`WithContext::ALL`].
@@ -2141,18 +2293,18 @@ lets_expect! {
         let method = "GET";
         to runs_the_function_once_on_every_mount {
             equal(vec![
-                (Mount::CatchAll, (200, Vec::new(), 1)),
-                (Mount::PerPathConfig, (200, Vec::new(), 1)),
-                (Mount::PerPathApp, (200, Vec::new(), 1)),
+                (Mount::CatchAll, CallOfGet { status: 200, allow: Vec::new(), runs: 1 }),
+                (Mount::PerPathConfig, CallOfGet { status: 200, allow: Vec::new(), runs: 1 }),
+                (Mount::PerPathApp, CallOfGet { status: 200, allow: Vec::new(), runs: 1 }),
             ])
         }
         when the_method_is_head {
             let method = "HEAD";
             to is_answered_405_with_get_without_running_the_function_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (405, vec!["GET".to_owned()], 0)),
-                    (Mount::PerPathConfig, (405, vec!["GET".to_owned()], 0)),
-                    (Mount::PerPathApp, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::CatchAll, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
+                    (Mount::PerPathConfig, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
+                    (Mount::PerPathApp, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
                 ])
             }
         }
@@ -2160,9 +2312,9 @@ lets_expect! {
             let method = "POST";
             to is_answered_405_with_get_without_running_the_function_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (405, vec!["GET".to_owned()], 0)),
-                    (Mount::PerPathConfig, (405, vec!["GET".to_owned()], 0)),
-                    (Mount::PerPathApp, (405, vec!["GET".to_owned()], 0)),
+                    (Mount::CatchAll, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
+                    (Mount::PerPathConfig, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
+                    (Mount::PerPathApp, CallOfGet { status: 405, allow: vec!["GET".to_owned()], runs: 0 }),
                 ])
             }
         }
@@ -2172,8 +2324,8 @@ lets_expect! {
     expect(support::runtime::run(head_then_get_of_the_function_of_get)) as head_and_then_get_of_the_path_of_a_function_of_get_on_one_connection {
         to answers_head_405_without_content_and_then_runs_the_function_for_get {
             equal(HeadThenGet {
-                head: (405, vec!["GET".to_owned()], wire::Body::Forbidden, 0),
-                get: (200, Vec::new(), wire::Body::Complete(b"\"ran\"".to_vec()), 1),
+                head: OnTheConnection { status: 405, allow: vec!["GET".to_owned()], body: wire::Body::Forbidden, runs: 0 },
+                get: OnTheConnection { status: 200, allow: Vec::new(), body: wire::Body::Complete(b"\"ran\"".to_vec()), runs: 1 },
             })
         }
     }
@@ -2200,9 +2352,9 @@ lets_expect! {
     expect(factory_runs_of_a_call_without_a_scope()) as a_call_without_a_request_scope {
         to is_answered_500_without_running_the_middleware_factory_on_every_mount {
             equal(vec![
-                (Mount::CatchAll, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
-                (Mount::PerPathConfig, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
-                (Mount::PerPathApp, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
+                (Mount::CatchAll, CallWithoutAScope { status: StatusCode::INTERNAL_SERVER_ERROR, factory_runs: 0 }),
+                (Mount::PerPathConfig, CallWithoutAScope { status: StatusCode::INTERNAL_SERVER_ERROR, factory_runs: 0 }),
+                (Mount::PerPathApp, CallWithoutAScope { status: StatusCode::INTERNAL_SERVER_ERROR, factory_runs: 0 }),
             ])
         }
     }
@@ -2223,9 +2375,9 @@ lets_expect! {
             let spec = RequestSpec { uri: uri.into(), limit, ..payload_spec(false, 65, limit, &[]) };
             to runs_once_before_the_function_for_each_dispatched_call {
                 equal(on_each_registration([
-                    (StatusCode::PAYLOAD_TOO_LARGE, 1, None),
+                    ContextOutcome { status: StatusCode::PAYLOAD_TOO_LARGE, runs: 1, seen: None },
                     seeing_the_run(2),
-                    (StatusCode::PAYLOAD_TOO_LARGE, 1, None),
+                    ContextOutcome { status: StatusCode::PAYLOAD_TOO_LARGE, runs: 1, seen: None },
                 ]))
             }
         }
@@ -2521,10 +2673,10 @@ lets_expect! {
             // error of the function, whose arguments it could not read.
             to fails_as_the_function_reads_the_body_after_the_middleware_ran {
                 equal(vec![
-                    (Registration::Mounted(Mount::CatchAll), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
-                    (Registration::Mounted(Mount::PerPathConfig), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
-                    (Registration::Mounted(Mount::PerPathApp), (413, Some("text/plain; charset=utf-8".to_owned()), Some("no-store".to_owned()), "payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
-                    (Registration::OwnHandler, (500, Some("text/plain".to_owned()), None, "Args|payload exceeds limit of 64 bytes".to_owned(), (1, 1, 0))),
+                    (Registration::Mounted(Mount::CatchAll), WatchedCall { status: 413, content_type: Some("text/plain; charset=utf-8".to_owned()), cache_control: Some("no-store".to_owned()), body: "payload exceeds limit of 64 bytes".to_owned(), runs: WatchedRuns { expression: 1, layer: 1, body: 0 } }),
+                    (Registration::Mounted(Mount::PerPathConfig), WatchedCall { status: 413, content_type: Some("text/plain; charset=utf-8".to_owned()), cache_control: Some("no-store".to_owned()), body: "payload exceeds limit of 64 bytes".to_owned(), runs: WatchedRuns { expression: 1, layer: 1, body: 0 } }),
+                    (Registration::Mounted(Mount::PerPathApp), WatchedCall { status: 413, content_type: Some("text/plain; charset=utf-8".to_owned()), cache_control: Some("no-store".to_owned()), body: "payload exceeds limit of 64 bytes".to_owned(), runs: WatchedRuns { expression: 1, layer: 1, body: 0 } }),
+                    (Registration::OwnHandler, WatchedCall { status: 500, content_type: Some("text/plain".to_owned()), cache_control: None, body: "Args|payload exceeds limit of 64 bytes".to_owned(), runs: WatchedRuns { expression: 1, layer: 1, body: 0 } }),
                 ])
             }
         }
@@ -2695,7 +2847,7 @@ lets_expect! {
     expect(support::runtime::run(move || one_service_answers(calls))) as calls_of_one_service_of_a_server_function_by_their_declared_length {
         let calls = vec![(vec!["65"], ""), (Vec::new(), "name=Alice"), (vec!["65"], ""), (Vec::new(), "name=Alice")];
         to are_refused_beyond_the_limit_at_each_call_and_build_the_middleware_once {
-            equal(vec![(413, (0, 0, 0)), (200, (1, 1, 1)), (413, (0, 0, 0)), (200, (0, 0, 1))])
+            equal(vec![(413, WatchedRuns { expression: 0, layer: 0, body: 0 }), (200, WatchedRuns { expression: 1, layer: 1, body: 1 }), (413, WatchedRuns { expression: 0, layer: 0, body: 0 }), (200, WatchedRuns { expression: 0, layer: 0, body: 1 })])
         }
     }
     expect(support::runtime::run(move || redirected_to_about(accept))) as explicit_redirect {

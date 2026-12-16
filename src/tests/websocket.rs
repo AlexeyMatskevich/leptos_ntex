@@ -3741,13 +3741,21 @@ enum PollPlace {
     ItsThreadAfterTheScopeClosed,
 }
 
-/// What the handler of [`upgrading_unable_to_read`] saw: whether the request
-/// was marked deferred while the future of the service lived, whether the
-/// future of the inner service returned its response, what the future of the
-/// service gave, as the take of its response on the thread of the request
-/// gives it, and whether the request was still marked deferred after a
-/// collection or the close of its scope.
-type SeenOfTheService = (bool, bool, String, bool);
+/// What the handler of [`upgrading_unable_to_read`] saw.
+#[derive(Debug, PartialEq)]
+struct SeenOfTheService {
+    /// Whether the request was marked deferred while the future of the
+    /// service lived.
+    deferred_while_it_lived: bool,
+    /// Whether the future of the inner service returned its response.
+    inner_service_finished: bool,
+    /// What the future of the service gave, as the take of its response on
+    /// the thread of the request gives it.
+    taken: String,
+    /// Whether the request was still marked deferred after a collection or
+    /// the close of its scope.
+    deferred_after: bool,
+}
 
 /// The future of a service polled to its end with a waker that does nothing,
 /// at most four times, or `None` when it is still pending.
@@ -3814,12 +3822,12 @@ async fn polls_the_service_where_it_cannot_read(
         Err(_) => "panicked".to_owned(),
     };
     let after = crate::server_fn::websocket::deferred(&probe);
-    *seen.lock().unwrap() = Some((
-        deferred,
-        finished.load(std::sync::atomic::Ordering::SeqCst),
-        outcome,
-        after,
-    ));
+    *seen.lock().unwrap() = Some(SeenOfTheService {
+        deferred_while_it_lived: deferred,
+        inner_service_finished: finished.load(std::sync::atomic::Ordering::SeqCst),
+        taken: outcome,
+        deferred_after: after,
+    });
     ntex::web::HttpResponse::Ok().build()
 }
 
@@ -3860,13 +3868,13 @@ lets_expect! {
         when polled_on_another_thread {
             let place = PollPlace::AnotherThread;
             to lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_collection {
-                equal(Some((true, true, "Err(WrongThread)".to_owned(), false)))
+                equal(Some(SeenOfTheService { deferred_while_it_lived: true, inner_service_finished: true, taken: "Err(WrongThread)".to_owned(), deferred_after: false }))
             }
         }
         when polled_on_its_thread_after_the_scope_closed {
             let place = PollPlace::ItsThreadAfterTheScopeClosed;
             to lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_close {
-                equal(Some((true, true, "Err(Closed)".to_owned(), false)))
+                equal(Some(SeenOfTheService { deferred_while_it_lived: true, inner_service_finished: true, taken: "Err(Closed)".to_owned(), deferred_after: false }))
             }
         }
     }

@@ -134,9 +134,21 @@ fn outcome(declared: &[Fixture], registered: &[Fixture]) -> Outcome {
     }
 }
 
+/// The reports of [`PATH`] around the pass over two declarations of `POST`
+/// [`PATH`].
+#[derive(Debug, PartialEq)]
+struct ReportsByAccess {
+    /// The reports after the pass.
+    after_the_pass: Vec<String>,
+    /// The reports after the first access to the registry.
+    after_the_first_access: Vec<String>,
+    /// The reports after the second access to the registry.
+    after_the_second_access: Vec<String>,
+}
+
 /// The reports of [`PATH`] after the pass over two declarations of `POST`
 /// [`PATH`], after the first access to its registry, and after the second.
-fn reports_by_access() -> (Vec<String>, Vec<String>, Vec<String>) {
+fn reports_by_access() -> ReportsByAccess {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     let reports = watch(Observed::ServerFnDisplaced, Key::path(Path::new(PATH)));
     let collected = Collected::of([
@@ -147,7 +159,11 @@ fn reports_by_access() -> (Vec<String>, Vec<String>, Vec<String>) {
     collected.registry();
     let first = reports.notes();
     collected.registry();
-    (collecting, first, reports.notes())
+    ReportsByAccess {
+        after_the_pass: collecting,
+        after_the_first_access: first,
+        after_the_second_access: reports.notes(),
+    }
 }
 
 /// The body of the answer of `function` to a request of `method` without a
@@ -267,7 +283,7 @@ lets_expect! {
 
     expect(reports_by_access()) as the_replacements_of_the_pass_over_the_inventory_registry {
         to are_reported_once_at_the_first_access_after_the_pass {
-            equal((vec![], vec![REPORT.to_owned()], vec![REPORT.to_owned()]))
+            equal(ReportsByAccess { after_the_pass: vec![], after_the_first_access: vec![REPORT.to_owned()], after_the_second_access: vec![REPORT.to_owned()] })
         }
     }
 
