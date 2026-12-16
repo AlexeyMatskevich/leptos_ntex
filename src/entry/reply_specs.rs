@@ -707,11 +707,21 @@ enum Registered {
     Panicking,
 }
 
-/// The status of the response of [`RefusalKind::ApplicationPanic`] to a
-/// request whose application registers `registered`, whether
-/// `PanicResponse::is_answer` takes that response for the answer to a
-/// panic, and the lines of its `Cache-Control`.
-fn answer_to_a_panic(registered: Registered) -> (u16, bool, Vec<String>) {
+/// The response of [`RefusalKind::ApplicationPanic`], as
+/// [`answer_to_a_panic`] reads it.
+#[derive(Debug, PartialEq)]
+struct PanicAnswer {
+    status: u16,
+    /// Whether `PanicResponse::is_answer` takes the response for the answer
+    /// to a panic.
+    taken_for_the_answer: bool,
+    /// The lines of its `Cache-Control`.
+    cache_control: Vec<String>,
+}
+
+/// The [`PanicAnswer`] of the response of [`RefusalKind::ApplicationPanic`]
+/// to a request whose application registers `registered`.
+fn answer_to_a_panic(registered: Registered) -> PanicAnswer {
     let mut request = ntex::web::test::TestRequest::default();
     let status = |status| StatusCode::from_u16(status).unwrap();
     match registered {
@@ -739,11 +749,11 @@ fn answer_to_a_panic(registered: Registered) -> (u16, bool, Vec<String>) {
         .sample()
         .response(&request.to_http_request());
     let cache_control = http::field_lines(response.headers(), header::CACHE_CONTROL);
-    (
-        response.status().as_u16(),
-        crate::PanicResponse::is_answer(&response),
+    PanicAnswer {
+        status: response.status().as_u16(),
+        taken_for_the_answer: crate::PanicResponse::is_answer(&response),
         cache_control,
-    )
+    }
 }
 
 /// The lines of a `Cache-Control` of one line, `line`.
@@ -774,41 +784,41 @@ lets_expect! {
     expect(answer_to_a_panic(registered)) as the_answer_to_a_panic_of_application_code {
         let registered = Registered::Nothing;
         to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
-            equal((500, true, one_line("no-store")))
+            equal(PanicAnswer { status: 500, taken_for_the_answer: true, cache_control: one_line("no-store") })
         }
         when the_application_registers_a_panic_response {
             let registered = Registered::Status(418);
             to is_that_response_taken_for_the_answer_to_a_panic_as_it_was_built {
-                equal((418, true, Vec::new()))
+                equal(PanicAnswer { status: 418, taken_for_the_answer: true, cache_control: Vec::new() })
             }
             when that_response_has_its_own_cache_control {
                 let registered = Registered::StatusWithCacheControl(418, "public, max-age=60");
                 to is_that_response_taken_for_the_answer_to_a_panic_as_it_was_built {
-                    equal((418, true, one_line("public, max-age=60")))
+                    equal(PanicAnswer { status: 418, taken_for_the_answer: true, cache_control: one_line("public, max-age=60") })
                 }
             }
             when that_response_has_the_status_100 {
                 let registered = Registered::Status(100);
                 to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
-                    equal((500, true, one_line("no-store")))
+                    equal(PanicAnswer { status: 500, taken_for_the_answer: true, cache_control: one_line("no-store") })
                 }
             }
             when that_response_has_the_status_101 {
                 let registered = Registered::Status(101);
                 to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
-                    equal((500, true, one_line("no-store")))
+                    equal(PanicAnswer { status: 500, taken_for_the_answer: true, cache_control: one_line("no-store") })
                 }
             }
             when that_response_has_the_status_103 {
                 let registered = Registered::Status(103);
                 to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
-                    equal((500, true, one_line("no-store")))
+                    equal(PanicAnswer { status: 500, taken_for_the_answer: true, cache_control: one_line("no-store") })
                 }
             }
             when its_function_panics {
                 let registered = Registered::Panicking;
                 to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
-                    equal((500, true, one_line("no-store")))
+                    equal(PanicAnswer { status: 500, taken_for_the_answer: true, cache_control: one_line("no-store") })
                 }
             }
         }
@@ -1311,21 +1321,31 @@ lets_expect! {
     }
 }
 
+/// A response as [`detached_response`] reads it.
+#[derive(Debug, PartialEq)]
+struct Detached {
+    status: u16,
+    /// The number of its header fields.
+    fields: usize,
+    /// The size of its body.
+    body: BodySize,
+}
+
 /// The status, the number of header fields and the body size of the
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
-fn detached_response() -> (u16, usize, BodySize) {
+fn detached_response() -> Detached {
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::detached().finish(&request);
-    (
-        response.status().as_u16(),
-        response.headers().len(),
-        response.body().size(),
-    )
+    Detached {
+        status: response.status().as_u16(),
+        fields: response.headers().len(),
+        body: response.body().size(),
+    }
 }
 
 lets_expect! {
     expect(detached_response()) as the_response_of_a_detached_reply {
-        to is_a_200_without_fields_or_body { equal((200, 0, BodySize::Empty)) }
+        to is_a_200_without_fields_or_body { equal(Detached { status: 200, fields: 0, body: BodySize::Empty }) }
     }
 }
 
@@ -1852,11 +1872,19 @@ lets_expect! {
     }
 }
 
+/// What [`without_content`] gives for a status and a size.
+#[derive(Debug, PartialEq)]
+struct WithoutContent {
+    status: u16,
+    size: BodySize,
+    /// The size of the body that it gives, if it gives one.
+    given: Option<BodySize>,
+}
+
 /// For each status of `200`, `404`, `204`, `205` and `304`, in this order,
 /// and each size of `None`, `Empty`, `Sized(3)` and `Stream`, in this order,
-/// the status, the size and the size of the body that [`without_content`]
-/// gives for them, if it gives one.
-fn bodies_without_content() -> Vec<(u16, BodySize, Option<BodySize>)> {
+/// what [`without_content`] gives for them.
+fn bodies_without_content() -> Vec<WithoutContent> {
     [200, 404, 204, 205, 304]
         .into_iter()
         .flat_map(|status| {
@@ -1868,7 +1896,11 @@ fn bodies_without_content() -> Vec<(u16, BodySize, Option<BodySize>)> {
             ]
             .map(|size| {
                 let body = without_content(StatusCode::from_u16(status).unwrap(), size);
-                (status, size, body.map(|body| body.size()))
+                WithoutContent {
+                    status,
+                    size,
+                    given: body.map(|body| body.size()),
+                }
             })
         })
         .collect()
@@ -1878,26 +1910,26 @@ lets_expect! {
     expect(bodies_without_content()) as the_body_without_content_of_a_response {
         to follows_its_status_and_otherwise_a_size_without_bytes {
             equal(vec![
-                (200, BodySize::None, Some(BodySize::None)),
-                (200, BodySize::Empty, Some(BodySize::Empty)),
-                (200, BodySize::Sized(3), None),
-                (200, BodySize::Stream, None),
-                (404, BodySize::None, Some(BodySize::None)),
-                (404, BodySize::Empty, Some(BodySize::Empty)),
-                (404, BodySize::Sized(3), None),
-                (404, BodySize::Stream, None),
-                (204, BodySize::None, Some(BodySize::None)),
-                (204, BodySize::Empty, Some(BodySize::None)),
-                (204, BodySize::Sized(3), Some(BodySize::None)),
-                (204, BodySize::Stream, Some(BodySize::None)),
-                (205, BodySize::None, Some(BodySize::Empty)),
-                (205, BodySize::Empty, Some(BodySize::Empty)),
-                (205, BodySize::Sized(3), Some(BodySize::Empty)),
-                (205, BodySize::Stream, Some(BodySize::Empty)),
-                (304, BodySize::None, Some(BodySize::None)),
-                (304, BodySize::Empty, Some(BodySize::None)),
-                (304, BodySize::Sized(3), Some(BodySize::None)),
-                (304, BodySize::Stream, Some(BodySize::None)),
+                WithoutContent { status: 200, size: BodySize::None, given: Some(BodySize::None) },
+                WithoutContent { status: 200, size: BodySize::Empty, given: Some(BodySize::Empty) },
+                WithoutContent { status: 200, size: BodySize::Sized(3), given: None },
+                WithoutContent { status: 200, size: BodySize::Stream, given: None },
+                WithoutContent { status: 404, size: BodySize::None, given: Some(BodySize::None) },
+                WithoutContent { status: 404, size: BodySize::Empty, given: Some(BodySize::Empty) },
+                WithoutContent { status: 404, size: BodySize::Sized(3), given: None },
+                WithoutContent { status: 404, size: BodySize::Stream, given: None },
+                WithoutContent { status: 204, size: BodySize::None, given: Some(BodySize::None) },
+                WithoutContent { status: 204, size: BodySize::Empty, given: Some(BodySize::None) },
+                WithoutContent { status: 204, size: BodySize::Sized(3), given: Some(BodySize::None) },
+                WithoutContent { status: 204, size: BodySize::Stream, given: Some(BodySize::None) },
+                WithoutContent { status: 205, size: BodySize::None, given: Some(BodySize::Empty) },
+                WithoutContent { status: 205, size: BodySize::Empty, given: Some(BodySize::Empty) },
+                WithoutContent { status: 205, size: BodySize::Sized(3), given: Some(BodySize::Empty) },
+                WithoutContent { status: 205, size: BodySize::Stream, given: Some(BodySize::Empty) },
+                WithoutContent { status: 304, size: BodySize::None, given: Some(BodySize::None) },
+                WithoutContent { status: 304, size: BodySize::Empty, given: Some(BodySize::None) },
+                WithoutContent { status: 304, size: BodySize::Sized(3), given: Some(BodySize::None) },
+                WithoutContent { status: 304, size: BodySize::Stream, given: Some(BodySize::None) },
             ])
         }
     }

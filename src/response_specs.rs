@@ -145,10 +145,19 @@ fn neighbours(members: &[(&str, &str)]) -> Vec<Place> {
         .collect()
 }
 
-/// The status that [`redirect`], called outside a page, writes to the
-/// [`ResponseOptions`] of a request with the `Accept` field lines `lines`,
-/// and whether it writes [`REDIRECT_HEADER`] there.
-fn redirected(lines: &[String]) -> (Option<StatusCode>, bool) {
+/// What [`redirect`], called outside a page, writes to the
+/// [`ResponseOptions`] of a request.
+#[derive(Debug, PartialEq)]
+struct Redirected {
+    /// The status that it writes.
+    status: Option<StatusCode>,
+    /// Whether it writes [`REDIRECT_HEADER`].
+    serverfnredirect: bool,
+}
+
+/// What [`redirect`], called outside a page, writes to the
+/// [`ResponseOptions`] of a request with the `Accept` field lines `lines`.
+fn redirected(lines: &[String]) -> Redirected {
     let _scope = crate::RequestScope::new();
     let mut request = ntex::web::test::TestRequest::with_uri("/");
     for line in lines {
@@ -164,23 +173,27 @@ fn redirected(lines: &[String]) -> (Option<StatusCode>, bool) {
     let parts = options
         .snapshot()
         .expect("redirect leaves the options open");
-    (
-        parts.status,
-        parts
+    Redirected {
+        status: parts.status,
+        serverfnredirect: parts
             .headers
             .contains_key(HeaderName::from_static(REDIRECT_HEADER)),
-    )
+    }
 }
 
-/// The distinct outcomes of [`redirected`] over the requests whose `Accept`
+/// The outcomes of [`redirected`] over a set of requests.
+#[derive(Debug, PartialEq)]
+struct Outcomes {
+    /// The distinct outcomes, in the order of their first request.
+    distinct: Vec<Redirected>,
+    /// The number of requests.
+    requests: usize,
+}
+
+/// The [`Outcomes`] of [`redirected`] over the requests whose `Accept`
 /// holds one of `members`, a media range and its parameters, with one of
-/// `weights` after its parameters or before them, at one of `places`, in the
-/// order of their first request, and the number of requests.
-fn redirected_over(
-    members: &[(&str, &str)],
-    weights: &[&str],
-    places: &[Place],
-) -> (Vec<(Option<StatusCode>, bool)>, usize) {
+/// `weights` after its parameters or before them, at one of `places`.
+fn redirected_over(members: &[(&str, &str)], weights: &[&str], places: &[Place]) -> Outcomes {
     let mut outcomes = Vec::new();
     let mut requests = 0;
     for (range, parameters) in members {
@@ -199,7 +212,10 @@ fn redirected_over(
             }
         }
     }
-    (outcomes, requests)
+    Outcomes {
+        distinct: outcomes,
+        requests,
+    }
 }
 
 /// Texts without a comma that name HTML with each of the weights that keep.
@@ -261,13 +277,13 @@ lets_expect! {
         let places = PLACES;
 
         to sets_302_for_each_of_the_840_requests {
-            equal((vec![(Some(StatusCode::FOUND), false)], 840))
+            equal(Outcomes { distinct: vec![Redirected { status: Some(StatusCode::FOUND), serverfnredirect: false }], requests: 840 })
         }
 
         when the_weight_is_zero {
             let weights = WEIGHTS_THAT_REFUSE;
             to writes_serverfnredirect_for_each_of_the_700_requests {
-                equal((vec![(None, true)], 700))
+                equal(Outcomes { distinct: vec![Redirected { status: None, serverfnredirect: true }], requests: 700 })
             }
         }
 
@@ -275,20 +291,20 @@ lets_expect! {
             let weights: &[&str] = &["", ";q=1"];
             let places = &neighbours(MEMBERS_THAT_DO_NOT_NAME_HTML);
             to sets_302_for_each_of_the_4000_requests {
-                equal((vec![(Some(StatusCode::FOUND), false)], 4000))
+                equal(Outcomes { distinct: vec![Redirected { status: Some(StatusCode::FOUND), serverfnredirect: false }], requests: 4000 })
             }
         }
 
         when the_member_does_not_name_html {
             let members = MEMBERS_THAT_DO_NOT_NAME_HTML;
             to writes_serverfnredirect_for_each_of_the_2100_requests {
-                equal((vec![(None, true)], 2100))
+                equal(Outcomes { distinct: vec![Redirected { status: None, serverfnredirect: true }], requests: 2100 })
             }
 
             when the_weight_is_zero {
                 let weights = WEIGHTS_THAT_REFUSE;
                 to writes_serverfnredirect_for_each_of_the_1750_requests {
-                    equal((vec![(None, true)], 1750))
+                    equal(Outcomes { distinct: vec![Redirected { status: None, serverfnredirect: true }], requests: 1750 })
                 }
             }
 
@@ -296,7 +312,7 @@ lets_expect! {
                 let weights: &[&str] = &["", ";q=1"];
                 let places = &neighbours(MEMBERS_THAT_DO_NOT_NAME_HTML);
                 to writes_serverfnredirect_for_each_of_the_10000_requests {
-                    equal((vec![(None, true)], 10000))
+                    equal(Outcomes { distinct: vec![Redirected { status: None, serverfnredirect: true }], requests: 10000 })
                 }
             }
         }
@@ -305,16 +321,16 @@ lets_expect! {
     expect(redirected(&[accept.to_owned()])) as the_redirect_by_an_accept_with_a_quote_or_a_suffix {
         let accept = "text/html; profile=\"a,b\"";
 
-        to writes_serverfnredirect_for_a_comma_inside_a_quoted_string { equal((None, true)) }
+        to writes_serverfnredirect_for_a_comma_inside_a_quoted_string { equal(Redirected { status: None, serverfnredirect: true }) }
 
         when the_subtype_has_a_suffix {
             let accept = "text/html+json";
-            to sets_302 { equal((Some(StatusCode::FOUND), false)) }
+            to sets_302 { equal(Redirected { status: Some(StatusCode::FOUND), serverfnredirect: false }) }
         }
 
         when html_stands_between_two_members_with_a_stray_quote {
             let accept = "application/json\";p=\"x, TEXT/HTML, y\"";
-            to sets_302 { equal((Some(StatusCode::FOUND), false)) }
+            to sets_302 { equal(Redirected { status: Some(StatusCode::FOUND), serverfnredirect: false }) }
         }
     }
 }

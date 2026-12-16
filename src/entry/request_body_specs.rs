@@ -380,12 +380,24 @@ impl ReaderAfter {
     }
 }
 
-/// Whether the waker of a first poll of [`RequestBody::poll_unread`] that
-/// found the body of a [`Producer`] of two pieces, then what
-/// [`ReaderAfter::then`] gives, held by its reader is woken once the reader
-/// did `after`, and what a later read by `poll_unread`, polled until it is
-/// ready, then takes, with the state of the body once it is ready.
-async fn after_the_reader(after: ReaderAfter) -> (bool, usize, Option<BodyState>) {
+/// What follows a first poll of [`RequestBody::poll_unread`] that found
+/// the body held by its reader.
+#[derive(Debug, PartialEq, Eq)]
+struct AfterTheReader {
+    /// The waker of the first poll was woken.
+    woke: bool,
+    /// The bytes that a later read by `poll_unread`, polled until it is
+    /// ready, takes.
+    taken: usize,
+    /// The state of the body once that read is ready.
+    state: Option<BodyState>,
+}
+
+/// The [`AfterTheReader`] of a first poll of [`RequestBody::poll_unread`]
+/// that found the body of a [`Producer`] of two pieces, then what
+/// [`ReaderAfter::then`] gives, held by its reader, once the reader did
+/// `after`.
+async fn after_the_reader(after: ReaderAfter) -> AfterTheReader {
     let made = made(Head::Plain, Given::Producer, IDLE);
     let mut reader = Some(made.body.reader());
     producer_yields(&made, after.then());
@@ -419,7 +431,11 @@ async fn after_the_reader(after: ReaderAfter) -> (bool, usize, Option<BodyState>
     let taken = made.yielded.get() - before;
     let state = state_of(&made.body);
     drop((reader, made));
-    (woken, taken, state)
+    AfterTheReader {
+        woke: woken,
+        taken,
+        state,
+    }
 }
 
 /// When the work of a handler is ready.
@@ -473,10 +489,19 @@ async fn discard_of(head: Head, given: Given, before: ReaderBefore, then: Then) 
     discarded
 }
 
-/// The bytes that the first reader of the body that `head` makes with a
-/// [`Producer`] of two pieces and its end takes, and those that a second
-/// reader, handed out while the first is held and read first, takes.
-async fn readers_of(head: Head) -> (usize, usize) {
+/// The bytes that each of two readers of one body takes.
+#[derive(Debug, PartialEq, Eq)]
+struct Readers {
+    /// The bytes that the first reader takes.
+    first: usize,
+    /// The bytes that the second reader, handed out while the first is held
+    /// and read first, takes.
+    second: usize,
+}
+
+/// The [`Readers`] of the body that `head` makes with a [`Producer`] of two
+/// pieces and its end.
+async fn readers_of(head: Head) -> Readers {
     let mut request = TestRequest::default();
     match head {
         Head::Plain => {}
@@ -502,7 +527,10 @@ async fn readers_of(head: Head) -> (usize, usize) {
             taken[at] += piece.len();
         }
     }
-    (taken[0], taken[1])
+    Readers {
+        first: taken[0],
+        second: taken[1],
+    }
 }
 
 /// The wait for the next piece of the body that [`RequestBody::of_route`]
@@ -967,18 +995,18 @@ lets_expect! {
     expect(crate::tests::support::runtime::run(move || after_the_reader(after))) as the_wait_of_the_read_for_the_reader_of_a_request_body {
         let after = ReaderAfter::Holds;
 
-        to goes_on_while_the_reader_holds_it { equal((false, 0, Some(BodyState::Reading))) }
+        to goes_on_while_the_reader_holds_it { equal(AfterTheReader { woke: false, taken: 0, state: Some(BodyState::Reading) }) }
         when the_reader_is_dropped_before_the_end {
             let after = ReaderAfter::TakesAPieceAndIsDropped;
-            to ends_and_the_read_takes_the_rest { equal((true, 8, Some(BodyState::Ended))) }
+            to ends_and_the_read_takes_the_rest { equal(AfterTheReader { woke: true, taken: 8, state: Some(BodyState::Ended) }) }
         }
         when the_reader_takes_the_end {
             let after = ReaderAfter::TakesTheEnd;
-            to ends_with_nothing_left_to_read { equal((true, 0, Some(BodyState::Ended))) }
+            to ends_with_nothing_left_to_read { equal(AfterTheReader { woke: true, taken: 0, state: Some(BodyState::Ended) }) }
         }
         when the_reader_takes_an_error {
             let after = ReaderAfter::TakesTheError;
-            to ends_with_nothing_left_to_read { equal((true, 0, Some(BodyState::Ended))) }
+            to ends_with_nothing_left_to_read { equal(AfterTheReader { woke: true, taken: 0, state: Some(BodyState::Ended) }) }
         }
     }
     expect(crate::tests::support::runtime::run(move || while_unread_of(then, work))) as the_work_of_a_handler_while_its_request_body_is_read {
@@ -998,14 +1026,14 @@ lets_expect! {
     expect(crate::tests::support::runtime::run(move || readers_of(head))) as the_readers_of_a_request_body {
         let head = Head::Plain;
 
-        to are_the_first_that_takes_it_and_none_other { equal((16, 0)) }
+        to are_the_first_that_takes_it_and_none_other { equal(Readers { first: 16, second: 0 }) }
         when the_head_has_the_upgrade_flag {
             let head = Head::UpgradeFlag;
-            to are_the_first_that_takes_it_as_it_is_and_none_other { equal((16, 0)) }
+            to are_the_first_that_takes_it_as_it_is_and_none_other { equal(Readers { first: 16, second: 0 }) }
         }
         when its_declared_length_exceeds_the_limit {
             let head = Head::DeclaredBeyond;
-            to take_nothing { equal((0, 0)) }
+            to take_nothing { equal(Readers { first: 0, second: 0 }) }
         }
     }
 }

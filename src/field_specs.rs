@@ -20,11 +20,22 @@ fn text_of(bytes: &'static [u8]) -> Option<String> {
     text(&HeaderValue::from_bytes(bytes).unwrap()).map(str::to_owned)
 }
 
+/// A run of consecutive bytes with one reading.
+#[derive(Debug, PartialEq)]
+struct Run {
+    /// The first byte of the run.
+    first: u8,
+    /// The last byte of the run.
+    last: u8,
+    /// What [`text`] gives for each byte of the run.
+    reading: Reading,
+}
+
 /// For each byte `b` that a header value allows, what [`text`] gives for
-/// the value `a`, `b`, `z`, as runs `(first, last, reading)` of consecutive
-/// bytes with one reading.
-fn readings_of_one_byte_between_two_letters() -> Vec<(u8, u8, Reading)> {
-    let mut runs: Vec<(u8, u8, Reading)> = Vec::new();
+/// the value `a`, `b`, `z`, as [`Run`]s of consecutive bytes with one
+/// reading.
+fn readings_of_one_byte_between_two_letters() -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
     for byte in 0..=u8::MAX {
         let bytes = [b'a', byte, b'z'];
         let Ok(value) = HeaderValue::from_bytes(&bytes) else {
@@ -36,8 +47,12 @@ fn readings_of_one_byte_between_two_letters() -> Vec<(u8, u8, Reading)> {
             None => Reading::Unread,
         };
         match runs.last_mut() {
-            Some((_, last, previous)) if *last + 1 == byte && *previous == reading => *last = byte,
-            _ => runs.push((byte, byte, reading)),
+            Some(run) if run.last + 1 == byte && run.reading == reading => run.last = byte,
+            _ => runs.push(Run {
+                first: byte,
+                last: byte,
+                reading,
+            }),
         }
     }
     runs
@@ -46,7 +61,11 @@ fn readings_of_one_byte_between_two_letters() -> Vec<(u8, u8, Reading)> {
 lets_expect! {
     expect(readings_of_one_byte_between_two_letters()) as the_text_of_a_value_with_one_byte_between_two_letters {
         to is_the_value_for_a_tab_or_visible_ascii_and_none_for_a_byte_outside_ascii {
-            equal(vec![(0x09, 0x09, Reading::Its), (0x20, 0x7e, Reading::Its), (0x80, 0xff, Reading::Unread)])
+            equal(vec![
+                Run { first: 0x09, last: 0x09, reading: Reading::Its },
+                Run { first: 0x20, last: 0x7e, reading: Reading::Its },
+                Run { first: 0x80, last: 0xff, reading: Reading::Unread },
+            ])
         }
     }
 

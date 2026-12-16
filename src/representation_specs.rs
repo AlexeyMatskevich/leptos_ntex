@@ -47,6 +47,15 @@ fn decision(
     )
 }
 
+/// The [`decision`]s of [`decisions`].
+#[derive(Debug, PartialEq)]
+struct Decisions {
+    /// The decision for the request.
+    request: Decision,
+    /// The decision for a `HEAD` with the same header lines.
+    head: Decision,
+}
+
 /// The [`decision`] for a request with `method` and the [`decision`] for a
 /// `HEAD` with the same header lines, for the same representation.
 fn decisions(
@@ -55,27 +64,30 @@ fn decisions(
     base: u16,
     len: u64,
     validated: bool,
-) -> (Decision, Decision) {
-    (
-        decision(method, headers.clone(), base, len, validated),
-        decision(Method::HEAD, headers, base, len, validated),
-    )
+) -> Decisions {
+    Decisions {
+        request: decision(method, headers.clone(), base, len, validated),
+        head: decision(Method::HEAD, headers, base, len, validated),
+    }
 }
 
 /// The decision for the request is `expected`, and the decision for a
 /// `HEAD` with its header lines is `expected` too, or [`Decision::Full`]
 /// when `expected` is a [`Decision::Partial`] or [`Decision::Unsatisfiable`].
-fn head_and_get_agree(expected: Decision) -> impl Fn(&(Decision, Decision)) -> AssertionResult {
+fn head_and_get_agree(expected: Decision) -> impl Fn(&Decisions) -> AssertionResult {
     let to_head = match expected {
         Decision::Partial { .. } | Decision::Unsatisfiable => Decision::Full,
         other => other,
     };
-    equal((expected, to_head))
+    equal(Decisions {
+        request: expected,
+        head: to_head,
+    })
 }
 
 /// The decision for the request is `expected`.
-fn be_the_decision(expected: Decision) -> impl Fn(&(Decision, Decision)) -> AssertionResult {
-    move |&(decision, _)| equal(expected)(&decision)
+fn be_the_decision(expected: Decision) -> impl Fn(&Decisions) -> AssertionResult {
+    move |decisions| equal(expected)(&decisions.request)
 }
 
 fn partial(start: u64, end: u64) -> Decision {
@@ -1072,14 +1084,28 @@ lets_expect! {
     }
 }
 
+/// The fields that [`Validators`] write, as text.
+#[derive(Debug, PartialEq)]
+struct ValidatorFields {
+    /// The `ETag`.
+    etag: Option<String>,
+    /// The `Last-Modified`.
+    last_modified: Option<String>,
+}
+
+impl ValidatorFields {
+    fn of(validators: Validators) -> Self {
+        Self {
+            etag: validators.etag.map(|etag| etag.to_string()),
+            last_modified: validators.last_modified.map(|date| date.to_string()),
+        }
+    }
+}
+
 /// The `ETag` and the `Last-Modified` of [`Validators::at`] the inode `31`
 /// and six bytes, last modified at `modified` when it is set.
-fn validators_at(modified: Option<SystemTime>) -> (Option<String>, Option<String>) {
-    let validators = Validators::at(31, 6, modified);
-    (
-        validators.etag.map(|etag| etag.to_string()),
-        validators.last_modified.map(|date| date.to_string()),
-    )
+fn validators_at(modified: Option<SystemTime>) -> ValidatorFields {
+    ValidatorFields::of(Validators::at(31, 6, modified))
 }
 
 lets_expect! {
@@ -1087,31 +1113,31 @@ lets_expect! {
         let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(784_111_777));
 
         to are_its_tag_and_its_time_of_modification {
-            equal((Some("\"1f:6:2ebc98a1:0\"".to_owned()), Some(MODIFIED.to_owned())))
+            equal(ValidatorFields { etag: Some("\"1f:6:2ebc98a1:0\"".to_owned()), last_modified: Some(MODIFIED.to_owned()) })
         }
         when it_was_modified_within_a_second {
             let modified = Some(UNIX_EPOCH + std::time::Duration::new(784_111_777, 500_000_000));
             to have_the_nanoseconds_in_the_tag_and_the_second_in_the_date {
-                equal((Some("\"1f:6:2ebc98a1:1dcd6500\"".to_owned()), Some(MODIFIED.to_owned())))
+                equal(ValidatorFields { etag: Some("\"1f:6:2ebc98a1:1dcd6500\"".to_owned()), last_modified: Some(MODIFIED.to_owned()) })
             }
         }
         when it_was_modified_in_the_last_second_of_the_year_9999 {
             let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_799));
             to are_its_tag_and_its_time_of_modification {
-                equal((Some("\"1f:6:3afff4417f:0\"".to_owned()), Some("Fri, 31 Dec 9999 23:59:59 GMT".to_owned())))
+                equal(ValidatorFields { etag: Some("\"1f:6:3afff4417f:0\"".to_owned()), last_modified: Some("Fri, 31 Dec 9999 23:59:59 GMT".to_owned()) })
             }
         }
         when it_was_modified_in_the_year_10000 {
             let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_800));
-            to are_none { equal((None, None)) }
+            to are_none { equal(ValidatorFields { etag: None, last_modified: None }) }
         }
         when it_was_modified_before_the_epoch {
             let modified = Some(UNIX_EPOCH - std::time::Duration::from_secs(10));
-            to are_none { equal((None, None)) }
+            to are_none { equal(ValidatorFields { etag: None, last_modified: None }) }
         }
         when its_time_of_modification_is_unknown {
             let modified = None;
-            to are_none { equal((None, None)) }
+            to are_none { equal(ValidatorFields { etag: None, last_modified: None }) }
         }
     }
 }
@@ -1119,15 +1145,8 @@ lets_expect! {
 /// The `ETag` and the `Last-Modified` of [`Validators::of_record_at`] the
 /// [`RecordTag`] of the bytes `record` and an HTML file last modified at
 /// `modified` when it is set.
-fn validators_of_record(
-    record: &'static [u8],
-    modified: Option<SystemTime>,
-) -> (Option<String>, Option<String>) {
-    let validators = Validators::of_record_at(&RecordTag::of(record), modified);
-    (
-        validators.etag.map(|etag| etag.to_string()),
-        validators.last_modified.map(|date| date.to_string()),
-    )
+fn validators_of_record(record: &'static [u8], modified: Option<SystemTime>) -> ValidatorFields {
+    ValidatorFields::of(Validators::of_record_at(&RecordTag::of(record), modified))
 }
 
 lets_expect! {
@@ -1136,46 +1155,53 @@ lets_expect! {
         let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(784_111_777));
 
         to are_the_tag_of_its_record_and_its_time_of_modification {
-            equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), Some(MODIFIED.to_owned())))
+            equal(ValidatorFields { etag: Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), last_modified: Some(MODIFIED.to_owned()) })
         }
         when the_record_has_other_bytes {
             let record: &'static [u8] = b"abc";
             to are_the_tag_of_those_bytes_and_its_time_of_modification {
-                equal((Some("\"ba7816bf8f01cfea414140de5dae2223\"".to_owned()), Some(MODIFIED.to_owned())))
+                equal(ValidatorFields { etag: Some("\"ba7816bf8f01cfea414140de5dae2223\"".to_owned()), last_modified: Some(MODIFIED.to_owned()) })
             }
         }
         when the_record_is_empty {
             let record: &'static [u8] = b"";
             to are_the_tag_of_no_bytes_and_its_time_of_modification {
-                equal((Some("\"e3b0c44298fc1c149afbf4c8996fb924\"".to_owned()), Some(MODIFIED.to_owned())))
+                equal(ValidatorFields { etag: Some("\"e3b0c44298fc1c149afbf4c8996fb924\"".to_owned()), last_modified: Some(MODIFIED.to_owned()) })
             }
         }
         when the_html_was_modified_in_the_last_second_of_the_year_9999 {
             let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_799));
             to are_the_tag_of_its_record_and_its_time_of_modification {
-                equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), Some("Fri, 31 Dec 9999 23:59:59 GMT".to_owned())))
+                equal(ValidatorFields { etag: Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), last_modified: Some("Fri, 31 Dec 9999 23:59:59 GMT".to_owned()) })
             }
         }
         when the_html_was_modified_in_the_year_10000 {
             let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_800));
-            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+            to are_the_tag_of_its_record_alone { equal(ValidatorFields { etag: Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), last_modified: None }) }
         }
         when the_html_was_modified_before_the_epoch {
             let modified = Some(UNIX_EPOCH - std::time::Duration::from_secs(10));
-            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+            to are_the_tag_of_its_record_alone { equal(ValidatorFields { etag: Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), last_modified: None }) }
         }
         when the_time_of_modification_of_the_html_is_unknown {
             let modified = None;
-            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+            to are_the_tag_of_its_record_alone { equal(ValidatorFields { etag: Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), last_modified: None }) }
         }
     }
 }
 
-/// The `ETag` of the [`Validators::of`] the status of a file of the six
-/// bytes `abcdef`, and the `ETag` that `ntex_files::NamedFile` of ntex-files
-/// 4.4.0 writes, with its own validators, for that file to a GET without
-/// header fields.
-fn tags_of_one_file() -> (Option<String>, Option<String>) {
+/// The `ETag`s of one file.
+#[derive(Debug, PartialEq)]
+struct Tags {
+    /// The `ETag` of the [`Validators::of`] the status of the file.
+    ours: Option<String>,
+    /// The `ETag` that `ntex_files::NamedFile` of ntex-files 4.4.0 writes,
+    /// with its own validators, for the file to a GET without header fields.
+    of_ntex_files: Option<String>,
+}
+
+/// The [`Tags`] of a file of the six bytes `abcdef`.
+fn tags_of_one_file() -> Tags {
     let root = crate::tests::support::root::TempRoot::new("tags_of_one_file");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
@@ -1186,17 +1212,23 @@ fn tags_of_one_file() -> (Option<String>, Option<String>) {
     let response = ntex_files::NamedFile::open(&path)
         .unwrap()
         .into_response(&request);
-    let theirs = http::field(response.headers(), header::ETAG);
-    (ours, theirs)
+    Tags {
+        ours,
+        of_ntex_files: http::field(response.headers(), header::ETAG),
+    }
 }
 
 /// Both tags are set and equal.
-fn be_one_tag((ours, theirs): &(Option<String>, Option<String>)) -> AssertionResult {
-    if ours.is_some() && ours == theirs {
+fn be_one_tag(tags: &Tags) -> AssertionResult {
+    let Tags {
+        ours,
+        of_ntex_files,
+    } = tags;
+    if ours.is_some() && ours == of_ntex_files {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
-            "the tag {ours:?} is not the tag {theirs:?} of ntex-files"
+            "the tag {ours:?} is not the tag {of_ntex_files:?} of ntex-files"
         )]))
     }
 }
@@ -1375,12 +1407,22 @@ lets_expect! {
     }
 }
 
+/// An answer of `ntex_files::NamedFile`.
+#[cfg(all(test, unix))]
+#[derive(Debug, PartialEq)]
+struct NamedFileAnswer {
+    status: u16,
+    /// Its `ETag`.
+    etag: Option<String>,
+    /// Its `Last-Modified`.
+    last_modified: Option<String>,
+}
+
 /// What `ntex_files::NamedFile` of ntex-files 4.4.0 answers, with its own
 /// validators, to a GET without header fields for a file of six bytes last
-/// modified ten seconds before the Unix epoch: its status, its `ETag` and its
-/// `Last-Modified`.
+/// modified ten seconds before the Unix epoch.
 #[cfg(all(test, unix))]
-fn named_file_before_the_epoch() -> (u16, Option<String>, Option<String>) {
+fn named_file_before_the_epoch() -> NamedFileAnswer {
     let root = crate::tests::support::root::TempRoot::new("named_file_before_the_epoch");
     let path = root.join("file.txt");
     std::fs::write(&path, "abcdef").unwrap();
@@ -1397,17 +1439,17 @@ fn named_file_before_the_epoch() -> (u16, Option<String>, Option<String>) {
         .unwrap()
         .into_response(&request);
     let headers = response.headers();
-    (
-        response.status().as_u16(),
-        http::field(headers, header::ETAG),
-        http::field(headers, header::LAST_MODIFIED),
-    )
+    NamedFileAnswer {
+        status: response.status().as_u16(),
+        etag: http::field(headers, header::ETAG),
+        last_modified: http::field(headers, header::LAST_MODIFIED),
+    }
 }
 
 #[cfg(all(test, unix))]
 lets_expect! {
     expect(named_file_before_the_epoch()) as the_answer_of_ntex_files_for_a_file_modified_before_the_epoch {
-        to is_the_file_without_validators { equal((200, None, None)) }
+        to is_the_file_without_validators { equal(NamedFileAnswer { status: 200, etag: None, last_modified: None }) }
     }
 }
 

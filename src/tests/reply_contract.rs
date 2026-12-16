@@ -2891,6 +2891,15 @@ fn read_of_a_part(stack: Stack, part: Part) -> Result<PartRead, String> {
     })?
 }
 
+/// The parts of a file that [`parts_sent_otherwise`] asks for.
+#[derive(Debug, PartialEq)]
+struct PartsSent {
+    /// The number of parts asked.
+    asked: usize,
+    /// The parts sent otherwise, each with what differs.
+    sent_otherwise: Vec<(Part, String)>,
+}
+
 /// The number of [`Part`]s asked, each [`PartOf`] with each of
 /// [`PART_LENGTHS`] in each way of [`Asked`], and those whose response under
 /// the middleware of `stack`, read by [`read_of_a_part`], is not this, each
@@ -2900,7 +2909,7 @@ fn read_of_a_part(stack: Stack, part: Part) -> Result<PartRead, String> {
 /// [`PartOf::stored`]; the bytes of the part of the file on disk as its body;
 /// and the `connection` lines and the answer to the next request of
 /// [`Asked::due`]. The file on disk holds the bytes of [`PartOf::stored`].
-fn parts_sent_otherwise(stack: Stack) -> (usize, Vec<(Part, String)>) {
+fn parts_sent_otherwise(stack: Stack) -> PartsSent {
     let mut count = 0;
     let mut otherwise = Vec::new();
     for &of in PartOf::ALL {
@@ -2971,7 +2980,10 @@ fn parts_sent_otherwise(stack: Stack) -> (usize, Vec<(Part, String)>) {
             }
         }
     }
-    (count, otherwise)
+    PartsSent {
+        asked: count,
+        sent_otherwise: otherwise,
+    }
 }
 
 /// Whether the request of an entry is sent over HTTP/1.0 to the leaves of
@@ -4599,11 +4611,11 @@ lets_expect! {
     }
     expect(parts_sent_otherwise(Stack::Bare)) as a_partial_file {
         to is_sent_with_the_length_of_its_part_and_keeps_the_connection {
-            equal((40, Vec::<(Part, String)>::new()))
+            equal(PartsSent { asked: 40, sent_otherwise: Vec::<(Part, String)>::new() })
         }
     }
     expect(parts_sent_otherwise(Stack::Compressed)) as a_partial_file_behind_a_compressing_middleware {
-        to is_sent_uncompressed { equal((40, Vec::<(Part, String)>::new())) }
+        to is_sent_uncompressed { equal(PartsSent { asked: 40, sent_otherwise: Vec::<(Part, String)>::new() }) }
     }
     expect(misframed_over_http_10(&entries_over_http_10(), form)) as the_entries_answering_http_10 {
         let form = Http10Form::Plain;
