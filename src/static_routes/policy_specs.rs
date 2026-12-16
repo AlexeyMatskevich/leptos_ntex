@@ -4,7 +4,21 @@ use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
 use lets_expect::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn admission(limit: Option<u64>, demand: u64, extra: u64) -> (bool, bool, u64, u64) {
+/// What a pool of `limit` units shows to a permit of `demand` units and to
+/// a permit of `extra` units asked for while the first is held.
+#[derive(Debug, PartialEq)]
+struct Admission {
+    /// Whether the permit of `demand` units was taken.
+    accepted: bool,
+    /// Whether the permit of `extra` units was taken while it was held.
+    extra_accepted: bool,
+    /// The units in use while the first permit is held.
+    used_while_held: u64,
+    /// The units in use after the first permit returned.
+    used_after_the_return: u64,
+}
+
+fn admission(limit: Option<u64>, demand: u64, extra: u64) -> Admission {
     let pool = PermitPool::new("specimen", limit);
     let first = pool.acquire(demand);
     let accepted = first.is_ok();
@@ -12,7 +26,12 @@ fn admission(limit: Option<u64>, demand: u64, extra: u64) -> (bool, bool, u64, u
     let during = pool.state.lock().unwrap().used;
     drop(first);
     let after = pool.state.lock().unwrap().used;
-    (accepted, extra_accepted, during, after)
+    Admission {
+        accepted,
+        extra_accepted,
+        used_while_held: during,
+        used_after_the_return: after,
+    }
 }
 
 #[derive(Default)]
@@ -208,22 +227,32 @@ fn queueing(case: Queueing) -> Queue {
     bench.see()
 }
 
+/// Who of the callers of [`two_waiting_callers`] got the returned slot.
+#[derive(Debug, PartialEq)]
+struct ReturnedSlot {
+    /// Whether the third caller, which does not wait, was refused.
+    third_caller_refused: bool,
+    /// Whether caller A was served.
+    a_served: bool,
+    /// Whether caller B was served.
+    b_served: bool,
+}
+
 /// One render slot is held while caller A, then caller B, ask for it and
 /// wait. The slot returns, a third caller asks for a slot without waiting,
-/// then A and B look for theirs. Whether the third caller was refused,
-/// whether A was served, and whether B was served.
-fn two_waiting_callers() -> (bool, bool, bool) {
+/// then A and B look for theirs.
+fn two_waiting_callers() -> ReturnedSlot {
     let mut bench = QueueBench::held(1);
     bench.ask(Caller::A);
     bench.ask(Caller::B);
     bench.release();
     let late = bench.pool.acquire(1);
     let queue = bench.see();
-    (
-        late.is_err(),
-        queue.served.contains(&Caller::A),
-        queue.served.contains(&Caller::B),
-    )
+    ReturnedSlot {
+        third_caller_refused: late.is_err(),
+        a_served: queue.served.contains(&Caller::A),
+        b_served: queue.served.contains(&Caller::B),
+    }
 }
 
 /// Whether a unit is taken from a pool whose lock a panicking thread
@@ -314,6 +343,17 @@ enum Held {
     /// No handle: the runtime generates into the root without a policy.
     AGenerationWithoutAPolicy,
 }
+/// What a binding gave, and what the runtime then holds.
+#[cfg(all(test, unix))]
+#[derive(Debug)]
+struct BindingOutcome {
+    /// The outcome of the binding.
+    result: Result<(), StaticPolicyError>,
+    /// What the runtime holds for the root.
+    held_for_the_root: Held,
+    /// What the runtime holds for the other root, where there is one.
+    held_for_the_other_root: Option<Held>,
+}
 /// The outcome of a binding of the handle that `supplied` names through
 /// `through`, on a runtime that holds what `before` says for the root, has
 /// started generating into it as `generation` says and does what
@@ -326,7 +366,7 @@ fn binding(
     supplied: Supplied,
     elsewhere: Elsewhere,
     through: Through,
-) -> (Result<(), StaticPolicyError>, Held, Option<Held>) {
+) -> BindingOutcome {
     crate::tests::support::runtime::run(move || async move {
         let root = crate::tests::support::root::TempRoot::new("static_policy_binding");
         let policy =
@@ -428,11 +468,12 @@ fn binding(
                 Some(RootState::Bound(_)) => Held::Another,
             }
         };
-        (
+        BindingOutcome {
             result,
-            held(&root, Some(&policy)),
-            other_root.map(|other_root| held(&other_root, foreign.as_ref())),
-        )
+            held_for_the_root: held(&root, Some(&policy)),
+            held_for_the_other_root: other_root
+                .map(|other_root| held(&other_root, foreign.as_ref())),
+        }
     })
 }
 
@@ -555,24 +596,24 @@ lets_expect! {
         let limit = None;
         let demand = 64;
         let extra = 1;
-        to returns_unlimited_demand_on_drop { equal((true, true, 64, 0)) }
+        to returns_unlimited_demand_on_drop { equal(Admission { accepted: true, extra_accepted: true, used_while_held: 64, used_after_the_return: 0 }) }
         when capacity_is_limited {
             let limit = Some(2);
             let demand = 2;
-            to admits_the_exact_limit_and_refuses_additional_demand { equal((true, false, 2, 0)) }
+            to admits_the_exact_limit_and_refuses_additional_demand { equal(Admission { accepted: true, extra_accepted: false, used_while_held: 2, used_after_the_return: 0 }) }
             when capacity_is_zero {
                 let limit = Some(0);
                 let demand = 1;
-                to refuses_positive_demand { equal((false, false, 0, 0)) }
+                to refuses_positive_demand { equal(Admission { accepted: false, extra_accepted: false, used_while_held: 0, used_after_the_return: 0 }) }
                 when demand_is_zero {
                     let demand = 0;
-                    to admits_empty_demand { equal((true, false, 0, 0)) }
+                    to admits_empty_demand { equal(Admission { accepted: true, extra_accepted: false, used_while_held: 0, used_after_the_return: 0 }) }
                 }
             }
         }
         when accounting_would_overflow {
             let demand = u64::MAX;
-            to refuses_without_changing_the_held_count { equal((true, false, u64::MAX, 0)) }
+            to refuses_without_changing_the_held_count { equal(Admission { accepted: true, extra_accepted: false, used_while_held: u64::MAX, used_after_the_return: 0 }) }
         }
     }
     expect(queueing(case)) as a_render_slot_pool {
@@ -635,7 +676,7 @@ lets_expect! {
     }
     expect(two_waiting_callers()) as render_slot_queue {
         when a_slot_is_released_while_two_callers_wait {
-            to goes_to_the_longest_waiting_caller { equal((true, true, false)) }
+            to goes_to_the_longest_waiting_caller { equal(ReturnedSlot { third_caller_refused: true, a_served: true, b_served: false }) }
         }
     }
     expect(poisoned_pool()) as a_permit_pool_whose_lock_was_poisoned {
@@ -664,87 +705,87 @@ lets_expect! {
         let elsewhere = Elsewhere::NoOtherRoot;
         let through = Through::Listing;
         // Every leaf passes one listing of one runtime.
-        to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
+        to binds_the_shared_runtime { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
         when it_goes_through_the_generator {
             let through = Through::Generator;
-            to binds_the_shared_runtime { match_pattern!((Ok(()), Held::This, None)) }
+            to binds_the_shared_runtime { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
         }
         when the_handle_was_opened_through_a_symlink_to_the_root {
             let supplied = Supplied::AnotherHandleThroughASymlink;
-            to binds_it_for_the_root_that_the_symlink_names { match_pattern!((Ok(()), Held::Another, None)) }
+            to binds_it_for_the_root_that_the_symlink_names { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::Another, held_for_the_other_root: None }) }
         }
         when the_same_handle_is_repeated {
             let before = Before::TheHandle;
-            to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
+            to keeps_the_binding { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
+                to keeps_the_binding { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
             }
         }
         when another_handle_is_supplied {
             let before = Before::TheHandle;
             let supplied = Supplied::AnotherHandle;
             to refuses_and_preserves_the_original {
-                match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
             }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
                 to refuses_and_preserves_the_original {
-                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
                 }
             }
             when it_was_opened_through_a_symlink_to_the_root {
                 let supplied = Supplied::AnotherHandleThroughASymlink;
                 to refuses_and_preserves_the_original {
-                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
                 }
             }
             when the_runtime_generates_into_another_root_without_a_policy {
                 let elsewhere = Elsewhere::WithoutAPolicy;
                 to refuses_and_preserves_the_original_and_the_other_root {
-                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::AGenerationWithoutAPolicy) })
                 }
             }
         }
         when the_root_has_started_generating_under_the_handle {
             let before = Before::TheHandle;
             let generation = Generation::Started;
-            to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
+            to keeps_the_binding { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to keeps_the_binding { match_pattern!((Ok(()), Held::This, None)) }
+                to keeps_the_binding { match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: None }) }
             }
             when another_handle_is_supplied {
                 let supplied = Supplied::AnotherHandle;
                 to refuses_and_preserves_the_original {
-                    match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
                 }
                 when it_goes_through_the_generator {
                     let through = Through::Generator;
                     to refuses_and_preserves_the_original {
-                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                        match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
                     }
                 }
                 when the_runtime_already_serves_another_managed_root {
                     let elsewhere = Elsewhere::UnderItsPolicy;
                     to refuses_and_preserves_the_original_and_the_other_root {
-                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::This)))
+                        match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::This) })
                     }
                 }
                 when it_was_opened_through_a_symlink_to_the_root {
                     let supplied = Supplied::AnotherHandleThroughASymlink;
                     to refuses_and_preserves_the_original {
-                        match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, None))
+                        match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: None })
                     }
                     when the_runtime_generates_into_another_root_without_a_policy {
                         let elsewhere = Elsewhere::WithoutAPolicy;
                         to refuses_and_preserves_the_original_and_the_other_root {
-                            match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                            match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::AGenerationWithoutAPolicy) })
                         }
                         when it_goes_through_the_generator {
                             let through = Through::Generator;
                             to refuses_and_preserves_the_original_and_the_other_root {
-                                match_pattern!((Err(StaticPolicyError::ConflictingPolicy), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                                match_pattern!(BindingOutcome { result: Err(StaticPolicyError::ConflictingPolicy), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::AGenerationWithoutAPolicy) })
                             }
                         }
                     }
@@ -754,23 +795,23 @@ lets_expect! {
         when the_root_has_started_generating_without_a_policy {
             let generation = Generation::Started;
             to refuses_late_configuration_and_binds_nothing {
-                match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
+                match_pattern!(BindingOutcome { result: Err(StaticPolicyError::AlreadyStarted), held_for_the_root: Held::AGenerationWithoutAPolicy, held_for_the_other_root: None })
             }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
                 to refuses_late_configuration_and_binds_nothing {
-                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::AlreadyStarted), held_for_the_root: Held::AGenerationWithoutAPolicy, held_for_the_other_root: None })
                 }
             }
             when the_handle_was_opened_through_a_symlink_to_the_root {
                 let supplied = Supplied::AnotherHandleThroughASymlink;
                 to refuses_late_configuration_and_binds_nothing {
-                    match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, None))
+                    match_pattern!(BindingOutcome { result: Err(StaticPolicyError::AlreadyStarted), held_for_the_root: Held::AGenerationWithoutAPolicy, held_for_the_other_root: None })
                 }
                 when the_runtime_already_serves_another_managed_root {
                     let elsewhere = Elsewhere::UnderItsPolicy;
                     to refuses_late_configuration_and_binds_nothing_for_this_root {
-                        match_pattern!((Err(StaticPolicyError::AlreadyStarted), Held::AGenerationWithoutAPolicy, Some(Held::This)))
+                        match_pattern!(BindingOutcome { result: Err(StaticPolicyError::AlreadyStarted), held_for_the_root: Held::AGenerationWithoutAPolicy, held_for_the_other_root: Some(Held::This) })
                     }
                 }
             }
@@ -778,19 +819,19 @@ lets_expect! {
         when the_runtime_already_serves_another_managed_root {
             let elsewhere = Elsewhere::UnderItsPolicy;
             to binds_this_root_independently {
-                match_pattern!((Ok(()), Held::This, Some(Held::This)))
+                match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::This) })
             }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
                 to binds_this_root_independently {
-                    match_pattern!((Ok(()), Held::This, Some(Held::This)))
+                    match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::This) })
                 }
             }
         }
         when the_runtime_generates_into_another_root_without_a_policy {
             let elsewhere = Elsewhere::WithoutAPolicy;
             to binds_this_root_independently {
-                match_pattern!((Ok(()), Held::This, Some(Held::AGenerationWithoutAPolicy)))
+                match_pattern!(BindingOutcome { result: Ok(()), held_for_the_root: Held::This, held_for_the_other_root: Some(Held::AGenerationWithoutAPolicy) })
             }
         }
     }
@@ -1139,6 +1180,20 @@ mod route_list {
         BoundToTheHandle,
     }
 
+    /// The outcomes of the bindings of [`refused_by_one_of_two`] for one
+    /// root.
+    #[derive(Clone, Debug, PartialEq)]
+    struct RefusedForARoot {
+        /// The supplied handle through the listings of A and B.
+        supplied_through_both_calls: Outcome,
+        /// The other handle through the listings of the runtime that does
+        /// not refuse.
+        other_through_the_accepting_runtime: Outcome,
+        /// The supplied handle through the listings of the runtime that
+        /// refuses.
+        supplied_through_the_refusing_runtime: Outcome,
+    }
+
     /// Two calls A and B, and two fresh site roots P and Q, each with a
     /// supplied handle and another one. For P, the runtime of A holds what
     /// `refusal` says and that of B what `accepting` says; for Q, the other
@@ -1150,7 +1205,7 @@ mod route_list {
     fn refused_by_one_of_two(
         refusal: Holds,
         accepting: Accepting,
-    ) -> Result<Vec<(Outcome, Outcome, Outcome)>, String> {
+    ) -> Result<Vec<RefusedForARoot>, String> {
         crate::tests::support::runtime::run(move || async move {
             let roots = [
                 crate::tests::support::root::TempRoot::new("route_list_refused_p"),
@@ -1176,22 +1231,35 @@ mod route_list {
             let both = a.iter().chain(&b).cloned().collect::<Vec<_>>();
             Ok(cells
                 .into_iter()
-                .map(|(supplied, another, refusing, accepted)| {
-                    (
-                        outcome(supplied.configure_routes(&both)),
-                        outcome(another.configure_routes(accepted)),
-                        outcome(supplied.configure_routes(refusing)),
-                    )
+                .map(|(supplied, another, refusing, accepted)| RefusedForARoot {
+                    supplied_through_both_calls: outcome(supplied.configure_routes(&both)),
+                    other_through_the_accepting_runtime: outcome(
+                        another.configure_routes(accepted),
+                    ),
+                    supplied_through_the_refusing_runtime: outcome(
+                        supplied.configure_routes(refusing),
+                    ),
                 })
                 .collect())
         })
+    }
+
+    /// The outcomes of the bindings of [`refused_by_both`].
+    #[derive(Debug, PartialEq)]
+    struct RefusedByBoth {
+        /// The supplied handle through the listings of A and B.
+        through_both_calls: Outcome,
+        /// The supplied handle through the listings of A.
+        through_a: Outcome,
+        /// The supplied handle through the listings of B.
+        through_b: Outcome,
     }
 
     /// Two calls A and B, and a fresh site root for which A holds another
     /// handle and B generates without a policy: the outcome of binding the
     /// supplied handle through the listings of A and B, then through those
     /// of A, then through those of B; or what is missing.
-    fn refused_by_both() -> Result<(Outcome, Outcome, Outcome), String> {
+    fn refused_by_both() -> Result<RefusedByBoth, String> {
         crate::tests::support::runtime::run(|| async {
             let root = crate::tests::support::root::TempRoot::new("route_list_refused_twice");
             let (supplied, another) = two_handles(&root).await?;
@@ -1207,12 +1275,23 @@ mod route_list {
             )
             .await?;
             let both = a.iter().chain(&b).cloned().collect::<Vec<_>>();
-            Ok((
-                outcome(supplied.configure_routes(&both)),
-                outcome(supplied.configure_routes(&a)),
-                outcome(supplied.configure_routes(&b)),
-            ))
+            Ok(RefusedByBoth {
+                through_both_calls: outcome(supplied.configure_routes(&both)),
+                through_a: outcome(supplied.configure_routes(&a)),
+                through_b: outcome(supplied.configure_routes(&b)),
+            })
         })
+    }
+
+    /// The outcomes of the bindings of [`beside`].
+    #[derive(Debug, PartialEq)]
+    struct Beside {
+        /// A handle through the listings of B.
+        first_through_the_listings_of_b: Outcome,
+        /// Another handle through the generator of B.
+        other_through_the_generator_of_b: Outcome,
+        /// The first handle through the listings of A.
+        first_through_the_listings_of_a: Outcome,
     }
 
     /// Two calls A and B, and a fresh site root for which A holds what
@@ -1220,19 +1299,30 @@ mod route_list {
     /// listings of B, then of binding another handle through the generator
     /// of B, then of binding the first handle through the listings of A;
     /// or what is missing.
-    fn beside(elsewhere: Holds) -> Result<(Outcome, Outcome, Outcome), String> {
+    fn beside(elsewhere: Holds) -> Result<Beside, String> {
         crate::tests::support::runtime::run(move || async move {
             let root = crate::tests::support::root::TempRoot::new("route_list_beside");
             let (first, other) = two_handles(&root).await?;
             let (a, generator_a) = call(Shape::Routes);
             let (b, generator_b) = call(Shape::Routes);
             hold(elsewhere, &other, &a, generator_a, &root).await?;
-            Ok((
-                outcome(first.configure_routes(&b)),
-                outcome(other.configure_generator(&generator_b)),
-                outcome(first.configure_routes(&a)),
-            ))
+            Ok(Beside {
+                first_through_the_listings_of_b: outcome(first.configure_routes(&b)),
+                other_through_the_generator_of_b: outcome(other.configure_generator(&generator_b)),
+                first_through_the_listings_of_a: outcome(first.configure_routes(&a)),
+            })
         })
+    }
+
+    /// The outcomes of the bindings of [`through_no_listing`].
+    #[derive(Debug, PartialEq)]
+    struct ThroughNoListing {
+        /// The supplied handle through no listing.
+        supplied_through_no_listing: Outcome,
+        /// Another handle through the listings of the runtime.
+        other_through_the_runtime: Outcome,
+        /// The supplied handle through the listings of the runtime.
+        supplied_through_the_runtime: Outcome,
     }
 
     /// A fresh site root, and the runtime `observed` of the process, which
@@ -1243,7 +1333,7 @@ mod route_list {
     fn through_no_listing(
         observed: Observed,
         held: Option<Holds>,
-    ) -> Result<(Outcome, Outcome, Outcome), String> {
+    ) -> Result<ThroughNoListing, String> {
         crate::tests::support::runtime::run(move || async move {
             let root = crate::tests::support::root::TempRoot::new("route_list_no_listing");
             let (supplied, another) = two_handles(&root).await?;
@@ -1261,11 +1351,11 @@ mod route_list {
             if let Some(held) = held {
                 hold(held, &another, &a, generator_a, &root).await?;
             }
-            Ok((
-                outcome(supplied.configure_routes(&[])),
-                outcome(another.configure_routes(&a)),
-                outcome(supplied.configure_routes(&a)),
-            ))
+            Ok(ThroughNoListing {
+                supplied_through_no_listing: outcome(supplied.configure_routes(&[])),
+                other_through_the_runtime: outcome(another.configure_routes(&a)),
+                supplied_through_the_runtime: outcome(supplied.configure_routes(&a)),
+            })
         })
     }
 
@@ -1282,6 +1372,18 @@ mod route_list {
         receiver
     }
 
+    /// The outcomes of the bindings of [`overlapping`].
+    #[derive(Debug, PartialEq)]
+    struct Overlapping {
+        /// The binding of the first handle through the listings of A and B.
+        first: Outcome,
+        /// The binding of the other handle through the same listings.
+        other: Outcome,
+        /// The bindings of the other handle through the generator of each
+        /// call, in the order of the calls.
+        later: Vec<Outcome>,
+    }
+
     /// Two calls A and B, and two handles of a fresh site root. The first
     /// handle is bound through the listings of A and B on a thread of its
     /// own and held after it locked one runtime and before it locks the
@@ -1292,7 +1394,7 @@ mod route_list {
     /// each call. The outcome of the first binding and of the other, then
     /// of each later binding in the order of the calls; or what is missing,
     /// such as a binding that has not returned.
-    fn overlapping() -> Result<((Outcome, Outcome), Vec<Outcome>), String> {
+    fn overlapping() -> Result<Overlapping, String> {
         use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
         crate::tests::support::runtime::run(|| async {
             let root = crate::tests::support::root::TempRoot::new("route_list_overlap");
@@ -1363,7 +1465,11 @@ mod route_list {
                 .iter()
                 .map(|generator| outcome(other.configure_generator(generator)))
                 .collect();
-            Ok(((first_outcome, other_outcome), later))
+            Ok(Overlapping {
+                first: first_outcome,
+                other: other_outcome,
+                later,
+            })
         })
     }
 
@@ -1398,35 +1504,35 @@ mod route_list {
             let observed = Observed::OfACall;
             let held = None;
             to succeeds_and_binds_no_runtime {
-                equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Bound, supplied_through_the_runtime: Outcome::Conflicting }))
             }
             when a_runtime_of_the_process_holds_another_handle_for_the_root {
                 let held = Some(Holds::AnotherHandle);
                 to succeeds_and_leaves_the_runtime {
-                    equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                    equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Bound, supplied_through_the_runtime: Outcome::Conflicting }))
                 }
             }
             when a_runtime_of_the_process_generates_into_the_root_without_a_policy {
                 let held = Some(Holds::AGenerationWithoutAPolicy);
                 to succeeds_and_leaves_the_runtime {
-                    equal(Ok((Outcome::Bound, Outcome::Started, Outcome::Started)))
+                    equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Started, supplied_through_the_runtime: Outcome::Started }))
                 }
             }
             when the_runtime_is_the_one_of_hand_composed_listings {
                 let observed = Observed::OfHandComposedListings;
                 to succeeds_and_binds_no_runtime {
-                    equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                    equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Bound, supplied_through_the_runtime: Outcome::Conflicting }))
                 }
                 when it_holds_another_handle_for_the_root {
                     let held = Some(Holds::AnotherHandle);
                     to succeeds_and_leaves_the_runtime {
-                        equal(Ok((Outcome::Bound, Outcome::Bound, Outcome::Conflicting)))
+                        equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Bound, supplied_through_the_runtime: Outcome::Conflicting }))
                     }
                 }
                 when it_generates_into_the_root_without_a_policy {
                     let held = Some(Holds::AGenerationWithoutAPolicy);
                     to succeeds_and_leaves_the_runtime {
-                        equal(Ok((Outcome::Bound, Outcome::Started, Outcome::Started)))
+                        equal(Ok(ThroughNoListing { supplied_through_no_listing: Outcome::Bound, other_through_the_runtime: Outcome::Started, supplied_through_the_runtime: Outcome::Started }))
                     }
                 }
             }
@@ -1436,50 +1542,50 @@ mod route_list {
             when it_holds_another_handle_for_the_root {
                 let refusal = Holds::AnotherHandle;
                 to binds_neither_runtime {
-                    equal(Ok(vec![(Outcome::Conflicting, Outcome::Bound, Outcome::Conflicting); 2]))
+                    equal(Ok(vec![RefusedForARoot { supplied_through_both_calls: Outcome::Conflicting, other_through_the_accepting_runtime: Outcome::Bound, supplied_through_the_refusing_runtime: Outcome::Conflicting }; 2]))
                 }
                 when the_other_runtime_is_already_bound_to_the_handle {
                     let accepting = Accepting::BoundToTheHandle;
                     to leaves_the_other_runtime_bound_to_it {
-                        equal(Ok(vec![(Outcome::Conflicting, Outcome::Conflicting, Outcome::Conflicting); 2]))
+                        equal(Ok(vec![RefusedForARoot { supplied_through_both_calls: Outcome::Conflicting, other_through_the_accepting_runtime: Outcome::Conflicting, supplied_through_the_refusing_runtime: Outcome::Conflicting }; 2]))
                     }
                 }
             }
             when it_has_started_generating_into_the_root_without_a_policy {
                 let refusal = Holds::AGenerationWithoutAPolicy;
                 to binds_neither_runtime {
-                    equal(Ok(vec![(Outcome::Started, Outcome::Bound, Outcome::Started); 2]))
+                    equal(Ok(vec![RefusedForARoot { supplied_through_both_calls: Outcome::Started, other_through_the_accepting_runtime: Outcome::Bound, supplied_through_the_refusing_runtime: Outcome::Started }; 2]))
                 }
                 when the_other_runtime_is_already_bound_to_the_handle {
                     let accepting = Accepting::BoundToTheHandle;
                     to leaves_the_other_runtime_bound_to_it {
-                        equal(Ok(vec![(Outcome::Started, Outcome::Conflicting, Outcome::Started); 2]))
+                        equal(Ok(vec![RefusedForARoot { supplied_through_both_calls: Outcome::Started, other_through_the_accepting_runtime: Outcome::Conflicting, supplied_through_the_refusing_runtime: Outcome::Started }; 2]))
                     }
                 }
             }
         }
         expect(refused_by_both()) as a_policy_refused_by_two_runtimes_for_different_reasons {
             to refuses_with_one_of_the_reasons_and_binds_neither {
-                match_pattern!(Ok((Outcome::Conflicting | Outcome::Started, Outcome::Conflicting, Outcome::Started)))
+                match_pattern!(Ok(RefusedByBoth { through_both_calls: Outcome::Conflicting | Outcome::Started, through_a: Outcome::Conflicting, through_b: Outcome::Started }))
             }
         }
         expect(beside(elsewhere)) as a_policy_bound_while_another_runtime_of_the_process_uses_the_root {
             when it_holds_another_handle_for_the_root {
                 let elsewhere = Holds::AnotherHandle;
                 to binds_the_runtime_of_the_call_and_leaves_the_other {
-                    equal(Ok((Outcome::Bound, Outcome::Conflicting, Outcome::Conflicting)))
+                    equal(Ok(Beside { first_through_the_listings_of_b: Outcome::Bound, other_through_the_generator_of_b: Outcome::Conflicting, first_through_the_listings_of_a: Outcome::Conflicting }))
                 }
             }
             when it_generates_into_the_root_without_a_policy {
                 let elsewhere = Holds::AGenerationWithoutAPolicy;
                 to binds_the_runtime_of_the_call_and_leaves_the_other {
-                    equal(Ok((Outcome::Bound, Outcome::Conflicting, Outcome::Started)))
+                    equal(Ok(Beside { first_through_the_listings_of_b: Outcome::Bound, other_through_the_generator_of_b: Outcome::Conflicting, first_through_the_listings_of_a: Outcome::Started }))
                 }
             }
         }
         expect(overlapping()) as a_binding_that_another_handle_overlaps_across_two_runtimes {
             to binds_both_runtimes_and_the_other_handle_is_refused {
-                equal(Ok(((Outcome::Bound, Outcome::Conflicting), vec![Outcome::Conflicting, Outcome::Conflicting])))
+                equal(Ok(Overlapping { first: Outcome::Bound, other: Outcome::Conflicting, later: vec![Outcome::Conflicting, Outcome::Conflicting] }))
             }
         }
     }
@@ -1797,44 +1903,63 @@ lets_expect! {
     }
 }
 
+/// The bounds that a [`StaticWorkLimits`] gives back, one per resource.
+#[derive(Debug, PartialEq)]
+struct WorkBounds {
+    /// What `renders` gives.
+    renders: Option<u64>,
+    /// What `subscriptions` gives.
+    subscriptions: Option<u64>,
+    /// What `waiters` gives.
+    waiters: Option<u64>,
+}
+
+fn bounds(limits: StaticWorkLimits) -> WorkBounds {
+    WorkBounds {
+        renders: limits.renders(),
+        subscriptions: limits.subscriptions(),
+        waiters: limits.waiters(),
+    }
+}
+
 // Reading back the limits of a StaticWorkLimits, for the application author
 // who builds them: gives, for each resource, the bound set for it, none when
 // none was set.
 lets_expect! {
-    expect((limits.renders(), limits.subscriptions(), limits.waiters())) as static_work_limits {
+    expect(bounds(limits)) as static_work_limits {
         let limits = StaticWorkLimits::new().with_renders(2).with_subscriptions(3).with_waiters(5);
 
-        to gives_each_bound_under_its_own_name { equal((Some(2), Some(3), Some(5))) }
+        to gives_each_bound_under_its_own_name { equal(WorkBounds { renders: Some(2), subscriptions: Some(3), waiters: Some(5) }) }
         when no_bound_is_set {
             let limits = StaticWorkLimits::new();
-            to gives_no_bound { equal((None, None, None)) }
+            to gives_no_bound { equal(WorkBounds { renders: None, subscriptions: None, waiters: None }) }
         }
         when they_are_the_default_limits {
             let limits = StaticWorkLimits::default();
-            to gives_no_bound { equal((None, None, None)) }
+            to gives_no_bound { equal(WorkBounds { renders: None, subscriptions: None, waiters: None }) }
         }
         when only_the_renders_are_bounded {
             let limits = StaticWorkLimits::new().with_renders(2);
-            to gives_only_the_render_bound { equal((Some(2), None, None)) }
+            to gives_only_the_render_bound { equal(WorkBounds { renders: Some(2), subscriptions: None, waiters: None }) }
         }
         when only_the_subscriptions_are_bounded {
             let limits = StaticWorkLimits::new().with_subscriptions(3);
-            to gives_only_the_subscription_bound { equal((None, Some(3), None)) }
+            to gives_only_the_subscription_bound { equal(WorkBounds { renders: None, subscriptions: Some(3), waiters: None }) }
         }
         when only_the_waiters_are_bounded {
             let limits = StaticWorkLimits::new().with_waiters(5);
-            to gives_only_the_waiter_bound { equal((None, None, Some(5))) }
+            to gives_only_the_waiter_bound { equal(WorkBounds { renders: None, subscriptions: None, waiters: Some(5) }) }
         }
         when the_bounds_are_zero {
             let limits = StaticWorkLimits::new().with_renders(0).with_subscriptions(0).with_waiters(0);
-            to gives_zero_as_a_bound { equal((Some(0), Some(0), Some(0))) }
+            to gives_zero_as_a_bound { equal(WorkBounds { renders: Some(0), subscriptions: Some(0), waiters: Some(0) }) }
         }
         when the_bounds_are_maximal {
             let limits = StaticWorkLimits::new()
                 .with_renders(u64::MAX)
                 .with_subscriptions(u64::MAX)
                 .with_waiters(u64::MAX);
-            to gives_the_integer_boundary { equal((Some(u64::MAX), Some(u64::MAX), Some(u64::MAX))) }
+            to gives_the_integer_boundary { equal(WorkBounds { renders: Some(u64::MAX), subscriptions: Some(u64::MAX), waiters: Some(u64::MAX) }) }
         }
         when the_renders_are_set_again {
             let limits = StaticWorkLimits::new()
@@ -1842,7 +1967,7 @@ lets_expect! {
                 .with_subscriptions(3)
                 .with_waiters(5)
                 .with_renders(2);
-            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+            to gives_the_bound_set_last_and_keeps_the_others { equal(WorkBounds { renders: Some(2), subscriptions: Some(3), waiters: Some(5) }) }
         }
         when the_subscriptions_are_set_again {
             let limits = StaticWorkLimits::new()
@@ -1850,7 +1975,7 @@ lets_expect! {
                 .with_subscriptions(7)
                 .with_waiters(5)
                 .with_subscriptions(3);
-            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+            to gives_the_bound_set_last_and_keeps_the_others { equal(WorkBounds { renders: Some(2), subscriptions: Some(3), waiters: Some(5) }) }
         }
         when the_waiters_are_set_again {
             let limits = StaticWorkLimits::new()
@@ -1858,7 +1983,7 @@ lets_expect! {
                 .with_subscriptions(3)
                 .with_waiters(7)
                 .with_waiters(5);
-            to gives_the_bound_set_last_and_keeps_the_others { equal((Some(2), Some(3), Some(5))) }
+            to gives_the_bound_set_last_and_keeps_the_others { equal(WorkBounds { renders: Some(2), subscriptions: Some(3), waiters: Some(5) }) }
         }
     }
 }
@@ -1918,10 +2043,21 @@ enum Episode {
     HandedToATicket,
 }
 
+/// Whether two refusals of a pool open an episode.
+#[derive(Debug, PartialEq)]
+struct Refusals {
+    /// The resource of the pool.
+    resource: &'static str,
+    /// Whether the first refusal opens an episode.
+    first_opens_an_episode: bool,
+    /// Whether the second refusal opens an episode.
+    second_opens_an_episode: bool,
+}
+
 /// For each pool that a policy bounds to one unit, while the unit is held:
 /// whether a first and a second refusal open an episode, as `between` says
 /// what happens between them.
-fn episodes(between: Episode) -> Vec<(&'static str, bool, bool)> {
+fn episodes(between: Episode) -> Vec<Refusals> {
     let pools = [
         PermitPool::new("renders", Some(1)),
         PermitPool::new("subscriptions", Some(1)),
@@ -1956,7 +2092,11 @@ fn episodes(between: Episode) -> Vec<(&'static str, bool, bool)> {
             }
             let second = pool.acquire(1).unwrap_err();
             drop(held);
-            (pool.resource, first.opens_episode, second.opens_episode)
+            Refusals {
+                resource: pool.resource,
+                first_opens_an_episode: first.opens_episode,
+                second_opens_an_episode: second.opens_episode,
+            }
         })
         .collect()
 }
@@ -1997,13 +2137,26 @@ fn a_ticket_redeemed_or_refused(place: Place) -> (Result<(), bool>, bool) {
     )
 }
 
+/// What [`refusals_of_more_units_than_are_free`] gave.
+#[derive(Debug, PartialEq)]
+struct RefusalsOfMoreUnits {
+    /// Whether the first refusal opens an episode.
+    first_opens_an_episode: bool,
+    /// Whether the stream that needs one took the free unit.
+    unit_taken_in_between: bool,
+    /// Whether the second refusal opens an episode.
+    second_opens_an_episode: bool,
+    /// Whether the third refusal opens an episode.
+    third_opens_an_episode: bool,
+}
+
 /// A pool of two stream units, one of which is held, refuses a stream that
 /// needs two while the other unit is free; a stream that needs one then takes
 /// that unit, a stream that needs two is refused again, the unit taken in
 /// between returns, and a stream that needs two is refused once more. Whether
 /// each of the three refusals opens an episode, and whether the unit was
 /// taken in between.
-fn refusals_of_more_units_than_are_free() -> (bool, bool, bool, bool) {
+fn refusals_of_more_units_than_are_free() -> RefusalsOfMoreUnits {
     let pool = PermitPool::new("subscriptions", Some(2));
     let _held = pool.acquire(1).unwrap();
     let first = pool.acquire(2).unwrap_err();
@@ -2012,18 +2165,18 @@ fn refusals_of_more_units_than_are_free() -> (bool, bool, bool, bool) {
     let taken = between.is_ok();
     drop(between);
     let third = pool.acquire(2).unwrap_err();
-    (
-        first.opens_episode,
-        taken,
-        second.opens_episode,
-        third.opens_episode,
-    )
+    RefusalsOfMoreUnits {
+        first_opens_an_episode: first.opens_episode,
+        unit_taken_in_between: taken,
+        second_opens_an_episode: second.opens_episode,
+        third_opens_an_episode: third.opens_episode,
+    }
 }
 
 lets_expect! {
     expect(refusals_of_more_units_than_are_free()) as refusals_of_more_stream_units_than_are_free {
         to open_an_episode_while_a_unit_is_free_and_again_only_after_a_unit_returns {
-            equal((true, true, false, true))
+            equal(RefusalsOfMoreUnits { first_opens_an_episode: true, unit_taken_in_between: true, second_opens_an_episode: false, third_opens_an_episode: true })
         }
     }
 
@@ -2041,18 +2194,30 @@ lets_expect! {
     expect(episodes(between)) as refusals_of_a_pool_whose_unit_is_held {
         let between = Episode::Held;
         to open_one_episode {
-            equal(vec![("renders", true, false), ("subscriptions", true, false), ("waiters", true, false)])
+            equal(vec![
+                Refusals { resource: "renders", first_opens_an_episode: true, second_opens_an_episode: false },
+                Refusals { resource: "subscriptions", first_opens_an_episode: true, second_opens_an_episode: false },
+                Refusals { resource: "waiters", first_opens_an_episode: true, second_opens_an_episode: false },
+            ])
         }
         when the_unit_returns_between_them {
             let between = Episode::Returned;
             to open_an_episode_each {
-                equal(vec![("renders", true, true), ("subscriptions", true, true), ("waiters", true, true)])
+                equal(vec![
+                    Refusals { resource: "renders", first_opens_an_episode: true, second_opens_an_episode: true },
+                    Refusals { resource: "subscriptions", first_opens_an_episode: true, second_opens_an_episode: true },
+                    Refusals { resource: "waiters", first_opens_an_episode: true, second_opens_an_episode: true },
+                ])
             }
         }
         when the_returned_unit_goes_to_a_waiting_ticket {
             let between = Episode::HandedToATicket;
             to open_one_episode {
-                equal(vec![("renders", true, false), ("subscriptions", true, false), ("waiters", true, false)])
+                equal(vec![
+                    Refusals { resource: "renders", first_opens_an_episode: true, second_opens_an_episode: false },
+                    Refusals { resource: "subscriptions", first_opens_an_episode: true, second_opens_an_episode: false },
+                    Refusals { resource: "waiters", first_opens_an_episode: true, second_opens_an_episode: false },
+                ])
             }
         }
     }
