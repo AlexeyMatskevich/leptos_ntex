@@ -142,19 +142,29 @@ mod filesystem {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn installed() -> (StaticStorageLimits, u64, usize) {
+    /// What a fresh site root holds after the installation of a policy.
+    #[derive(Debug, PartialEq)]
+    struct Installed {
+        /// The limits that the control record carries.
+        recorded_limits: StaticStorageLimits,
+        /// The length of the control file.
+        control_file_length: u64,
+        /// The entries of the site root.
+        entries_in_the_root: usize,
+    }
+    fn installed() -> Installed {
         let root = TempRoot::new("static_storage_install");
         let limits = StaticStorageLimits::new()
             .with_logical_file_bytes(RECORD_LEN as u64)
             .with_namespace_entries(1);
         install(&root, limits).unwrap();
-        (
-            decode(&fs::read(root.join(CONTROL)).unwrap())
+        Installed {
+            recorded_limits: decode(&fs::read(root.join(CONTROL)).unwrap())
                 .unwrap()
                 .limits,
-            fs::metadata(root.join(CONTROL)).unwrap().len(),
-            fs::read_dir(&*root).unwrap().count(),
-        )
+            control_file_length: fs::metadata(root.join(CONTROL)).unwrap().len(),
+            entries_in_the_root: fs::read_dir(&*root).unwrap().count(),
+        }
     }
     /// The record that the site root holds when [`reopen`] opens the
     /// policy again.
@@ -173,7 +183,18 @@ mod filesystem {
     /// without a limit of namespace entries, at generation 2.
     const RECORD_OF_0_8_0: &[u8; 40] =
         b"LNTXST02\x01\x00\0\0\0\0\0\0\x64\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0";
-    fn reopen(changed: bool, reopened: Reopened) -> (Result<(), StaticStorageError>, bool, bool) {
+    /// What the installation of a policy into a site root that already
+    /// holds a record gives, and what it leaves of the control file.
+    #[derive(Debug, PartialEq)]
+    struct Reopening {
+        /// The outcome of the installation.
+        outcome: Result<(), StaticStorageError>,
+        /// Whether the control file is the same inode afterwards.
+        control_inode_kept: bool,
+        /// Whether the control file holds the same bytes afterwards.
+        record_kept: bool,
+    }
+    fn reopen(changed: bool, reopened: Reopened) -> Reopening {
         let root = TempRoot::new("static_storage_reopen");
         let limits = StaticStorageLimits::new().with_logical_file_bytes(100);
         match reopened {
@@ -200,11 +221,11 @@ mod filesystem {
         };
         let result = install(&root, next).map(|_| ());
         let after = fs::metadata(root.join(CONTROL)).unwrap();
-        (
-            result,
-            (before.dev(), before.ino()) == (after.dev(), after.ino()),
-            fs::read(root.join(CONTROL)).unwrap() == record,
-        )
+        Reopening {
+            outcome: result,
+            control_inode_kept: (before.dev(), before.ino()) == (after.dev(), after.ino()),
+            record_kept: fs::read(root.join(CONTROL)).unwrap() == record,
+        }
     }
     fn invalid_existing() -> (Result<(), StaticStorageError>, Vec<u8>) {
         let root = TempRoot::new("static_storage_partial");
@@ -212,20 +233,28 @@ mod filesystem {
         let result = install(&root, StaticStorageLimits::new()).map(|_| ());
         (result, fs::read(root.join(CONTROL)).unwrap())
     }
-    fn bootstrap(
-        limits: StaticStorageLimits,
-        asset: bool,
-    ) -> (Result<(), StaticStorageError>, u64, Option<Vec<u8>>) {
+    /// What the installation of a policy into a fresh site root gives, and
+    /// what it leaves there.
+    #[derive(Debug, PartialEq)]
+    struct Bootstrap {
+        /// The outcome of the installation.
+        outcome: Result<(), StaticStorageError>,
+        /// The length of the control file afterwards.
+        control_file_length: u64,
+        /// The bytes of the file `asset` afterwards, when there is one.
+        asset: Option<Vec<u8>>,
+    }
+    fn bootstrap(limits: StaticStorageLimits, asset: bool) -> Bootstrap {
         let root = TempRoot::new("static_storage_bootstrap");
         if asset {
             fs::write(root.join("asset"), b"ASSET").unwrap();
         }
         let result = install(&root, limits).map(|_| ());
-        (
-            result,
-            fs::metadata(root.join(CONTROL)).unwrap().len(),
-            fs::read(root.join("asset")).ok(),
-        )
+        Bootstrap {
+            outcome: result,
+            control_file_length: fs::metadata(root.join(CONTROL)).unwrap().len(),
+            asset: fs::read(root.join("asset")).ok(),
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -1136,14 +1165,21 @@ mod filesystem {
         /// A policy record.
         Policy,
     }
+    /// What an operation gives beside a control file that another holder
+    /// holds exclusively.
+    #[derive(Debug, PartialEq)]
+    struct BesideTheHolder {
+        /// Whether the operation waited for that holder.
+        attempt: Attempt,
+        /// The outcome of the operation.
+        outcome: Result<(), StaticStorageError>,
+        /// Whether the site root of the operation exists afterwards.
+        site_root_exists: bool,
+    }
     /// The outcome of `operation` while another holder holds the control
     /// file of the directory at `held_at` exclusively, whether it waited
     /// for that holder, and whether its site root exists afterwards.
-    fn beside_held(
-        operation: Operation,
-        held_at: HeldAt,
-        record: HeldRecord,
-    ) -> (Attempt, Result<(), StaticStorageError>, bool) {
+    fn beside_held(operation: Operation, held_at: HeldAt, record: HeldRecord) -> BesideTheHolder {
         let base = TempRoot::new("static_storage_beside_held");
         let limits = StaticStorageLimits::new();
         let (held_dir, root) = match held_at {
@@ -1206,7 +1242,11 @@ mod filesystem {
                 (Operation::BoundAfterAForeignPublication, None) => unreachable!(),
             }
         });
-        (attempt, result, root.exists())
+        BesideTheHolder {
+            attempt,
+            outcome: result,
+            site_root_exists: root.exists(),
+        }
     }
 
     fn duplicated_control(managed: bool) -> (Attempt, Result<(), StaticStorageError>) {
@@ -1252,15 +1292,22 @@ mod filesystem {
         /// The record of a policy without limits.
         AnotherPolicy,
     }
+    /// What the installation of a policy into a site root whose control
+    /// file has a second name gives, and what it leaves under both names.
+    #[derive(Debug, PartialEq)]
+    struct ThroughTwoNames {
+        /// The outcome of the installation.
+        outcome: Result<(), StaticStorageError>,
+        /// The length of the control file afterwards.
+        control_file_length: u64,
+        /// The length of the file under the second name afterwards.
+        second_name_length: u64,
+    }
     /// The result of the installation of a policy of `bytes` logical file
     /// bytes into a site root whose control file carries `carried` and has
     /// the second name that `second` places, and the lengths of the control
     /// file and of that second name afterwards.
-    fn hardlinked_control(
-        second: SecondName,
-        carried: Carried,
-        bytes: u64,
-    ) -> (Result<(), StaticStorageError>, u64, u64) {
+    fn hardlinked_control(second: SecondName, carried: Carried, bytes: u64) -> ThroughTwoNames {
         let root = TempRoot::new("static_storage_control_hardlink");
         let outside = TempRoot::new("static_storage_control_hardlink_outside");
         let limits = StaticStorageLimits::new().with_logical_file_bytes(bytes);
@@ -1276,11 +1323,11 @@ mod filesystem {
         };
         fs::hard_link(root.join(CONTROL), &alias).unwrap();
         let result = install(&root, limits).map(|_| ());
-        (
-            result,
-            fs::metadata(root.join(CONTROL)).unwrap().len(),
-            fs::metadata(&alias).unwrap().len(),
-        )
+        ThroughTwoNames {
+            outcome: result,
+            control_file_length: fs::metadata(root.join(CONTROL)).unwrap().len(),
+            second_name_length: fs::metadata(&alias).unwrap().len(),
+        }
     }
 
     /// Two names of one regular file, of the lock files of a publication of
@@ -1545,15 +1592,15 @@ mod filesystem {
             let second = SecondName::OutsideTheRoot;
             let carried = Carried::Nothing;
             let bytes = 100;
-            to writes_the_record_through_both_names { equal((Ok(()), 40, 40)) }
-            when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal((Ok(()), 40, 40)) } }
-            when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal((Err(StaticStorageError::PolicyMismatch), 40, 40)) } }
+            to writes_the_record_through_both_names { equal(ThroughTwoNames { outcome: Ok(()), control_file_length: 40, second_name_length: 40 }) }
+            when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal(ThroughTwoNames { outcome: Ok(()), control_file_length: 40, second_name_length: 40 }) } }
+            when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal(ThroughTwoNames { outcome: Err(StaticStorageError::PolicyMismatch), control_file_length: 40, second_name_length: 40 }) } }
             when the_second_name_is_in_the_root {
                 let second = SecondName::InTheRoot;
-                when the_limit_covers_the_record_under_both_names { let bytes = 80; to writes_the_record_through_both_names { equal((Ok(()), 40, 40)) } }
-                when the_limit_falls_one_byte_short_of_the_record_under_both_names { let bytes = 79; to refuses_the_installation_and_writes_nothing { equal((Err(exceeded("logical file bytes", 79, 80)), 0, 0)) } }
-                when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal((Ok(()), 40, 40)) } }
-                when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal((Err(StaticStorageError::PolicyMismatch), 40, 40)) } }
+                when the_limit_covers_the_record_under_both_names { let bytes = 80; to writes_the_record_through_both_names { equal(ThroughTwoNames { outcome: Ok(()), control_file_length: 40, second_name_length: 40 }) } }
+                when the_limit_falls_one_byte_short_of_the_record_under_both_names { let bytes = 79; to refuses_the_installation_and_writes_nothing { equal(ThroughTwoNames { outcome: Err(exceeded("logical file bytes", 79, 80)), control_file_length: 0, second_name_length: 0 }) } }
+                when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal(ThroughTwoNames { outcome: Ok(()), control_file_length: 40, second_name_length: 40 }) } }
+                when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal(ThroughTwoNames { outcome: Err(StaticStorageError::PolicyMismatch), control_file_length: 40, second_name_length: 40 }) } }
             }
         }
         expect(on_linked(operation, linked)) as an_operation_on_a_site_root_whose_lock_files_share_a_file {
@@ -1611,26 +1658,26 @@ mod filesystem {
             }
         }
         expect(installed()) as opening_static_storage {
-            to persists_the_policy_and_counts_its_record { equal((StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64).with_namespace_entries(1), RECORD_LEN as u64, 1)) }
+            to persists_the_policy_and_counts_its_record { equal(Installed { recorded_limits: StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64).with_namespace_entries(1), control_file_length: RECORD_LEN as u64, entries_in_the_root: 1 }) }
         }
         expect(reopen(changed, reopened)) as reopening_static_storage {
             let changed = false;
             let reopened = Reopened::AsInstalled;
-            to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
+            to preserves_the_control_inode_and_record { equal(Reopening { outcome: Ok(()), control_inode_kept: true, record_kept: true }) }
             when the_policy_differs {
                 let changed = true;
-                to refuses_without_rewriting { equal((Err(StaticStorageError::PolicyMismatch), true, true)) }
+                to refuses_without_rewriting { equal(Reopening { outcome: Err(StaticStorageError::PolicyMismatch), control_inode_kept: true, record_kept: true }) }
             }
             when another_publication_moved_the_generation {
                 let reopened = Reopened::AfterAPublication;
-                to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
+                to preserves_the_control_inode_and_record { equal(Reopening { outcome: Ok(()), control_inode_kept: true, record_kept: true }) }
             }
             when the_record_was_written_by_0_8_0 {
                 let reopened = Reopened::WrittenBy080;
-                to preserves_the_control_inode_and_record { equal((Ok(()), true, true)) }
+                to preserves_the_control_inode_and_record { equal(Reopening { outcome: Ok(()), control_inode_kept: true, record_kept: true }) }
                 when the_policy_differs {
                     let changed = true;
-                    to refuses_without_rewriting { equal((Err(StaticStorageError::PolicyMismatch), true, true)) }
+                    to refuses_without_rewriting { equal(Reopening { outcome: Err(StaticStorageError::PolicyMismatch), control_inode_kept: true, record_kept: true }) }
                 }
             }
         }
@@ -1640,12 +1687,12 @@ mod filesystem {
         expect(bootstrap(limits, asset)) as storage_policy_bootstrap {
             let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 - 1);
             let asset = false;
-            to refuses_a_record_larger_than_the_byte_budget { equal((Err(exceeded("logical file bytes", RECORD_LEN as u64 - 1, RECORD_LEN as u64)), 0, None)) }
+            to refuses_a_record_larger_than_the_byte_budget { equal(Bootstrap { outcome: Err(exceeded("logical file bytes", RECORD_LEN as u64 - 1, RECORD_LEN as u64)), control_file_length: 0, asset: None }) }
             when the_entry_budget_is_zero {
                 let limits = StaticStorageLimits::new().with_namespace_entries(0);
-                to charges_the_control_entry { equal((Err(exceeded("namespace entries", 0, 1)), 0, None)) }
+                to charges_the_control_entry { equal(Bootstrap { outcome: Err(exceeded("namespace entries", 0, 1)), control_file_length: 0, asset: None }) }
             }
-            when existing_assets_exceed_the_budget { let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 4); let asset = true; to preserves_assets_and_refuses_installation { equal((Err(exceeded("logical file bytes", RECORD_LEN as u64 + 4, RECORD_LEN as u64 + 5)), 0, Some("ASSET".as_bytes().to_vec()))) } }
+            when existing_assets_exceed_the_budget { let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 4); let asset = true; to preserves_assets_and_refuses_installation { equal(Bootstrap { outcome: Err(exceeded("logical file bytes", RECORD_LEN as u64 + 4, RECORD_LEN as u64 + 5)), control_file_length: 0, asset: Some("ASSET".as_bytes().to_vec()) }) } }
         }
         expect(byte_admission(limit, seed, html)) as static_storage_byte_admission {
             let limit = Some(RECORD_LEN as u64 + 80);
@@ -2176,54 +2223,54 @@ mod filesystem {
                 let operation = Operation::Installation;
                 when the_held_file_is_of_the_parent_of_its_existing_site_root {
                     let held_at = HeldAt::AboveAnExistingRoot;
-                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                    to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) } }
                 }
                 when the_held_file_is_of_the_existing_directory_of_its_missing_site_root {
                     let held_at = HeldAt::TheExistingDirectoryOfAMissingRoot;
-                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) } }
+                    to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: false }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: false }) } }
                 }
                 when the_held_file_is_of_a_directory_above_its_missing_site_root {
                     let held_at = HeldAt::AboveAMissingRoot;
-                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) } }
+                    to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: false }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: false }) } }
                 }
                 when the_held_file_is_of_a_directory_in_its_site_root {
                     let held_at = HeldAt::Below;
-                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                    to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) } }
                 }
             }
             when a_page_is_published_without_a_policy {
                 let operation = Operation::Unbound;
                 when the_held_file_is_of_the_parent_of_its_existing_site_root {
                     let held_at = HeldAt::AboveAnExistingRoot;
-                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) } }
+                    to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: true }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: true }) } }
                 }
                 when the_held_file_is_of_the_existing_directory_of_its_missing_site_root {
                     let held_at = HeldAt::TheExistingDirectoryOfAMissingRoot;
-                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) } }
+                    to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: false }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: false }) } }
                 }
                 when the_held_file_is_of_a_directory_above_its_missing_site_root {
                     let held_at = HeldAt::AboveAMissingRoot;
-                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) } }
+                    to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: false }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: false }) } }
                 }
                 when the_held_file_is_of_the_directory_of_the_page {
                     let held_at = HeldAt::OnThePath;
-                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) } }
+                    to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: true }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::BindingRequired), site_root_exists: true }) } }
                 }
             }
             when a_page_is_published_under_a_policy_after_a_foreign_publication {
                 let operation = Operation::BoundAfterAForeignPublication;
                 when the_held_file_is_of_a_directory_in_its_site_root {
                     let held_at = HeldAt::Below;
-                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
-                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                    to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal(BesideTheHolder { attempt: Attempt::Completed, outcome: Err(StaticStorageError::UnsupportedRoot), site_root_exists: true }) } }
                 }
             }
         }

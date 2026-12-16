@@ -47,10 +47,40 @@ enum Moment {
     /// An hour after the modification time of the HTML file of the pair.
     AnHourLater,
 }
-/// The digest checks of the first read, those of the second read, and the
-/// status that the second read gives or the kind of its error; the error of
-/// the first publication when it failed.
-type Observation = Result<(u64, u64, Result<Option<StatusCode>, io::ErrorKind>), String>;
+/// The digest checks of two reads of a page, and the status that the second
+/// read gives or the kind of its error.
+#[derive(Debug, PartialEq)]
+struct StatusOfTheSecondRead {
+    /// The digest checks of the first read.
+    first_checks: u64,
+    /// The digest checks of the second read.
+    second_checks: u64,
+    /// The status that the second read gives, or the kind of its error.
+    status: Result<Option<StatusCode>, io::ErrorKind>,
+}
+/// The digest checks of two reads of a page, and the response parts that
+/// the second read gives or the kind of its error.
+#[derive(Debug, PartialEq)]
+struct PartsOfTheSecondRead {
+    /// The digest checks of the first read.
+    first_checks: u64,
+    /// The digest checks of the second read.
+    second_checks: u64,
+    /// The response parts that the second read gives, or the kind of its
+    /// error.
+    parts: Result<PartsRead, io::ErrorKind>,
+}
+/// The digest checks of two reads of a page, and whether the second read
+/// gives the validators of the first.
+#[derive(Debug, PartialEq)]
+struct ValidatorsOfTheSecondRead {
+    /// The digest checks of the first read.
+    first_checks: u64,
+    /// The digest checks of the second read.
+    second_checks: u64,
+    /// Whether the second read gives the validators of the first.
+    same_as_the_first: bool,
+}
 /// What a read gives of the response parts of the page, as [`parts_read`]
 /// gives it.
 type PartsRead = Option<(Option<StatusCode>, HeaderFields)>;
@@ -208,16 +238,21 @@ async fn read_twice(writer: Writer, change: Change, second: Moment) -> Result<Re
     })
 }
 /// The digest checks of the two reads of [`read_twice`] and the status that
-/// the second read gives or the kind of its error.
-async fn repeated_reads(writer: Writer, change: Change, second: Moment) -> Observation {
+/// the second read gives or the kind of its error; the error of the first
+/// publication when it failed.
+async fn repeated_reads(
+    writer: Writer,
+    change: Change,
+    second: Moment,
+) -> Result<StatusOfTheSecondRead, String> {
     let reads = read_twice(writer, change, second).await?;
-    Ok((
-        reads.first_checks,
-        reads.second_checks,
-        reads
+    Ok(StatusOfTheSecondRead {
+        first_checks: reads.first_checks,
+        second_checks: reads.second_checks,
+        status: reads
             .second
             .map(|(_, parts)| parts.and_then(|(status, _)| status)),
-    ))
+    })
 }
 /// The digest checks of the two reads of [`read_twice`] and the response
 /// parts that the second read gives or the kind of its error.
@@ -225,27 +260,30 @@ async fn repeated_parts(
     writer: Writer,
     change: Change,
     second: Moment,
-) -> Result<(u64, u64, Result<PartsRead, io::ErrorKind>), String> {
+) -> Result<PartsOfTheSecondRead, String> {
     let reads = read_twice(writer, change, second).await?;
-    Ok((
-        reads.first_checks,
-        reads.second_checks,
-        reads.second.map(|(_, parts)| parts),
-    ))
+    Ok(PartsOfTheSecondRead {
+        first_checks: reads.first_checks,
+        second_checks: reads.second_checks,
+        parts: reads.second.map(|(_, parts)| parts),
+    })
 }
 
 /// The digest checks of the two reads of [`read_twice`], both at
 /// [`Moment::Written`], and whether the second read gives the validators of
 /// the first.
-async fn repeated_validators(writer: Writer, change: Change) -> Result<(u64, u64, bool), String> {
+async fn repeated_validators(
+    writer: Writer,
+    change: Change,
+) -> Result<ValidatorsOfTheSecondRead, String> {
     let reads = read_twice(writer, change, Moment::Written).await?;
-    Ok((
-        reads.first_checks,
-        reads.second_checks,
-        reads
+    Ok(ValidatorsOfTheSecondRead {
+        first_checks: reads.first_checks,
+        second_checks: reads.second_checks,
+        same_as_the_first: reads
             .second
             .is_ok_and(|(validators, _)| validators == reads.first),
-    ))
+    })
 }
 /// What becomes of a published page before its first read.
 #[derive(Clone, Copy)]
@@ -333,40 +371,40 @@ lets_expect! {
         let change = Change::None;
         let second = Moment::Written;
         when the_publisher_of_this_process_wrote_the_pair_at_the_read_path {
-            to reads_it_without_hashing_the_body { equal(Ok((0, 0, Ok(Some(StatusCode::CREATED))))) }
+            to reads_it_without_hashing_the_body { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 0, status: Ok(Some(StatusCode::CREATED)) })) }
             when the_html_bytes_change_in_place {
                 let change = Change::RewriteInPlace;
                 when the_second_read_comes_an_hour_later {
                     let second = Moment::AnHourLater;
-                    to verifies_again_and_rejects_the_torn_pair { equal(Ok((0, 1, Err(io::ErrorKind::InvalidData)))) }
+                    to verifies_again_and_rejects_the_torn_pair { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 1, status: Err(io::ErrorKind::InvalidData) })) }
                 }
             }
             when only_the_metadata_record_changes_in_place {
                 let change = Change::RewriteMetadataInPlace;
-                to verifies_again_and_gives_the_new_status { equal(Ok((0, 1, Ok(Some(StatusCode::ACCEPTED))))) }
+                to verifies_again_and_gives_the_new_status { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 1, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
             when the_pair_is_republished {
                 let change = Change::Republish;
-                to reads_the_new_pair_without_hashing_its_body { equal(Ok((0, 0, Ok(Some(StatusCode::ACCEPTED))))) }
+                to reads_the_new_pair_without_hashing_its_body { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 0, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
         }
         when the_publisher_of_this_process_wrote_the_pair_under_a_policy {
             let writer = Writer::ThisProcessUnderPolicy;
-            to reads_it_without_hashing_the_body { equal(Ok((0, 0, Ok(Some(StatusCode::CREATED))))) }
+            to reads_it_without_hashing_the_body { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 0, status: Ok(Some(StatusCode::CREATED)) })) }
             when the_html_bytes_change_in_place {
                 let change = Change::RewriteInPlace;
                 when the_second_read_comes_an_hour_later {
                     let second = Moment::AnHourLater;
-                    to verifies_again_and_rejects_the_torn_pair { equal(Ok((0, 1, Err(io::ErrorKind::InvalidData)))) }
+                    to verifies_again_and_rejects_the_torn_pair { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 1, status: Err(io::ErrorKind::InvalidData) })) }
                 }
             }
             when only_the_metadata_record_changes_in_place {
                 let change = Change::RewriteMetadataInPlace;
-                to verifies_again_and_gives_the_new_status { equal(Ok((0, 1, Ok(Some(StatusCode::ACCEPTED))))) }
+                to verifies_again_and_gives_the_new_status { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 1, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
             when the_pair_is_republished {
                 let change = Change::Republish;
-                to reads_the_new_pair_without_hashing_its_body { equal(Ok((0, 0, Ok(Some(StatusCode::ACCEPTED))))) }
+                to reads_the_new_pair_without_hashing_its_body { equal(Ok(StatusOfTheSecondRead { first_checks: 0, second_checks: 0, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
         }
         // A first publication that could not record the pair leaves no entry
@@ -375,29 +413,29 @@ lets_expect! {
         // reads are varied under the renamed root.
         when the_publisher_of_this_process_could_not_record_the_pair {
             let writer = Writer::ThisProcessFailingToRecord;
-            to publishes_it_and_verifies_it_once_on_the_first_read { equal(Ok((1, 0, Ok(Some(StatusCode::CREATED))))) }
+            to publishes_it_and_verifies_it_once_on_the_first_read { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 0, status: Ok(Some(StatusCode::CREATED)) })) }
         }
         when the_site_root_was_renamed_after_publication {
             let writer = Writer::MovedRoot;
-            to verifies_the_pair_once_and_reuses_it { equal(Ok((1, 0, Ok(Some(StatusCode::CREATED))))) }
+            to verifies_the_pair_once_and_reuses_it { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 0, status: Ok(Some(StatusCode::CREATED)) })) }
             when the_second_read_comes_an_hour_later {
                 let second = Moment::AnHourLater;
-                to verifies_the_pair_again { equal(Ok((1, 1, Ok(Some(StatusCode::CREATED))))) }
+                to verifies_the_pair_again { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 1, status: Ok(Some(StatusCode::CREATED)) })) }
             }
             when the_html_bytes_change_in_place {
                 let change = Change::RewriteInPlace;
                 when the_second_read_comes_an_hour_later {
                     let second = Moment::AnHourLater;
-                    to verifies_again_and_rejects_the_torn_pair { equal(Ok((1, 1, Err(io::ErrorKind::InvalidData)))) }
+                    to verifies_again_and_rejects_the_torn_pair { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 1, status: Err(io::ErrorKind::InvalidData) })) }
                 }
             }
             when only_the_metadata_record_changes_in_place {
                 let change = Change::RewriteMetadataInPlace;
-                to verifies_again_and_gives_the_new_status { equal(Ok((1, 1, Ok(Some(StatusCode::ACCEPTED))))) }
+                to verifies_again_and_gives_the_new_status { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 1, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
             when the_pair_is_republished {
                 let change = Change::Republish;
-                to reads_the_new_pair_without_hashing_its_body { equal(Ok((1, 0, Ok(Some(StatusCode::ACCEPTED))))) }
+                to reads_the_new_pair_without_hashing_its_body { equal(Ok(StatusOfTheSecondRead { first_checks: 1, second_checks: 0, status: Ok(Some(StatusCode::ACCEPTED)) })) }
             }
         }
     }
@@ -407,30 +445,30 @@ lets_expect! {
         let writer = Writer::ThisProcess;
         let change = Change::None;
         when the_publisher_of_this_process_wrote_the_pair_at_the_read_path {
-            to gives_from_the_memory_those_of_the_first_read { equal(Ok((0, 0, true))) }
+            to gives_from_the_memory_those_of_the_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 0, second_checks: 0, same_as_the_first: true })) }
             when only_the_time_of_the_metadata_record_changes {
                 let change = Change::RetimeMetadata;
-                to verifies_again_and_gives_those_that_the_memory_gave_the_first_read { equal(Ok((0, 1, true))) }
+                to verifies_again_and_gives_those_that_the_memory_gave_the_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 0, second_checks: 1, same_as_the_first: true })) }
             }
         }
         when the_publisher_of_this_process_wrote_the_pair_under_a_policy {
             let writer = Writer::ThisProcessUnderPolicy;
-            to gives_from_the_memory_those_of_the_first_read { equal(Ok((0, 0, true))) }
+            to gives_from_the_memory_those_of_the_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 0, second_checks: 0, same_as_the_first: true })) }
             when only_the_time_of_the_metadata_record_changes {
                 let change = Change::RetimeMetadata;
-                to verifies_again_and_gives_those_that_the_memory_gave_the_first_read { equal(Ok((0, 1, true))) }
+                to verifies_again_and_gives_those_that_the_memory_gave_the_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 0, second_checks: 1, same_as_the_first: true })) }
             }
         }
         when the_publisher_of_this_process_could_not_record_the_pair {
             let writer = Writer::ThisProcessFailingToRecord;
-            to gives_from_the_memory_those_of_the_verified_first_read { equal(Ok((1, 0, true))) }
+            to gives_from_the_memory_those_of_the_verified_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 1, second_checks: 0, same_as_the_first: true })) }
         }
         when the_site_root_was_renamed_after_publication {
             let writer = Writer::MovedRoot;
-            to gives_from_the_memory_those_of_the_verified_first_read { equal(Ok((1, 0, true))) }
+            to gives_from_the_memory_those_of_the_verified_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 1, second_checks: 0, same_as_the_first: true })) }
             when only_the_time_of_the_metadata_record_changes {
                 let change = Change::RetimeMetadata;
-                to verifies_again_and_gives_those_of_the_first_read { equal(Ok((1, 1, true))) }
+                to verifies_again_and_gives_those_of_the_first_read { equal(Ok(ValidatorsOfTheSecondRead { first_checks: 1, second_checks: 1, same_as_the_first: true })) }
             }
         }
     }
@@ -446,20 +484,20 @@ lets_expect! {
         let change = Change::None;
         let second = Moment::Written;
         when the_publisher_of_this_process_wrote_the_pair_at_the_read_path {
-            to gives_from_the_memory_the_parts_that_the_publisher_recorded { equal(Ok((0, 0, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
+            to gives_from_the_memory_the_parts_that_the_publisher_recorded { equal(Ok(PartsOfTheSecondRead { first_checks: 0, second_checks: 0, parts: Ok(Some((Some(StatusCode::CREATED), fields_of("first")))) })) }
             when the_pair_is_republished {
                 let change = Change::Republish;
                 to gives_from_the_memory_the_parts_of_the_new_pair {
-                    equal(Ok((0, 0, Ok(Some((Some(StatusCode::ACCEPTED), fields_of("second")))))))
+                    equal(Ok(PartsOfTheSecondRead { first_checks: 0, second_checks: 0, parts: Ok(Some((Some(StatusCode::ACCEPTED), fields_of("second")))) }))
                 }
             }
         }
         when the_site_root_was_renamed_after_publication {
             let writer = Writer::MovedRoot;
-            to gives_from_the_memory_the_parts_that_the_first_read_recorded { equal(Ok((1, 0, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
+            to gives_from_the_memory_the_parts_that_the_first_read_recorded { equal(Ok(PartsOfTheSecondRead { first_checks: 1, second_checks: 0, parts: Ok(Some((Some(StatusCode::CREATED), fields_of("first")))) })) }
             when the_second_read_comes_an_hour_later {
                 let second = Moment::AnHourLater;
-                to gives_the_parts_of_the_verified_record { equal(Ok((1, 1, Ok(Some((Some(StatusCode::CREATED), fields_of("first"))))))) }
+                to gives_the_parts_of_the_verified_record { equal(Ok(PartsOfTheSecondRead { first_checks: 1, second_checks: 1, parts: Ok(Some((Some(StatusCode::CREATED), fields_of("first")))) })) }
             }
         }
     }
