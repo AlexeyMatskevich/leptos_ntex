@@ -1141,11 +1141,22 @@ fn interrupted_steps() -> Vec<String> {
     })
 }
 
+/// What [`panicking_destructor`] observes.
+#[derive(Debug, PartialEq)]
+struct AfterTheLoss {
+    /// Whether the loss panicked.
+    panicked: bool,
+    /// Whether the ended work stayed registered.
+    registered: bool,
+    /// What the arrival of the next caller returns.
+    next_arrival: Outcome,
+}
+
 /// A caller arrives at a resting work with callbacks whose destructor
 /// panics, and the task is lost. Whether the loss panicked, whether the
 /// ended work stayed registered, and what the arrival of the next caller
 /// returns.
-fn panicking_destructor() -> (bool, bool, Outcome) {
+fn panicking_destructor() -> AfterTheLoss {
     let mut bench = Bench::reach(Pool::Free, Standing::Resting);
     let Admission::Joined { caller, .. } = bench.admit(true, true) else {
         panic!("a request joins a resting work");
@@ -1155,7 +1166,11 @@ fn panicking_destructor() -> (bool, bool, Outcome) {
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(seat))).is_err();
     let registered = !bench.runtime.snapshot().is_empty();
     let outcome = bench.apply(Event::ARequestArrives);
-    (panicked, registered, outcome)
+    AfterTheLoss {
+        panicked,
+        registered,
+        next_arrival: outcome,
+    }
 }
 
 /// The scope of the bench owns two works: a resting one, at which a caller
@@ -2109,7 +2124,7 @@ lets_expect! {
         to ends_the_work_as_interrupted { equal(Vec::<String>::new()) }
     }
     expect(panicking_destructor()) as a_panicking_destructor_of_offered_callbacks {
-        to leaves_the_work_usable { equal((true, false, Outcome::Started)) }
+        to leaves_the_work_usable { equal(AfterTheLoss { panicked: true, registered: false, next_arrival: Outcome::Started }) }
     }
     expect(scope_closing_over_a_panicking_destructor()) as the_owner_scope_closing_over_a_panicking_destructor {
         to ends_every_work_it_owns { equal((true, 0)) }

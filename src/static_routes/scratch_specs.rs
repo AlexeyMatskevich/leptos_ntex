@@ -11,7 +11,19 @@ const PAGE_STAGING_NAME: &str =
 const METADATA_STAGING_NAME: &str =
     ".leptos-e6a6c17930d925dad81e0f4ab83a672fee9be1e3421d58c7d0dcfaf54c32ad33.tmp";
 
-fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
+/// What staging the HTML of `page.html` leaves when its staging name holds a
+/// symlink to a file outside the root.
+#[derive(Debug, PartialEq)]
+struct ForeignEntry {
+    /// What staging returned.
+    staged: Result<(), io::ErrorKind>,
+    /// The content of the file outside the root.
+    outside: String,
+    /// Whether the staging name still holds the symlink.
+    symlink_kept: bool,
+}
+
+fn occupied_temporary() -> ForeignEntry {
     let root = TempRoot::new("occupied_temp_contract");
     let outside = root.join("outside.txt");
     fs::write(&outside, "UNRELATED").unwrap();
@@ -31,15 +43,16 @@ fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
         .stage(Part::Html, b"RENDER")
         .map(drop)
         .map_err(|error| error.kind());
-    (
-        result,
-        fs::read_to_string(&outside).unwrap(),
-        fs::symlink_metadata(root.join(name)).is_ok_and(|meta| meta.file_type().is_symlink()),
-    )
+    ForeignEntry {
+        staged: result,
+        outside: fs::read_to_string(&outside).unwrap(),
+        symlink_kept: fs::symlink_metadata(root.join(name))
+            .is_ok_and(|meta| meta.file_type().is_symlink()),
+    }
 }
 lets_expect! {
     expect(occupied_temporary()) as the_preexisting_temporary_entry {
-        to does_not_modify_or_remove_a_foreign_entry { equal((Err(io::ErrorKind::AlreadyExists), "UNRELATED".to_owned(), true)) }
+        to does_not_modify_or_remove_a_foreign_entry { equal(ForeignEntry { staged: Err(io::ErrorKind::AlreadyExists), outside: "UNRELATED".to_owned(), symlink_kept: true }) }
     }
 }
 

@@ -2398,7 +2398,20 @@ mod tests {
     use lets_expect::lets_expect;
     use ntex::http::header;
 
-    async fn cancelled_initial_render(survivor: bool) -> Result<(usize, usize, bool), String> {
+    /// What the cleanup hook of a pending static render shows when its first
+    /// caller leaves.
+    #[derive(Debug, PartialEq)]
+    struct CancelledRender {
+        /// How often the cleanup hook ran right after the first caller left.
+        cleanups_after_the_first_caller_left: usize,
+        /// How often the cleanup hook ran once the generation task ended.
+        cleanups_after_the_task_ended: usize,
+        /// Whether the second caller, when it stayed, was answered; `true`
+        /// when it left as well.
+        second_caller_answered: bool,
+    }
+
+    async fn cancelled_initial_render(survivor: bool) -> Result<CancelledRender, String> {
         use super::render_fixture::{
             StoppedRender, admission, render_case, stopped_render, until_stopped,
         };
@@ -2487,23 +2500,27 @@ mod tests {
         .await?;
         let after = cleanup.load(Ordering::SeqCst);
         drop(retained);
-        Ok((before, after, completed))
+        Ok(CancelledRender {
+            cleanups_after_the_first_caller_left: before,
+            cleanups_after_the_task_ended: after,
+            second_caller_answered: completed,
+        })
     }
 
     lets_expect! {
         expect(crate::tests::support::runtime::run(move || cancelled_initial_render(survivor))) as the_pending_static_render {
             let survivor = false;
-            to releases_the_owner_when_its_last_waiter_leaves { equal(Ok((0_usize, 1_usize, true))) }
+            to releases_the_owner_when_its_last_waiter_leaves { equal(Ok(CancelledRender { cleanups_after_the_first_caller_left: 0, cleanups_after_the_task_ended: 1, second_caller_answered: true })) }
             when another_waiter_remains {
                 let survivor = true;
-                to completes_for_the_survivor_before_cleanup { equal(Ok((0_usize, 1_usize, true))) }
+                to completes_for_the_survivor_before_cleanup { equal(Ok(CancelledRender { cleanups_after_the_first_caller_left: 0, cleanups_after_the_task_ended: 1, second_caller_answered: true })) }
             }
         }
     }
 
     use crate::tests::support::{self, root::TempRoot};
 
-    type FilenamePublication = Result<(String, Option<StatusCode>, Vec<Vec<u8>>, usize), String>;
+    type FilenamePublication = Result<PublicationObservation, String>;
 
     async fn publish_fitting_filename(segment: String) -> FilenamePublication {
         use std::io::Read;
@@ -2541,18 +2558,23 @@ mod tests {
             .map(Result::unwrap)
             .filter(|entry| is_stray_entry(&entry.file_name()))
             .count();
-        Ok((body, parts.status, cookies, leftovers))
+        Ok(PublicationObservation {
+            body,
+            status: parts.status,
+            cookies,
+            leftovers,
+        })
     }
 
     fn be_a_complete_filename_publication(
         actual: &FilenamePublication,
     ) -> lets_expect::AssertionResult {
-        lets_expect::equal(Ok((
-            "complete-long-name-body".to_owned(),
-            Some(StatusCode::CREATED),
-            vec![b"a=1".to_vec(), b"b=2".to_vec()],
-            0,
-        )))(actual)
+        lets_expect::equal(Ok(PublicationObservation {
+            body: "complete-long-name-body".to_owned(),
+            status: Some(StatusCode::CREATED),
+            cookies: vec![b"a=1".to_vec(), b"b=2".to_vec()],
+            leftovers: 0,
+        }))(actual)
     }
 
     lets_expect! {
@@ -2570,7 +2592,7 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, PartialEq)]
     struct PublicationObservation {
         body: String,
         status: Option<StatusCode>,
@@ -2909,9 +2931,18 @@ mod metadata_directory_specs {
         Encoded,
         DifferentName,
     }
-    async fn publication_identity(
-        alias: Alias,
-    ) -> Result<(String, Option<StatusCode>, usize), String> {
+    /// What a read of a page with a long name shows.
+    #[derive(Debug, PartialEq)]
+    struct LongNamedPage {
+        /// The body that the read gave.
+        body: String,
+        /// The status that the read gave.
+        status: Option<StatusCode>,
+        /// How many entries the metadata directory holds.
+        metadata_entries: usize,
+    }
+
+    async fn publication_identity(alias: Alias) -> Result<LongNamedPage, String> {
         let root = TempRoot::new("long_artifact_identity");
         let options = LeptosOptions::builder()
             .output_name("long_identity")
@@ -2943,14 +2974,18 @@ mod metadata_directory_specs {
         let metadata_count = fs::read_dir(root.join(METADATA_DIRECTORY))
             .map_err(|error| error.to_string())?
             .count();
-        Ok((body, parts.and_then(|p| p.status), metadata_count))
+        Ok(LongNamedPage {
+            body,
+            status: parts.and_then(|p| p.status),
+            metadata_entries: metadata_count,
+        })
     }
     lets_expect! {
         expect(support::runtime::run(move || publication_identity(alias))) as the_long_artifact_identity {
             let alias = Alias::Exact;
-            to reads_the_published_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) }
-            when the_url_uses_percent_encoding { let alias = Alias::Encoded; to reads_the_same_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) } }
-            when another_long_filename_is_published { let alias = Alias::DifferentName; to keeps_the_snapshots_distinct { equal(Ok(("second-body".into(), Some(StatusCode::ACCEPTED), 2))) } }
+            to reads_the_published_snapshot { equal(Ok(LongNamedPage { body: "first-body".into(), status: Some(StatusCode::CREATED), metadata_entries: 1 })) }
+            when the_url_uses_percent_encoding { let alias = Alias::Encoded; to reads_the_same_snapshot { equal(Ok(LongNamedPage { body: "first-body".into(), status: Some(StatusCode::CREATED), metadata_entries: 1 })) } }
+            when another_long_filename_is_published { let alias = Alias::DifferentName; to keeps_the_snapshots_distinct { equal(Ok(LongNamedPage { body: "second-body".into(), status: Some(StatusCode::ACCEPTED), metadata_entries: 2 })) } }
         }
     }
 }
@@ -2994,11 +3029,14 @@ mod publication_namespace_specs {
             }
         }
     }
-    fn snapshot(root: &Path, segment: &str) -> io::Result<(String, Option<StatusCode>)> {
+    fn snapshot(root: &Path, segment: &str) -> io::Result<Snapshot> {
         let (mut file, parts) = read_page(root, &root.join(format!("{segment}.html")))?;
         let mut body = String::new();
         file.read_to_string(&mut body)?;
-        Ok((body, parts.and_then(|parts| parts.status)))
+        Ok(Snapshot {
+            body,
+            status: parts.and_then(|parts| parts.status),
+        })
     }
     async fn publish(
         options: &LeptosOptions,
@@ -3020,14 +3058,26 @@ mod publication_namespace_specs {
         .await
     }
     /// A snapshot of a page: its body and its status.
-    type Snapshot = (String, Option<StatusCode>);
+    #[derive(Debug, PartialEq)]
+    struct Snapshot {
+        body: String,
+        status: Option<StatusCode>,
+    }
+    /// The snapshots read through the two spellings of a page.
+    #[derive(Debug, PartialEq)]
+    struct ThroughBothSpellings {
+        /// The snapshot read through the first spelling.
+        first: Snapshot,
+        /// The snapshot read through the second spelling.
+        second: Snapshot,
+    }
     /// The snapshots read through the spellings of `names`, after a
     /// publication under the first and then one under the second, in a site
     /// root that matches names as `rule` says.
     async fn successive_publications(
         rule: NameRule,
         names: Names,
-    ) -> Result<(Snapshot, Snapshot), String> {
+    ) -> Result<ThroughBothSpellings, String> {
         let root = TempRoot::with_name_rule("publication_namespace", rule);
         let (first, second) = names.pair();
         let options = LeptosOptions::builder()
@@ -3040,28 +3090,28 @@ mod publication_namespace_specs {
         publish(&options, &second, false)
             .await
             .map_err(|error| error.to_string())?;
-        Ok((
-            snapshot(&root, &first).map_err(|error| error.to_string())?,
-            snapshot(&root, &second).map_err(|error| error.to_string())?,
-        ))
+        Ok(ThroughBothSpellings {
+            first: snapshot(&root, &first).map_err(|error| error.to_string())?,
+            second: snapshot(&root, &second).map_err(|error| error.to_string())?,
+        })
     }
     lets_expect! {
         expect(support::runtime::run(move || successive_publications(rule, names))) as successive_static_publications {
             let rule = NameRule::Exact;
             let names = Names::ShortCase;
             to keeps_a_snapshot_for_each_spelling {
-                equal(Ok((
-                    ("first-body".into(), Some(StatusCode::CREATED)),
-                    ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                )))
+                equal(Ok(ThroughBothSpellings {
+                    first: Snapshot { body: "first-body".into(), status: Some(StatusCode::CREATED) },
+                    second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                }))
             }
             when the_names_need_bounded_metadata {
                 let names = Names::LongCase;
                 to keeps_a_snapshot_for_each_spelling {
-                    equal(Ok((
-                        ("first-body".into(), Some(StatusCode::CREATED)),
-                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                    )))
+                    equal(Ok(ThroughBothSpellings {
+                        first: Snapshot { body: "first-body".into(), status: Some(StatusCode::CREATED) },
+                        second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                    }))
                 }
             }
         }
@@ -3081,18 +3131,18 @@ mod publication_namespace_specs {
                 let rule = NameRule::Folding;
                 let names = Names::ShortCase;
                 to reads_the_latest_snapshot_through_both_spellings {
-                    equal(Ok((
-                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                    )))
+                    equal(Ok(ThroughBothSpellings {
+                        first: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                        second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                    }))
                 }
                 when the_names_need_bounded_metadata {
                     let names = Names::LongCase;
                     to reads_the_latest_snapshot_through_both_spellings {
-                        equal(Ok((
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                        )))
+                        equal(Ok(ThroughBothSpellings {
+                            first: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                            second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                        }))
                     }
                 }
             }
@@ -3103,36 +3153,48 @@ mod publication_namespace_specs {
                 let rule = NameRule::Folding;
                 let names = Names::Unicode;
                 to reads_the_latest_snapshot_through_both_spellings {
-                    equal(Ok((
-                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                        ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                    )))
+                    equal(Ok(ThroughBothSpellings {
+                        first: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                        second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                    }))
                 }
                 when the_second_spelling_is_longer {
                     let names = Names::ShortThenLong;
                     to reads_the_latest_snapshot_through_both_spellings {
-                        equal(Ok((
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                        )))
+                        equal(Ok(ThroughBothSpellings {
+                            first: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                            second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                        }))
                     }
                 }
                 when the_first_spelling_is_longer {
                     let names = Names::LongThenShort;
                     to reads_the_latest_snapshot_through_both_spellings {
-                        equal(Ok((
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                            ("second-body".into(), Some(StatusCode::ACCEPTED)),
-                        )))
+                        equal(Ok(ThroughBothSpellings {
+                            first: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                            second: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) },
+                        }))
                     }
                 }
             }
         }
     }
 
-    async fn replace_symlink(
-        hard_link: bool,
-    ) -> Result<(bool, bool, String, (String, Option<StatusCode>)), String> {
+    /// What a publication over a final symlink leaves.
+    #[derive(Debug, PartialEq)]
+    struct OverASymlink {
+        /// Whether the selected entry is a regular file.
+        selected_is_a_file: bool,
+        /// Whether another hard link of the symlink, if there is one, is still
+        /// a symlink to the target.
+        sibling_preserved: bool,
+        /// The content of the target of the symlink.
+        target: String,
+        /// The snapshot read through the selected entry.
+        page: Snapshot,
+    }
+
+    async fn replace_symlink(hard_link: bool) -> Result<OverASymlink, String> {
         let root = TempRoot::new("static_symlink_replacement");
         let segment = format!("P{}", "a".repeat(249));
         let selected = root.join(format!("{segment}.html"));
@@ -3160,20 +3222,20 @@ mod publication_namespace_specs {
                 .is_symlink()
                 && fs::read_to_string(&sibling).map_err(|error| error.to_string())?
                     == "target-body");
-        Ok((
-            selected_is_file,
+        Ok(OverASymlink {
+            selected_is_a_file: selected_is_file,
             sibling_preserved,
-            fs::read_to_string(target).map_err(|error| error.to_string())?,
-            snapshot(&root, &segment).map_err(|error| error.to_string())?,
-        ))
+            target: fs::read_to_string(target).map_err(|error| error.to_string())?,
+            page: snapshot(&root, &segment).map_err(|error| error.to_string())?,
+        })
     }
     lets_expect! {
         expect(support::runtime::run(move || replace_symlink(hard_link))) as publishing_over_a_final_symlink {
             let hard_link = false;
-            to replaces_the_entry_and_preserves_the_target { equal(Ok((true, true, "target-body".into(), ("second-body".into(), Some(StatusCode::ACCEPTED))))) }
+            to replaces_the_entry_and_preserves_the_target { equal(Ok(OverASymlink { selected_is_a_file: true, sibling_preserved: true, target: "target-body".into(), page: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) } })) }
             when another_entry_links_the_same_symlink_inode {
                 let hard_link = true;
-                to replaces_only_the_selected_entry { equal(Ok((true, true, "target-body".into(), ("second-body".into(), Some(StatusCode::ACCEPTED))))) }
+                to replaces_only_the_selected_entry { equal(Ok(OverASymlink { selected_is_a_file: true, sibling_preserved: true, target: "target-body".into(), page: Snapshot { body: "second-body".into(), status: Some(StatusCode::ACCEPTED) } })) }
             }
         }
     }
@@ -3279,7 +3341,22 @@ mod publication_process_specs {
         Ok(done && worker.end() == Some(0))
     }
 
-    fn observation(long: bool, existing: bool, crash: bool) -> Result<(bool, bool, bool), String> {
+    /// What two publisher processes of one page, or of two spellings of it,
+    /// show.
+    #[derive(Debug, PartialEq)]
+    struct TwoPublishers {
+        /// Whether the publication lock kept out both a reader of this process
+        /// and the other publisher while the first held it.
+        lock_excluded_the_others: bool,
+        /// Whether the publishers that were not killed reported done and
+        /// exited with status 0, and a killed one did not.
+        publishers_finished: bool,
+        /// Whether each spelling reads a complete pair of the publication
+        /// expected for it.
+        pairs_complete: bool,
+    }
+
+    fn observation(long: bool, existing: bool, crash: bool) -> Result<TwoPublishers, String> {
         process::play(|case| child(case).expect("the publisher process publishes"));
         let root = TempRoot::new("publication_process");
         let (first, second) = if long {
@@ -3355,32 +3432,32 @@ mod publication_process_specs {
         } else {
             ("first-body".into(), Some(StatusCode::CREATED))
         };
-        Ok((
-            excluded && other_process_excluded,
-            completed,
-            first_pair == expected_first && second_pair == new,
-        ))
+        Ok(TwoPublishers {
+            lock_excluded_the_others: excluded && other_process_excluded,
+            publishers_finished: completed,
+            pairs_complete: first_pair == expected_first && second_pair == new,
+        })
     }
     lets_expect! {
         expect(observation(long, existing, crash)) as cooperating_static_publisher_processes {
             let long = false;
             let existing = false;
             let crash = false;
-            to commits_complete_pairs_under_one_parent_lock { equal(Ok((true, true, true))) }
+            to commits_complete_pairs_under_one_parent_lock { equal(Ok(TwoPublishers { lock_excluded_the_others: true, publishers_finished: true, pairs_complete: true })) }
             when the_html_already_exists {
                 let existing = true;
-                to commits_complete_pairs_under_one_parent_lock { equal(Ok((true, true, true))) }
+                to commits_complete_pairs_under_one_parent_lock { equal(Ok(TwoPublishers { lock_excluded_the_others: true, publishers_finished: true, pairs_complete: true })) }
             }
             when the_first_process_exits_before_publishing_html {
                 let crash = true;
-                to releases_the_lock_and_allows_the_other_process_to_publish_a_complete_pair { equal(Ok((true, true, true))) }
+                to releases_the_lock_and_allows_the_other_process_to_publish_a_complete_pair { equal(Ok(TwoPublishers { lock_excluded_the_others: true, publishers_finished: true, pairs_complete: true })) }
             }
             when the_names_need_bounded_metadata {
                 let long = true;
-                to commits_complete_pairs_under_one_parent_lock { equal(Ok((true, true, true))) }
+                to commits_complete_pairs_under_one_parent_lock { equal(Ok(TwoPublishers { lock_excluded_the_others: true, publishers_finished: true, pairs_complete: true })) }
                 when the_html_already_exists {
                     let existing = true;
-                    to commits_complete_pairs_under_one_parent_lock { equal(Ok((true, true, true))) }
+                    to commits_complete_pairs_under_one_parent_lock { equal(Ok(TwoPublishers { lock_excluded_the_others: true, publishers_finished: true, pairs_complete: true })) }
                 }
             }
         }
@@ -3476,7 +3553,19 @@ mod waiter_registration_contract {
         After,
     }
 
-    async fn observe(arrival: Arrival) -> (bool, usize, bool) {
+    /// What the second caller of a static render whose first caller left
+    /// shows.
+    #[derive(Debug, PartialEq)]
+    struct SecondCaller {
+        /// Whether the second caller was answered with success.
+        answered: bool,
+        /// How often the app rendered.
+        renders: usize,
+        /// Whether the page on disk holds the rendered body.
+        page_published: bool,
+    }
+
+    async fn observe(arrival: Arrival) -> SecondCaller {
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("waiter_registration");
         let admitted = admission(&root);
@@ -3547,13 +3636,13 @@ mod waiter_registration_contract {
             }
         };
         let body = fs::read_to_string(root.join("waiter.html")).unwrap_or_default();
-        (
-            result,
-            count.load(Ordering::SeqCst),
-            body.contains("rendered successfully"),
-        )
+        SecondCaller {
+            answered: result,
+            renders: count.load(Ordering::SeqCst),
+            page_published: body.contains("rendered successfully"),
+        }
     }
-    fn bounded(arrival: Arrival) -> (bool, usize, bool) {
+    fn bounded(arrival: Arrival) -> SecondCaller {
         run(move || observe(arrival))
     }
     /// A subscription that ends once its gate opens.
@@ -3657,11 +3746,22 @@ mod waiter_registration_contract {
         }
     }
 
+    /// What [`cancel_during_capture_drop`] observes.
+    #[derive(Debug, PartialEq)]
+    struct UnusedTemplate {
+        /// The callers that wait for the render right after the first leaves.
+        waiting_callers: usize,
+        /// Whether the joined caller unwinds.
+        joined_caller_unwound: bool,
+        /// Whether the generation is cleaned up after it.
+        generation_cleaned: bool,
+    }
+
     /// The first caller of a suspended render leaves while the template of a
     /// joined caller is destroyed. Observes the callers that wait for the
     /// render right after the first leaves, whether the joined caller
     /// unwinds, and whether the generation is cleaned up after it.
-    async fn cancel_during_capture_drop() -> (usize, bool, bool) {
+    async fn cancel_during_capture_drop() -> UnusedTemplate {
         use futures::FutureExt;
         crate::entry::process();
         let root = crate::tests::support::root::TempRoot::new("unused_static_template");
@@ -3737,10 +3837,14 @@ mod waiter_registration_contract {
             .await,
             Ok(())
         );
-        (waiting, caught_panic, cleaned_before_release)
+        UnusedTemplate {
+            waiting_callers: waiting,
+            joined_caller_unwound: caught_panic,
+            generation_cleaned: cleaned_before_release,
+        }
     }
 
-    fn bounded_capture_drop() -> (usize, bool, bool) {
+    fn bounded_capture_drop() -> UnusedTemplate {
         run(cancel_during_capture_drop)
     }
 
@@ -3974,7 +4078,7 @@ mod waiter_registration_contract {
         }
         expect(bounded_capture_drop()) as an_unused_template_of_a_joined_caller {
             when its_capture_panics_during_drop {
-                to cancels_the_last_waiter_and_cleans_the_generation { equal((1, true, true)) }
+                to cancels_the_last_waiter_and_cleans_the_generation { equal(UnusedTemplate { waiting_callers: 1, joined_caller_unwound: true, generation_cleaned: true }) }
             }
         }
         expect(run(arrive_during_eof)) as static_subscription_completion {
@@ -3996,10 +4100,10 @@ mod waiter_registration_contract {
         }
         expect(bounded(arrival)) as registration_of_static_waiter {
             let arrival = Arrival::Before;
-            to serves_the_remaining_waiter { equal((true, 1usize, true)) }
+            to serves_the_remaining_waiter { equal(SecondCaller { answered: true, renders: 1, page_published: true }) }
             when abandoned_task_has_finished {
                 let arrival = Arrival::After;
-                to starts_a_fresh_generation { equal((true, 2usize, true)) }
+                to starts_a_fresh_generation { equal(SecondCaller { answered: true, renders: 2, page_published: true }) }
             }
         }
     }

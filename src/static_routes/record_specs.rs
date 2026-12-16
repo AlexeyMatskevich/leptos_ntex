@@ -245,11 +245,20 @@ mod unit {
         Other,
     }
 
+    /// Adjacent bytes from `first` to `last` that the decoding treats as
+    /// `outcome`.
+    #[derive(Debug, PartialEq, Eq)]
+    struct ByteRange {
+        first: u8,
+        last: u8,
+        outcome: Byte,
+    }
+
     /// Every byte as the value of the one header field `x-pad` of a record,
     /// with what the decoding does with it, adjacent bytes of one outcome
-    /// joined into `(first, last, outcome)`.
-    fn outcomes_of_one_byte_field_values() -> Vec<(u8, u8, Byte)> {
-        let mut ranges: Vec<(u8, u8, Byte)> = Vec::new();
+    /// joined into [`ByteRange`].
+    fn outcomes_of_one_byte_field_values() -> Vec<ByteRange> {
+        let mut ranges: Vec<ByteRange> = Vec::new();
         for byte in 0..=u8::MAX {
             let record = format!(r#"[1,"{DIGEST}",201,[["x-pad",[{byte}]]]]"#);
             let outcome = match decoded(record.as_bytes()) {
@@ -262,8 +271,16 @@ mod unit {
                 _ => Byte::Other,
             };
             match ranges.last_mut() {
-                Some((_, last, previous)) if *previous == outcome => *last = byte,
-                _ => ranges.push((byte, byte, outcome)),
+                Some(ByteRange {
+                    last,
+                    outcome: previous,
+                    ..
+                }) if *previous == outcome => *last = byte,
+                _ => ranges.push(ByteRange {
+                    first: byte,
+                    last: byte,
+                    outcome,
+                }),
             }
         }
         ranges
@@ -474,12 +491,12 @@ mod unit {
         expect(outcomes_of_one_byte_field_values()) as the_bytes_of_a_field_value {
             to are_the_tab_and_every_byte_from_the_space_on_but_delete {
                 equal(vec![
-                    (0, 8, Byte::Refused),
-                    (9, 9, Byte::Kept),
-                    (10, 31, Byte::Refused),
-                    (32, 126, Byte::Kept),
-                    (127, 127, Byte::Refused),
-                    (128, 255, Byte::Kept),
+                    ByteRange { first: 0, last: 8, outcome: Byte::Refused },
+                    ByteRange { first: 9, last: 9, outcome: Byte::Kept },
+                    ByteRange { first: 10, last: 31, outcome: Byte::Refused },
+                    ByteRange { first: 32, last: 126, outcome: Byte::Kept },
+                    ByteRange { first: 127, last: 127, outcome: Byte::Refused },
+                    ByteRange { first: 128, last: 255, outcome: Byte::Kept },
                 ])
             }
         }

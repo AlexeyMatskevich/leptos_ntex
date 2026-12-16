@@ -1303,13 +1303,22 @@ struct AdditionalRegenerationContext(u8);
 #[derive(Clone)]
 struct RenderRegenerationContext(u8);
 
-type RegenerationContext = (Option<u8>, Option<u8>, Option<u8>);
+/// The values of the contexts that a step of a regeneration reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegenerationContext {
+    /// The [`InheritedRegenerationContext`] of the caller.
+    inherited: Option<u8>,
+    /// The [`AdditionalRegenerationContext`] of the context callback.
+    additional: Option<u8>,
+    /// The [`RenderRegenerationContext`] of the render.
+    render: Option<u8>,
+}
 fn regeneration_context() -> RegenerationContext {
-    (
-        use_context::<InheritedRegenerationContext>().map(|value| value.0),
-        use_context::<AdditionalRegenerationContext>().map(|value| value.0),
-        use_context::<RenderRegenerationContext>().map(|value| value.0),
-    )
+    RegenerationContext {
+        inherited: use_context::<InheritedRegenerationContext>().map(|value| value.0),
+        additional: use_context::<AdditionalRegenerationContext>().map(|value| value.0),
+        render: use_context::<RenderRegenerationContext>().map(|value| value.0),
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 enum RegenerationScopeEvent {
@@ -1523,7 +1532,11 @@ fn preserves_regeneration_scope(
 ) -> lets_expect::AssertionResult {
     // Each SSR render gets a new root Owner: unrelated caller context must not
     // cross that boundary, while additional and render context must survive.
-    let context = (None, Some(31), Some(79));
+    let context = RegenerationContext {
+        inherited: None,
+        additional: Some(31),
+        render: Some(79),
+    };
     lets_expect::equal(vec![
         RegenerationScopeEvent::Context("factory", context),
         RegenerationScopeEvent::Context("pending_before", context),

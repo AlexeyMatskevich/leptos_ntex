@@ -36,11 +36,22 @@ fn write(path: &Path) {
         .unwrap();
 }
 
-/// The length and the time of modification of the stamp of the status read
-/// through `name`, whether its change time is later than [`modified`], and
-/// whether it has a device and inode, equal to those of the stamp of the
-/// written file.
-fn stamp_through(name: Name) -> (u64, Option<SystemTime>, bool, bool) {
+/// What the stamp of a status shows.
+#[derive(Debug, PartialEq)]
+struct Stamped {
+    /// The length of the stamp.
+    length: u64,
+    /// The time of modification of the stamp.
+    modified: Option<SystemTime>,
+    /// Whether its change time is later than [`modified`].
+    changed_later: bool,
+    /// Whether it has a device and inode, equal to those of the stamp of the
+    /// written file.
+    object_of_the_written_file: bool,
+}
+
+/// The stamp of the status read through `name`.
+fn stamp_through(name: Name) -> Stamped {
     let temp = TempRoot::new("stamp");
     let written = temp.join("page.html");
     write(&written);
@@ -59,27 +70,27 @@ fn stamp_through(name: Name) -> (u64, Option<SystemTime>, bool, bool) {
     };
     let of_written = verified::Stamp::of(&fs::metadata(&written).unwrap());
     let stamp = verified::Stamp::of(&fs::metadata(&path).unwrap());
-    (
-        stamp.length,
-        stamp.modified,
-        stamp.changed.is_some_and(|changed| changed > modified()),
-        stamp.object.is_some() && stamp.object == of_written.object,
-    )
+    Stamped {
+        length: stamp.length,
+        modified: stamp.modified,
+        changed_later: stamp.changed.is_some_and(|changed| changed > modified()),
+        object_of_the_written_file: stamp.object.is_some() && stamp.object == of_written.object,
+    }
 }
 
 lets_expect! {
     expect(stamp_through(name)) as the_stamp_of_a_file {
         let name = Name::Written;
         to gives_its_length_its_modification_time_a_later_change_time_and_its_device_and_inode {
-            equal((16, Some(modified()), true, true))
+            equal(Stamped { length: 16, modified: Some(modified()), changed_later: true, object_of_the_written_file: true })
         }
         when it_is_read_through_another_name_of_the_file {
             let name = Name::HardLink;
-            to gives_the_device_and_inode_of_the_file { equal((16, Some(modified()), true, true)) }
+            to gives_the_device_and_inode_of_the_file { equal(Stamped { length: 16, modified: Some(modified()), changed_later: true, object_of_the_written_file: true }) }
         }
         when it_is_read_from_another_file_with_the_same_bytes_and_modification_time {
             let name = Name::OtherFile;
-            to gives_another_device_and_inode { equal((16, Some(modified()), true, false)) }
+            to gives_another_device_and_inode { equal(Stamped { length: 16, modified: Some(modified()), changed_later: true, object_of_the_written_file: false }) }
         }
     }
 }

@@ -135,7 +135,20 @@ enum RequestCase {
     /// moved into the root.
     ManagedInside,
 }
-async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
+/// What two cache misses of a managed static route show.
+#[derive(Debug, PartialEq)]
+struct Misses {
+    /// The status of the answer to each miss.
+    statuses: Vec<StatusCode>,
+    /// How often the app rendered for the misses.
+    renders: usize,
+    /// Whether the asset that the site root held before is unchanged.
+    asset_preserved: bool,
+    /// How many regeneration streams were created.
+    subscriptions: usize,
+}
+
+async fn requests(case: RequestCase) -> Misses {
     let root = crate::tests::support::root::TempRoot::new("static_policy_requests");
     let renders = Arc::new(AtomicUsize::new(0));
     let signals = Arc::new(Signals::default());
@@ -244,7 +257,12 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
         }
     })
     .await;
-    (statuses, renders.load(Ordering::SeqCst), preserved, created)
+    Misses {
+        statuses,
+        renders: renders.load(Ordering::SeqCst),
+        asset_preserved: preserved,
+        subscriptions: created,
+    }
 }
 
 /// A cache miss of `/pages/one` under `StaticWorkLimits::with_renders(1)`
@@ -1023,57 +1041,57 @@ lets_expect! {
     // says whether it clears on its own.
     expect(run(move || requests(case))) as managed_static_request {
         let case = RequestCase::Admitted;
-        to publishes_successive_misses_with_reusable_capacity { equal((vec![StatusCode::OK; 2], 2, true, 0)) }
+        to publishes_successive_misses_with_reusable_capacity { equal(Misses { statuses: vec![StatusCode::OK; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         when render_capacity_is_zero {
             let case = RequestCase::RenderFull;
-            to refuses_without_invoking_the_factory { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             when the_policy_is_bound_after_the_handlers_are_registered {
                 let case = RequestCase::RenderFullBoundAfterTheRegistration;
-                to refuses_without_invoking_the_factory { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+                to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             }
         }
         when waiter_capacity_is_zero {
             let case = RequestCase::WaiterFull;
-            to refuses_without_invoking_the_factory { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when subscription_demand_exceeds_capacity {
             let case = RequestCase::SubscriptionFull;
-            to refuses_without_constructing_subscriptions { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 0, true, 0)) }
+            to refuses_without_constructing_subscriptions { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when cached_artifacts_exist_with_zero_work_capacity {
             let case = RequestCase::Cached;
-            to serves_the_cached_artifacts { equal((vec![StatusCode::OK; 2], 0, true, 0)) }
+            to serves_the_cached_artifacts { equal(Misses { statuses: vec![StatusCode::OK; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when publication_exceeds_storage_capacity {
             let case = RequestCase::StorageFull;
-            to refuses_and_preserves_existing_data { equal((vec![StatusCode::SERVICE_UNAVAILABLE; 2], 2, true, 0)) }
+            to refuses_and_preserves_existing_data { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
             when the_limit_is_of_namespace_entries {
                 let case = RequestCase::EntriesFull;
                 to refuses_and_preserves_existing_data {
-                    have(0) equal(vec![StatusCode::SERVICE_UNAVAILABLE; 2]),
-                    have(2) be_true
+                    have(statuses) equal(vec![StatusCode::SERVICE_UNAVAILABLE; 2]),
+                    have(asset_preserved) be_true
                 }
             }
         }
         when the_publisher_is_not_bound_to_the_stored_policy {
             let case = RequestCase::Unbound;
-            to reports_the_configuration_fault { equal((vec![StatusCode::INTERNAL_SERVER_ERROR; 2], 2, true, 0)) }
+            to reports_the_configuration_fault { equal(Misses { statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         }
         when the_record_of_the_root_was_lost_and_installed_again {
             let case = RequestCase::Reinstalled;
-            to answers_200_to_the_misses { have(0) equal(vec![StatusCode::OK; 2]), have(2) be_true }
+            to answers_200_to_the_misses { have(statuses) equal(vec![StatusCode::OK; 2]), have(asset_preserved) be_true }
             when it_was_installed_with_other_limits {
                 let case = RequestCase::ReinstalledWithOtherLimits;
                 to answers_500_and_preserves_existing_data {
-                    have(0) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
-                    have(2) be_true
+                    have(statuses) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
+                    have(asset_preserved) be_true
                 }
             }
             when a_managed_directory_was_moved_into_the_root {
                 let case = RequestCase::ManagedInside;
                 to answers_500_and_preserves_existing_data {
-                    have(0) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
-                    have(2) be_true
+                    have(statuses) equal(vec![StatusCode::INTERNAL_SERVER_ERROR; 2]),
+                    have(asset_preserved) be_true
                 }
             }
         }
@@ -1542,7 +1560,18 @@ async fn stream_units_while_an_ended_stream_is_dropped() -> u64 {
     live.signals.close();
     told.await.unwrap()
 }
-async fn pending_regeneration() -> (bool, usize, bool) {
+/// What a refresh that waits for the render slot shows.
+#[derive(Debug, PartialEq)]
+struct WaitingRefresh {
+    /// Whether a new waiter was refused for want of a render slot.
+    new_waiter_refused: bool,
+    /// How often the app rendered.
+    renders: usize,
+    /// Whether the page that the refresh published reads.
+    page_reads: bool,
+}
+
+async fn pending_regeneration() -> WaitingRefresh {
     let live = live().await;
     let held = live.policy.render().unwrap();
     live.signals.senders.lock().unwrap()[0]
@@ -1595,7 +1624,11 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     *live.signals.dropped.lock().unwrap() = Some(sender);
     live.signals.close();
     receiver.await.unwrap();
-    (refused, renders, valid)
+    WaitingRefresh {
+        new_waiter_refused: refused,
+        renders,
+        page_reads: valid,
+    }
 }
 
 lets_expect! {
@@ -1619,11 +1652,23 @@ lets_expect! {
         to is_dropped_before_its_stream_unit_returns { equal(1) }
     }
     expect(run(pending_regeneration)) as static_refresh_waiting_for_capacity {
-        to refuses_new_waiters_and_resumes_the_retained_refresh { equal((true, 2, true)) }
+        to refuses_new_waiters_and_resumes_the_retained_refresh { equal(WaitingRefresh { new_waiter_refused: true, renders: 2, page_reads: true }) }
     }
 }
 
-async fn default_failed_publication() -> (StatusCode, usize, usize) {
+/// What a cache miss whose first publication fails shows, without a policy.
+#[derive(Debug, PartialEq)]
+struct FailedPublication {
+    /// The status of the answer.
+    status: StatusCode,
+    /// How many regeneration streams were created.
+    subscriptions: usize,
+    /// How many regeneration streams are still active once they were told
+    /// to end.
+    active_subscriptions: usize,
+}
+
+async fn default_failed_publication() -> FailedPublication {
     let root = crate::tests::support::root::TempRoot::new("default_static_io_failure");
     let signals = Arc::new(Signals::default());
     let _close = CloseSubscriptions(signals.clone());
@@ -1664,12 +1709,16 @@ async fn default_failed_publication() -> (StatusCode, usize, usize) {
         }
     })
     .await;
-    (status, created, signals.active.load(Ordering::SeqCst))
+    FailedPublication {
+        status,
+        subscriptions: created,
+        active_subscriptions: signals.active.load(Ordering::SeqCst),
+    }
 }
 lets_expect! {
     expect(run(default_failed_publication)) as default_static_publication {
         when initial_disk_write_fails {
-            to returns_500_and_retains_regeneration_until_eof { equal((StatusCode::INTERNAL_SERVER_ERROR, 1, 0)) }
+            to returns_500_and_retains_regeneration_until_eof { equal(FailedPublication { status: StatusCode::INTERNAL_SERVER_ERROR, subscriptions: 1, active_subscriptions: 0 }) }
         }
     }
 }
@@ -1846,7 +1895,21 @@ lets_expect! {
     }
 }
 
-async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
+/// What a refresh shows after a request with another factory was refused
+/// for want of a render slot.
+#[derive(Debug, PartialEq)]
+struct RejectedFactory {
+    /// Whether the request was refused for want of a render slot.
+    request_refused: bool,
+    /// How often the factory of the route rendered.
+    renders: usize,
+    /// How often the factory of the refused request rendered.
+    rejected_factory_renders: usize,
+    /// Whether the page that the refresh published reads.
+    page_reads: bool,
+}
+
+async fn rejected_refresh_factory() -> RejectedFactory {
     let live = live().await;
     let held = live.policy.render().unwrap();
     let rejected = Arc::new(AtomicUsize::new(0));
@@ -1896,17 +1959,17 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
         }
     })
     .await;
-    (
-        refused,
-        live.renders.load(Ordering::SeqCst),
-        rejected.load(Ordering::SeqCst),
-        valid,
-    )
+    RejectedFactory {
+        request_refused: refused,
+        renders: live.renders.load(Ordering::SeqCst),
+        rejected_factory_renders: rejected.load(Ordering::SeqCst),
+        page_reads: valid,
+    }
 }
 lets_expect! {
     expect(run(rejected_refresh_factory)) as rejected_static_refresh_request {
         when render_capacity_is_exhausted {
-            to uses_the_previous_factory_for_the_next_isr_event { equal((true, 2, 0, true)) }
+            to uses_the_previous_factory_for_the_next_isr_event { equal(RejectedFactory { request_refused: true, renders: 2, rejected_factory_renders: 0, page_reads: true }) }
         }
     }
 }
