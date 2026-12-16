@@ -777,12 +777,22 @@ enum RegisteredBy {
     Service,
 }
 
-/// The statuses of the answers to a `GET` and to a `PUT` to
-/// `/scope/guarded`, and the `Allow` field of the answer to the `PUT`, from
-/// an application whose default service answers [`DEFAULT`] and which
+/// What a client receives for a `GET` and for a `PUT` to `/scope/guarded`.
+#[derive(Debug, PartialEq)]
+struct GetAndPut {
+    /// The status of the answer to the `GET`.
+    get_status: u16,
+    /// The status of the answer to the `PUT`.
+    put_status: u16,
+    /// The `Allow` field of the answer to the `PUT`.
+    put_allow: Option<String>,
+}
+
+/// What a client receives for a `GET` and for a `PUT` to `/scope/guarded`
+/// from an application whose default service answers [`DEFAULT`] and which
 /// registers there, as `registered_by` says, the route `ntex::web::get()`
 /// that answers `200`.
-async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16, Option<String>) {
+async fn ntex_route_answers(registered_by: RegisteredBy) -> GetAndPut {
     let get = || ntex::web::get().to(|| async { HttpResponse::Ok().build() });
     let app = App::new();
     let app = match registered_by {
@@ -825,7 +835,11 @@ async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16, Option<St
         answers.push((response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
-    (answers[0].0, answers[1].0, answers[1].1.clone())
+    GetAndPut {
+        get_status: answers[0].0,
+        put_status: answers[1].0,
+        put_allow: answers[1].1.clone(),
+    }
 }
 
 /// Where the application of [`mounted_answers`] registers the routes of the
@@ -924,24 +938,56 @@ const SCOPE_ROOT_REQUESTS: [(&str, &str, &str, bool); 13] = [
     ("GET a path outside the prefix", "GET", "/outside", false),
 ];
 
-/// What a client receives: the status, the `Allow` field, and whether the
-/// body is not empty.
-type Seen = (u16, Option<&'static str>, bool);
+/// What a client receives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    status: u16,
+    allow: Option<&'static str>,
+    /// Whether the body is not empty.
+    has_a_body: bool,
+}
 
 /// An answer of [`mounted_answers`]: the name of its request and what a
 /// client receives.
-type Mounted = (&'static str, u16, Option<String>, bool);
+#[derive(Debug, PartialEq)]
+struct Mounted {
+    request: &'static str,
+    status: u16,
+    allow: Option<String>,
+    /// Whether the body is not empty.
+    has_a_body: bool,
+}
 
 /// The answer of ntex where no service takes the request.
-const EMPTY_404: Seen = (404, None, false);
+const EMPTY_404: Seen = Seen {
+    status: 404,
+    allow: None,
+    has_a_body: false,
+};
 /// The shell of `file_and_error_handler`.
-const SHELL_404: Seen = (404, None, true);
+const SHELL_404: Seen = Seen {
+    status: 404,
+    allow: None,
+    has_a_body: true,
+};
 /// The `405` of `file_and_error_handler` for the page of `GET`.
-const PAGE_405: Seen = (405, Some("GET, HEAD"), false);
+const PAGE_405: Seen = Seen {
+    status: 405,
+    allow: Some("GET, HEAD"),
+    has_a_body: false,
+};
 /// The default service of the application that answers [`DEFAULT`].
-const OF_THE_APPLICATION: Seen = (418, None, false);
+const OF_THE_APPLICATION: Seen = Seen {
+    status: 418,
+    allow: None,
+    has_a_body: false,
+};
 /// The default service of the scope that answers [`INNER_DEFAULT`].
-const OF_THE_SCOPE: Seen = (298, None, false);
+const OF_THE_SCOPE: Seen = Seen {
+    status: 298,
+    allow: None,
+    has_a_body: false,
+};
 
 /// The answers of [`mounted_answers`] to the requests of
 /// [`MOUNTED_REQUESTS`], in their order: the page to `GET`, the server
@@ -953,15 +999,39 @@ fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> V
     named(
         &MOUNTED_REQUESTS,
         [
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             page,
-            (200, None, true),
-            (405, Some("POST"), true),
-            (200, None, true),
-            (405, Some("GET, HEAD"), false),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
+            Seen {
+                status: 405,
+                allow: Some("POST"),
+                has_a_body: true,
+            },
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
+            Seen {
+                status: 405,
+                allow: Some("GET, HEAD"),
+                has_a_body: false,
+            },
             missing_get,
             missing_put,
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             missing_put,
             outside,
         ],
@@ -981,17 +1051,41 @@ fn mounted_at_the_root(
     named(
         &SCOPE_ROOT_REQUESTS,
         [
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             page,
             missing_get,
             missing_get,
-            (200, None, true),
-            (405, Some("POST"), true),
-            (200, None, true),
-            (405, Some("GET, HEAD"), false),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
+            Seen {
+                status: 405,
+                allow: Some("POST"),
+                has_a_body: true,
+            },
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
+            Seen {
+                status: 405,
+                allow: Some("GET, HEAD"),
+                has_a_body: false,
+            },
             missing_get,
             missing_put,
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             missing_put,
             outside,
         ],
@@ -1008,15 +1102,27 @@ fn mounted_behind_a_get_guard(of_the_application: Seen) -> Vec<Mounted> {
     named(
         &MOUNTED_REQUESTS,
         [
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             a,
             a,
             a,
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             a,
             OF_THE_SCOPE,
             a,
-            (200, None, true),
+            Seen {
+                status: 200,
+                allow: None,
+                has_a_body: true,
+            },
             a,
             a,
         ],
@@ -1032,7 +1138,12 @@ fn named<const N: usize>(
     requests
         .iter()
         .zip(seen)
-        .map(|((name, ..), (status, allow, body))| (*name, status, allow.map(str::to_owned), body))
+        .map(|((name, ..), seen)| Mounted {
+            request: name,
+            status: seen.status,
+            allow: seen.allow.map(str::to_owned),
+            has_a_body: seen.has_a_body,
+        })
         .collect()
 }
 
@@ -1063,7 +1174,12 @@ async fn mounted_answers(
     )
     .await
     .into_iter()
-    .map(|(name, status, allow, body, _)| (name, status, allow, !body.is_empty()))
+    .map(|(request, status, allow, body, _)| Mounted {
+        request,
+        status,
+        allow,
+        has_a_body: !body.is_empty(),
+    })
     .collect()
 }
 
@@ -1153,31 +1269,65 @@ fn marked(service: ntex::web::Route<()>) -> Marked {
     ntex::service::factory(service).map(mark as fn(_) -> _)
 }
 
-/// What a client receives: the status, the `Allow` field, the body and the
-/// service that answers.
-type Heard = (u16, Option<&'static str>, Body, By);
+/// What a client receives.
+#[derive(Debug, PartialEq)]
+struct Heard {
+    status: u16,
+    allow: Option<&'static str>,
+    body: Body,
+    /// The service that answers.
+    answered_by: By,
+}
 
 /// An answer of [`scope_path_answers`]: the name of its request and what a
 /// client receives.
-type AtTheScope = (&'static str, u16, Option<String>, Body, By);
+#[derive(Debug, PartialEq)]
+struct AtTheScope {
+    request: &'static str,
+    status: u16,
+    allow: Option<String>,
+    body: Body,
+    /// The service that answers.
+    answered_by: By,
+}
 
 /// The page.
-const PAGE: Heard = (200, None, Body::ThePage, By::AnotherService);
+const PAGE: Heard = Heard {
+    status: 200,
+    allow: None,
+    body: Body::ThePage,
+    answered_by: By::AnotherService,
+};
 /// The file of [`SiteFile::AtThePathOfTheScope`] from `file_and_error_handler`.
-const THE_FILE: Heard = (200, None, Body::TheFile, By::TheDefaultServiceOfTheScope);
+const THE_FILE: Heard = Heard {
+    status: 200,
+    allow: None,
+    body: Body::TheFile,
+    answered_by: By::TheDefaultServiceOfTheScope,
+};
 /// The answer of ntex where no service of the scope takes the request.
-const SCOPE_404: Heard = (404, None, Body::Empty, By::AnotherService);
+const SCOPE_404: Heard = Heard {
+    status: 404,
+    allow: None,
+    body: Body::Empty,
+    answered_by: By::AnotherService,
+};
 /// The default service of the scope that answers [`INNER_DEFAULT`].
-const SCOPE_DEFAULT: Heard = (298, None, Body::Empty, By::TheDefaultServiceOfTheScope);
+const SCOPE_DEFAULT: Heard = Heard {
+    status: 298,
+    allow: None,
+    body: Body::Empty,
+    answered_by: By::TheDefaultServiceOfTheScope,
+};
 
 /// The `405` of `file_and_error_handler` whose `Allow` field is `allow`.
 fn the_405_of_the_fallback(allow: &'static str) -> Heard {
-    (
-        405,
-        Some(allow),
-        Body::Empty,
-        By::TheDefaultServiceOfTheScope,
-    )
+    Heard {
+        status: 405,
+        allow: Some(allow),
+        body: Body::Empty,
+        answered_by: By::TheDefaultServiceOfTheScope,
+    }
 }
 
 /// The answers of [`scope_path_answers`] to `GET`, `HEAD`, `POST` and `PUT`.
@@ -1185,8 +1335,12 @@ fn at_the_scope(get: Heard, head: Heard, post: Heard, put: Heard) -> Vec<AtTheSc
     SCOPE_PATH_REQUESTS
         .iter()
         .zip([get, head, post, put])
-        .map(|((name, ..), (status, allow, body, by))| {
-            (*name, status, allow.map(str::to_owned), body, by)
+        .map(|((name, ..), heard)| AtTheScope {
+            request: name,
+            status: heard.status,
+            allow: heard.allow.map(str::to_owned),
+            body: heard.body,
+            answered_by: heard.answered_by,
         })
         .collect()
 }
@@ -1212,7 +1366,13 @@ async fn scope_path_answers(mount: Mount, listed: ListingOf, file: SiteFile) -> 
             text if text.contains(PAGE_TEXT) => Body::ThePage,
             text => Body::Other(text),
         };
-        (name, status, allow, body, by)
+        AtTheScope {
+            request: name,
+            status,
+            allow,
+            body,
+            answered_by: by,
+        }
     })
     .collect()
 }
@@ -1414,7 +1574,12 @@ async fn beside_a_route_of_the_application(
         let status = response.status().as_u16();
         let allow = support::http::field(response.headers(), ntex::http::header::ALLOW);
         let body = test::read_body(response).await;
-        answers.push((name, status, allow, !body.is_empty()));
+        answers.push(Mounted {
+            request: name,
+            status,
+            allow,
+            has_a_body: !body.is_empty(),
+        });
     }
     drop(root);
     answers
@@ -2232,37 +2397,37 @@ lets_expect! {
     expect(support::runtime::run(move || ntex_route_answers(registered_by))) as a_put_to_a_route_of_ntex_for_get {
         when the_route_is_registered_by_app_route {
             let registered_by = RegisteredBy::App;
-            to passes_its_resource_by { equal((200, 418, None)) }
+            to passes_its_resource_by { equal(GetAndPut { get_status: 200, put_status: 418, put_allow: None }) }
         }
         when the_route_is_registered_by_service_config_route {
             let registered_by = RegisteredBy::ServiceConfig;
-            to passes_its_resource_by { equal((200, 418, None)) }
+            to passes_its_resource_by { equal(GetAndPut { get_status: 200, put_status: 418, put_allow: None }) }
         }
         // The scope answers with its own `404`, and not with the default
         // service of the application.
         when the_route_is_registered_by_scope_route {
             let registered_by = RegisteredBy::Scope;
-            to passes_its_resource_by { equal((200, 404, None)) }
+            to passes_its_resource_by { equal(GetAndPut { get_status: 200, put_status: 404, put_allow: None }) }
         }
         when the_route_is_registered_by_scope_route_in_a_scope_with_a_default_service {
             let registered_by = RegisteredBy::ScopeWithADefaultService;
-            to passes_its_resource_by { equal((200, 298, None)) }
+            to passes_its_resource_by { equal(GetAndPut { get_status: 200, put_status: 298, put_allow: None }) }
         }
         when the_route_is_registered_by_resource_route {
             let registered_by = RegisteredBy::Resource;
-            to is_answered_405_by_its_resource { equal((200, 405, None)) }
+            to is_answered_405_by_its_resource { equal(GetAndPut { get_status: 200, put_status: 405, put_allow: None }) }
         }
         when the_route_is_registered_by_resource_route_in_a_scope {
             let registered_by = RegisteredBy::ResourceInAScope;
-            to is_answered_405_by_its_resource { equal((200, 405, None)) }
+            to is_answered_405_by_its_resource { equal(GetAndPut { get_status: 200, put_status: 405, put_allow: None }) }
         }
         when the_route_is_registered_by_resource_route_in_a_resource_with_a_default_service {
             let registered_by = RegisteredBy::ResourceWithADefaultService;
-            to is_answered_by_the_default_service_of_its_resource { equal((200, 298, None)) }
+            to is_answered_by_the_default_service_of_its_resource { equal(GetAndPut { get_status: 200, put_status: 298, put_allow: None }) }
         }
         when the_route_is_registered_by_web_service_with_its_method {
             let registered_by = RegisteredBy::Service;
-            to is_answered_405_that_allows_it_by_the_service { equal((200, 405, Some("GET".to_owned()))) }
+            to is_answered_405_that_allows_it_by_the_service { equal(GetAndPut { get_status: 200, put_status: 405, put_allow: Some("GET".to_owned()) }) }
         }
     }
 
@@ -2514,14 +2679,14 @@ lets_expect! {
     expect(support::runtime::run(move || beside_a_route_of_the_application(default, own))) as the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes {
         let default = ApplicationDefault::FileAndErrorHandler;
         let own = Option::<Order>::None;
-        to is_a_405_that_names_the_page_of_post_first { equal(untaken((405, Some("POST, GET, HEAD"), false))) }
+        to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), has_a_body: false })) }
         when the_application_routes_patch_at_the_path_before_the_pages {
             let own = Some(Order::Before);
-            to is_a_405_that_names_the_page_of_get_first { equal(untaken((405, Some("GET, HEAD, POST"), false))) }
+            to is_a_405_that_names_the_page_of_get_first { equal(untaken(Seen { status: 405, allow: Some("GET, HEAD, POST"), has_a_body: false })) }
         }
         when the_application_routes_patch_at_the_path_after_the_pages {
             let own = Some(Order::After);
-            to is_a_405_that_names_the_page_of_post_first { equal(untaken((405, Some("POST, GET, HEAD"), false))) }
+            to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), has_a_body: false })) }
         }
 
         when the_application_has_no_default_service {

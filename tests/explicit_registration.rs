@@ -131,13 +131,52 @@ by_hand!(
 /// The route pattern of `handle_server_fns` in the listings of this spec.
 const PATTERN: &str = "/registration/{tail}*";
 
+/// A line of [`served`]: a function that `server_fn_paths` lists, and the
+/// answer of `handle_server_fns` to a request of its path and method. The
+/// child reports it with `Text` as `String`, and a leaf writes it with
+/// `Text` as `&str`, whose `Debug` form is the same.
+#[derive(Debug, PartialEq)]
+struct Served<Text> {
+    path: &'static str,
+    method: Text,
+    status: u16,
+    body: Text,
+}
+
 /// The line of [`served`] for [`Declared`] as its declaration serves it.
-const DECLARED: (&str, &str, u16, &str) = ("/registration/declared", "POST", 200, "\"declared\"");
+const DECLARED: Served<&str> = Served {
+    path: "/registration/declared",
+    method: "POST",
+    status: 200,
+    body: "\"declared\"",
+};
 /// The line of [`served`] for [`PairedGet`] as its declaration serves it.
-const PAIRED_GET: (&str, &str, u16, &str) = ("/registration/paired", "GET", 200, "\"paired GET\"");
+const PAIRED_GET: Served<&str> = Served {
+    path: "/registration/paired",
+    method: "GET",
+    status: 200,
+    body: "\"paired GET\"",
+};
 /// The line of [`served`] for [`PairedPost`] as its declaration serves it.
-const PAIRED_POST: (&str, &str, u16, &str) =
-    ("/registration/paired", "POST", 200, "\"paired POST\"");
+const PAIRED_POST: Served<&str> = Served {
+    path: "/registration/paired",
+    method: "POST",
+    status: 200,
+    body: "\"paired POST\"",
+};
+
+/// The lines of [`served`] for [`PATTERN`].
+fn read_served() -> Vec<Served<String>> {
+    served(PATTERN)
+        .into_iter()
+        .map(|(path, method, status, body)| Served {
+            path,
+            method,
+            status,
+            body,
+        })
+        .collect()
+}
 
 /// The registrations of `case`, in their order; the last is the call.
 fn registrations(case: &str) -> Vec<fn()> {
@@ -216,10 +255,10 @@ fn scenario(case: &str) {
     }
     let mut listings = Vec::new();
     if read_before {
-        listings.push(served(PATTERN));
+        listings.push(read_served());
     }
     call();
-    listings.push(served(PATTERN));
+    listings.push(read_served());
     process::observed(listings);
 }
 
@@ -235,7 +274,7 @@ lets_expect! {
 
         to is_listed_once_and_served_beside_the_declared_function {
             have(observation) equal(format!("{:?}", [[
-                ("/registration/added", "POST", 200, "\"added\""),
+                Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                 DECLARED,
                 PAIRED_GET,
                 PAIRED_POST,
@@ -249,7 +288,7 @@ lets_expect! {
                 have(observation) equal(format!("{:?}", [
                     vec![DECLARED, PAIRED_GET, PAIRED_POST],
                     vec![
-                        ("/registration/added", "POST", 200, "\"added\""),
+                        Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                         DECLARED,
                         PAIRED_GET,
                         PAIRED_POST,
@@ -263,8 +302,8 @@ lets_expect! {
 
             to is_listed_and_served_beside_it {
                 have(observation) equal(format!("{:?}", [[
-                    ("/registration/added", "GET", 200, "\"takes GET\""),
-                    ("/registration/added", "POST", 200, "\"added\""),
+                    Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                    Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                     DECLARED,
                     PAIRED_GET,
                     PAIRED_POST,
@@ -277,14 +316,14 @@ lets_expect! {
                 to is_listed_and_served_beside_it {
                     have(observation) equal(format!("{:?}", [
                         vec![
-                            ("/registration/added", "GET", 200, "\"takes GET\""),
+                            Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
                         ],
                         vec![
-                            ("/registration/added", "GET", 200, "\"takes GET\""),
-                            ("/registration/added", "POST", 200, "\"added\""),
+                            Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                            Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
@@ -299,7 +338,7 @@ lets_expect! {
 
             to is_listed_and_served_beside_it {
                 have(observation) equal(format!("{:?}", [[
-                    ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                    Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                     DECLARED,
                     PAIRED_GET,
                     PAIRED_POST,
@@ -313,7 +352,7 @@ lets_expect! {
                     have(observation) equal(format!("{:?}", [
                         vec![DECLARED, PAIRED_GET, PAIRED_POST],
                         vec![
-                            ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                            Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
@@ -346,7 +385,7 @@ lets_expect! {
 
                 to leaves_the_function_of_the_other_method {
                     have(observation) equal(format!("{:?}", [[
-                        ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                        Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                         DECLARED,
                         PAIRED_GET,
                         PAIRED_POST,
@@ -359,13 +398,13 @@ lets_expect! {
                     to leaves_the_function_of_the_other_method {
                         have(observation) equal(format!("{:?}", [
                             vec![
-                                ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                                Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
                             vec![
-                                ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                                Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
@@ -400,7 +439,7 @@ lets_expect! {
 
             to is_the_one_listed_and_served_there {
                 have(observation) equal(format!("{:?}", [[
-                    ("/registration/declared", "POST", 200, "\"registered over the declaration\""),
+                    Served { path: "/registration/declared", method: "POST", status: 200, body: "\"registered over the declaration\"" },
                     PAIRED_GET,
                     PAIRED_POST,
                 ]]))
@@ -413,7 +452,7 @@ lets_expect! {
                     have(observation) equal(format!("{:?}", [
                         vec![DECLARED, PAIRED_GET, PAIRED_POST],
                         vec![
-                            ("/registration/declared", "POST", 200, "\"registered over the declaration\""),
+                            Served { path: "/registration/declared", method: "POST", status: 200, body: "\"registered over the declaration\"" },
                             PAIRED_GET,
                             PAIRED_POST,
                         ],
@@ -426,8 +465,8 @@ lets_expect! {
 
                 to leaves_the_function_of_the_other_method {
                     have(observation) equal(format!("{:?}", [[
-                        ("/registration/declared", "GET", 200, "\"beside the declaration\""),
-                        ("/registration/declared", "POST", 200, "\"registered over the declaration\""),
+                        Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
+                        Served { path: "/registration/declared", method: "POST", status: 200, body: "\"registered over the declaration\"" },
                         PAIRED_GET,
                         PAIRED_POST,
                     ]]))
@@ -439,14 +478,14 @@ lets_expect! {
                     to leaves_the_function_of_the_other_method {
                         have(observation) equal(format!("{:?}", [
                             vec![
-                                ("/registration/declared", "GET", 200, "\"beside the declaration\""),
+                                Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
                             vec![
-                                ("/registration/declared", "GET", 200, "\"beside the declaration\""),
-                                ("/registration/declared", "POST", 200, "\"registered over the declaration\""),
+                                Served { path: "/registration/declared", method: "GET", status: 200, body: "\"beside the declaration\"" },
+                                Served { path: "/registration/declared", method: "POST", status: 200, body: "\"registered over the declaration\"" },
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
@@ -462,7 +501,7 @@ lets_expect! {
                     have(observation) equal(format!("{:?}", [[
                         DECLARED,
                         PAIRED_GET,
-                        ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                        Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                     ]]))
                 }
 
@@ -475,7 +514,7 @@ lets_expect! {
                             vec![
                                 DECLARED,
                                 PAIRED_GET,
-                                ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                                Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                             ],
                         ]))
                     }
@@ -488,7 +527,7 @@ lets_expect! {
 
             to is_listed_once_and_served {
                 have(observation) equal(format!("{:?}", [[
-                    ("/registration/added", "POST", 200, "\"added\""),
+                    Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                     DECLARED,
                     PAIRED_GET,
                     PAIRED_POST,
@@ -501,13 +540,13 @@ lets_expect! {
                 to is_listed_once_and_served {
                     have(observation) equal(format!("{:?}", [
                         vec![
-                            ("/registration/added", "POST", 200, "\"added\""),
+                            Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
                         ],
                         vec![
-                            ("/registration/added", "POST", 200, "\"added\""),
+                            Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
@@ -521,8 +560,8 @@ lets_expect! {
 
                 to leaves_the_function_of_the_other_method {
                     have(observation) equal(format!("{:?}", [[
-                        ("/registration/added", "GET", 200, "\"takes GET\""),
-                        ("/registration/added", "POST", 200, "\"added\""),
+                        Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                        Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                         DECLARED,
                         PAIRED_GET,
                         PAIRED_POST,
@@ -535,15 +574,15 @@ lets_expect! {
                     to leaves_the_function_of_the_other_method {
                         have(observation) equal(format!("{:?}", [
                             vec![
-                                ("/registration/added", "GET", 200, "\"takes GET\""),
-                                ("/registration/added", "POST", 200, "\"added\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                                Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
                             vec![
-                                ("/registration/added", "GET", 200, "\"takes GET\""),
-                                ("/registration/added", "POST", 200, "\"added\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                                Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
@@ -560,7 +599,7 @@ lets_expect! {
                     have(observation) equal(format!("{:?}", [[
                         DECLARED,
                         PAIRED_GET,
-                        ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                        Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                     ]]))
                 }
 
@@ -572,12 +611,12 @@ lets_expect! {
                             vec![
                                 DECLARED,
                                 PAIRED_GET,
-                                ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                                Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                             ],
                             vec![
                                 DECLARED,
                                 PAIRED_GET,
-                                ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                                Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                             ],
                         ]))
                     }
@@ -590,7 +629,7 @@ lets_expect! {
 
             to is_the_one_listed_and_served_there {
                 have(observation) equal(format!("{:?}", [[
-                    ("/registration/added", "POST", 200, "\"registered later\""),
+                    Served { path: "/registration/added", method: "POST", status: 200, body: "\"registered later\"" },
                     DECLARED,
                     PAIRED_GET,
                     PAIRED_POST,
@@ -603,13 +642,13 @@ lets_expect! {
                 to is_the_one_listed_and_served_there {
                     have(observation) equal(format!("{:?}", [
                         vec![
-                            ("/registration/added", "POST", 200, "\"added\""),
+                            Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
                         ],
                         vec![
-                            ("/registration/added", "POST", 200, "\"registered later\""),
+                            Served { path: "/registration/added", method: "POST", status: 200, body: "\"registered later\"" },
                             DECLARED,
                             PAIRED_GET,
                             PAIRED_POST,
@@ -623,8 +662,8 @@ lets_expect! {
 
                 to leaves_the_function_of_the_other_method {
                     have(observation) equal(format!("{:?}", [[
-                        ("/registration/added", "GET", 200, "\"takes GET\""),
-                        ("/registration/added", "POST", 200, "\"registered later\""),
+                        Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                        Served { path: "/registration/added", method: "POST", status: 200, body: "\"registered later\"" },
                         DECLARED,
                         PAIRED_GET,
                         PAIRED_POST,
@@ -637,15 +676,15 @@ lets_expect! {
                     to leaves_the_function_of_the_other_method {
                         have(observation) equal(format!("{:?}", [
                             vec![
-                                ("/registration/added", "GET", 200, "\"takes GET\""),
-                                ("/registration/added", "POST", 200, "\"added\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                                Served { path: "/registration/added", method: "POST", status: 200, body: "\"added\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
                             vec![
-                                ("/registration/added", "GET", 200, "\"takes GET\""),
-                                ("/registration/added", "POST", 200, "\"registered later\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
+                                Served { path: "/registration/added", method: "POST", status: 200, body: "\"registered later\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
@@ -662,7 +701,7 @@ lets_expect! {
                     have(observation) equal(format!("{:?}", [[
                         DECLARED,
                         PAIRED_GET,
-                        ("/registration/paired", "POST", 200, "\"registered later over the paired declaration\""),
+                        Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered later over the paired declaration\"" },
                     ]]))
                 }
 
@@ -674,12 +713,12 @@ lets_expect! {
                             vec![
                                 DECLARED,
                                 PAIRED_GET,
-                                ("/registration/paired", "POST", 200, "\"registered over the paired declaration\""),
+                                Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered over the paired declaration\"" },
                             ],
                             vec![
                                 DECLARED,
                                 PAIRED_GET,
-                                ("/registration/paired", "POST", 200, "\"registered later over the paired declaration\""),
+                                Served { path: "/registration/paired", method: "POST", status: 200, body: "\"registered later over the paired declaration\"" },
                             ],
                         ]))
                     }
@@ -691,7 +730,7 @@ lets_expect! {
 
                 to is_the_one_listed_and_served_there {
                     have(observation) equal(format!("{:?}", [[
-                        ("/registration/added", "GET", 200, "\"registered later for GET\""),
+                        Served { path: "/registration/added", method: "GET", status: 200, body: "\"registered later for GET\"" },
                         DECLARED,
                         PAIRED_GET,
                         PAIRED_POST,
@@ -704,13 +743,13 @@ lets_expect! {
                     to is_the_one_listed_and_served_there {
                         have(observation) equal(format!("{:?}", [
                             vec![
-                                ("/registration/added", "GET", 200, "\"takes GET\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"takes GET\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
                             ],
                             vec![
-                                ("/registration/added", "GET", 200, "\"registered later for GET\""),
+                                Served { path: "/registration/added", method: "GET", status: 200, body: "\"registered later for GET\"" },
                                 DECLARED,
                                 PAIRED_GET,
                                 PAIRED_POST,
