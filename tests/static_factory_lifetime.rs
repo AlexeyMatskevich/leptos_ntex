@@ -156,10 +156,18 @@ enum Installed {
     Answered(u16),
 }
 
-/// What a run observed: the values that the streams held when they were
-/// dropped, the cleanups of the render, the factories that unwound, and
-/// what the render that installed the regeneration ended with.
-type Observed = (Vec<Option<usize>>, usize, usize, Installed);
+/// What a run observed.
+#[derive(Debug, PartialEq)]
+struct Observed {
+    /// The values that the streams held when they were dropped.
+    drops: Vec<Option<usize>>,
+    /// The cleanups of the render.
+    cleanups: usize,
+    /// The factories that unwound.
+    unwound: usize,
+    /// What the render that installed the regeneration ended with.
+    installed: Installed,
+}
 
 /// What a run of the regeneration of the page observed, or the text of
 /// what ended the run instead: a panic, a run that made no progress within
@@ -280,57 +288,57 @@ fn run(startup: bool, outcome: FactoryOutcome, ending: StreamEnding) -> Result<O
             observed.cleanups.load(Ordering::SeqCst),
         )
     });
-    Ok((
+    Ok(Observed {
         drops,
         cleanups,
-        observed.unwound.load(Ordering::SeqCst),
+        unwound: observed.unwound.load(Ordering::SeqCst),
         installed,
-    ))
+    })
 }
 lets_expect! {
     expect(observe(startup,outcome,ending)) as regeneration_factory_lifetime {
         let startup=true; let outcome=FactoryOutcome::Returns;
         let ending=StreamEnding::EndsAtItsFirstPoll;
         let installed=Installed::Generated(Ok(1));
-        to drops_both_streams_before_cleanup_and_generates_the_page { equal(Ok((vec![Some(7),Some(7)],1,0,installed))) }
+        to drops_both_streams_before_cleanup_and_generates_the_page { equal(Ok(Observed { drops: vec![Some(7),Some(7)], cleanups: 1, unwound: 0, installed })) }
         when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-            to drops_the_stream_of_the_other_factory_before_cleanup_and_generates_the_page { equal(Ok((vec![Some(7)],1,1,installed))) }
+            to drops_the_stream_of_the_other_factory_before_cleanup_and_generates_the_page { equal(Ok(Observed { drops: vec![Some(7)], cleanups: 1, unwound: 1, installed })) }
         }
         when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-            to preserves_the_created_stream_until_its_drop_and_generates_the_page { equal(Ok((vec![Some(7)],1,1,installed))) }
+            to preserves_the_created_stream_until_its_drop_and_generates_the_page { equal(Ok(Observed { drops: vec![Some(7)], cleanups: 1, unwound: 1, installed })) }
         }
         when both_factories_panic { let outcome=FactoryOutcome::BothPanic;
-            to drops_no_stream_before_cleanup_and_generates_the_page { equal(Ok((vec![],1,2,installed))) }
+            to drops_no_stream_before_cleanup_and_generates_the_page { equal(Ok(Observed { drops: vec![], cleanups: 1, unwound: 2, installed })) }
         }
         when the_streams_wait_until_the_scope_that_owns_the_generation_closes { let ending=StreamEnding::Waits;
-            to drops_both_streams_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok((vec![None,None],1,0,installed))) }
+            to drops_both_streams_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok(Observed { drops: vec![None,None], cleanups: 1, unwound: 0, installed })) }
             when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-                to drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok((vec![None],1,1,installed))) }
+                to drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok(Observed { drops: vec![None], cleanups: 1, unwound: 1, installed })) }
             }
             when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-                to drops_the_created_stream_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok((vec![None],1,1,installed))) }
+                to drops_the_created_stream_after_the_cleanup_at_that_close_and_generates_the_page { equal(Ok(Observed { drops: vec![None], cleanups: 1, unwound: 1, installed })) }
             }
         }
         when generation_is_on_demand {
             let startup=false;
             let installed=Installed::Answered(200);
-            to drops_both_streams_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7),Some(7)],1,0,installed))) }
+            to drops_both_streams_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![Some(7),Some(7)], cleanups: 1, unwound: 0, installed })) }
             when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-                to drops_the_stream_of_the_other_factory_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7)],1,1,installed))) }
+                to drops_the_stream_of_the_other_factory_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![Some(7)], cleanups: 1, unwound: 1, installed })) }
             }
             when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-                to preserves_the_created_stream_until_its_drop_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7)],1,1,installed))) }
+                to preserves_the_created_stream_until_its_drop_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![Some(7)], cleanups: 1, unwound: 1, installed })) }
             }
             when both_factories_panic { let outcome=FactoryOutcome::BothPanic;
-                to drops_no_stream_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![],1,2,installed))) }
+                to drops_no_stream_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![], cleanups: 1, unwound: 2, installed })) }
             }
             when the_streams_wait_until_the_scope_that_owns_the_generation_closes { let ending=StreamEnding::Waits;
-                to drops_both_streams_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok((vec![None,None],1,0,installed))) }
+                to drops_both_streams_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![None,None], cleanups: 1, unwound: 0, installed })) }
                 when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-                    to drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok((vec![None],1,1,installed))) }
+                    to drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![None], cleanups: 1, unwound: 1, installed })) }
                 }
                 when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-                    to drops_the_created_stream_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok((vec![None],1,1,installed))) }
+                    to drops_the_created_stream_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200 { equal(Ok(Observed { drops: vec![None], cleanups: 1, unwound: 1, installed })) }
                 }
             }
         }

@@ -187,18 +187,29 @@ impl Drop for ContextFixture {
     }
 }
 
-fn contextual_redirect(access: Access) -> (Option<StatusCode>, Option<String>, bool) {
+/// What the response options hold after a call of `redirect`.
+#[derive(Debug, PartialEq)]
+struct Redirect {
+    /// The status of the response.
+    status: Option<StatusCode>,
+    /// The `location` header of the response.
+    location: Option<String>,
+    /// Whether the response carries the `serverfnredirect` header.
+    serverfnredirect: bool,
+}
+
+fn contextual_redirect(access: Access) -> Redirect {
     let fixture = ContextFixture::new(access, Context::TheRequest);
     fixture.run(access, || redirect("/target"));
     let parts = fixture
         .response
         .snapshot()
         .expect("redirect leaves the options open");
-    (
-        parts.status,
-        support::http::field(&parts.headers, header::LOCATION),
-        parts.headers.contains_key("serverfnredirect"),
-    )
+    Redirect {
+        status: parts.status,
+        location: support::http::field(&parts.headers, header::LOCATION),
+        serverfnredirect: parts.headers.contains_key("serverfnredirect"),
+    }
 }
 
 /// What `extract`, or `extract_with_state` for [`Form::WithItsState`],
@@ -269,18 +280,18 @@ lets_expect! {
     expect(contextual_redirect(access)) as managed_request_redirect {
         let access = Access::Active;
         to preserves_the_html_redirect_contract {
-            equal((Some(StatusCode::FOUND), Some("/target".to_owned()), false))
+            equal(Redirect { status: Some(StatusCode::FOUND), location: Some("/target".to_owned()), serverfnredirect: false })
         }
         when the_request_scope_is_closed {
             let access = Access::Closed;
             to leaves_the_response_unchanged {
-                equal((Some(StatusCode::ACCEPTED), Some("/initial".to_owned()), false))
+                equal(Redirect { status: Some(StatusCode::ACCEPTED), location: Some("/initial".to_owned()), serverfnredirect: false })
             }
         }
         when called_on_a_foreign_thread {
             let access = Access::Foreign;
             to leaves_the_response_unchanged {
-                equal((Some(StatusCode::ACCEPTED), Some("/initial".to_owned()), false))
+                equal(Redirect { status: Some(StatusCode::ACCEPTED), location: Some("/initial".to_owned()), serverfnredirect: false })
             }
         }
     }

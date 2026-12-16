@@ -156,7 +156,20 @@ fn access(closed: bool, foreign: bool) -> Result<String, AccessError> {
         request.with(|native| native.path().to_owned())
     }
 }
-fn clone_ownership(foreign: bool) -> (usize, String, usize, bool) {
+/// What the last holder of a native request shows: a handle of the request,
+/// or the native request that a transfer returned.
+#[derive(Debug, PartialEq)]
+struct LastHolder {
+    /// The native requests destroyed before the last holder dropped.
+    destroyed_before_its_drop: usize,
+    /// The path that the last holder reads.
+    path: String,
+    /// The native requests destroyed after it dropped.
+    destroyed_after_its_drop: usize,
+    /// Whether each was destroyed on its origin.
+    on_origin: bool,
+}
+fn clone_ownership(foreign: bool) -> LastHolder {
     let _scope = RequestScope::new();
     let seen = Seen::default();
     let origin = thread::current().id();
@@ -171,7 +184,12 @@ fn clone_ownership(foreign: bool) -> (usize, String, usize, bool) {
     let before = seen.count();
     let value = last.with(|native| native.path().to_owned()).unwrap();
     drop(last);
-    (before, value, seen.count(), seen.all_on(origin))
+    LastHolder {
+        destroyed_before_its_drop: before,
+        path: value,
+        destroyed_after_its_drop: seen.count(),
+        on_origin: seen.all_on(origin),
+    }
 }
 #[derive(Clone, Copy)]
 enum Retirement {
@@ -189,63 +207,103 @@ enum Retirement {
     /// The scope closes, then the last handle drops on its origin.
     ClosedThenOrigin,
 }
-fn retirement(mode: Retirement) -> (usize, usize, usize, bool) {
+/// What the retirement of requests shows.
+#[derive(Debug, PartialEq)]
+struct Retired {
+    /// The native requests destroyed before the last step of the case: a
+    /// collection, the close of the scope after a drop on another thread, or
+    /// the drop of the last handle after the close.
+    destroyed_before_the_last_step: usize,
+    /// What `RequestScope::collect` returned; 0 where the case makes no
+    /// collection.
+    collected: usize,
+    /// The native requests destroyed at the end.
+    destroyed: usize,
+    /// Whether each was destroyed on its origin.
+    on_origin: bool,
+}
+fn retirement(mode: Retirement) -> Retired {
     let scope = RequestScope::new();
     let seen = Seen::default();
     let origin = thread::current().id();
     match mode {
         Retirement::Origin => {
             drop(request(&seen));
-            (
-                seen.count(),
-                scope.collect(),
-                seen.count(),
-                seen.all_on(origin),
-            )
+            Retired {
+                destroyed_before_the_last_step: seen.count(),
+                collected: scope.collect(),
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::Foreign => {
             let request = request(&seen);
             thread::spawn(move || drop(request)).join().unwrap();
             let before = seen.count();
-            (before, scope.collect(), seen.count(), seen.all_on(origin))
+            Retired {
+                destroyed_before_the_last_step: before,
+                collected: scope.collect(),
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::Closed => {
             let request = request(&seen);
             drop(scope);
             let before = seen.count();
             thread::spawn(move || drop(request)).join().unwrap();
-            (before, 0, seen.count(), seen.all_on(origin))
+            Retired {
+                destroyed_before_the_last_step: before,
+                collected: 0,
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::Repeated => {
             for _ in 0..64 {
                 drop(request(&seen));
             }
-            (
-                seen.count(),
-                scope.collect(),
-                seen.count(),
-                seen.all_on(origin),
-            )
+            Retired {
+                destroyed_before_the_last_step: seen.count(),
+                collected: scope.collect(),
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::ForeignThenClosed => {
             let request = request(&seen);
             thread::spawn(move || drop(request)).join().unwrap();
             let before = seen.count();
             drop(scope);
-            (before, 0, seen.count(), seen.all_on(origin))
+            Retired {
+                destroyed_before_the_last_step: before,
+                collected: 0,
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::SeveralForeign => {
             let requests: Vec<_> = (0..3).map(|_| request(&seen)).collect();
             thread::spawn(move || drop(requests)).join().unwrap();
             let before = seen.count();
-            (before, scope.collect(), seen.count(), seen.all_on(origin))
+            Retired {
+                destroyed_before_the_last_step: before,
+                collected: scope.collect(),
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
         Retirement::ForeignBesideAHeld => {
             let held = request(&seen);
             let retired = request(&seen);
             thread::spawn(move || drop(retired)).join().unwrap();
             let before = seen.count();
-            let observed = (before, scope.collect(), seen.count(), seen.all_on(origin));
+            let observed = Retired {
+                destroyed_before_the_last_step: before,
+                collected: scope.collect(),
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            };
             drop(held);
             observed
         }
@@ -254,7 +312,12 @@ fn retirement(mode: Retirement) -> (usize, usize, usize, bool) {
             drop(scope);
             let before = seen.count();
             drop(request);
-            (before, 0, seen.count(), seen.all_on(origin))
+            Retired {
+                destroyed_before_the_last_step: before,
+                collected: 0,
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            }
         }
     }
 }
@@ -264,7 +327,7 @@ enum Transfer {
     Convenience,
     Callback,
 }
-fn transfer(mode: Transfer) -> (usize, String, usize, bool) {
+fn transfer(mode: Transfer) -> LastHolder {
     let scope = RequestScope::new();
     let seen = Seen::default();
     let origin = thread::current().id();
@@ -278,7 +341,12 @@ fn transfer(mode: Transfer) -> (usize, String, usize, bool) {
     let before = seen.count();
     let path = native.path().to_owned();
     drop(native);
-    (before, path, seen.count(), seen.all_on(origin))
+    LastHolder {
+        destroyed_before_its_drop: before,
+        path,
+        destroyed_after_its_drop: seen.count(),
+        on_origin: seen.all_on(origin),
+    }
 }
 /// What each handle of a request reads when one clone is transferred
 /// while another clone is held.
@@ -333,7 +401,22 @@ fn refused_into_inner(closed: bool, foreign: bool) -> Option<String> {
     };
     refused.err().map(|payload| panic_text(&*payload))
 }
-fn nesting(parent_first: bool) -> (usize, usize, bool, bool) {
+/// What the close of one of two nested scopes shows.
+#[derive(Debug, PartialEq)]
+struct NestedClose {
+    /// The native requests of the scope that closed first destroyed at the
+    /// end.
+    destroyed_of_the_first_to_close: usize,
+    /// The native requests of the other scope destroyed at the end, with the
+    /// one created between the two closes.
+    destroyed_of_the_other: usize,
+    /// Whether a request of the scope that closed first reports an error
+    /// after that close.
+    first_to_close_refuses: bool,
+    /// Whether a request of the other scope still reads after that close.
+    other_reads: bool,
+}
+fn nesting(parent_first: bool) -> NestedClose {
     let parent = RequestScope::new();
     let parent_seen = Seen::default();
     let parent_request = request(&parent_seen);
@@ -347,12 +430,12 @@ fn nesting(parent_first: bool) -> (usize, usize, bool, bool) {
         let child_open = child_request.with(|_| ()).is_ok();
         drop(child);
         drop(later);
-        (
-            parent_seen.count(),
-            child_seen.count(),
-            parent_closed,
-            child_open,
-        )
+        NestedClose {
+            destroyed_of_the_first_to_close: parent_seen.count(),
+            destroyed_of_the_other: child_seen.count(),
+            first_to_close_refuses: parent_closed,
+            other_reads: child_open,
+        }
     } else {
         drop(child);
         let later = request(&parent_seen);
@@ -360,12 +443,12 @@ fn nesting(parent_first: bool) -> (usize, usize, bool, bool) {
         let parent_open = parent_request.with(|_| ()).is_ok();
         drop(parent);
         drop(later);
-        (
-            child_seen.count(),
-            parent_seen.count(),
-            child_closed,
-            parent_open,
-        )
+        NestedClose {
+            destroyed_of_the_first_to_close: child_seen.count(),
+            destroyed_of_the_other: parent_seen.count(),
+            first_to_close_refuses: child_closed,
+            other_reads: parent_open,
+        }
     }
 }
 fn recursive_read() -> Result<Result<String, AccessError>, AccessError> {
@@ -373,7 +456,19 @@ fn recursive_read() -> Result<Result<String, AccessError>, AccessError> {
     let request = request(&Seen::default());
     request.with(|_| request.with(|native| native.path().to_owned()))
 }
-fn close_in_callback() -> (String, usize, usize, Result<(), AccessError>) {
+/// What a callback of `with` that closes the scope of its request shows.
+#[derive(Debug, PartialEq)]
+struct ClosedInTheCallback {
+    /// The path that the callback reads after the close.
+    path: String,
+    /// The native requests destroyed before the callback returned.
+    destroyed_during_the_callback: usize,
+    /// The native requests destroyed after it returned.
+    destroyed_after_it: usize,
+    /// What an access to the request gives after the callback.
+    access_afterwards: Result<(), AccessError>,
+}
+fn close_in_callback() -> ClosedInTheCallback {
     let scope = RequestScope::new();
     let seen = Seen::default();
     let request = request(&seen);
@@ -383,9 +478,24 @@ fn close_in_callback() -> (String, usize, usize, Result<(), AccessError>) {
             (native.path().to_owned(), seen.count())
         })
         .unwrap();
-    (path, during, seen.count(), request.with(|_| ()))
+    ClosedInTheCallback {
+        path,
+        destroyed_during_the_callback: during,
+        destroyed_after_it: seen.count(),
+        access_afterwards: request.with(|_| ()),
+    }
 }
-fn callback_panic() -> (bool, String, usize) {
+/// What a request shows after a callback of `with` panicked.
+#[derive(Debug, PartialEq)]
+struct AfterACallbackPanic {
+    /// Whether the panic reached the caller of `with`.
+    panicked: bool,
+    /// The path that the request reads afterwards.
+    path: String,
+    /// The native requests destroyed once its handle dropped.
+    destroyed: usize,
+}
+fn callback_panic() -> AfterACallbackPanic {
     let _scope = RequestScope::new();
     let seen = Seen::default();
     let request = request(&seen);
@@ -395,7 +505,11 @@ fn callback_panic() -> (bool, String, usize) {
     .is_err();
     let path = request.with(|native| native.path().to_owned()).unwrap();
     drop(request);
-    (caught, path, seen.count())
+    AfterACallbackPanic {
+        panicked: caught,
+        path,
+        destroyed: seen.count(),
+    }
 }
 fn reentrant_destructor() -> (usize, String) {
     let _scope = RequestScope::new();
@@ -415,7 +529,17 @@ fn reentrant_destructor() -> (usize, String) {
         keeper.with(|native| native.path().to_owned()).unwrap(),
     )
 }
-fn destructor_panic(unwinding: bool) -> (bool, usize, bool) {
+/// What the close of a scope whose first native destructor panics shows.
+#[derive(Debug, PartialEq)]
+struct AfterADestructorPanic {
+    /// Whether a panic left the scope.
+    panicked: bool,
+    /// The native requests destroyed.
+    destroyed: usize,
+    /// Whether each handle of the scope reports it closed.
+    every_handle_closed: bool,
+}
+fn destructor_panic(unwinding: bool) -> AfterADestructorPanic {
     let seen = Seen::default();
     let mut handles = Vec::new();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -435,13 +559,13 @@ fn destructor_panic(unwinding: bool) -> (bool, usize, bool) {
         drop(scope);
     }))
     .is_err();
-    (
-        caught,
-        seen.count(),
-        handles
+    AfterADestructorPanic {
+        panicked: caught,
+        destroyed: seen.count(),
+        every_handle_closed: handles
             .iter()
             .all(|request| request.with(|_| ()) == Err(AccessError::Closed)),
-    )
+    }
 }
 /// A native value whose destructor reads the path of another request and
 /// records what it read.
@@ -664,7 +788,15 @@ fn scoped(seen: &Seen) -> Option<Request> {
 /// or `None` when no scope was open there. When the drop comes against a
 /// `Pending` of the root future is not part of the case:
 /// runtime_retirement_while_the_root_future_waits holds it.
-fn runtime_retirement(entry: Entry) -> Result<Option<(usize, bool)>, String> {
+/// The native requests destroyed under a runtime.
+#[derive(Debug, PartialEq)]
+struct Destructions {
+    /// How many were destroyed.
+    destroyed: usize,
+    /// Whether each on the thread of the runtime.
+    on_origin: bool,
+}
+fn runtime_retirement(entry: Entry) -> Result<Option<Destructions>, String> {
     runtime(
         "the runtime returns after its root future reads a drop on another thread",
         entry,
@@ -680,7 +812,10 @@ fn runtime_retirement(entry: Entry) -> Result<Option<(usize, bool)>, String> {
             ready.await.unwrap();
             yield_once().await;
             foreign.join().unwrap();
-            Some((seen.count(), seen.all_on(origin)))
+            Some(Destructions {
+                destroyed: seen.count(),
+                on_origin: seen.all_on(origin),
+            })
         },
         resumed,
     )
@@ -700,9 +835,18 @@ impl Drop for PanicsWhenDropped {
 /// native request was destroyed once, on the thread of the runtime, and
 /// whether the runtime returned. When the drop comes against a `Pending` of
 /// the root future is not part of the case, as in [`runtime_retirement`].
-fn runtime_retirement_of_a_panicking_destructor(
-    entry: Entry,
-) -> Result<(usize, bool, bool), String> {
+/// What the retirement of a native request whose destructor panics shows
+/// under a runtime.
+#[derive(Debug, PartialEq)]
+struct RetiredWithAPanic {
+    /// The native requests destroyed.
+    destroyed: usize,
+    /// Whether each on the thread of the runtime.
+    on_origin: bool,
+    /// Whether the runtime returned.
+    runtime_returned: bool,
+}
+fn runtime_retirement_of_a_panicking_destructor(entry: Entry) -> Result<RetiredWithAPanic, String> {
     let seen = Seen::default();
     let observed = seen.clone();
     runtime(
@@ -726,16 +870,24 @@ fn runtime_retirement_of_a_panicking_destructor(
             yield_once().await;
             foreign.join().unwrap();
         },
-        move |ran| {
-            (
-                seen.count(),
-                seen.all_on(thread::current().id()),
-                ran.is_ok(),
-            )
+        move |ran| RetiredWithAPanic {
+            destroyed: seen.count(),
+            on_origin: seen.all_on(thread::current().id()),
+            runtime_returned: ran.is_ok(),
         },
     )
 }
-fn runtime_close(entry: Entry, panic: bool) -> Result<(bool, usize, bool), String> {
+/// What the end of a runtime shows of the request of its root future.
+#[derive(Debug, PartialEq)]
+struct RuntimeEnd {
+    /// Whether the runtime unwound.
+    unwound: bool,
+    /// The native requests destroyed.
+    destroyed: usize,
+    /// Whether the handle that the root future kept reports its scope closed.
+    handle_closed: bool,
+}
+fn runtime_close(entry: Entry, panic: bool) -> Result<RuntimeEnd, String> {
     let seen = Seen::default();
     let observed = seen.clone();
     let retained = Arc::new(Mutex::new(None));
@@ -758,12 +910,27 @@ fn runtime_close(entry: Entry, panic: bool) -> Result<(bool, usize, bool), Strin
                 .unwrap()
                 .take()
                 .is_some_and(|retained| retained.with(|_| ()) == Err(AccessError::Closed));
-            (ran.is_err(), seen.count(), closed)
+            RuntimeEnd {
+                unwound: ran.is_err(),
+                destroyed: seen.count(),
+                handle_closed: closed,
+            }
         },
     )
 }
 
-fn worker_scope(entry: Entry) -> Result<Option<(usize, bool, bool)>, String> {
+/// What a request registered on a worker of a runtime shows.
+#[derive(Debug, PartialEq)]
+struct OnAWorker {
+    /// The native requests destroyed once the worker stopped.
+    destroyed: usize,
+    /// Whether each on the thread of the worker.
+    on_the_worker: bool,
+    /// Whether the thread of the worker is another than that of the root
+    /// future.
+    worker_is_another_thread: bool,
+}
+fn worker_scope(entry: Entry) -> Result<Option<OnAWorker>, String> {
     runtime(
         "the runtime returns after its root future reads the request of a worker",
         entry,
@@ -795,7 +962,11 @@ fn worker_scope(entry: Entry) -> Result<Option<(usize, bool, bool)>, String> {
             .unwrap();
             arbiter.join().unwrap();
             let (request, origin) = request?;
-            let result = (seen.count(), seen.all_on(origin), origin != parent);
+            let result = OnAWorker {
+                destroyed: seen.count(),
+                on_the_worker: seen.all_on(origin),
+                worker_is_another_thread: origin != parent,
+            };
             drop(request);
             Some(result)
         },
@@ -820,7 +991,7 @@ impl Future for PendingToken {
         Pin::new(&mut self.external).poll(cx).map(|_| ())
     }
 }
-fn pending_shutdown(entry: Entry) -> Result<Option<(usize, bool)>, String> {
+fn pending_shutdown(entry: Entry) -> Result<Option<Destructions>, String> {
     let seen = Seen::default();
     let observed = seen.clone();
     let (external, receiver) = futures::channel::oneshot::channel();
@@ -841,7 +1012,10 @@ fn pending_shutdown(entry: Entry) -> Result<Option<(usize, bool)>, String> {
         move |ran| {
             resumed(ran)?;
             drop(external);
-            Some((seen.count(), seen.all_on(thread::current().id())))
+            Some(Destructions {
+                destroyed: seen.count(),
+                on_origin: seen.all_on(thread::current().id()),
+            })
         },
     )
 }
@@ -861,10 +1035,18 @@ impl futures::task::ArcWake for WakeCount {
         arc.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
-/// What [`ControlledRunner`] observed: the destructions before the last poll
-/// of the root future, the wakes of the root before it, the destructions
-/// after it and whether each was on the thread of the runner.
-type Woken = (usize, usize, usize, bool);
+/// What [`ControlledRunner`] observed.
+#[derive(Debug, PartialEq)]
+struct Woken {
+    /// The destructions before the last poll of the root future.
+    destroyed_before_the_last_poll: usize,
+    /// The wakes of the root before it.
+    wakes_before_the_last_poll: usize,
+    /// The destructions after it.
+    destroyed_after_the_last_poll: usize,
+    /// Whether each was on the thread of the runner.
+    on_origin: bool,
+}
 struct WakeFixture {
     request: Mutex<Option<Request>>,
     seen: Seen,
@@ -918,12 +1100,12 @@ impl ControlledRunner {
         if future.as_mut().poll(&mut cx).is_pending() {
             return Err("the root future returns Ready".to_owned());
         }
-        Ok((
-            before,
-            wakes,
-            self.fixture.seen.count(),
-            self.fixture.seen.all_on(origin),
-        ))
+        Ok(Woken {
+            destroyed_before_the_last_poll: before,
+            wakes_before_the_last_poll: wakes,
+            destroyed_after_the_last_poll: self.fixture.seen.count(),
+            on_origin: self.fixture.seen.all_on(origin),
+        })
     }
 }
 impl ntex::rt::Runner for ControlledRunner {
@@ -1354,31 +1536,31 @@ lets_expect! {
     }
     expect(clone_ownership(foreign)) as token_ownership {
         let foreign = false;
-        to releases_after_last_clone { equal((0, "/managed".to_owned(), 1, true)) }
-        when clone_is_made_on_foreign_thread { let foreign = true; to preserves_origin_access { equal((0, "/managed".to_owned(), 1, true)) } }
+        to releases_after_last_clone { equal(LastHolder { destroyed_before_its_drop: 0, path: "/managed".to_owned(), destroyed_after_its_drop: 1, on_origin: true }) }
+        when clone_is_made_on_foreign_thread { let foreign = true; to preserves_origin_access { equal(LastHolder { destroyed_before_its_drop: 0, path: "/managed".to_owned(), destroyed_after_its_drop: 1, on_origin: true }) } }
     }
     expect(retirement(mode)) as request_retirement {
         let mode = Retirement::Origin;
-        to releases_on_origin { equal((1, 0, 1, true)) }
+        to releases_on_origin { equal(Retired { destroyed_before_the_last_step: 1, collected: 0, destroyed: 1, on_origin: true }) }
         when final_drop_is_foreign {
             let mode = Retirement::Foreign;
-            to releases_after_explicit_collection { equal((0, 1, 1, true)) }
-            when the_scope_closes_without_a_collection { let mode = Retirement::ForeignThenClosed; to releases_when_the_scope_closes { equal((0, 0, 1, true)) } }
-            when several_requests_retire { let mode = Retirement::SeveralForeign; to counts_each_collected_request { equal((0, 3, 3, true)) } }
-            when another_request_is_still_held { let mode = Retirement::ForeignBesideAHeld; to collects_only_the_retired_request { equal((0, 1, 1, true)) } }
+            to releases_after_explicit_collection { equal(Retired { destroyed_before_the_last_step: 0, collected: 1, destroyed: 1, on_origin: true }) }
+            when the_scope_closes_without_a_collection { let mode = Retirement::ForeignThenClosed; to releases_when_the_scope_closes { equal(Retired { destroyed_before_the_last_step: 0, collected: 0, destroyed: 1, on_origin: true }) } }
+            when several_requests_retire { let mode = Retirement::SeveralForeign; to counts_each_collected_request { equal(Retired { destroyed_before_the_last_step: 0, collected: 3, destroyed: 3, on_origin: true }) } }
+            when another_request_is_still_held { let mode = Retirement::ForeignBesideAHeld; to collects_only_the_retired_request { equal(Retired { destroyed_before_the_last_step: 0, collected: 1, destroyed: 1, on_origin: true }) } }
         }
         when scope_closes_first {
             let mode = Retirement::Closed;
-            to releases_before_foreign_drop { equal((1, 0, 1, true)) }
-            when final_drop_is_on_origin { let mode = Retirement::ClosedThenOrigin; to releases_before_the_drop { equal((1, 0, 1, true)) } }
+            to releases_before_foreign_drop { equal(Retired { destroyed_before_the_last_step: 1, collected: 0, destroyed: 1, on_origin: true }) }
+            when final_drop_is_on_origin { let mode = Retirement::ClosedThenOrigin; to releases_before_the_drop { equal(Retired { destroyed_before_the_last_step: 1, collected: 0, destroyed: 1, on_origin: true }) } }
         }
-        when requests_complete_repeatedly { let mode = Retirement::Repeated; to retains_no_completed_graphs { equal((64, 0, 64, true)) } }
+        when requests_complete_repeatedly { let mode = Retirement::Repeated; to retains_no_completed_graphs { equal(Retired { destroyed_before_the_last_step: 64, collected: 0, destroyed: 64, on_origin: true }) } }
     }
     expect(transfer(mode)) as native_transfer {
         let mode = Transfer::Fallible;
-        to transfers_with_try_into_inner { equal((0, "/managed".to_owned(), 1, true)) }
-        when convenience_method_is_used { let mode = Transfer::Convenience; to transfers_with_into_inner { equal((0, "/managed".to_owned(), 1, true)) } }
-        when callback_clones_native { let mode = Transfer::Callback; to preserves_external_native_owner { equal((0, "/managed".to_owned(), 1, true)) } }
+        to transfers_with_try_into_inner { equal(LastHolder { destroyed_before_its_drop: 0, path: "/managed".to_owned(), destroyed_after_its_drop: 1, on_origin: true }) }
+        when convenience_method_is_used { let mode = Transfer::Convenience; to transfers_with_into_inner { equal(LastHolder { destroyed_before_its_drop: 0, path: "/managed".to_owned(), destroyed_after_its_drop: 1, on_origin: true }) } }
+        when callback_clones_native { let mode = Transfer::Callback; to preserves_external_native_owner { equal(LastHolder { destroyed_before_its_drop: 0, path: "/managed".to_owned(), destroyed_after_its_drop: 1, on_origin: true }) } }
     }
     expect(transfer_beside_another_clone()) as native_transfer_beside_another_clone {
         to returns_the_native_request { have(transferred) equal(Ok("/managed".to_owned())) }
@@ -1403,12 +1585,12 @@ lets_expect! {
     }
     expect(nesting(parent_first)) as nested_scopes {
         let parent_first = false;
-        to restores_parent_after_inner_close { equal((1, 2, true, true)) }
-        when parent_closes_first { let parent_first = true; to preserves_child_current_scope { equal((1, 2, true, true)) } }
+        to restores_parent_after_inner_close { equal(NestedClose { destroyed_of_the_first_to_close: 1, destroyed_of_the_other: 2, first_to_close_refuses: true, other_reads: true }) }
+        when parent_closes_first { let parent_first = true; to preserves_child_current_scope { equal(NestedClose { destroyed_of_the_first_to_close: 1, destroyed_of_the_other: 2, first_to_close_refuses: true, other_reads: true }) } }
     }
     expect(recursive_read()) as callback_scope { to allows_reentrant_access { equal(Ok(Ok("/managed".to_owned()))) } }
-    expect(close_in_callback()) as callback_closes_scope { to pins_native_until_callback_returns { equal(("/managed".to_owned(), 0, 1, Err(AccessError::Closed))) } }
-    expect(callback_panic()) as callback_panics { to preserves_registry { equal((true, "/managed".to_owned(), 1)) } }
+    expect(close_in_callback()) as callback_closes_scope { to pins_native_until_callback_returns { equal(ClosedInTheCallback { path: "/managed".to_owned(), destroyed_during_the_callback: 0, destroyed_after_it: 1, access_afterwards: Err(AccessError::Closed) }) } }
+    expect(callback_panic()) as callback_panics { to preserves_registry { equal(AfterACallbackPanic { panicked: true, path: "/managed".to_owned(), destroyed: 1 }) } }
     expect(reentrant_destructor()) as destructor_scope { to permits_reentrant_native_drop { equal((1, "/managed".to_owned())) } }
     expect(reading_destructor(cleanup)) as reading_destructor_outside_a_handle_drop {
         let cleanup = ScopeCleanup::Collection;
@@ -1424,8 +1606,8 @@ lets_expect! {
     }
     expect(destructor_panic(unwinding)) as destructor_panic {
         let unwinding = false;
-        to closes_all_entries_before_resuming { equal((true, 2, true)) }
-        when scope_unwinds { let unwinding = true; to avoids_a_second_panic { equal((true, 2, true)) } }
+        to closes_all_entries_before_resuming { equal(AfterADestructorPanic { panicked: true, destroyed: 2, every_handle_closed: true }) }
+        when scope_unwinds { let unwinding = true; to avoids_a_second_panic { equal(AfterADestructorPanic { panicked: true, destroyed: 2, every_handle_closed: true }) } }
     }
     expect(panicking_destructor(cleanup)) as panicking_destructor_outside_a_close {
         let cleanup = PanicCleanup::Collection;
@@ -1474,7 +1656,7 @@ lets_expect! {
             // A scope opened after it was the current scope before the close and stays it: nested_scopes.
         }
     }
-    expect(both(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal(Ok([Some((1, true)), Some((1, true))])) } }
+    expect(both(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal(Ok([Some(Destructions { destroyed: 1, on_origin: true }), Some(Destructions { destroyed: 1, on_origin: true })])) } }
     expect(retirement_while_the_root_waits(retirement)) as runtime_retirement_while_the_root_future_waits {
         let retirement = RootRetirement::OfOneRequest;
         to destroys_the_request_on_its_origin_without_another_wake { equal(Ok((1, true))) }
@@ -1485,19 +1667,19 @@ lets_expect! {
         // The forms of starting the System: runtime_retirement.
     }
     expect(both(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {
-        to keeps_the_panic_out_of_the_runtime { equal(Ok([(1, true, true), (1, true, true)])) }
+        to keeps_the_panic_out_of_the_runtime { equal(Ok([RetiredWithAPanic { destroyed: 1, on_origin: true, runtime_returned: true }, RetiredWithAPanic { destroyed: 1, on_origin: true, runtime_returned: true }])) }
     }
     expect(both(|entry| runtime_close(entry, panic))) as runtime_close {
         let panic = false;
-        to closes_native_before_return { equal(Ok([(false, 1, true), (false, 1, true)])) }
-        when root_panics { let panic = true; to closes_native_during_unwind { equal(Ok([(true, 1, true), (true, 1, true)])) } }
+        to closes_native_before_return { equal(Ok([RuntimeEnd { unwound: false, destroyed: 1, handle_closed: true }, RuntimeEnd { unwound: false, destroyed: 1, handle_closed: true }])) }
+        when root_panics { let panic = true; to closes_native_during_unwind { equal(Ok([RuntimeEnd { unwound: true, destroyed: 1, handle_closed: true }, RuntimeEnd { unwound: true, destroyed: 1, handle_closed: true }])) } }
     }
-    expect(both(worker_scope)) as worker_scope { to installs_scope_on_worker { equal(Ok([Some((1, true, true)), Some((1, true, true))])) } }
-    expect(both(pending_shutdown)) as pending_shutdown { to closes_native_without_task_drop { equal(Ok([Some((1, true)), Some((1, true))])) } }
+    expect(both(worker_scope)) as worker_scope { to installs_scope_on_worker { equal(Ok([Some(OnAWorker { destroyed: 1, on_the_worker: true, worker_is_another_thread: true }), Some(OnAWorker { destroyed: 1, on_the_worker: true, worker_is_another_thread: true })])) } }
+    expect(both(pending_shutdown)) as pending_shutdown { to closes_native_without_task_drop { equal(Ok([Some(Destructions { destroyed: 1, on_origin: true }), Some(Destructions { destroyed: 1, on_origin: true })])) } }
     expect(wakeup(window)) as retirement_wakeup {
         let window = DropWindow::AfterPending;
-        to wakes_the_root_after_pending { equal(Ok((0, 1, 1, true))) }
-        when drop_occurs_during_inner_poll { let window = DropWindow::DuringInnerPoll; to wakes_the_next_collection { equal(Ok((0, 1, 1, true))) } }
+        to wakes_the_root_after_pending { equal(Ok(Woken { destroyed_before_the_last_poll: 0, wakes_before_the_last_poll: 1, destroyed_after_the_last_poll: 1, on_origin: true })) }
+        when drop_occurs_during_inner_poll { let window = DropWindow::DuringInnerPoll; to wakes_the_next_collection { equal(Ok(Woken { destroyed_before_the_last_poll: 0, wakes_before_the_last_poll: 1, destroyed_after_the_last_poll: 1, on_origin: true })) } }
         // A drop during the collection that the root makes: runtime_retirement_while_the_root_future_waits.
     }
     expect(root_waker_past_the_close(end, root)) as a_handle_held_past_the_close_of_the_scope_of_a_runtime {
@@ -1552,14 +1734,20 @@ mod fallible_runner {
             }
         }
     }
-    fn completion(
-        fails: bool,
-    ) -> (
-        Result<(), &'static str>,
-        usize,
-        bool,
-        Result<(), AccessError>,
-    ) {
+    /// What a run of `RequestRuntime` over a runner that returns a result
+    /// shows.
+    #[derive(Debug, PartialEq)]
+    struct Completion {
+        /// What the runtime returned, with the payload of an error as text.
+        runner: Result<(), &'static str>,
+        /// The native requests destroyed.
+        destroyed: usize,
+        /// Whether each on the thread of the run.
+        on_origin: bool,
+        /// What an access to the request of the run gives afterwards.
+        access_afterwards: Result<(), AccessError>,
+    }
+    fn completion(fails: bool) -> Completion {
         let retained = Arc::new(Mutex::new(None));
         let inside = retained.clone();
         let seen = Seen::default();
@@ -1578,20 +1766,20 @@ mod fallible_runner {
                 .expect("original runner payload type")
         });
         let request = retained.lock().unwrap().take().unwrap();
-        (
-            result,
-            seen.count(),
-            seen.all_on(origin),
-            request.with(|_| ()),
-        )
+        Completion {
+            runner: result,
+            destroyed: seen.count(),
+            on_origin: seen.all_on(origin),
+            access_afterwards: request.with(|_| ()),
+        }
     }
     lets_expect! {
         expect(completion(fails)) as runner_result {
             let fails = false;
-            to closes_scope_before_returning_success { equal((Ok(()), 1, true, Err(AccessError::Closed))) }
+            to closes_scope_before_returning_success { equal(Completion { runner: Ok(()), destroyed: 1, on_origin: true, access_afterwards: Err(AccessError::Closed) }) }
             when inner_runner_returns_error {
                 let fails = true;
-                to closes_scope_and_preserves_the_error { equal((Err("controlled runner error"), 1, true, Err(AccessError::Closed))) }
+                to closes_scope_and_preserves_the_error { equal(Completion { runner: Err("controlled runner error"), destroyed: 1, on_origin: true, access_afterwards: Err(AccessError::Closed) }) }
             }
         }
     }

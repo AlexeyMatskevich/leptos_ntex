@@ -628,10 +628,19 @@ mod lookup_error {
         /// At the path of the site root.
         AtTheSiteRoot,
     }
-    /// The status of the answer to the static route of a page whose view
-    /// sets the status 404, whether its body is the view, and the renders
-    /// of the view, where a regular file is where `file` says.
-    fn observe(file: Below) -> (StatusCode, bool, usize) {
+    /// The answer to the static route of the page of [`observe`].
+    #[derive(Debug, PartialEq)]
+    struct Answer {
+        /// The status of the answer.
+        status: StatusCode,
+        /// Whether its body is the view.
+        body_is_the_view: bool,
+        /// The renders of the view.
+        renders: usize,
+    }
+    /// The [`Answer`] to the static route of a page whose view sets the
+    /// status 404, where a regular file is where `file` says.
+    fn observe(file: Below) -> Answer {
         crate::support::runtime::run(move || async move {
             let root = Root::new(true);
             let storage = root.0.join("not-a-directory");
@@ -670,20 +679,20 @@ mod lookup_error {
                 test::call_service(&app, test::TestRequest::with_uri(page).to_request()).await;
             let status = response.status();
             let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-            (
+            Answer {
                 status,
-                body.contains("inline-error-with-denied-storage"),
-                observed.load(Ordering::SeqCst),
-            )
+                body_is_the_view: body.contains("inline-error-with-denied-storage"),
+                renders: observed.load(Ordering::SeqCst),
+            }
         })
     }
     lets_expect! {
         expect(observe(file)) as static_key_lookup_error {
             let file = Below::TheSiteRoot;
-            to preserves_inline_error_rendering { equal((StatusCode::NOT_FOUND, true, 1)) }
+            to preserves_inline_error_rendering { equal(Answer { status: StatusCode::NOT_FOUND, body_is_the_view: true, renders: 1 }) }
             when the_site_root_is_a_regular_file {
                 let file = Below::AtTheSiteRoot;
-                to answers_500_without_a_render { equal((StatusCode::INTERNAL_SERVER_ERROR, false, 0)) }
+                to answers_500_without_a_render { equal(Answer { status: StatusCode::INTERNAL_SERVER_ERROR, body_is_the_view: false, renders: 0 }) }
             }
         }
     }

@@ -170,8 +170,20 @@ fn a_run_in_which(caught: CaughtPanics, declared: usize) -> Ended<u8> {
     })
 }
 
-fn two_runs() -> (u8, u8) {
-    (run(|| async { 1 }), run(|| async { 2 }))
+/// What each of two runs in one leaf returned.
+#[derive(Debug, PartialEq)]
+struct TwoRuns {
+    /// The value of the first run.
+    first: u8,
+    /// The value of the second run.
+    second: u8,
+}
+
+fn two_runs() -> TwoRuns {
+    TwoRuns {
+        first: run(|| async { 1 }),
+        second: run(|| async { 2 }),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1157,10 +1169,18 @@ fn killed(ends: Ends, kill_takes: u64) -> AwaitedStandIn {
 /// The limit of each wait of [`the_sent_lines_of`].
 const LINES_LIMIT: Duration = Duration::from_secs(10);
 
-/// The sent lines of a child that plays `case` in [`process_role`], as
-/// `support::process::fresh_to_its_end` gives them, and as the reads of a
-/// holder of that child, one line each until the first error, give them.
-fn the_sent_lines_of(case: &str) -> Ended<(Vec<String>, Vec<String>)> {
+/// The sent lines of a child.
+#[derive(Debug, PartialEq)]
+struct SentLines {
+    /// As `support::process::fresh_to_its_end` gives them.
+    at_its_end: Vec<String>,
+    /// As the reads of a holder of the child, one line each until the first
+    /// error, give them.
+    one_at_a_time: Vec<String>,
+}
+
+/// The [`SentLines`] of a child that plays `case` in [`process_role`].
+fn the_sent_lines_of(case: &str) -> Ended<SentLines> {
     ended(|| {
         let ending = process::fresh_to_its_end_within(
             LINES_LIMIT,
@@ -1170,7 +1190,10 @@ fn the_sent_lines_of(case: &str) -> Ended<(Vec<String>, Vec<String>)> {
         );
         let mut holder = process::held_within(LINES_LIMIT, "process_role", case);
         let one_at_a_time = std::iter::from_fn(|| holder.received("a line").ok()).collect();
-        (ending.sent, one_at_a_time)
+        SentLines {
+            at_its_end: ending.sent,
+            one_at_a_time,
+        }
     })
 }
 
@@ -1704,7 +1727,7 @@ lets_expect! {
     }
 
     expect(two_runs()) as two_runs_in_one_leaf {
-        to both_complete { equal((1, 2)) }
+        to both_complete { equal(TwoRuns { first: 1, second: 2 }) }
     }
 
     expect(registering_a_request(runtime)) as a_request_registered_in_a_run {
@@ -2500,29 +2523,29 @@ lets_expect! {
 
     expect(the_sent_lines_of(&format!("{}{}", WRITES, stdout))) as the_sent_lines_of_a_stdout {
         let stdout = "\nSENT a\n";
-        to are_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()]))) }
+        to are_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned(SentLines { at_its_end: vec!["a".to_owned()], one_at_a_time: vec!["a".to_owned()] })) }
         when a_carriage_return_ends_a_line {
             let stdout = "\nSENT a\r\n";
             to keep_it_in_the_line_for_both {
-                equal(Ended::Returned((vec!["a\r".to_owned()], vec!["a\r".to_owned()])))
+                equal(Ended::Returned(SentLines { at_its_end: vec!["a\r".to_owned()], one_at_a_time: vec!["a\r".to_owned()] }))
             }
         }
         when a_carriage_return_is_inside_a_line {
             let stdout = "\nSENT a\rb\n";
             to keep_it_in_the_line_for_both {
-                equal(Ended::Returned((vec!["a\rb".to_owned()], vec!["a\rb".to_owned()])))
+                equal(Ended::Returned(SentLines { at_its_end: vec!["a\rb".to_owned()], one_at_a_time: vec!["a\rb".to_owned()] }))
             }
         }
         when the_last_line_has_no_line_break {
             let stdout = "\nSENT a\nSENT b";
             to take_no_line_from_its_bytes_for_both {
-                equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()])))
+                equal(Ended::Returned(SentLines { at_its_end: vec!["a".to_owned()], one_at_a_time: vec!["a".to_owned()] }))
             }
         }
     }
 
     expect(the_sent_lines_of(WRITES_PAST_A_PIPE)) as a_line_sent_after_more_lines_than_a_pipe_holds {
-        to is_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned((vec!["a".to_owned()], vec!["a".to_owned()]))) }
+        to is_the_same_for_an_ending_and_for_reads_of_one_line { equal(Ended::Returned(SentLines { at_its_end: vec!["a".to_owned()], one_at_a_time: vec!["a".to_owned()] })) }
     }
 
     expect(an_answer(None, &format!("{}{}", WRITES, stdout))) as the_observation_in_the_stdout_of_a_child_that_exited_with_status_0 {
@@ -3592,9 +3615,20 @@ fn delivered(call: Call) -> Ended<Delivered> {
     })
 }
 
+/// A snapshot of a response in process, as text.
+#[derive(Debug, PartialEq)]
+struct SnapshotInProcess {
+    /// The status of the response.
+    status: u16,
+    /// Its header lines, each a name and its value.
+    header_lines: Vec<(String, String)>,
+    /// Its body.
+    body: String,
+}
+
 /// The snapshot of a response in process whose header lines were added in
 /// the order `x-b: 1`, `x-a: 2`, `x-a: 3`.
-fn snapshot_in_process() -> (u16, Vec<(String, String)>, String) {
+fn snapshot_in_process() -> SnapshotInProcess {
     run(|| async {
         let service =
             ntex::web::test::init_service(App::new().default_service(ntex::web::to(async || {
@@ -3606,11 +3640,11 @@ fn snapshot_in_process() -> (u16, Vec<(String, String)>, String) {
             })))
             .await;
         let snapshot = http::call(&service, Call::post("/")).await;
-        (
-            snapshot.head.status,
-            lines_of(snapshot.head.headers),
-            String::from_utf8(snapshot.body).unwrap(),
-        )
+        SnapshotInProcess {
+            status: snapshot.head.status,
+            header_lines: lines_of(snapshot.head.headers),
+            body: String::from_utf8(snapshot.body).unwrap(),
+        }
     })
 }
 
@@ -4628,15 +4662,15 @@ lets_expect! {
 
     expect(snapshot_in_process()) as the_snapshot_of_a_response_in_process {
         to has_its_status_its_header_lines_by_name_and_its_body {
-            equal((
-                201,
-                vec![
+            equal(SnapshotInProcess {
+                status: 201,
+                header_lines: vec![
                     ("x-a".to_owned(), "2".to_owned()),
                     ("x-a".to_owned(), "3".to_owned()),
                     ("x-b".to_owned(), "1".to_owned()),
                 ],
-                "made".to_owned(),
-            ))
+                body: "made".to_owned(),
+            })
         }
     }
 
@@ -5080,7 +5114,7 @@ struct AClientFrame {
     length_bytes: Vec<u8>,
     /// What the parser of ntex reads from the bytes as a server: the FIN
     /// bit, the opcode and the payload, or why it reads no frame from them.
-    read_by_a_server: Result<(bool, OpCode, Vec<u8>), String>,
+    read_by_a_server: Result<Frame, String>,
     /// The bytes that the parser left.
     left: usize,
 }
@@ -5091,11 +5125,11 @@ fn a_client_frame_of(length: usize) -> AClientFrame {
     let length_bytes = bytes[1..bytes.len() - payload.len() - 4].to_vec();
     let mut buffer = BytesMut::copy_from_slice(&bytes);
     let read_by_a_server = match Parser::parse(&mut buffer, true, usize::MAX) {
-        Ok(Some((fin, opcode, read))) => Ok((
+        Ok(Some((fin, opcode, read))) => Ok(Frame {
             fin,
             opcode,
-            read.map(|read| read.to_vec()).unwrap_or_default(),
-        )),
+            payload: read.map(|read| read.to_vec()).unwrap_or_default(),
+        }),
         Ok(None) => Err("the bytes end before the frame does".to_owned()),
         Err(error) => Err(error.to_string()),
     };
@@ -5310,14 +5344,14 @@ lets_expect! {
         let length = 0;
         to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0x80]) }
         to is_read_whole_by_a_server {
-            have(read_by_a_server) equal(Ok((true, OpCode::Binary, vec![]))),
+            have(read_by_a_server) equal(Ok(Frame { fin: true, opcode: OpCode::Binary, payload: vec![] })),
             have(left) equal(0)
         }
         when it_has_125_bytes {
             let length = 125;
             to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0xfd]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(125)))),
+                have(read_by_a_server) equal(Ok(Frame { fin: true, opcode: OpCode::Binary, payload: pattern(125) })),
                 have(left) equal(0)
             }
         }
@@ -5325,7 +5359,7 @@ lets_expect! {
             let length = 126;
             to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0x00, 0x7e]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(126)))),
+                have(read_by_a_server) equal(Ok(Frame { fin: true, opcode: OpCode::Binary, payload: pattern(126) })),
                 have(left) equal(0)
             }
         }
@@ -5333,7 +5367,7 @@ lets_expect! {
             let length = 65535;
             to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0xff, 0xff]) }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(65535)))),
+                have(read_by_a_server) equal(Ok(Frame { fin: true, opcode: OpCode::Binary, payload: pattern(65535) })),
                 have(left) equal(0)
             }
         }
@@ -5343,7 +5377,7 @@ lets_expect! {
                 have(length_bytes) equal(vec![0xff, 0, 0, 0, 0, 0, 1, 0, 0])
             }
             to is_read_whole_by_a_server {
-                have(read_by_a_server) equal(Ok((true, OpCode::Binary, pattern(65536)))),
+                have(read_by_a_server) equal(Ok(Frame { fin: true, opcode: OpCode::Binary, payload: pattern(65536) })),
                 have(left) equal(0)
             }
         }
