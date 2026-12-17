@@ -782,12 +782,6 @@ async fn under_ntex_main<T: 'static>(future: impl Future<Output = T> + 'static) 
 fn scoped(seen: &Seen) -> Option<Request> {
     Request::try_new(&native(seen)).ok()
 }
-/// Drops on another thread the last handle of a request while the root
-/// future of a runtime runs; how many native requests were destroyed before
-/// the root future returned and whether each on the thread of the runtime,
-/// or `None` when no scope was open there. When the drop comes against a
-/// `Pending` of the root future is not part of the case:
-/// runtime_retirement_while_the_root_future_waits holds it.
 /// The native requests destroyed under a runtime.
 #[derive(Debug, PartialEq)]
 struct Destructions {
@@ -796,6 +790,12 @@ struct Destructions {
     /// Whether each on the thread of the runtime.
     on_origin: bool,
 }
+/// Drops on another thread the last handle of a request while the root
+/// future of a runtime runs; how many native requests were destroyed before
+/// the root future returned and whether each on the thread of the runtime,
+/// or `None` when no scope was open there. When the drop comes against a
+/// `Pending` of the root future is not part of the case:
+/// runtime_retirement_while_the_root_future_waits holds it.
 fn runtime_retirement(entry: Entry) -> Result<Option<Destructions>, String> {
     runtime(
         "the runtime returns after its root future reads a drop on another thread",
@@ -830,11 +830,6 @@ impl Drop for PanicsWhenDropped {
         std::panic::resume_unwind(Box::new("controlled native destructor panic"));
     }
 }
-/// Drops on another thread the last handle of a request whose native
-/// destructor panics, while the root future of a runtime runs; whether the
-/// native request was destroyed once, on the thread of the runtime, and
-/// whether the runtime returned. When the drop comes against a `Pending` of
-/// the root future is not part of the case, as in [`runtime_retirement`].
 /// What the retirement of a native request whose destructor panics shows
 /// under a runtime.
 #[derive(Debug, PartialEq)]
@@ -846,6 +841,11 @@ struct RetiredWithAPanic {
     /// Whether the runtime returned.
     runtime_returned: bool,
 }
+/// Drops on another thread the last handle of a request whose native
+/// destructor panics, while the root future of a runtime runs; whether the
+/// native request was destroyed once, on the thread of the runtime, and
+/// whether the runtime returned. When the drop comes against a `Pending` of
+/// the root future is not part of the case, as in [`runtime_retirement`].
 fn runtime_retirement_of_a_panicking_destructor(entry: Entry) -> Result<RetiredWithAPanic, String> {
     let seen = Seen::default();
     let observed = seen.clone();
