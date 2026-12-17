@@ -1285,21 +1285,38 @@ enum Reading {
 /// The responses on each mount of [`Mount::ALL`] to a call of the function
 /// that reads its body as `reading`, whose body has `length` bytes in the
 /// chunks of `pieces`, with the `Content-Length` field lines `declared`,
-/// under the payload limit `limit`.
+/// under the payload limit `limit`. The form of [`Reading::Text`] is
+/// `name=` and `name` when `name` is given, and a run of `A` otherwise.
 ///
 /// # Panics
 ///
 /// For [`Reading::Bytes`], when `length` is not the length of
-/// [`ALICE_IN_CBOR`] or `declared` is not empty.
+/// [`ALICE_IN_CBOR`] or `declared` is not empty; when `name` is given and
+/// `reading` is not [`Reading::Text`] or the form is not `length` bytes long.
 async fn payload_answers(
     reading: Reading,
+    name: Option<&'static str>,
     length: usize,
     limit: usize,
     pieces: &'static [usize],
     declared: Vec<&'static str>,
 ) -> Vec<(Mount, Snapshot)> {
+    assert!(
+        name.is_none() || matches!(reading, Reading::Text),
+        "only the form of a function that reads text names someone"
+    );
     let spec = match reading {
-        Reading::Text => payload_spec(false, length, limit, pieces),
+        Reading::Text => match name {
+            None => payload_spec(false, length, limit, pieces),
+            Some(name) => {
+                let body = format!("name={name}");
+                assert_eq!(body.len(), length, "the form {body} is `length` bytes long");
+                RequestSpec {
+                    body,
+                    ..payload_spec(false, length, limit, pieces)
+                }
+            }
+        },
         Reading::Stream => payload_spec(true, length, limit, pieces),
         Reading::StreamWhoseFailureItIgnores => RequestSpec {
             uri: CountReadBytes::PATH.into(),
@@ -2573,10 +2590,11 @@ lets_expect! {
             }
         }
     }
-    // The body of a call by its length against the payload limit, by the way
-    // that the function reads it.
-    expect(support::runtime::run(move || payload_answers(reading, length, limit, pieces, declared))) as a_payload_against_the_limit {
+    // The body of a call by its length, and by the length that it declares,
+    // against the payload limit, by the way that the function reads it.
+    expect(support::runtime::run(move || payload_answers(reading, name, length, limit, pieces, declared))) as a_payload_against_the_limit {
         let reading = Reading::Text;
+        let name: Option<&'static str> = None;
         let length = 8usize;
         let limit = 32usize;
         let pieces: &'static [usize] = &[];
@@ -2604,9 +2622,16 @@ lets_expect! {
             let length = 105usize;
             to report_configured_limit { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
-        when declared_size_exceeds_limit {
-            let declared = vec!["999999"];
-            to reject_before_reading { on_every_mount(have_status(413)) }
+        // A form of the same length that names someone: within the limit the
+        // function answers with that name, and a declared length beyond the
+        // limit alone refuses the same small form before its body is read.
+        when the_form_names_bob {
+            let name = Some("Bob");
+            to accept_small_actual_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Bob\"")) }
+            when declared_size_exceeds_limit {
+                let declared = vec!["999999"];
+                to reject_before_reading { on_every_mount(have_status(413)) }
+            }
         }
         // The body is the 12 bytes of `ALICE_IN_CBOR`; the limit varies around them.
         when the_function_reads_it_as_bytes {
@@ -3589,11 +3614,13 @@ fn the_form_page_with_that_error(_: &str, answer: &Snapshot) -> AssertionResult 
     }
 }
 
-// The answer of a server function that gave its result, for its HTTP client,
-// which reads the type of the content from it: the `Content-Type` of the
-// answer is the media type that the output encoding of the function named,
-// and a media type that is no field value fails the call with an error of
-// server_fn.
+// The answer of a server function, for its HTTP client, which reads the type
+// of the content from it: when the function gave its result, the
+// `Content-Type` of the answer is the media type that the output encoding of
+// the function named, and a media type that is no field value fails the call
+// with an error of server_fn; when the function failed and the request has no
+// `Accept` line, the answer is a 500 whose `Content-Type` is `text/plain`, the
+// encoding of its error.
 lets_expect! {
     expect(support::runtime::run(move || response(RequestSpec { uri: uri.into(), body: body.into(), accept, ..Default::default() }, Mount::CatchAll))) as the_content_type_of_the_answer_of_a_server_function {
         let uri = EchoName::PATH;
