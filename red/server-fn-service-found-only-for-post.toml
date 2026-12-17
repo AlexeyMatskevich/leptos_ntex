@@ -1,0 +1,11 @@
+about = "get_server_fn_service finds the server functions of POST alone"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_answer_to_each_request_by_what_serves_the_functions::to_is_that_of_the_adapter_or_of_the_application",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    let server_fn = lookup_server_fn(path, method)?;\n"
+replace = "    if *method != HttpMethod::POST {\n        return None;\n    }\n    let server_fn = lookup_server_fn(path, method)?;\n"

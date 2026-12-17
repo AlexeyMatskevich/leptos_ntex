@@ -1,0 +1,26 @@
+about = "the registration of LeptosRoutes and register_leptos_routes adds a route that answers the path /api/does_not_exist, which no server function has, with an empty 404 itself instead of leaving it to the default service of the application"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_path_without_a_function::when_the_mount_registers_a_route_for_the_path_of_each_function::to_reach_the_default_service_of_the_application",
+    "tests::server_fn_http::expect_the_answer_to_each_request_by_what_serves_the_functions::to_is_that_of_the_adapter_or_of_the_application",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""
+replace = """
+        services.push(crate::entry::resource(
+            &NtexPattern::literal("/api/does_not_exist"),
+            vec![crate::entry::plain_route(
+                crate::entry::Methods::Any,
+                |_, ()| async {
+                    crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None)
+                },
+            )],
+            Unlisted::MethodNotAllowed,
+        ));
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""

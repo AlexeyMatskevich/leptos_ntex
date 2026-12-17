@@ -712,6 +712,36 @@ fn chunked(body: &[u8], pieces: &[usize]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The status of the answer of the default service of an application of
+/// this file, which no route of the adapter and no function of this file
+/// answers with.
+const DEFAULT_SERVICE_STATUS: u16 = 418;
+/// The body of the answer of the default service of an application of this
+/// file.
+const DEFAULT_SERVICE_BODY: &str = "the default service of the application";
+/// The status of the answer of a handler of the application: in
+/// [`handled_alongside`], and in [`applications_own_handler`] when no
+/// function takes the request. No route of the adapter and no function of
+/// this file answers with it.
+const APPLICATION_STATUS: u16 = 299;
+
+/// The default service of an application of this file.
+fn applications_default_service() -> ntex::web::Route<()> {
+    ntex::web::to(|| async {
+        ntex::web::HttpResponse::builder(StatusCode::from_u16(DEFAULT_SERVICE_STATUS).unwrap())
+            .body(DEFAULT_SERVICE_BODY)
+    })
+}
+
+/// The default service of an application of this file.
+#[derive(Clone, Copy, Debug)]
+enum ApplicationDefault {
+    /// [`applications_default_service`].
+    OfItsOwn,
+    /// None: ntex answers what reaches it.
+    OfNtex,
+}
+
 /// How the adapter is mounted to serve the server functions of a
 /// specification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -732,8 +762,27 @@ impl Mount {
     /// The mounts that register a route for the path of each function.
     const BY_PATH: [Self; 2] = [Self::PerPathConfig, Self::PerPathApp];
 
-    /// `app` with the routes of this mount.
+    /// `app` with the routes of this mount and
+    /// [`applications_default_service`].
     fn on<M, F>(self, app: NtexApp<(), (), (), M, F>) -> ntex::web::AppServices<(), (), (), M, F>
+    where
+        F: ntex::service::ServiceFactory<
+                (),
+                ntex::web::WebRequest<()>,
+                Res = ntex::web::WebRequest<()>,
+                Error = ntex::web::WebError<(), ntex::web::DefaultError>,
+                InitError = ntex::error::Failure,
+            >,
+    {
+        self.routes_on(app)
+            .default_service(applications_default_service())
+    }
+
+    /// `app` with the routes of this mount and without a default service.
+    fn routes_on<M, F>(
+        self,
+        app: NtexApp<(), (), (), M, F>,
+    ) -> ntex::web::AppServices<(), (), (), M, F>
     where
         F: ntex::service::ServiceFactory<
                 (),
@@ -784,9 +833,156 @@ async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, Snapshot)> {
 /// The responses to `spec` on each mount of `mounts`, each from an
 /// application of its own.
 async fn answers_on(spec: RequestSpec, mounts: &'static [Mount]) -> Vec<(Mount, Snapshot)> {
+    answers_on_applications(spec, mounts, ApplicationDefault::OfItsOwn).await
+}
+
+/// The responses to `spec` on each mount of `mounts`, each from an
+/// application of its own whose default service `default` names.
+async fn answers_on_applications(
+    spec: RequestSpec,
+    mounts: &'static [Mount],
+    default: ApplicationDefault,
+) -> Vec<(Mount, Snapshot)> {
     let mut answers = Vec::new();
     for mount in mounts {
-        answers.push((*mount, response(spec.clone(), *mount).await));
+        let app = test::init_service(application_with(
+            spec.limit,
+            Registration::Mounted(*mount),
+            default,
+        ))
+        .await;
+        answers.push((*mount, support::http::call(&app, spec.clone().call()).await));
+    }
+    answers
+}
+
+/// What a response shows of who answered it: a refusal of the adapter
+/// carries `Cache-Control: no-store`, and its `405` also `Allow`; the
+/// answers of ntex, of the default service and of a handler of the
+/// application carry neither.
+#[derive(Clone, Debug, PartialEq)]
+struct Answered {
+    status: u16,
+    /// The `Allow` of the response.
+    allow: Option<String>,
+    /// The `Cache-Control` of the response.
+    cache_control: Option<String>,
+}
+
+impl Answered {
+    /// What `head` shows of who answered.
+    fn of(head: &support::http::Head) -> Self {
+        Self {
+            status: head.status,
+            allow: head.field("allow"),
+            cache_control: head.field("cache-control"),
+        }
+    }
+}
+
+/// The answer of a server function of this file that answered.
+fn answered_by_the_function() -> Answered {
+    Answered {
+        status: 200,
+        allow: None,
+        cache_control: None,
+    }
+}
+
+/// The refusal of the adapter of a path under its prefix that no function
+/// has.
+fn refused_as_no_function() -> Answered {
+    Answered {
+        status: 400,
+        allow: None,
+        cache_control: Some("no-store".to_owned()),
+    }
+}
+
+/// The refusal of the adapter of a method that no function of the path
+/// takes, at the path of a function of `POST`.
+fn refused_as_another_method() -> Answered {
+    Answered {
+        status: 405,
+        allow: Some("POST".to_owned()),
+        cache_control: Some("no-store".to_owned()),
+    }
+}
+
+/// The refusal of the adapter of a call whose body is beyond the payload
+/// limit.
+fn refused_as_beyond_the_limit() -> Answered {
+    Answered {
+        status: 413,
+        allow: None,
+        cache_control: Some("no-store".to_owned()),
+    }
+}
+
+/// The refusal of the adapter of a call without an open `RequestScope`.
+fn refused_for_the_missing_scope() -> Answered {
+    Answered {
+        status: 500,
+        allow: None,
+        cache_control: Some("no-store".to_owned()),
+    }
+}
+
+/// The answer of [`applications_default_service`].
+fn answered_by_the_default_service() -> Answered {
+    Answered {
+        status: DEFAULT_SERVICE_STATUS,
+        allow: None,
+        cache_control: None,
+    }
+}
+
+/// The answer of a handler of the application with [`APPLICATION_STATUS`].
+fn answered_by_the_handler_of_the_application() -> Answered {
+    Answered {
+        status: APPLICATION_STATUS,
+        allow: None,
+        cache_control: None,
+    }
+}
+
+/// The answers to four requests under the prefix of the server functions.
+#[derive(Debug, PartialEq)]
+struct AnswerOfEach {
+    /// `POST` at the path of [`EchoName`].
+    the_function: Answered,
+    /// `GET` at the path of [`EchoNameGet`], with its arguments.
+    a_function_of_get: Answered,
+    /// `POST` at `/api/does_not_exist`, the path of no function.
+    a_path_without_a_function: Answered,
+    /// `GET` at the path of [`EchoName`], whose function takes `POST`.
+    another_method: Answered,
+}
+
+/// The [`AnswerOfEach`] of [`application`] of each way of
+/// [`Registration::ALL`], each request from an application of its own.
+async fn answers_by_what_serves_the_functions() -> Vec<(Registration, AnswerOfEach)> {
+    let mut answers = Vec::new();
+    for registration in Registration::ALL {
+        let answer =
+            |spec: RequestSpec| async move { Answered::of(&served(spec, registration).await.head) };
+        answers.push((
+            registration,
+            AnswerOfEach {
+                the_function: answer(RequestSpec::default()).await,
+                a_function_of_get: answer(get_spec(&["application/json"], None)).await,
+                a_path_without_a_function: answer(RequestSpec {
+                    uri: "/api/does_not_exist".into(),
+                    ..Default::default()
+                })
+                .await,
+                another_method: answer(RequestSpec {
+                    method: "GET",
+                    ..Default::default()
+                })
+                .await,
+            },
+        ));
     }
     answers
 }
@@ -880,7 +1076,8 @@ async fn one_service_answers(
                     }
                 },
             ),
-        );
+        )
+        .default_service(applications_default_service());
     let app = test::init_service(app).await;
     let mut answers = Vec::new();
     for (declared, body) in calls {
@@ -1005,13 +1202,17 @@ fn on_each<L: std::fmt::Debug>(
     }
 }
 
-/// The handler of [`Registration::OwnHandler`].
+/// The handler of [`Registration::OwnHandler`]: the response of the service
+/// of `get_server_fn_service`, or [`APPLICATION_STATUS`] with an empty body
+/// when there is none.
 async fn applications_own_handler(
     req: ntex::web::HttpRequest,
     payload: ntex::web::types::Payload,
 ) -> ntex::web::HttpResponse {
-    let mut service =
-        crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    let Some(mut service) = crate::get_server_fn_service(req.path(), req.method()) else {
+        return ntex::web::HttpResponse::builder(StatusCode::from_u16(APPLICATION_STATUS).unwrap())
+            .build();
+    };
     service
         .run(NtexRequest::from((req, payload.into_inner())))
         .await
@@ -1028,21 +1229,35 @@ async fn served(spec: RequestSpec, registration: Registration) -> Snapshot {
 }
 
 /// An application with the payload limit `limit` whose server functions
-/// `registration` serves.
+/// `registration` serves, with [`applications_default_service`].
 fn application(
     limit: usize,
     registration: Registration,
+) -> ntex::web::AppServices<(), (), (), ntex::service::Identity, ntex::web::stack::Filter<(), ()>> {
+    application_with(limit, registration, ApplicationDefault::OfItsOwn)
+}
+
+/// An application with the payload limit `limit` whose server functions
+/// `registration` serves and whose default service `default` names.
+fn application_with(
+    limit: usize,
+    registration: Registration,
+    default: ApplicationDefault,
 ) -> ntex::web::AppServices<(), (), (), ntex::service::Identity, ntex::web::stack::Filter<(), ()>> {
     let app = NtexApp::new().with_config(
         ntex::web::WebAppConfig::new()
             .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
     );
-    match registration {
-        Registration::Mounted(mount) => mount.on(app),
+    let app = match registration {
+        Registration::Mounted(mount) => mount.routes_on(app),
         Registration::OwnHandler => app.route(
             "/api/{tail}*",
-            ntex::web::post().to(applications_own_handler),
+            ntex::web::route().to(applications_own_handler),
         ),
+    };
+    match default {
+        ApplicationDefault::OfItsOwn => app.default_service(applications_default_service()),
+        ApplicationDefault::OfNtex => app,
     }
 }
 
@@ -1396,16 +1611,16 @@ enum UpgradeFlag {
     Set,
 }
 
-/// The status of the answer to the request of `case` on `mount`, whose body
-/// is a finite stream of 16-byte chunks of `length` under a payload limit of
-/// 64 bytes, and what the route took of that body by the time it answered
-/// and while its answer was read.
+/// What the answer to the request of `case` on `mount`, whose body is a
+/// finite stream of 16-byte chunks of `length` under a payload limit of 64
+/// bytes, shows of who answered it, and what the route took of that body by
+/// the time it answered and while its answer was read.
 async fn unused_body(
     case: UnusedBody,
     length: BodyLength,
     flag: UpgradeFlag,
     mount: Mount,
-) -> (StatusCode, Taken) {
+) -> (Answered, Taken) {
     let limit = 64;
     let app = test::init_service(
         mount.on(NtexApp::new().with_config(
@@ -1439,10 +1654,7 @@ async fn unused_body(
         "the request of unused_body has the upgrade flag exactly for UpgradeFlag::Set"
     );
     let (answer, taken) = support::http::answered_to_a_body(&app, request, chunks).await;
-    (
-        StatusCode::from_u16(answer.head.status).expect("a status of a response is valid"),
-        taken,
-    )
+    (Answered::of(&answer.head), taken)
 }
 
 /// [`unused_body`] of `case`, `length` and `flag` on each mount of `mounts`.
@@ -1451,7 +1663,7 @@ async fn unused_body_on(
     length: BodyLength,
     flag: UpgradeFlag,
     mounts: &[Mount],
-) -> Vec<(Mount, (StatusCode, Taken))> {
+) -> Vec<(Mount, (Answered, Taken))> {
     let mut answers = Vec::new();
     for mount in mounts {
         answers.push((*mount, unused_body(case, length, flag, *mount).await));
@@ -1553,8 +1765,7 @@ struct OnTheConnection {
 /// [`HeadThenGet`] of a connection that sends `GET` once the response to
 /// `HEAD` arrived.
 async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
-    let mut peer =
-        wire::MemoryPeer::serve(NtexApp::new().route("/api/{tail}*", handle_server_fns())).await;
+    let mut peer = wire::MemoryPeer::serve(Mount::CatchAll.on(NtexApp::new())).await;
     let start = get_runs();
     let mut read = Vec::new();
     for call in [
@@ -1589,7 +1800,7 @@ async fn head_then_get_of_the_function_of_get() -> HeadThenGet {
 /// `value` as its `Content-Length`, and the runs of the middleware factory
 /// of [`Counted`] up to that response.
 async fn answer_to_a_declared_length(value: &'static str) -> (u16, usize) {
-    let app = NtexApp::new().route("/api/{tail}*", handle_server_fns());
+    let app = Mount::CatchAll.on(NtexApp::new());
     let call = Call::post(Counted::PATH)
         .header("host", "example.test")
         .header("content-type", "application/x-www-form-urlencoded");
@@ -1876,8 +2087,8 @@ impl WithContext {
 /// What a call of [`context_runs_of`] came to.
 #[derive(Clone, Debug, PartialEq)]
 struct ContextOutcome {
-    /// The status of the answer.
-    status: StatusCode,
+    /// What the answer shows of who answered it.
+    answered: Answered,
     /// The runs of the callback during the call.
     runs: usize,
     /// The number that the answer of a status 200 holds.
@@ -1914,19 +2125,17 @@ async fn context_runs_of(
         ),
         WithContext::PerPath => app.leptos_routes_with_context(Vec::new(), callback, || ()),
     };
-    let app = test::init_service(app).await;
+    let app = test::init_service(app.default_service(applications_default_service())).await;
     drop(scope_of_the_build);
     let mut outcomes = Vec::new();
     for call in calls {
         let before = runs.load(Ordering::SeqCst);
         let answer = support::http::call(&app, call).await;
-        let status =
-            StatusCode::from_u16(answer.head.status).expect("a status of a response is valid");
-        let seen = (status == StatusCode::OK)
+        let seen = (answer.head.status == 200)
             .then(|| String::from_utf8_lossy(&answer.body).parse().ok())
             .flatten();
         outcomes.push(ContextOutcome {
-            status,
+            answered: Answered::of(&answer.head),
             runs: runs.load(Ordering::SeqCst) - before,
             seen,
         });
@@ -1993,16 +2202,16 @@ fn context_runs_of_a_call_without_a_scope() -> Vec<(WithContext, Vec<ContextOutc
 /// the callback.
 fn seeing_the_run(run: usize) -> ContextOutcome {
     ContextOutcome {
-        status: StatusCode::OK,
+        answered: answered_by_the_function(),
         runs: 1,
         seen: Some(run),
     }
 }
 
-/// A call refused with `status` without a run of the callback.
-fn refused_without_a_run(status: StatusCode) -> ContextOutcome {
+/// A call refused with `answered` without a run of the callback.
+fn refused_without_a_run(answered: Answered) -> ContextOutcome {
     ContextOutcome {
-        status,
+        answered,
         runs: 0,
         seen: None,
     }
@@ -2108,11 +2317,13 @@ async fn answers_after_a_late_registration(late: LateRegistration) -> LateAnswer
 /// `register_leptos_routes`.
 async fn answer_inside_a_scope() -> Snapshot {
     let routes = crate::generate_route_list(UnitApp);
-    let app = test::init_service(NtexApp::new().service(ntex::web::scope("/v1").configure(
-        move |cfg| {
-            register_leptos_routes(cfg, routes, unit_shell);
-        },
-    )))
+    let app = test::init_service(
+        NtexApp::new()
+            .service(ntex::web::scope("/v1").configure(move |cfg| {
+                register_leptos_routes(cfg, routes, unit_shell);
+            }))
+            .default_service(applications_default_service()),
+    )
     .await;
     let call = Call::post(format!("/v1{}", EchoName::PATH))
         .header("content-type", "application/x-www-form-urlencoded")
@@ -2120,10 +2331,6 @@ async fn answer_inside_a_scope() -> Snapshot {
         .body(["name=Bob"]);
     support::http::call(&app, call).await
 }
-
-/// The status of the answer of a handler of the application in
-/// [`handled_alongside`].
-const APPLICATION_STATUS: u16 = 299;
 
 /// Where a handler of the application in [`handled_alongside`] is
 /// registered, and which request it is to answer.
@@ -2139,14 +2346,14 @@ enum Alongside {
     AParameterPattern,
 }
 
-/// The status of the answer of an application on each mount of
+/// The [`Answered`] of the answer of an application on each mount of
 /// [`Mount::BY_PATH`] to the request of `alongside`, when the application
 /// registers a handler of its own that answers [`APPLICATION_STATUS`] for
 /// it, at the place `alongside` names, after the routes of the mount when
 /// `after` holds, and before them otherwise. Before the routes, the handler
 /// is registered only through the `ServiceConfig`, so the answer is that of
 /// [`Mount::PerPathConfig`] alone.
-async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16)> {
+async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, Answered)> {
     let (path, method) = match alongside {
         Alongside::TheSamePath => (EchoName::PATH, Method::GET),
         Alongside::ATailPattern => ("/api/{tail}*", Method::OPTIONS),
@@ -2170,17 +2377,24 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
         } else {
             // `LeptosRoutes` on an `App` takes no route registered before
             // it, so the routes go through the `ServiceConfig`.
-            NtexApp::new().configure(|cfg| {
-                cfg.route(path, own());
-                register_leptos_routes(cfg, crate::generate_route_list(UnitApp), unit_shell);
-            })
+            NtexApp::new()
+                .configure(|cfg| {
+                    cfg.route(path, own());
+                    register_leptos_routes(cfg, crate::generate_route_list(UnitApp), unit_shell);
+                })
+                .default_service(applications_default_service())
         };
         let app = test::init_service(app).await;
         let request = test::TestRequest::with_uri(EchoName::PATH)
             .method(method.clone())
             .to_request();
         let response = test::call_service(&app, request).await;
-        answers.push((mount, response.status().as_u16()));
+        let answered = Answered {
+            status: response.status().as_u16(),
+            allow: support::http::field(response.headers(), header::ALLOW),
+            cache_control: support::http::field(response.headers(), header::CACHE_CONTROL),
+        };
+        answers.push((mount, answered));
         let _ = test::read_body(response).await;
     }
     answers
@@ -2248,15 +2462,37 @@ lets_expect! {
             }
         }
     }
-    expect(support::runtime::run(move || answers_on(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, mounts))) as a_call_of_a_path_without_a_function {
+    expect(support::runtime::run(move || answers_on_applications(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, mounts, default))) as a_call_of_a_path_without_a_function {
         let mounts: &'static [Mount] = &[Mount::CatchAll];
+        let default = ApplicationDefault::OfItsOwn;
         to explain_missing_registration { on_every_mount(have_status(400)), on_every_mount(have_body(MISSING_DIAGNOSTIC)) }
-        // The default service of an application without one of its own
-        // answers a path that no route of the application takes with an
-        // empty 404.
+        // No route of a mount by path takes such a path, so the default
+        // service of the application answers it.
         when the_mount_registers_a_route_for_the_path_of_each_function {
             let mounts: &'static [Mount] = &Mount::BY_PATH;
-            to reach_the_default_service_of_the_application { on_every_mount(have_status(404)), on_every_mount(have_body("")) }
+            to reach_the_default_service_of_the_application { on_every_mount(have_status(DEFAULT_SERVICE_STATUS)), on_every_mount(have_body(DEFAULT_SERVICE_BODY)) }
+            // The default service of an application without one of its
+            // own answers a path that no route of the application takes
+            // with an empty 404; a refusal of the adapter would carry
+            // `Cache-Control: no-store`.
+            when the_application_has_no_default_service {
+                let default = ApplicationDefault::OfNtex;
+                to is_answered_by_ntex_with_an_empty_404 { on_every_mount(have_status(404)), on_every_mount(have_body("")), on_every_mount(have_header("cache-control", None)) }
+            }
+        }
+    }
+    // Who answers a request under the prefix of the server functions, by
+    // what serves them: the route of the adapter answers the path and the
+    // methods of its functions; the default service of the application, or
+    // its handler, answers the rest.
+    expect(support::runtime::run(answers_by_what_serves_the_functions)) as the_answer_to_each_request_by_what_serves_the_functions {
+        to is_that_of_the_adapter_or_of_the_application {
+            equal(vec![
+                (Registration::Mounted(Mount::CatchAll), AnswerOfEach { the_function: answered_by_the_function(), a_function_of_get: answered_by_the_function(), a_path_without_a_function: refused_as_no_function(), another_method: refused_as_another_method() }),
+                (Registration::Mounted(Mount::PerPathConfig), AnswerOfEach { the_function: answered_by_the_function(), a_function_of_get: answered_by_the_function(), a_path_without_a_function: answered_by_the_default_service(), another_method: refused_as_another_method() }),
+                (Registration::Mounted(Mount::PerPathApp), AnswerOfEach { the_function: answered_by_the_function(), a_function_of_get: answered_by_the_function(), a_path_without_a_function: answered_by_the_default_service(), another_method: refused_as_another_method() }),
+                (Registration::OwnHandler, AnswerOfEach { the_function: answered_by_the_function(), a_function_of_get: answered_by_the_function(), a_path_without_a_function: answered_by_the_handler_of_the_application(), another_method: answered_by_the_handler_of_the_application() }),
+            ])
         }
     }
     // A refusal of a call that no function takes, for the HTTP client that
@@ -2270,25 +2506,25 @@ lets_expect! {
         let mounts: &'static [Mount] = &[Mount::CatchAll];
         let length = BodyLength::Below;
         let flag = UpgradeFlag::Clear;
-        to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::whole(2)))]) }
+        to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (refused_as_no_function(), Taken::whole(2)))]) }
         when the_body_is_exactly_the_limit {
             let length = BodyLength::AtTheLimit;
-            to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::whole(4)))]) }
+            to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (refused_as_no_function(), Taken::whole(4)))]) }
         }
         when the_body_exceeds_the_limit {
             let length = BodyLength::Beyond;
-            to is_abandoned_at_the_limit { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::left_after(5)))]) }
+            to is_abandoned_at_the_limit { equal(vec![(Mount::CatchAll, (refused_as_no_function(), Taken::left_after(5)))]) }
         }
         when its_declared_length_exceeds_the_limit {
             let length = BodyLength::DeclaredBeyond;
-            to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING))]) }
+            to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (refused_as_beyond_the_limit(), Taken::NOTHING))]) }
         }
         when the_request_carries_the_connection {
             let flag = UpgradeFlag::Set;
-            to is_answered_without_reading_the_body { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::NOTHING))]) }
+            to is_answered_without_reading_the_body { equal(vec![(Mount::CatchAll, (refused_as_no_function(), Taken::NOTHING))]) }
             when its_declared_length_exceeds_the_limit {
                 let length = BodyLength::DeclaredBeyond;
-                to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING))]) }
+                to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (refused_as_beyond_the_limit(), Taken::NOTHING))]) }
             }
         }
         when the_path_is_that_of_a_function_of_another_method {
@@ -2296,18 +2532,18 @@ lets_expect! {
             let mounts: &'static [Mount] = &Mount::ALL;
             to is_consumed_before_the_rejection_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
+                    (Mount::CatchAll, (refused_as_another_method(), Taken::whole(2))),
+                    (Mount::PerPathConfig, (refused_as_another_method(), Taken::whole(2))),
+                    (Mount::PerPathApp, (refused_as_another_method(), Taken::whole(2))),
                 ])
             }
             when the_body_is_exactly_the_limit {
                 let length = BodyLength::AtTheLimit;
                 to is_consumed_before_the_rejection_on_every_mount {
                     equal(vec![
-                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
-                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
-                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                        (Mount::CatchAll, (refused_as_another_method(), Taken::whole(4))),
+                        (Mount::PerPathConfig, (refused_as_another_method(), Taken::whole(4))),
+                        (Mount::PerPathApp, (refused_as_another_method(), Taken::whole(4))),
                     ])
                 }
             }
@@ -2315,9 +2551,9 @@ lets_expect! {
                 let length = BodyLength::Beyond;
                 to is_abandoned_at_the_limit_on_every_mount {
                     equal(vec![
-                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
-                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
-                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                        (Mount::CatchAll, (refused_as_another_method(), Taken::left_after(5))),
+                        (Mount::PerPathConfig, (refused_as_another_method(), Taken::left_after(5))),
+                        (Mount::PerPathApp, (refused_as_another_method(), Taken::left_after(5))),
                     ])
                 }
             }
@@ -2325,9 +2561,9 @@ lets_expect! {
                 let length = BodyLength::DeclaredBeyond;
                 to is_refused_as_too_large_without_reading_it_on_every_mount {
                     equal(vec![
-                        (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
-                        (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
-                        (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                        (Mount::CatchAll, (refused_as_beyond_the_limit(), Taken::NOTHING)),
+                        (Mount::PerPathConfig, (refused_as_beyond_the_limit(), Taken::NOTHING)),
+                        (Mount::PerPathApp, (refused_as_beyond_the_limit(), Taken::NOTHING)),
                     ])
                 }
             }
@@ -2338,9 +2574,9 @@ lets_expect! {
                 // leaf above.
                 to is_answered_without_reading_the_body_on_every_mount {
                     equal(vec![
-                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
-                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
-                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                        (Mount::CatchAll, (refused_as_another_method(), Taken::NOTHING)),
+                        (Mount::PerPathConfig, (refused_as_another_method(), Taken::NOTHING)),
+                        (Mount::PerPathApp, (refused_as_another_method(), Taken::NOTHING)),
                     ])
                 }
             }
@@ -2450,9 +2686,9 @@ lets_expect! {
             let spec = RequestSpec { uri: uri.into(), limit, ..payload_spec(false, 65, limit, &[]) };
             to runs_once_before_the_function_for_each_dispatched_call {
                 equal(on_each_registration([
-                    ContextOutcome { status: StatusCode::PAYLOAD_TOO_LARGE, runs: 1, seen: None },
+                    ContextOutcome { answered: refused_as_beyond_the_limit(), runs: 1, seen: None },
                     seeing_the_run(2),
-                    ContextOutcome { status: StatusCode::PAYLOAD_TOO_LARGE, runs: 1, seen: None },
+                    ContextOutcome { answered: refused_as_beyond_the_limit(), runs: 1, seen: None },
                 ]))
             }
         }
@@ -2460,9 +2696,9 @@ lets_expect! {
             let spec = RequestSpec { uri: uri.into(), limit, declared: vec!["65"], ..Default::default() };
             to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
                 equal(on_each_registration([
-                    refused_without_a_run(StatusCode::PAYLOAD_TOO_LARGE),
+                    refused_without_a_run(refused_as_beyond_the_limit()),
                     seeing_the_run(1),
-                    refused_without_a_run(StatusCode::PAYLOAD_TOO_LARGE),
+                    refused_without_a_run(refused_as_beyond_the_limit()),
                 ]))
             }
         }
@@ -2470,9 +2706,9 @@ lets_expect! {
             let spec = RequestSpec { uri: uri.into(), limit, method: "GET", ..Default::default() };
             to does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them {
                 equal(on_each_registration([
-                    refused_without_a_run(StatusCode::METHOD_NOT_ALLOWED),
+                    refused_without_a_run(refused_as_another_method()),
                     seeing_the_run(1),
-                    refused_without_a_run(StatusCode::METHOD_NOT_ALLOWED),
+                    refused_without_a_run(refused_as_another_method()),
                 ]))
             }
         }
@@ -2484,9 +2720,9 @@ lets_expect! {
                 equal(vec![(
                     WithContext::CatchAll,
                     vec![
-                        refused_without_a_run(StatusCode::BAD_REQUEST),
+                        refused_without_a_run(refused_as_no_function()),
                         seeing_the_run(1),
-                        refused_without_a_run(StatusCode::BAD_REQUEST),
+                        refused_without_a_run(refused_as_no_function()),
                     ],
                 )])
             }
@@ -2498,9 +2734,9 @@ lets_expect! {
     expect(context_runs_of_a_call_without_a_scope()) as the_additional_context_of_a_call_without_a_request_scope {
         to does_not_run_on_either_registration {
             equal(on_each_registration([
-                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
-                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
-                refused_without_a_run(StatusCode::INTERNAL_SERVER_ERROR),
+                refused_without_a_run(refused_for_the_missing_scope()),
+                refused_without_a_run(refused_for_the_missing_scope()),
+                refused_without_a_run(refused_for_the_missing_scope()),
             ]))
         }
     }
@@ -2527,24 +2763,26 @@ lets_expect! {
                 have(&called_before) {
                     on_mounts(&[Mount::CatchAll], have_status(400)),
                     on_mounts(&[Mount::CatchAll], contain("Could not find a server function at the route /api/registered_late.")),
-                    on_mounts(&Mount::BY_PATH, have_status(404)),
-                    on_mounts(&Mount::BY_PATH, have_body(""))
+                    on_mounts(&Mount::BY_PATH, have_status(DEFAULT_SERVICE_STATUS)),
+                    on_mounts(&Mount::BY_PATH, have_body(DEFAULT_SERVICE_BODY))
                 },
                 have(&put_before) {
                     on_mounts(&[Mount::CatchAll], have_status(400)),
-                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_mounts(&Mount::BY_PATH, have_status(DEFAULT_SERVICE_STATUS)),
+                    on_mounts(&Mount::BY_PATH, have_body(DEFAULT_SERVICE_BODY)),
                     on_every_mount(have_header("allow", None))
                 },
                 have(&called_after) {
                     on_mounts(&[Mount::CatchAll], have_status(200)),
                     on_mounts(&[Mount::CatchAll], have_body("\"registered late\"")),
-                    on_mounts(&Mount::BY_PATH, have_status(404)),
-                    on_mounts(&Mount::BY_PATH, have_body(""))
+                    on_mounts(&Mount::BY_PATH, have_status(DEFAULT_SERVICE_STATUS)),
+                    on_mounts(&Mount::BY_PATH, have_body(DEFAULT_SERVICE_BODY))
                 },
                 have(&put_after) {
                     on_mounts(&[Mount::CatchAll], have_status(405)),
                     on_mounts(&[Mount::CatchAll], have_header_members("allow", &["POST"])),
-                    on_mounts(&Mount::BY_PATH, have_status(404)),
+                    on_mounts(&Mount::BY_PATH, have_status(DEFAULT_SERVICE_STATUS)),
+                    on_mounts(&Mount::BY_PATH, have_body(DEFAULT_SERVICE_BODY)),
                     on_mounts(&Mount::BY_PATH, have_header("allow", None))
                 }
             }
@@ -2557,35 +2795,35 @@ lets_expect! {
         let alongside = Alongside::TheSamePath;
         let after = true;
         to is_not_reached_when_registered_after_the_routes {
-            equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+            equal(vec![(Mount::PerPathConfig, refused_as_another_method()), (Mount::PerPathApp, refused_as_another_method())])
         }
         when it_is_registered_before_the_routes {
             let after = false;
             to answers_its_request {
-                equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
+                equal(vec![(Mount::PerPathConfig, answered_by_the_handler_of_the_application())])
             }
         }
         when it_is_registered_at_a_tail_pattern {
             let alongside = Alongside::ATailPattern;
             to is_not_reached_when_registered_after_the_routes {
-                equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+                equal(vec![(Mount::PerPathConfig, refused_as_another_method()), (Mount::PerPathApp, refused_as_another_method())])
             }
             when it_is_registered_before_the_routes {
                 let after = false;
                 to answers_its_request {
-                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
+                    equal(vec![(Mount::PerPathConfig, answered_by_the_handler_of_the_application())])
                 }
             }
         }
         when it_is_registered_at_a_parameter_pattern {
             let alongside = Alongside::AParameterPattern;
             to is_not_reached_when_registered_after_the_routes {
-                equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+                equal(vec![(Mount::PerPathConfig, refused_as_another_method()), (Mount::PerPathApp, refused_as_another_method())])
             }
             when it_is_registered_before_the_routes {
                 let after = false;
                 to answers_its_request {
-                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS)])
+                    equal(vec![(Mount::PerPathConfig, answered_by_the_handler_of_the_application())])
                 }
             }
         }
@@ -3776,21 +4014,21 @@ lets_expect! {
         when the_service_is_run_by_the_applications_own_handler {
             let registration = Registration::OwnHandler;
             let spec = form_spec("text/html", Some("http://example.test:8080/form"), false);
-            to names_no_field { have_header("vary", None) }
+            to names_no_field { have_status(302), have_header("location", Some("/form")), have_header("vary", None) }
         }
 
         when the_middleware_replaces_the_response_of_the_function {
             let spec = answered_spec(Answer::Replaces, "application/json", None);
-            to names_no_field { have_header("vary", None) }
+            to names_no_field { have_status(200), have_body("replaced"), have_header("vary", None) }
             when the_request_is_a_form_post_of_a_page_of_the_origin {
                 let spec = answered_spec(Answer::Replaces, "text/html", Some("http://example.test:8080/form"));
-                to names_no_field { have_header("vary", None) }
+                to names_no_field { have_status(200), have_body("replaced"), have_header("vary", None) }
             }
         }
 
         when the_middleware_answers_in_place_of_the_function {
             let spec = answered_spec(Answer::RedirectsToAnotherOrigin, "application/json", None);
-            to names_no_field { have_header("vary", None) }
+            to names_no_field { have_status(302), have_header("location", Some(IDENTITY_PROVIDER)), have_header("vary", None) }
         }
 
         when the_middleware_redirects_the_response_of_the_function {
@@ -3893,7 +4131,7 @@ async fn rejected_response(rejection: Rejection, per_path: bool) -> Snapshot {
             crate::handle_server_fns_with_context(rejected_response_context),
         )
     };
-    let app = test::init_service(app).await;
+    let app = test::init_service(app.default_service(applications_default_service())).await;
     let call = match rejection {
         Rejection::PayloadOverflow => Call::post(EchoName::PATH)
             .header("content-type", "application/x-www-form-urlencoded")

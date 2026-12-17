@@ -1,0 +1,16 @@
+about = "each route of a resource of the adapter takes the method POST alone, so a request of another method at the path of a server function is answered by ntex with an empty 405 instead of the refusal of the adapter"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_answer_to_each_request_by_what_serves_the_functions::to_is_that_of_the_adapter_or_of_the_application",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::when_it_is_registered_at_a_tail_pattern::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::when_it_is_registered_at_a_parameter_pattern::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body_on_every_mount",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_no_function_takes_the_method::to_does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let mut routes: Vec<Route<St, In>> = routes.into_iter().map(Bound::into_route).collect();\n"
+replace = "    let mut routes: Vec<Route<St, In>> = routes\n        .into_iter()\n        .map(|bound| bound.into_route().method(Method::POST))\n        .collect();\n"

@@ -1,0 +1,37 @@
+about = "the registration of LeptosRoutes on an App adds a default service that answers each request with the empty 404 refusal of the adapter"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_path_without_a_function::when_the_mount_registers_a_route_for_the_path_of_each_function::when_the_application_has_no_default_service::to_is_answered_by_ntex_with_an_empty_404",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""
+replace = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+        .default_service(
+            crate::entry::plain_route(crate::entry::Methods::Any, |_, ()| async {
+                crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None)
+            })
+            .into_route(),
+        )
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""

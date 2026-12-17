@@ -1,0 +1,12 @@
+about = "get_server_fn_service finds the server functions of GET alone"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_answer_to_each_request_by_what_serves_the_functions::to_is_that_of_the_adapter_or_of_the_application",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_service_is_run_by_the_applications_own_handler::to_names_no_field",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    let server_fn = lookup_server_fn(path, method)?;\n"
+replace = "    if *method != HttpMethod::GET {\n        return None;\n    }\n    let server_fn = lookup_server_fn(path, method)?;\n"
