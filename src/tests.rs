@@ -385,10 +385,11 @@ async fn echo_name_cbor(name: String) -> Result<String, ServerFnError> {
 
 /// Streaming-INPUT server fn (`input = StreamingText`): the request body is
 /// decoded by [`NtexRequest::try_into_stream`], whose payload-limit boundary
-/// (`cumulative > limit`) is what `drained_stream_payload` in `server_fn_http`
-/// pins. The fn fully drains the input and returns the total number of
-/// received bytes, so a non-overflowing body surfaces as `200 OK` with that
-/// count (proving the drain ran), while an overflow trips the request-scoped
+/// (`cumulative > limit`) is what `a_payload_against_the_limit` in
+/// `server_fn_http` pins when the function reads the body as a stream. The
+/// fn fully drains the input and returns the total number of received bytes,
+/// so a non-overflowing body surfaces as `200 OK` with that count (proving
+/// the drain ran), while an overflow trips the request-scoped
 /// `PayloadTooLarge` marker the dispatcher promotes to 413. Distinct from the
 /// buffered `try_into_string` and `try_into_bytes` paths of `EchoName` and
 /// `EchoNameCbor` and from the `Websocket` echo (which uses

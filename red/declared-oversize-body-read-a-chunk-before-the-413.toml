@@ -3,7 +3,7 @@ spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
     "tests::server_fn_http::expect_unused_request_body::when_its_declared_length_exceeds_the_limit::to_is_refused_as_too_large_without_reading_it",
-    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_its_declared_length_exceeds_the_limit::to_is_refused_as_too_large_without_reading_it_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::when_its_declared_length_exceeds_the_limit::to_is_refused_as_too_large_without_reading_it_on_every_mount",
 ]
 
 [[edit]]

@@ -1267,6 +1267,59 @@ fn payload_spec(
         ..Default::default()
     }
 }
+/// How the function that [`payload_answers`] calls reads the body.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// As the text of a form, which [`EchoName`] reads whole.
+    Text,
+    /// As the bytes of CBOR, which [`EchoNameCbor`] reads whole; the body is
+    /// [`ALICE_IN_CBOR`].
+    Bytes,
+    /// As a stream, which [`DrainStreamingInput`] drains.
+    Stream,
+    /// As a stream whose failure [`CountReadBytes`] ignores, answering with
+    /// the number of bytes it read before it.
+    StreamWhoseFailureItIgnores,
+}
+
+/// The responses on each mount of [`Mount::ALL`] to a call of the function
+/// that reads its body as `reading`, whose body has `length` bytes in the
+/// chunks of `pieces`, with the `Content-Length` field lines `declared`,
+/// under the payload limit `limit`.
+///
+/// # Panics
+///
+/// For [`Reading::Bytes`], when `length` is not the length of
+/// [`ALICE_IN_CBOR`] or `declared` is not empty.
+async fn payload_answers(
+    reading: Reading,
+    length: usize,
+    limit: usize,
+    pieces: &'static [usize],
+    declared: Vec<&'static str>,
+) -> Vec<(Mount, Snapshot)> {
+    let spec = match reading {
+        Reading::Text => payload_spec(false, length, limit, pieces),
+        Reading::Stream => payload_spec(true, length, limit, pieces),
+        Reading::StreamWhoseFailureItIgnores => RequestSpec {
+            uri: CountReadBytes::PATH.into(),
+            ..payload_spec(true, length, limit, pieces)
+        },
+        Reading::Bytes => {
+            assert_eq!(
+                length,
+                ALICE_IN_CBOR.len(),
+                "the body of a call that is read as bytes is ALICE_IN_CBOR"
+            );
+            assert!(
+                declared.is_empty(),
+                "a call that is read as bytes declares no length"
+            );
+            return cbor_answers(pieces, limit).await;
+        }
+    };
+    on_every_mount_answer(RequestSpec { declared, ..spec }).await
+}
 /// The status and the `Location` that `redirect(path)` sets on the
 /// `ResponseOptions` of a request with an `Accept` field line for each of
 /// `accept`, in their order.
@@ -2192,82 +2245,87 @@ lets_expect! {
     // A refusal of a call that no function takes, for the HTTP client that
     // sent a body with it: the route takes the body within the payload limit
     // before it answers, and not beyond that limit.
-    expect(support::runtime::run(move || unused_body(case, length, flag, Mount::CatchAll))) as unused_request_body {
+    expect(support::runtime::run(move || unused_body_on(case, length, flag, mounts))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
+        // On a mount by path no route takes a path without a function: the
+        // default service of the application answers it
+        // (`a_call_of_a_path_without_a_function`).
+        let mounts: &'static [Mount] = &[Mount::CatchAll];
         let length = BodyLength::Below;
         let flag = UpgradeFlag::Clear;
-        to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, Taken::whole(2))) }
+        to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::whole(2)))]) }
         when the_body_is_exactly_the_limit {
             let length = BodyLength::AtTheLimit;
-            to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, Taken::whole(4))) }
+            to is_consumed_before_the_rejection { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::whole(4)))]) }
         }
         when the_body_exceeds_the_limit {
             let length = BodyLength::Beyond;
-            to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, Taken::left_after(5))) }
+            to is_abandoned_at_the_limit { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::left_after(5)))]) }
         }
         when its_declared_length_exceeds_the_limit {
             let length = BodyLength::DeclaredBeyond;
-            to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)) }
+            to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING))]) }
         }
         when the_request_carries_the_connection {
             let flag = UpgradeFlag::Set;
-            to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, Taken::NOTHING)) }
+            to is_answered_without_reading_the_body { equal(vec![(Mount::CatchAll, (StatusCode::BAD_REQUEST, Taken::NOTHING))]) }
             when its_declared_length_exceeds_the_limit {
                 let length = BodyLength::DeclaredBeyond;
-                to is_refused_as_too_large_without_reading_it { equal((StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)) }
+                to is_refused_as_too_large_without_reading_it { equal(vec![(Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING))]) }
             }
         }
-    }
-    expect(support::runtime::run(move || unused_body_on(UnusedBody::WrongMethod, length, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
-        let length = BodyLength::Below;
-        let flag = UpgradeFlag::Clear;
-        to is_consumed_before_the_rejection_on_every_mount {
-            equal(vec![
-                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
-                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
-                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
-            ])
-        }
-        when the_body_is_exactly_the_limit {
-            let length = BodyLength::AtTheLimit;
+        when the_path_is_that_of_a_function_of_another_method {
+            let case = UnusedBody::WrongMethod;
+            let mounts: &'static [Mount] = &Mount::ALL;
             to is_consumed_before_the_rejection_on_every_mount {
                 equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(2))),
                 ])
             }
-        }
-        when the_body_exceeds_the_limit {
-            let length = BodyLength::Beyond;
-            to is_abandoned_at_the_limit_on_every_mount {
-                equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
-                ])
+            when the_body_is_exactly_the_limit {
+                let length = BodyLength::AtTheLimit;
+                to is_consumed_before_the_rejection_on_every_mount {
+                    equal(vec![
+                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::whole(4))),
+                    ])
+                }
             }
-        }
-        when its_declared_length_exceeds_the_limit {
-            let length = BodyLength::DeclaredBeyond;
-            to is_refused_as_too_large_without_reading_it_on_every_mount {
-                equal(vec![
-                    (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
-                    (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
-                    (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
-                ])
+            when the_body_exceeds_the_limit {
+                let length = BodyLength::Beyond;
+                to is_abandoned_at_the_limit_on_every_mount {
+                    equal(vec![
+                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::left_after(5))),
+                    ])
+                }
             }
-        }
-        when the_request_carries_the_connection {
-            let flag = UpgradeFlag::Set;
-            // A declared length beyond the limit is not opened here: its pairs
-            // with the method and with the upgrade flag each have a leaf above.
-            to is_answered_without_reading_the_body_on_every_mount {
-                equal(vec![
-                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
-                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
-                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
-                ])
+            when its_declared_length_exceeds_the_limit {
+                let length = BodyLength::DeclaredBeyond;
+                to is_refused_as_too_large_without_reading_it_on_every_mount {
+                    equal(vec![
+                        (Mount::CatchAll, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                        (Mount::PerPathConfig, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                        (Mount::PerPathApp, (StatusCode::PAYLOAD_TOO_LARGE, Taken::NOTHING)),
+                    ])
+                }
+            }
+            when the_request_carries_the_connection {
+                let flag = UpgradeFlag::Set;
+                // A declared length beyond the limit is not opened here: its
+                // pairs with the method and with the upgrade flag each have a
+                // leaf above.
+                to is_answered_without_reading_the_body_on_every_mount {
+                    equal(vec![
+                        (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                        (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                        (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, Taken::NOTHING)),
+                    ])
+                }
             }
         }
     }
@@ -2515,10 +2573,14 @@ lets_expect! {
             }
         }
     }
-    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(false, length, limit, pieces)))) as buffered_payload {
+    // The body of a call by its length against the payload limit, by the way
+    // that the function reads it.
+    expect(support::runtime::run(move || payload_answers(reading, length, limit, pieces, declared))) as a_payload_against_the_limit {
+        let reading = Reading::Text;
         let length = 8usize;
         let limit = 32usize;
         let pieces: &'static [usize] = &[];
+        let declared: Vec<&'static str> = Vec::new();
         to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, AAA\"")) }
         when size_equals_limit {
             let length = 32usize;
@@ -2542,65 +2604,71 @@ lets_expect! {
             let length = 105usize;
             to report_configured_limit { on_every_mount(have_status(413)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
-    }
-    expect(support::runtime::run(move || on_every_mount_answer(payload_spec(true, length, 16, pieces)))) as drained_stream_payload {
-        let length = 8usize;
-        let pieces: &'static [usize] = &[];
-        to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("8")) }
-        when size_equals_limit {
+        when declared_size_exceeds_limit {
+            let declared = vec!["999999"];
+            to reject_before_reading { on_every_mount(have_status(413)) }
+        }
+        // The body is the 12 bytes of `ALICE_IN_CBOR`; the limit varies around them.
+        when the_function_reads_it_as_bytes {
+            let reading = Reading::Bytes;
+            let length = 12usize;
+            to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+            when size_equals_limit {
+                let limit = 12usize;
+                to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+                // The chunks follow the items of the map: its head, the key, the value.
+                when it_arrives_in_several_chunks {
+                    let pieces: &'static [usize] = &[1, 5, 6];
+                    to accept_the_joined_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
+                }
+            }
+            when size_is_one_above_limit {
+                let limit = 11usize;
+                to reject_body { on_every_mount(have_status(413)) }
+                when it_arrives_in_several_chunks {
+                    let pieces: &'static [usize] = &[1, 5, 6];
+                    to reject_the_accumulated_body { on_every_mount(have_status(413)) }
+                }
+            }
+        }
+        when the_function_reads_it_as_a_stream {
+            let reading = Reading::Stream;
+            let limit = 16usize;
+            to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("8")) }
+            when size_equals_limit {
+                let length = 16usize;
+                to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+                when it_arrives_in_several_chunks {
+                    let pieces: &'static [usize] = &[6, 7, 3];
+                    to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+                }
+            }
+            when size_is_one_above_limit {
+                let length = 17usize;
+                to reject_before_response { on_every_mount(have_status(413)) }
+                when it_arrives_in_several_chunks {
+                    let pieces: &'static [usize] = &[6, 6, 5];
+                    to reject_before_response { on_every_mount(have_status(413)) }
+                }
+            }
+            when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(413)) } }
+        }
+        // The function would answer 200 with the number of bytes it read
+        // before the failure: "0" for one chunk of 17 bytes, "12" for the
+        // chunks 6, 6, 5.
+        when the_function_reads_it_as_a_stream_and_answers_despite_the_failure {
+            let reading = Reading::StreamWhoseFailureItIgnores;
             let length = 16usize;
-            to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
-            when it_arrives_in_several_chunks {
-                let pieces: &'static [usize] = &[6, 7, 3];
-                to drain_all_bytes { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
-            }
-        }
-        when size_is_one_above_limit {
-            let length = 17usize;
-            to reject_before_response { on_every_mount(have_status(413)) }
-            when it_arrives_in_several_chunks {
-                let pieces: &'static [usize] = &[6, 6, 5];
+            let limit = 16usize;
+            // Without a failure the function makes no choice, so the arrival is not opened here.
+            to answer_with_what_it_read { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
+            when size_is_one_above_limit {
+                let length = 17usize;
                 to reject_before_response { on_every_mount(have_status(413)) }
-            }
-        }
-        when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(413)) } }
-    }
-    // The body is the 12 bytes of `ALICE_IN_CBOR`; the limit varies around them.
-    expect(support::runtime::run(move || cbor_answers(pieces, limit))) as bytes_payload {
-        let limit = 32usize;
-        let pieces: &'static [usize] = &[];
-        to accept_small_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
-        when size_equals_limit {
-            let limit = 12usize;
-            to accept_inclusive_limit { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
-            // The chunks follow the items of the map: its head, the key, the value.
-            when it_arrives_in_several_chunks {
-                let pieces: &'static [usize] = &[1, 5, 6];
-                to accept_the_joined_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Alice\"")) }
-            }
-        }
-        when size_is_one_above_limit {
-            let limit = 11usize;
-            to reject_body { on_every_mount(have_status(413)) }
-            when it_arrives_in_several_chunks {
-                let pieces: &'static [usize] = &[1, 5, 6];
-                to reject_the_accumulated_body { on_every_mount(have_status(413)) }
-            }
-        }
-    }
-    // The function would answer 200 with the number of bytes it read before
-    // the failure: "0" for one chunk of 17 bytes, "12" for the chunks 6, 6, 5.
-    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { uri: CountReadBytes::PATH.into(), body: "A".repeat(length), limit: 16, pieces, ..Default::default() }))) as a_stream_payload_whose_failure_the_function_ignores {
-        let length = 16usize;
-        let pieces: &'static [usize] = &[];
-        // Without a failure the function makes no choice, so the arrival is not opened here.
-        to answer_with_what_it_read { on_every_mount(have_status(200)), on_every_mount(have_body("16")) }
-        when size_is_one_above_limit {
-            let length = 17usize;
-            to reject_before_response { on_every_mount(have_status(413)) }
-            when it_arrives_in_several_chunks {
-                let pieces: &'static [usize] = &[6, 6, 5];
-                to reject_before_response { on_every_mount(have_status(413)) }
+                when it_arrives_in_several_chunks {
+                    let pieces: &'static [usize] = &[6, 6, 5];
+                    to reject_before_response { on_every_mount(have_status(413)) }
+                }
             }
         }
     }
@@ -2615,11 +2683,6 @@ lets_expect! {
             let first = "AAAAAA";
             to keeps_the_answer_of_the_function { on_every_mount(have_status(200)), on_every_mount(have_body("6")) }
         }
-    }
-    expect(support::runtime::run(move || on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
-        let declared = Vec::new();
-        to accept_small_actual_body { on_every_mount(have_status(200)), on_every_mount(have_body("\"Hello, Bob\"")) }
-        when declared_size_exceeds_limit { let declared = vec!["999999"]; to reject_before_reading { on_every_mount(have_status(413)) } }
     }
     // The first `Content-Length` of a call, against a payload limit of 64
     // bytes, on each way of serving the function, the service of
@@ -3217,9 +3280,6 @@ lets_expect! {
             }
         }
     }
-    expect(support::runtime::run(move || response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: Vec::new(), ..Default::default() }, Mount::CatchAll))) as raw_function_error {
-        to report_error_encoding { have_status(500), have_header("content-type", Some("text/plain")) }
-    }
     expect(support::runtime::run(move || response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
         to replace_singleton { have_status(200), have_header("location", Some("/two")) }
     }
@@ -3535,9 +3595,10 @@ fn the_form_page_with_that_error(_: &str, answer: &Snapshot) -> AssertionResult 
 // and a media type that is no field value fails the call with an error of
 // server_fn.
 lets_expect! {
-    expect(support::runtime::run(move || response(RequestSpec { uri: uri.into(), body: body.into(), ..Default::default() }, Mount::CatchAll))) as the_content_type_of_the_answer_of_a_server_function {
+    expect(support::runtime::run(move || response(RequestSpec { uri: uri.into(), body: body.into(), accept, ..Default::default() }, Mount::CatchAll))) as the_content_type_of_the_answer_of_a_server_function {
         let uri = EchoName::PATH;
         let body = "name=Alice";
+        let accept = vec!["application/json"];
 
         to names_the_media_type_of_its_output_encoding { have_status(200), have_header("content-type", Some("application/json")), have_body("\"Hello, Alice\"") }
         when its_output_encoding_hands_the_content_as_a_stream {
@@ -3545,7 +3606,14 @@ lets_expect! {
             let body = "";
             to names_the_media_type_of_its_output_encoding { have_status(200), have_header("content-type", Some("application/octet-stream")), have_body("first second") }
         }
-        // A function that fails: `raw_function_error`.
+        when the_function_fails {
+            let uri = AlwaysErr::PATH;
+            let body = "";
+            when the_request_has_no_accept_line {
+                let accept = Vec::new();
+                to report_error_encoding { have_status(500), have_header("content-type", Some("text/plain")) }
+            }
+        }
     }
     expect(support::runtime::run(move || answered_under_each(form, table, accept, referer))) as the_media_type_that_an_output_encoding_of_the_application_names {
         let form = "bytes";

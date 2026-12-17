@@ -2,12 +2,12 @@ about = "a server function body that reaches the payload limit exactly is refuse
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_buffered_payload::when_size_equals_limit::to_accept_inclusive_limit",
-    "tests::server_fn_http::expect_buffered_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
-    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::to_accept_inclusive_limit",
-    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
-    "tests::server_fn_http::expect_drained_stream_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_drain_all_bytes",
-    "tests::server_fn_http::expect_a_stream_payload_whose_failure_the_function_ignores::to_answer_with_what_it_read",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_size_equals_limit::to_accept_inclusive_limit",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::when_size_equals_limit::to_accept_inclusive_limit",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_a_stream::when_size_equals_limit::when_it_arrives_in_several_chunks::to_drain_all_bytes",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_a_stream_and_answers_despite_the_failure::to_answer_with_what_it_read",
 ]
 
 [[edit]]

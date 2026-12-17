@@ -2,7 +2,7 @@ about = "the route of server functions does not refuse a request that declares a
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_declared_payload::when_declared_size_exceeds_limit::to_reject_before_reading",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_declared_size_exceeds_limit::to_reject_before_reading",
     "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_exceeds_the_limit::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
     "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_empty::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",
     "tests::server_fn_http::expect_a_call_of_a_server_function_by_its_declared_length::when_the_declared_length_is_not_a_number::to_is_refused_as_too_large_before_the_middleware_and_the_function_on_every_way",

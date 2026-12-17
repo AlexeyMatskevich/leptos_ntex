@@ -2,9 +2,9 @@ about = "the reader of the body of a server function ends the body after its fir
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_buffered_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
-    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
-    "tests::server_fn_http::expect_drained_stream_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_drain_all_bytes",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_a_stream::when_size_equals_limit::when_it_arrives_in_several_chunks::to_drain_all_bytes",
     "tests::server_fn_http::expect_a_payload_that_fails_in_transit::to_is_answered_as_a_failed_call",
     "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_body_arrives_in_three_frames::to_runs_the_middleware_and_the_function_on_every_way",
     "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_body_arrives_in_three_frames::when_the_declared_length_is_that_of_the_body::to_runs_the_middleware_and_the_function_on_every_way",

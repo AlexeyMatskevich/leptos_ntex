@@ -4,7 +4,7 @@ target = "lib"
 fails = [
     "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::to_report_allowed_method",
     "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_put::to_report_allowed_method",
-    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::to_is_consumed_before_the_rejection_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::to_is_consumed_before_the_rejection_on_every_mount",
     "tests::server_fn_http::expect_a_call_of_a_path_of_two_functions::when_the_method_is_put::to_is_answered_405_with_both_methods_on_every_mount",
     "tests::server_fn_http::expect_a_call_of_a_path_of_two_functions::to_is_answered_by_the_function_of_get",
     "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::to_is_not_reached_when_registered_after_the_routes",

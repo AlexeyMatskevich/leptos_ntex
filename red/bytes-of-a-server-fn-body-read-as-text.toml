@@ -2,9 +2,9 @@ about = "try_into_bytes reads the body of a server function as text with invalid
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
-    "tests::server_fn_http::expect_bytes_payload::to_accept_small_body",
-    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::to_accept_inclusive_limit",
-    "tests::server_fn_http::expect_bytes_payload::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::to_accept_small_body",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::when_size_equals_limit::to_accept_inclusive_limit",
+    "tests::server_fn_http::expect_a_payload_against_the_limit::when_the_function_reads_it_as_bytes::when_size_equals_limit::when_it_arrives_in_several_chunks::to_accept_the_joined_body",
 ]
 
 [[edit]]
