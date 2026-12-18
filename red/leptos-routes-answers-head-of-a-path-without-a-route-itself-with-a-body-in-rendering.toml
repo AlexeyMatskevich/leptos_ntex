@@ -1,0 +1,31 @@
+about = "the registration of LeptosRoutes and register_leptos_routes adds a route that answers HEAD of the path /totally-bogus-path, which no route has, with a 404 without fields whose body is missing and leaves GET of that path to the default service of the application or of ntex"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_head_response_parity::when_the_route_is_missing::to_preserves_the_not_found_result",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""
+replace = """
+        services.push(crate::entry::resource(
+            &NtexPattern::literal("/totally-bogus-path"),
+            vec![crate::entry::plain_route(
+                crate::entry::Methods::Only(ntex::http::Method::HEAD),
+                |_, ()| async {
+                    crate::entry::Reply::server_fn(
+                        crate::server_fn::handlers::ChainOutput::of(
+                            ntex::web::HttpResponse::NotFound().body("missing"),
+                            None,
+                        ),
+                        None,
+                    )
+                },
+            )],
+            Unlisted::ToFallback,
+        ));
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""

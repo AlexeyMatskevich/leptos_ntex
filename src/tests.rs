@@ -576,6 +576,82 @@ pub(crate) fn step_deadline() -> std::time::Duration {
     std::time::Duration::from_millis(limits.step_ms)
 }
 
+/// What a response shows of who answered it: a refusal of the adapter
+/// carries `Cache-Control: no-store`, and its `405` also `Allow`; the
+/// answers of ntex, of the default service and of a handler of the
+/// application carry neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    /// The `Allow` of the response.
+    pub(crate) allow: Option<String>,
+    /// The `Cache-Control` of the response.
+    pub(crate) cache_control: Option<String>,
+}
+
+impl Answered {
+    /// What `head` shows of who answered.
+    pub(crate) fn of(head: &support::http::Head) -> Self {
+        Self {
+            status: head.status,
+            allow: head.field("allow"),
+            cache_control: head.field("cache-control"),
+        }
+    }
+
+    /// What a response of `status` with the fields `headers` shows of who
+    /// answered.
+    pub(crate) fn of_fields(status: u16, headers: &ntex::http::HeaderMap) -> Self {
+        Self {
+            status,
+            allow: support::http::field(headers, "allow"),
+            cache_control: support::http::field(headers, "cache-control"),
+        }
+    }
+
+    /// A refusal of the adapter with `status` and without `Allow`.
+    pub(crate) fn refusal(status: u16) -> Self {
+        Self {
+            status,
+            allow: None,
+            cache_control: Some("no-store".to_owned()),
+        }
+    }
+
+    /// The `405` refusal of the adapter that allows `allow`.
+    pub(crate) fn refused_method(allow: &str) -> Self {
+        Self {
+            allow: Some(allow.to_owned()),
+            ..Self::refusal(405)
+        }
+    }
+
+    /// An answer of `status` with neither field.
+    pub(crate) fn without_fields(status: u16) -> Self {
+        Self {
+            status,
+            allow: None,
+            cache_control: None,
+        }
+    }
+}
+
+/// The response shows `expected` of who answered it.
+pub(crate) fn answered_as(
+    expected: Answered,
+) -> impl Fn(&support::http::Snapshot) -> lets_expect::AssertionResult {
+    move |snapshot| {
+        let actual = Answered::of(&snapshot.head);
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(lets_expect::AssertionError::new(vec![format!(
+                "expected the answer {expected:?}, got {actual:?}"
+            )]))
+        }
+    }
+}
+
 /// Arms the place where a lock that waits finds the file at `path` held,
 /// with `action`; `None` when `path` names no file.
 pub(crate) fn lock_contention_at(

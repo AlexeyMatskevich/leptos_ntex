@@ -1,0 +1,26 @@
+about = "the registration of LeptosRoutes and register_leptos_routes adds a route that answers the path /missing, which no route has, with the empty 404 refusal of the adapter instead of leaving it to the default service of the application or of ntex"
+spec = "tests/integration.rs"
+target = "integration"
+fails = [
+    "expect_wire_head_parity::when_endpoint_is_missing::to_preserve_not_found",
+    "expect_wire_ssr::when_route_is_missing::to_reject_unknown_route",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""
+replace = """
+        services.push(crate::entry::resource(
+            &NtexPattern::literal("/missing"),
+            vec![crate::entry::plain_route(
+                crate::entry::Methods::Any,
+                |_, ()| async {
+                    crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None)
+                },
+            )],
+            Unlisted::MethodNotAllowed,
+        ));
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""

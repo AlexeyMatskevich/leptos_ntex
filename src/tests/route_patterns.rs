@@ -22,6 +22,7 @@
 
 use crate::LeptosRoutes;
 use crate::routes::pattern_specs::{Outcome, TextClass, other_static_texts, static_texts};
+use crate::tests::Answered;
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
 use leptos_router::{
@@ -837,10 +838,11 @@ enum Order {
     Reversed,
 }
 
-/// The status of the answer to `POST /files` of the listings of
-/// [`Form::PrefixAndWildcard`] in `order`, where the listing of the wildcard
-/// also lists `POST` and the listing of `/files` lists `GET` alone.
-async fn post_to_the_prefix_of_the_pair(order: Order) -> u16 {
+/// What the answer to `POST /files` of the listings of
+/// [`Form::PrefixAndWildcard`] in `order` shows of who answered, and its
+/// body, where the listing of the wildcard also lists `POST` and the
+/// listing of `/files` lists `GET` alone.
+async fn post_to_the_prefix_of_the_pair(order: Order) -> (Answered, Body) {
     let mut listings = crate::generate_route_list(app(Form::PrefixAndWildcard));
     for listing in &mut listings {
         if listing.path().ends_with('*') {
@@ -855,7 +857,7 @@ async fn post_to_the_prefix_of_the_pair(order: Order) -> u16 {
     let request = test::TestRequest::with_uri("/files")
         .method(Method::POST)
         .to_request();
-    test::call_service(&app, request).await.status().as_u16()
+    answer_of(test::call_service(&app, request).await).await
 }
 
 /// Where the application registers its route at `/files`, relative to the
@@ -1001,7 +1003,7 @@ async fn answer_beside_the_file_fallback(method: Method, file: bool) -> BesideTh
     }
 }
 
-/// The body of an answer of [`listed_answer`].
+/// The body of an answer of [`answer_of`].
 #[derive(Debug, PartialEq, Eq)]
 enum Body {
     /// A body that renders [`PAGE`].
@@ -1012,13 +1014,19 @@ enum Body {
     Other(String),
 }
 
-/// The status and the body of the answer of the listings of the app of
-/// `form`, which `LeptosRoutes` registers alone, to `GET uri`.
-async fn listed_answer(form: Form, uri: &'static str) -> (u16, Body) {
+/// What the answer of the listings of the app of `form`, which
+/// `LeptosRoutes` registers alone, to `GET uri` shows of who answered, and
+/// its body.
+async fn listed_answer(form: Form, uri: &'static str) -> (Answered, Body) {
     let listings = crate::generate_route_list(app(form));
     let listed = test::init_service(App::new().leptos_routes(listings, app(form))).await;
-    let response = test::call_service(&listed, test::TestRequest::with_uri(uri).to_request()).await;
-    let status = response.status().as_u16();
+    answer_of(test::call_service(&listed, test::TestRequest::with_uri(uri).to_request()).await)
+        .await
+}
+
+/// What `response` shows of who answered, and its body.
+async fn answer_of(response: HttpResponse) -> (Answered, Body) {
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
     let body = String::from_utf8_lossy(&test::read_body(response).await).into_owned();
     let body = if body.contains(PAGE) {
         Body::Page
@@ -1027,7 +1035,7 @@ async fn listed_answer(form: Form, uri: &'static str) -> (u16, Body) {
     } else {
         Body::Other(body)
     };
-    (status, body)
+    (answered, body)
 }
 
 lets_expect! {
@@ -1035,15 +1043,15 @@ lets_expect! {
         let form = Form::Pair(Part::Text("m%25FE"), Part::Param("id"));
         let uri = "/p/m%25FE/v";
 
-        to is_the_page { equal((200, Body::Page)) }
+        to is_the_page { equal((Answered::without_fields(200), Body::Page)) }
 
         when the_parameter_is_written_as_ntex_router_reads_that_static_segment {
             let uri = "/p/m%25FE/m%FE";
-            to is_the_page { equal((200, Body::Page)) }
+            to is_the_page { equal((Answered::without_fields(200), Body::Page)) }
         }
         when the_static_segment_is_written_as_a_triple_that_is_not_utf8 {
             let uri = "/p/m%FE/v";
-            to is_the_empty_404_of_ntex { equal((404, Body::Empty)) }
+            to is_the_empty_404_of_ntex { equal((Answered::without_fields(404), Body::Empty)) }
         }
     }
 
@@ -1051,22 +1059,22 @@ lets_expect! {
         let form = Form::WildcardAfter("m%25FE");
         let uri = "/m%25FE/x/y";
 
-        to is_the_page { equal((200, Body::Page)) }
+        to is_the_page { equal((Answered::without_fields(200), Body::Page)) }
 
         when a_segment_of_the_tail_is_written_as_ntex_router_reads_that_static_segment {
             let uri = "/m%25FE/x/m%FE";
-            to is_the_empty_404_of_ntex { equal((404, Body::Empty)) }
+            to is_the_empty_404_of_ntex { equal((Answered::without_fields(404), Body::Empty)) }
         }
     }
 
     expect(crate::tests::support::runtime::run(move || post_to_the_prefix_of_the_pair(order))) as a_post_to_the_prefix_of_a_wildcard_that_another_route_names {
         let order = Order::AsListed;
 
-        to is_taken_by_no_listing { equal(404) }
+        to is_taken_by_no_listing { equal((Answered::without_fields(404), Body::Empty)) }
 
         when the_listings_are_in_the_other_order {
             let order = Order::Reversed;
-            to is_taken_by_no_listing { equal(404) }
+            to is_taken_by_no_listing { equal((Answered::without_fields(404), Body::Empty)) }
         }
     }
 

@@ -1,0 +1,40 @@
+about = "the registration of LeptosRoutes on an App adds a default service that answers each request with the empty 404 refusal of the adapter"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_head_response_parity::when_the_route_is_missing::to_preserves_the_not_found_result",
+    "tests::rendering::expect_parameter_route_matching::when_the_parameter_has_an_extra_segment::to_rejects_more_than_one_segment",
+    "tests::rendering::expect_parameter_route_matching::when_the_parameter_is_absent::to_rejects_the_missing_parameter",
+    "tests::rendering::expect_registered_pages::when_requesting_an_unregistered_path::to_falls_through_to_the_app_default",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""
+replace = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+        .default_service(
+            crate::entry::plain_route(crate::entry::Methods::Any, |_, ()| async {
+                crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None)
+            })
+            .into_route(),
+        )
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""

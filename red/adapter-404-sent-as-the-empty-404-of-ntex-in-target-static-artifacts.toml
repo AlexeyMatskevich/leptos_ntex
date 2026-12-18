@@ -1,0 +1,24 @@
+about = "the adapter sends each of its refusals with the status 404 as the empty 404 of ntex, without its fields and its body"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_bounded_static_filename::when_html_exceeds_name_max::to_is_not_found",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

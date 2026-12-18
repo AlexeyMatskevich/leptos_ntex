@@ -1,0 +1,29 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::to_render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::to_refuse_the_second_path_while_the_first_keeps_its_stream",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::when_the_stored_html_no_longer_matches_its_metadata_before_the_error_render::to_render_it_for_each_request_and_leave_the_stored_file",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_the_stored_html_no_longer_matches_its_metadata_before_the_error_render::to_render_it_for_each_request_and_leave_the_stored_file",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

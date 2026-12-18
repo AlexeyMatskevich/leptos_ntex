@@ -1,0 +1,26 @@
+about = "the adapter sends each of its refusals with the status 405 as the empty 405 of ntex, without its fields and its body"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_path_without_a_websocket_function::when_the_function_at_the_path_does_not_take_get::to_is_answered_405_without_reading_the_connection",
+    "tests::protocol_contract::expect_a_refused_call_whose_client_writes_its_whole_body_before_it_reads_over_tcp::when_the_function_at_the_path_takes_another_method::to_is_answered_405_whole_and_ended_in_order_after_the_body_was_taken",
+    "tests::protocol_contract::expect_the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method::to_are_answered_405_that_allows_get_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 405 && refused {
+        HttpResponse::MethodNotAllowed().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

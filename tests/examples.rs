@@ -126,6 +126,8 @@ fn example_role() {
 #[derive(Debug)]
 struct Answer {
     status: u16,
+    /// The value of the `Cache-Control` line of the head.
+    cache_control: Option<String>,
     body: String,
     /// The values of the `x-isr-value` lines of the head, in order.
     isr_values: Vec<String>,
@@ -165,6 +167,7 @@ fn answer_in(site: &TempRoot, example: Example, call: &Call) -> Answer {
     };
     Answer {
         status: head.status,
+        cache_control: head.field("cache-control"),
         isr_values: head.lines("x-isr-value"),
         body,
     }
@@ -175,6 +178,7 @@ fn answer_in(site: &TempRoot, example: Example, call: &Call) -> Answer {
 #[derive(Debug)]
 struct IsrAnswer {
     status: u16,
+    cache_control: Option<String>,
     body: String,
     isr_values: Vec<String>,
     /// The text of the stored page of `/`, `None` when none is stored.
@@ -202,6 +206,7 @@ fn isr_answer(mode: Mode, call: &Call) -> IsrAnswer {
     let site = TempRoot::new("example");
     let Answer {
         status,
+        cache_control,
         body,
         isr_values,
     } = answer_in(&site, Example::IsrStartup(mode), call);
@@ -215,6 +220,7 @@ fn isr_answer(mode: Mode, call: &Call) -> IsrAnswer {
     let policy = installed(site.path().to_path_buf());
     IsrAnswer {
         status,
+        cache_control,
         body,
         isr_values,
         page,
@@ -355,7 +361,9 @@ lets_expect! {
         when a_path_without_a_route_is_requested {
             let call = Call::get("/no-such-route");
             to has_no_route_for_it {
-                have(status) equal(404)
+                have(status) equal(404),
+                have(cache_control) equal(None),
+                have(body) equal(String::new())
             }
             to has_stored_the_page_before_any_request_for_it {
                 have(&page) hold_a_page_with("Revision 0,")
@@ -376,13 +384,16 @@ lets_expect! {
                 let call = Call::post("/refresh").body([Vec::<u8>::new()]);
                 to has_no_refresh_route {
                     have(status) equal(404),
+                    have(cache_control) equal(None),
                     have(body) equal(String::new())
                 }
             }
             when a_path_without_a_route_is_requested {
                 let call = Call::get("/no-such-route");
                 to has_no_route_for_it {
-                    have(status) equal(404)
+                    have(status) equal(404),
+                    have(cache_control) equal(None),
+                    have(body) equal(String::new())
                 }
                 to has_stored_no_page {
                     have(page) equal(None)
@@ -410,7 +421,9 @@ lets_expect! {
             when a_path_without_a_route_is_requested {
                 let call = Call::get("/no-such-route");
                 to has_no_route_for_it {
-                    have(status) equal(404)
+                    have(status) equal(404),
+                    have(cache_control) equal(None),
+                    have(body) equal(String::new())
                 }
                 to has_stored_the_page_before_any_request_for_it {
                     have(&page) hold_a_page_with("Revision 0,")

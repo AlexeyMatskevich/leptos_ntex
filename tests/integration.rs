@@ -279,7 +279,13 @@ async fn head_pair(registration: Registration, path: &str) -> HeadPair {
 }
 
 /// The lines whose values the head of a response to HEAD repeats from GET.
-const REPEATED_LINES: [&str; 3] = ["content-type", "content-length", "transfer-encoding"];
+const REPEATED_LINES: [&str; 5] = [
+    "content-type",
+    "content-length",
+    "transfer-encoding",
+    "cache-control",
+    "allow",
+];
 
 /// The responses to GET and HEAD have the status `status`; the head of the
 /// response to HEAD repeats the `REPEATED_LINES` of GET, and its connection
@@ -370,7 +376,7 @@ lets_expect! {
         }
         when route_is_missing {
             let path = "/missing";
-            to reject_unknown_route { have_status(404) }
+            to reject_unknown_route { have_status(404), have_header("cache-control", None), have_body("") }
         }
     }
     expect(support::runtime::run(move || get_page(Registration::App, "/", None))) as wire_app_registration {
@@ -388,7 +394,7 @@ lets_expect! {
         }
         when endpoint_is_missing {
             let path = "/missing";
-            to preserve_not_found { repeat_get(404) }
+            to preserve_not_found { repeat_get(404), have(get.clone()) have_header("cache-control", None), have(get.clone()) have_body("") }
         }
     }
     expect(support::runtime::run(move || function_response(Registration::Catchall, method, path))) as wire_catchall_function {
@@ -440,7 +446,7 @@ lets_expect! {
         }
         when asset_is_missing {
             let path = "/pkg/missing.js";
-            to return_not_found { have_status(404) }
+            to return_not_found { have_status(404), have_header("cache-control", Some("no-store")) }
         }
     }
     expect(support::runtime::run(move || get_page(Registration::Package, "/pkg/app.js", encoding))) as wire_package_representation {

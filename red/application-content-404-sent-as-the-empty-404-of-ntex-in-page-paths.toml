@@ -1,0 +1,45 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/page_paths.rs"
+target = "lib"
+fails = [
+    "tests::page_paths::expect_the_leptos_route_of_a_page::to_is_the_route_of_the_path",
+    "tests::page_paths::expect_the_leptos_route_of_a_page::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_leptos_route_of_a_page::when_the_path_names_no_route_of_its_own::to_is_the_route_with_a_parameter",
+    "tests::page_paths::expect_the_leptos_route_of_a_page::when_the_path_names_no_route_of_its_own::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_backslash_is_percent_encoded_after_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_backslash_is_percent_encoded_after_two_dots::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_percent_sign_is_percent_encoded::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_percent_sign_is_percent_encoded::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_begins_with_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_begins_with_two_dots::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_holds_text_outside_ascii_percent_encoded::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_holds_text_outside_ascii_percent_encoded::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_is_not_utf8_after_decoding::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_is_not_utf8_after_decoding::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded_after_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded_after_two_dots::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_the_method_is_head::to_is_the_head_of_a_page",
+    "tests::page_paths::expect_the_location_of_a_page::when_the_path_has_an_empty_segment::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_the_path_has_an_empty_segment::when_the_method_is_head::to_is_the_head_of_a_page",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

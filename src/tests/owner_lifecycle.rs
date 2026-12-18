@@ -970,7 +970,14 @@ async fn end_request(
             if let Stage::ScopeClosedWhileTheShellIsKept = stage {
                 let scope = crate::RequestScope::new();
                 let response = test::call_service(&app, request).await;
-                assert_eq!(response.status(), 404, "the shell answers the miss");
+                assert_eq!(
+                    (
+                        response.status().as_u16(),
+                        super::support::http::field(response.headers(), "content-type"),
+                    ),
+                    (404, Some("text/html; charset=utf-8".to_owned())),
+                    "the shell answers the miss"
+                );
                 drop(scope);
                 kept = Some(Box::new(response) as Box<dyn std::any::Any>);
             } else if let Stage::ShellCancelledBeforeHeaders = stage {

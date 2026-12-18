@@ -1,0 +1,68 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_external_symlink_response::to_keeps_the_external_file_private",
+    "tests::file_fallback::expect_the_fallback_response::when_the_missing_target_is_nested::to_reaches_the_shell",
+    "tests::file_fallback::expect_the_fallback_response::when_the_target_is_missing::to_renders_the_404_shell",
+    "tests::file_fallback::expect_the_fallback_response::when_the_target_is_missing::when_additional_context_sets_a_header::to_applies_the_header_on_the_shell",
+    "tests::file_fallback::expect_the_fallback_response::when_the_target_is_missing::when_the_method_is_head::to_preserves_the_404_mime",
+    "tests::file_fallback::expect_the_named_file_request::when_an_escape_of_the_path_is_not_utf8::to_renders_the_shell_without_a_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_name_holds_a_c0_control_character::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_name_holds_a_c1_control_character::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_name_holds_the_delete_character::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_well_known_directory_is_below_the_first_segment::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_a_code_point_that_hfs_plus_ignores_comes_before_the_dot::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_dotfile_is_nested::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_path_contains_a_nul::to_rejects_the_path",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_path_has_an_absolute_root_shape::to_stays_in_the_site_root",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_separator_is_encoded::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_target_is_a_dotfile::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_target_is_the_root_directory::to_renders_the_shell",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::to_are_empty_at_each_read_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_context_sets_200::to_are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::to_are_empty_at_each_read_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_response_options_that_the_application_of_the_shell_reads::when_the_request_is_head::when_the_context_sets_200::to_are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404",
+    "tests::file_fallback::expect_the_shell_whose_context_sets_a_status_that_leaves_it_its_content::to_answers_with_that_status_and_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_dangling_link_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_directory_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_directory_is_at_the_name_of_the_metadata_record::when_the_directory_has_no_permissions::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_page_is_published_at_the_name_after_its_file_is_opened::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::when_the_method_is_head::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_a_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_a_symlink_to_a_fifo::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_below_a_regular_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_longer_than_the_file_system_holds::to_renders_the_shell_without_a_report",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_a_link_to_that_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_below_a_link_to_its_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_page_is_that_of_a_path_ending_in_a_slash::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_request_refuses_each_stored_coding::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_served_directory_does_not_exist::to_renders_the_shell",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::to_renders_the_shell_with_404",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_method_is_head::to_answers_as_for_get",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_request_has_a_body::to_renders_the_shell_with_404",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

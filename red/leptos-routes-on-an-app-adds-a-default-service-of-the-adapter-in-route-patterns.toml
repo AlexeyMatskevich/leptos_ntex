@@ -1,0 +1,40 @@
+about = "the registration of LeptosRoutes on an App adds a default service that answers each request with the empty 404 refusal of the adapter"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_a_post_to_the_prefix_of_a_wildcard_that_another_route_names::to_is_taken_by_no_listing",
+    "tests::route_patterns::expect_a_post_to_the_prefix_of_a_wildcard_that_another_route_names::when_the_listings_are_in_the_other_order::to_is_taken_by_no_listing",
+    "tests::route_patterns::expect_the_answer_to_a_parameter_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits::when_the_static_segment_is_written_as_a_triple_that_is_not_utf8::to_is_the_empty_404_of_ntex",
+    "tests::route_patterns::expect_the_answer_to_a_wildcard_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits::when_a_segment_of_the_tail_is_written_as_ntex_router_reads_that_static_segment::to_is_the_empty_404_of_ntex",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""
+replace = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+        .default_service(
+            crate::entry::plain_route(crate::entry::Methods::Any, |_, ()| async {
+                crate::entry::Reply::refused(crate::entry::Refusal::NotFound, None)
+            })
+            .into_route(),
+        )
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""

@@ -375,6 +375,46 @@ fn answer(entry: Entry) -> u16 {
     }
 }
 
+/// The `Content-Type` of the answer of the handler of `entry` to its
+/// request.
+fn answered_content_type(entry: Entry) -> Option<&'static str> {
+    match entry {
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::FallbackShell
+        | Entry::StaticHit
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticWithoutContent
+        | Entry::RenderedWithoutRequestRuntime => Some("text/html; charset=utf-8"),
+        Entry::FallbackFile | Entry::FunctionError => Some("text/plain"),
+        Entry::PackageAsset => Some("text/javascript"),
+        Entry::StaticHitWithFields => Some("text/x-app"),
+        Entry::FunctionResult | Entry::FunctionFormRedirect | Entry::FunctionAtItsPath => {
+            Some("application/json")
+        }
+        Entry::FunctionStream => Some("application/octet-stream"),
+        Entry::DeclaredTooLarge | Entry::ReadTooLarge => Some("text/plain; charset=utf-8"),
+        Entry::UnsupportedMode
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackRangeOutsideAscii
+        | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticRangeOutsideAscii
+        | Entry::StaticSpelling
+        | Entry::FunctionMiddleware
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::RefusedHandshake => None,
+    }
+}
+
 #[server(
     name = StreamedReply,
     prefix = "/api",
@@ -1800,9 +1840,21 @@ where
     })
 }
 
+/// What tells the author of an answer from the others: its status, whether
+/// it carries `Cache-Control: no-store`, and its `Content-Type`.
+fn authored(head: &Head) -> (u16, bool, Option<String>) {
+    (
+        head.status,
+        head.field("cache-control").as_deref() == Some("no-store"),
+        head.field("content-type"),
+    )
+}
+
 /// The entries among `entries` whose request, sent over `protocol`, is
-/// answered with another status than [`answer`] names, each with what was
-/// observed. Over HTTP/2 an entry whose request has a `connection` line is
+/// answered with another status than [`answer`] names, whose answer carries
+/// `Cache-Control: no-store` other than for [`Author::Adapter`], or whose
+/// answer has another `Content-Type` than [`answered_content_type`] names,
+/// each with what was observed. Over HTTP/2 an entry whose request has a `connection` line is
 /// not sent, as HTTP/2 does not carry that field (RFC 9113 §8.2.2).
 fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
     entries
@@ -1812,7 +1864,7 @@ fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
             let observed = match protocol {
                 Protocol::Http11 => exchanged(entry, move |mut peer| async move {
                     peer.send(&wire::request(&call, Version::Http11, framing));
-                    peer.response(&call).await.head.status
+                    authored(&peer.response(&call).await.head)
                 }),
                 Protocol::Http2 => {
                     if call
@@ -1827,15 +1879,20 @@ fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
                         let site = site(entry).await;
                         let root = site.root.clone();
                         let peer = H2Peer::connector(application!(entry, site))();
-                        let status = peer.response(&call).await.head.status;
+                        let head = peer.response(&call).await.head;
                         drop(root);
-                        status
+                        authored(&head)
                     })
                 }
             };
+            let expected = (
+                answer(entry),
+                author(entry) == Author::Adapter,
+                answered_content_type(entry).map(str::to_owned),
+            );
             match observed {
-                Ok(status) if status == answer(entry) => None,
-                Ok(status) => Some((entry, format!("answered {status}, not {}", answer(entry)))),
+                Ok(answered) if answered == expected => None,
+                Ok(answered) => Some((entry, format!("answered {answered:?}, not {expected:?}"))),
                 Err(failure) => Some((entry, failure)),
             }
         })
@@ -4537,18 +4594,18 @@ lets_expect! {
     expect(stored_fields_not_of_the_file(Entry::ALL)) as the_responses_of_a_stored_file_after_the_file_fields_of_the_application {
         to stored_fields_come_from_the_file { equal(Vec::<(Entry, Form, String)>::new()) }
     }
-    expect(head_with(Entry::FallbackShell, fields).map(|head| head.status)) as the_shell_of_the_file_fallback {
+    expect(head_with(Entry::FallbackShell, fields).map(|head| (head.status, head.field("content-type")))) as the_shell_of_the_file_fallback {
         when its_context_sets_200 {
             let fields = Fields::Success;
-            to answers_404 { equal(Ok(404)) }
+            to answers_404 { equal(Ok((404, Some("text/html; charset=utf-8".to_owned())))) }
         }
         when its_context_leaves_no_status {
             let fields = Fields::NoStatus;
-            to answers_404 { equal(Ok(404)) }
+            to answers_404 { equal(Ok((404, Some("text/html; charset=utf-8".to_owned())))) }
         }
         when its_context_sets_another_status {
             let fields = Fields::Classes;
-            to answers_with_that_status { equal(Ok(202)) }
+            to answers_with_that_status { equal(Ok((202, Some("text/html; charset=utf-8".to_owned())))) }
         }
     }
     expect(silenced_unlike(silenced, sent)) as the_responses_whose_status_leaves_them_without_content {

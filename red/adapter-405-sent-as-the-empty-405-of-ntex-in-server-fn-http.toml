@@ -1,0 +1,51 @@
+about = "the adapter sends each of its refusals with the status 405 as the empty 405 of ntex, without its fields and its body"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_call_of_a_path_of_two_functions::when_the_method_is_put::to_is_answered_405_with_both_methods_on_every_mount",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_method_is_not_that_of_the_function::to_is_answered_405_without_waiting_for_the_body_on_every_mount",
+    "tests::server_fn_http::expect_a_call_of_a_server_function_over_http_2::when_data_follows_its_headers::when_the_method_is_not_that_of_the_function::when_the_declared_length_is_that_of_the_body::to_is_answered_405_without_waiting_for_the_body_on_every_mount",
+    "tests::server_fn_http::expect_a_call_of_the_path_of_a_function_of_get::when_the_method_is_head::to_is_answered_405_with_get_without_running_the_function_on_every_mount",
+    "tests::server_fn_http::expect_a_call_of_the_path_of_a_function_of_get::when_the_method_is_post::to_is_answered_405_with_get_without_running_the_function_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::to_is_the_function_that_answers_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_method_to_the_path_of_a_function::to_is_served_and_allowed_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_path::to_is_served_by_the_catch_all_alone",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::when_it_is_registered_at_a_parameter_pattern::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_a_handler_of_the_application_for_another_method_of_the_path_of_a_function::when_it_is_registered_at_a_tail_pattern::to_is_not_reached_when_registered_after_the_routes",
+    "tests::server_fn_http::expect_head_and_then_get_of_the_path_of_a_function_of_get_on_one_connection::to_answers_head_405_without_content_and_then_runs_the_function_for_get",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_an_extension_method::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_connect::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_delete::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_head::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_options::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_patch::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_put::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_method_is_wrong::when_the_method_is_trace::to_report_allowed_method",
+    "tests::server_fn_http::expect_server_function_dispatch::when_registered_function_uses_get::when_method_is_wrong::to_report_allowed_method",
+    "tests::server_fn_http::expect_the_additional_context_of_a_call_of_a_server_function::when_no_function_takes_the_method::to_does_not_run_for_the_refused_calls_and_runs_for_the_dispatched_call_between_them",
+    "tests::server_fn_http::expect_the_answer_to_each_request_by_what_serves_the_functions::to_is_that_of_the_adapter_or_of_the_application",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::to_is_consumed_before_the_rejection_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::when_the_body_exceeds_the_limit::to_is_abandoned_at_the_limit_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::when_the_body_is_exactly_the_limit::to_is_consumed_before_the_rejection_on_every_mount",
+    "tests::server_fn_http::expect_unused_request_body::when_the_path_is_that_of_a_function_of_another_method::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body_on_every_mount",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 405 && refused {
+        HttpResponse::MethodNotAllowed().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

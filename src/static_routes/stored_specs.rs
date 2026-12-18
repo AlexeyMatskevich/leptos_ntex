@@ -61,6 +61,7 @@ lets_expect! {
 mod outcome {
     use super::*;
     use crate::LeptosRoutes;
+    use crate::tests::Answered;
     use leptos::prelude::*;
     use leptos_router::{
         SsrMode,
@@ -219,7 +220,7 @@ mod outcome {
     /// What the request gets, and what it leaves.
     #[derive(Debug, PartialEq, Eq)]
     struct Answer {
-        status: StatusCode,
+        answered: Answered,
         body: Text,
         /// The renders of the page that the request started.
         renders: usize,
@@ -420,11 +421,11 @@ mod outcome {
                 .to_request(),
         )
         .await;
-        let status = response.status();
+        let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let body = test::read_body(response).await;
         drop(permitted);
         Answer {
-            status,
+            answered,
             body: Text::of(Some(&body)),
             renders: renders.load(Ordering::SeqCst) - before,
             streams: streams.load(Ordering::SeqCst),
@@ -437,7 +438,7 @@ mod outcome {
     /// the files as the fixture left them, and the line `reported`.
     fn a_500_without_a_render(file: Text, reported: &str) -> Answer {
         Answer {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
+            answered: Answered::refusal(500),
             body: Text::None,
             renders: 0,
             streams: 0,
@@ -452,7 +453,7 @@ mod outcome {
     /// empty `500`, and the lines `reported`.
     fn a_500_after_a_render(reported: &[&str]) -> Answer {
         Answer {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
+            answered: Answered::refusal(500),
             body: Text::None,
             renders: 1,
             streams: 1,
@@ -473,7 +474,7 @@ mod outcome {
     /// after the lines `reported`.
     fn a_published_render(reported: &[&str]) -> Answer {
         Answer {
-            status: StatusCode::OK,
+            answered: Answered::without_fields(200),
             body: Text::Rendered,
             renders: 1,
             streams: 1,
@@ -486,7 +487,7 @@ mod outcome {
     /// `404` without a render or a line, the files as the fixture left them.
     fn a_404_without_a_render() -> Answer {
         Answer {
-            status: StatusCode::NOT_FOUND,
+            answered: Answered::refusal(404),
             body: Text::None,
             renders: 0,
             streams: 0,
@@ -512,7 +513,7 @@ mod outcome {
     /// The answer of the stored page, without a render.
     fn the_stored_page() -> Answer {
         Answer {
-            status: StatusCode::OK,
+            answered: Answered::without_fields(200),
             body: Text::Stored,
             renders: 0,
             streams: 0,
@@ -525,7 +526,7 @@ mod outcome {
     fn repeats_without_its_content(expected: Answer) -> impl Fn(&Answer) -> AssertionResult {
         move |answer| {
             let differing: Vec<String> = [
-                ("status", answer.status != expected.status),
+                ("answered", answer.answered != expected.answered),
                 ("renders", answer.renders != expected.renders),
                 ("streams", answer.streams != expected.streams),
                 ("file", answer.file != expected.file),
@@ -618,7 +619,7 @@ mod outcome {
                 let name = Name::LongerThanTheFileSystemHolds;
                 to fails_before_the_page_renders {
                     equal(Answer {
-                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        answered: Answered::refusal(500),
                         body: Text::None,
                         renders: 0,
                         streams: 0,
@@ -630,7 +631,7 @@ mod outcome {
                     let method = Method::HEAD;
                     to fails_before_the_page_renders {
                         equal(Answer {
-                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            answered: Answered::refusal(500),
                             body: Text::None,
                             renders: 0,
                             streams: 0,
@@ -644,7 +645,7 @@ mod outcome {
                     let method = Method::POST;
                     to fails_before_the_page_renders {
                         equal(Answer {
-                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            answered: Answered::refusal(500),
                             body: Text::None,
                             renders: 0,
                             streams: 0,
@@ -671,7 +672,7 @@ mod outcome {
                 let site = Site::BelowARegularFile;
                 to fails_before_the_page_renders {
                     equal(Answer {
-                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        answered: Answered::refusal(500),
                         body: Text::None,
                         renders: 0,
                         streams: 0,
@@ -683,7 +684,7 @@ mod outcome {
                     let method = Method::HEAD;
                     to fails_before_the_page_renders {
                         equal(Answer {
-                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            answered: Answered::refusal(500),
                             body: Text::None,
                             renders: 0,
                             streams: 0,
@@ -697,7 +698,7 @@ mod outcome {
                     let method = Method::POST;
                     to fails_before_the_page_renders {
                         equal(Answer {
-                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            answered: Answered::refusal(500),
                             body: Text::None,
                             renders: 0,
                             streams: 0,
@@ -869,19 +870,19 @@ mod outcome {
                 when the_path_is_not_in_its_canonical_spelling {
                     let name = Name::LiveNotInItsCanonicalSpelling;
                     to is_a_404_without_a_read {
-                        equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                        equal(Answer { answered: Answered::refusal(404), body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
                     }
                     when the_method_is_head {
                         let method = Method::HEAD;
                         to is_a_404_without_a_read {
-                            equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                            equal(Answer { answered: Answered::refusal(404), body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
                         }
                     }
                     when the_method_is_post_of_a_route_listed_for_post {
                         let listed = leptos_router::Method::Post;
                         let method = Method::POST;
                         to is_a_404_without_a_read {
-                            equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                            equal(Answer { answered: Answered::refusal(404), body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
                         }
                     }
                 }

@@ -747,21 +747,25 @@ enum Ask {
     MissingOptions,
 }
 
+/// An answer to an ask: its status and its `Cache-Control`, `no-store` for
+/// a refusal of the adapter, and the number of lines that report a missing
+/// scope.
+type Expected = (u16, Option<&'static str>, usize);
+
 /// The asks of [`Ask`] whose answer the handler of a route decides before it
-/// needs application code, with that answer: its status, and the number of
-/// lines that report a missing scope.
-const BEFORE_APPLICATION: &[(Ask, (u16, usize))] = &[
-    (Ask::OversizedBody, (413, 0)),
-    (Ask::UnknownServerFn, (400, 0)),
-    (Ask::MethodNotAllowed, (405, 0)),
-    (Ask::OtherSpelling, (404, 0)),
-    (Ask::StoredPage, (200, 0)),
-    (Ask::MissingOptions, (500, 0)),
+/// needs application code, with that answer.
+const BEFORE_APPLICATION: &[(Ask, Expected)] = &[
+    (Ask::OversizedBody, (413, Some("no-store"), 0)),
+    (Ask::UnknownServerFn, (400, Some("no-store"), 0)),
+    (Ask::MethodNotAllowed, (405, Some("no-store"), 0)),
+    (Ask::OtherSpelling, (404, Some("no-store"), 0)),
+    (Ask::StoredPage, (200, None, 0)),
+    (Ask::MissingOptions, (500, Some("no-store"), 0)),
 ];
 
 /// The ask of [`Ask`] that the handler of a route answers with application
 /// code, with that answer.
-const WITH_APPLICATION: &[(Ask, (u16, usize))] = &[(Ask::Application, (500, 1))];
+const WITH_APPLICATION: &[(Ask, Expected)] = &[(Ask::Application, (500, Some("no-store"), 1))];
 
 /// The asks that the route of `name`, a name of the class
 /// `ApplicationRoute`, answers; `None` for a name that this specification
@@ -806,7 +810,7 @@ fn asks_of(name: &str) -> Option<&'static [Ask]> {
 /// with that answer; and each name of that class, other than those of
 /// [`WITHOUT_REGISTRATION`], without asks in this specification. Each answer
 /// is observed in a fresh child process.
-fn answers_after_the_scope_closed(expected: &[(Ask, (u16, usize))]) -> Vec<String> {
+fn answers_after_the_scope_closed(expected: &[(Ask, Expected)]) -> Vec<String> {
     SURFACE
         .iter()
         .filter(|(name, runs)| {
@@ -817,10 +821,11 @@ fn answers_after_the_scope_closed(expected: &[(Ask, (u16, usize))]) -> Vec<Strin
             Some(asks) => expected
                 .iter()
                 .filter(|(ask, _)| asks.contains(ask))
-                .filter_map(|(ask, (status, reports))| {
+                .filter_map(|(ask, (status, cache_control, reports))| {
                     let report = process::fresh("process_role", &format!("Closed {name} {ask:?}"));
                     let answered = (report.observation.clone(), missing_scope_reports(&report));
-                    (answered != (status.to_string(), *reports))
+                    let expected = format!("{:?}", (*status, cache_control.map(str::to_owned)));
+                    (answered != (expected, *reports))
                         .then(|| format!("{name} {ask:?}: {answered:?}"))
                 })
                 .collect(),
@@ -874,11 +879,11 @@ fn asked(name: &str, ask: &str) -> test::TestRequest {
 
 /// The child of [`answers_after_the_scope_closed`]: on this thread, which
 /// has no System, registers the route of `name` inside a `RequestScope`,
-/// closes the scope, and returns the status of the answer to the request of
-/// `ask`, with a payload limit of 4 bytes for server functions. For
+/// closes the scope, and returns the status and the `Cache-Control` of the
+/// answer to the request of `ask`, with a payload limit of 4 bytes for server functions. For
 /// [`Ask::StoredPage`], the pages of [`two_pages`] are published first, on a
 /// System that returns before the registration.
-fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
+fn answer_after_the_scope_closed(name: &str, ask: &str) -> (u16, Option<String>) {
     let (_root, options) = site();
     let (generated, generator) = adapter::generate_route_list_with_ssg(two_pages);
     if ask == "StoredPage" {
@@ -932,8 +937,9 @@ fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
     futures::executor::block_on(async {
         let response = test::call_service(&app, asked(name, ask).to_request()).await;
         let status = response.status().as_u16();
+        let cache_control = support::http::field(response.headers(), "cache-control");
         let _ = test::read_body(response).await;
-        status
+        (status, cache_control)
     })
 }
 

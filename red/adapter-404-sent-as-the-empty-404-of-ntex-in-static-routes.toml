@@ -1,0 +1,52 @@
+about = "the adapter sends each of its refusals with the status 404 as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_colliding_directory_request::to_refuses_the_path_below_the_page_and_publishes_the_page",
+    "tests::static_routes::expect_the_colliding_directory_request::when_the_page_is_requested_first::to_publishes_the_page_and_refuses_the_path_below_it",
+    "tests::static_routes::expect_the_static_alias_request::when_the_first_request_names_the_index_file_of_the_root::to_is_refused_and_keeps_each_page",
+    "tests::static_routes::expect_the_static_alias_request::when_the_first_request_names_the_index_file_of_the_root::when_it_differs_in_case::to_is_refused_and_keeps_each_page",
+    "tests::static_routes::expect_the_static_page_name::when_a_directory_segment_ends_with_html::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_a_directory_segment_ends_with_html::when_the_suffix_differs_in_case::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::when_a_code_point_that_hfs_plus_ignores_is_inside_it::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::when_it_differs_in_case::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_name_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_name_holds_a_c0_control_character::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_name_holds_a_c1_control_character::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_name_holds_the_delete_character::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_name::when_the_well_known_directory_is_below_the_first_segment::to_refuses_the_path_without_rendering",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_holds_a_percent_sign::when_the_spelling_holds_the_percent_sign_unencoded::to_is_refused_without_rendering_or_publishing",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_holds_a_percent_sign::when_the_spelling_holds_the_percent_sign_unencoded::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_holds_the_text_unencoded::to_is_refused_without_rendering_or_publishing",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_holds_the_text_unencoded::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_writes_the_hex_digits_in_lowercase::to_is_refused_without_rendering_or_publishing",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_writes_the_hex_digits_in_lowercase::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_spelling_percent_encodes_a_character_that_the_page_path_holds_as_it_is::to_is_refused_without_rendering_or_publishing",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_spelling_percent_encodes_a_character_that_the_page_path_holds_as_it_is::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_path_rejection::to_rejects_traversal",
+    "tests::static_routes::expect_the_static_path_rejection::when_the_path_contains_a_dotfile::to_rejects_the_dotfile",
+    "tests::static_routes::expect_the_static_request_for_a_long_route::to_is_refused_without_rendering",
+    "tests::static_routes::expect_the_static_request_for_a_long_route::when_the_path_spells_otherwise_a_route_longer_than_the_uri_parser_accepts::to_is_refused_without_rendering",
+    "tests::static_routes::expect_the_static_request_for_a_long_route::when_the_path_spells_otherwise_a_route_longer_than_the_uri_parser_accepts::when_it_grows_by_text_outside_ascii::to_is_refused_without_rendering",
+    "tests::static_routes::expect_the_static_request_with_empty_segments::when_the_first_request_has_an_empty_interior_segment::to_is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it",
+    "tests::static_routes::expect_the_static_request_with_empty_segments::when_the_first_request_has_an_empty_segment_after_the_route_prefix::to_is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

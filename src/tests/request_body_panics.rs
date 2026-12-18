@@ -47,6 +47,7 @@
 
 use super::*;
 use crate::owner::{Boundary, journal::reports_on};
+use crate::tests::Answered as Shown;
 use leptos_router::Method;
 use lets_expect::*;
 use ntex::{
@@ -393,10 +394,11 @@ fn routes(
 }
 
 /// What a client read from a connection that carried one request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
-    /// A whole response with this status.
-    Status(u16),
+    /// A whole response: what it shows of who answered, and whether its body
+    /// is not empty.
+    Status(Shown, bool),
     /// Bytes that are not a whole response, then the end of the connection.
     Truncated,
     /// Bytes that are not a whole response, then nothing within the wait.
@@ -445,7 +447,10 @@ fn answer(address: SocketAddr, call: &Call) -> Answer {
         }
     };
     match wire::framed(&bytes, call) {
-        Some((response, _)) => Answer::Status(response.head.status),
+        Some((response, _)) => Answer::Status(
+            Shown::of(&response.head),
+            matches!(&response.body, wire::Body::Complete(body) if !body.is_empty()),
+        ),
         None => match (bytes.is_empty(), timed_out) {
             (false, false) => Answer::Truncated,
             (false, true) => Answer::Stalled,
@@ -453,6 +458,17 @@ fn answer(address: SocketAddr, call: &Call) -> Answer {
             (true, true) => Answer::Timeout,
         },
     }
+}
+
+/// A whole response of `status` with neither field of a refusal and with a
+/// body.
+fn served(status: u16) -> Answer {
+    Answer::Status(Shown::without_fields(status), true)
+}
+
+/// The refusal `refusal` of the adapter, with an empty body.
+fn refused(refusal: Shown) -> Answer {
+    Answer::Status(refusal, false)
 }
 
 /// What a leaf observes.
@@ -553,275 +569,275 @@ lets_expect! {
         when it_goes_to_a_page {
             let entry = Entry::Page;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_route_that_answers_with_handle_response_inner {
             let entry = Entry::ResponseInner;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_server_function_that_reads_its_body {
             let entry = Entry::FunctionReadingItsBody;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Life], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Life], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Life], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Life], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Life], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Life], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(413), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(413), true), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_server_function_without_body_input {
             let entry = Entry::FunctionWithoutBodyInput;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(413), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(413), true), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_the_service_of_a_server_function_that_reads_its_body_run_by_a_handler_of_the_application {
             let entry = Entry::ServiceOfAFunctionReadingItsBody;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Service], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Service], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Service], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Service], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(413), reports: vec![Boundary::Service], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(413), true), reports: vec![Boundary::Service], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_file_of_the_fallback {
             let entry = Entry::FallbackFile;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_the_shell_of_the_fallback {
             let entry = Entry::FallbackShell;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(404), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(404), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(404), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(404), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(404), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(404), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(404), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(404), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_static_page {
             let entry = Entry::StaticPage;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_file_of_the_package_directory {
             let entry = Entry::PackageFile;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(200), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: served(200), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_the_package_directory_with_a_method_that_it_does_not_take {
             let entry = Entry::UnlistedMethod;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(405), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: refused(Shown::refused_method("GET, HEAD")), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(405), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: refused(Shown::refused_method("GET, HEAD")), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(405), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: refused(Shown::refused_method("GET, HEAD")), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(405), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: refused(Shown::refused_method("GET, HEAD")), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }
         when it_goes_to_a_route_of_a_mode_that_the_adapter_does_not_render {
             let entry = Entry::UnsupportedMode;
             to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                equal(Answered { own: Answer::Status(418), next: Answer::Status(500), reports: vec![Boundary::Handler], calls: 1 })
+                equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(500), true), reports: vec![Boundary::Handler], calls: 1 })
             }
             when the_payload_panics_after_a_piece {
                 let panic = Panic::AfterAPiece;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(500), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(500), true), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_payload_panics_in_its_drop {
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(500), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(500), true), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
             when the_request_declares_a_length_beyond_the_payload_limit {
                 let length = Length::DeclaredBeyond;
                 let panic = Panic::InItsDrop;
                 to is_answered_with_the_panic_response_and_the_next_request_is_answered {
-                    equal(Answered { own: Answer::Status(418), next: Answer::Status(500), reports: vec![Boundary::Handler], calls: 1 })
+                    equal(Answered { own: served(418), next: Answer::Status(Shown::refusal(500), true), reports: vec![Boundary::Handler], calls: 1 })
                 }
             }
         }

@@ -1,0 +1,43 @@
+about = "the registration of LeptosRoutes on an App adds a default service that answers each request with a 404 without fields whose body is missing"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered::to_is_the_404_of_ntex_where_no_route_takes_the_request",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""
+replace = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+        .default_service(
+            crate::entry::plain_route(crate::entry::Methods::Any, |_, ()| async {
+                crate::entry::Reply::server_fn(
+                    crate::server_fn::handlers::ChainOutput::of(
+                        ntex::web::HttpResponse::NotFound().body("missing"),
+                        None,
+                    ),
+                    None,
+                )
+            })
+            .into_route(),
+        )
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""

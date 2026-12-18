@@ -1,0 +1,25 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_error_response::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_static_error_response::to_preserves_the_client_error_without_caching",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

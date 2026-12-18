@@ -26,6 +26,7 @@
 use super::*;
 use crate::LeptosRoutes;
 use crate::platform::Access;
+use crate::tests::Answered;
 use crate::tests::support::{self, root::TempRoot, taken::Taken};
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_router::{
@@ -1978,7 +1979,9 @@ enum Body {
     Before,
     /// The file of the directory made at the path after the first answer.
     After,
-    /// Neither: a shell, a rendered page, or no body.
+    /// A body that holds the shell of the file fallback.
+    Shell,
+    /// None of them: a rendered page, or no body.
     Other,
 }
 
@@ -2058,9 +2061,10 @@ fn Pages() -> impl IntoView {
     }
 }
 
-/// The status and the body of the answer of `second`, when the path of the
-/// site root becomes what `between` says after `first` holds the site root.
-async fn second_answer(first: First, second: Reader, between: Between) -> (u16, Body) {
+/// What the answer of `second` shows of who answered, and its body, when
+/// the path of the site root becomes what `between` says after `first`
+/// holds the site root.
+async fn second_answer(first: First, second: Reader, between: Between) -> (Answered, Body) {
     let parent = TempRoot::new("site_root_representative");
     let site = parent.join("site");
     let before = match between {
@@ -2146,14 +2150,15 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (u16, 
     }
     let request = second.second().to_request();
     let response = test::call_service(&app, request).await;
-    let status = response.status().as_u16();
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
     let body = match &test::read_body(response).await[..] {
         b"BEFORE" => Body::Before,
         b"AFTER" => Body::After,
+        body if String::from_utf8_lossy(body).contains("Shell") => Body::Shell,
         _ => Body::Other,
     };
     drop(policy);
-    (status, body)
+    (answered, body)
 }
 
 /// The status and the body of the answer of `site_pkg_dir_service` to
@@ -2273,12 +2278,12 @@ async fn fallback_through_a_missing_directory() -> ThroughAMissingDirectory {
 }
 
 /// The status of the answer of `file_and_error_handler` to `/absolute.txt`
-/// and to `/relative.txt`, each with whether its body is the content of
-/// `x.txt`, in a site root `site` that holds the regular files `file.txt`
+/// and to `/relative.txt`, each with its body, [`Body::Before`] for the
+/// content of `x.txt`, in a site root `site` that holds the regular files `file.txt`
 /// and `x.txt` ("X"), where `absolute.txt` is a symlink to the path of the
 /// site root followed by `/file.txt/../x.txt`, and `relative.txt` a
 /// symlink to `file.txt/../x.txt`.
-async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
+async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, Body); 2] {
     let parent = TempRoot::new("site_root_link_up_from_a_file");
     let site = parent.join("site");
     fs::create_dir_all(&site).expect("the site root");
@@ -2304,12 +2309,17 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
             ),
     )
     .await;
-    let mut answers = [(0, false); 2];
+    let mut answers = [(0, Body::Other), (0, Body::Other)];
     for (answer, uri) in answers.iter_mut().zip(["/absolute.txt", "/relative.txt"]) {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
         let status = response.status().as_u16();
-        *answer = (status, &test::read_body(response).await[..] == b"X");
+        let body = match &test::read_body(response).await[..] {
+            b"X" => Body::Before,
+            body if String::from_utf8_lossy(body).contains("Shell") => Body::Shell,
+            _ => Body::Other,
+        };
+        *answer = (status, body);
     }
     answers
 }
@@ -2321,333 +2331,333 @@ lets_expect! {
 
         when the_file_fallback_reads {
             let reader = Reader::FallbackFile;
-            to serves_the_file_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_file_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_file {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_file {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_file_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_file_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_file_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_file_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when a_static_route_answered_first_and_the_directory_is_replaced {
                 let first = First::Answer(Reader::StaticHit);
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when a_policy_was_installed_first_and_the_directory_is_replaced {
                 let first = First::Policy;
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when a_policy_was_installed_first_and_the_root_symlink_is_repointed {
                 let first = First::Policy;
                 let between = Between::Repointed;
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when the_package_service_reads {
             let reader = Reader::PackageFile;
-            to serves_the_file_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_file_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_file {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_file {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_file_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_file_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_file_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_file_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_file_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_replaced {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_file_of_the_new_directory { equal((200, Body::After)) }
+                to serves_the_file_of_the_new_directory { equal((Answered::without_fields(200), Body::After)) }
             }
         }
 
         when a_static_route_reads_its_stored_page {
             let reader = Reader::StaticHit;
-            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_page_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_page {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_page {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((200, Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((500, Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_page_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_replaced {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_moved_away {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::MovedAway;
-                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_directory_without_the_page_is_replaced_by_one_with_it {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((200, Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_root_symlink_is_repointed {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Repointed;
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when a_policy_was_installed_first_and_the_directory_is_replaced {
                 let first = First::Policy;
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when a_policy_was_installed_first_and_the_root_symlink_is_repointed {
                 let first = First::Policy;
                 let between = Between::Repointed;
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when the_file_fallback_reads_a_precompressed_sibling {
             let reader = Reader::FallbackSibling;
-            to serves_the_sibling_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_sibling_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_sibling {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_sibling {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_sibling_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_sibling_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_sibling_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_sibling_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when the_file_fallback_reads_through_an_absolute_symlink {
             let reader = Reader::FallbackAbsoluteSymlink;
-            to serves_the_target { equal((200, Body::Before)) }
+            to serves_the_target { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_symlink {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_symlink {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_whose_symlink_names_another_file {
                 let between = Between::Relinked(Elsewhere::AnotherFile);
-                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root {
                 let between = Between::Relinked(Elsewhere::OutOfTheRoot);
-                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_symlink_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_target_in_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::without_fields(404), Body::Shell)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_target_in_the_made_directory { equal((200, Body::After)) }
+                to serves_the_target_in_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_target_in_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when the_file_fallback_reads_through_an_absolute_symlink_to_itself {
             let reader = Reader::FallbackAbsoluteSymlinkToItself;
-            to answers_500 { equal((500, Body::Other)) }
+            to answers_500 { equal((Answered::refusal(500), Body::Other)) }
         }
 
         when a_static_route_reads_its_page_through_an_absolute_symlink_to_itself {
             let reader = Reader::StaticAbsoluteSymlinkToItself;
-            to answers_500 { equal((500, Body::Other)) }
+            to answers_500 { equal((Answered::refusal(500), Body::Other)) }
         }
 
         when the_package_service_reads_a_precompressed_sibling {
             let reader = Reader::PackageSibling;
-            to serves_the_sibling_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_sibling_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_sibling {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_sibling {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_sibling_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_sibling_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((404, Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_sibling_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_sibling_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_sibling_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock {
             let reader = Reader::StaticPairUnderTheLock;
-            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_page_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_page {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_page {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((200, Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((500, Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_page_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
 
         when a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock {
             let reader = Reader::StaticPairWithoutTheLock;
-            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            to serves_the_page_of_the_directory { equal((Answered::without_fields(200), Body::Before)) }
             when the_directory_is_replaced_by_one_with_the_page {
                 let between = Between::Replaced(Holds::Both);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_replaced_by_one_without_the_page {
                 let between = Between::Replaced(Holds::TheFirst);
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((200, Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_moved_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((500, Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
-                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+                to serves_the_page_of_the_made_directory { equal((Answered::without_fields(200), Body::After)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+                to serves_the_page_of_the_first_directory { equal((Answered::without_fields(200), Body::Before)) }
             }
         }
     }
@@ -2662,7 +2672,7 @@ lets_expect! {
         to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }
     }
     expect(support::runtime::run(fallback_through_a_link_up_from_a_regular_file)) as the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file {
-        to answers_both_targets_with_404_without_the_content_of_x { equal([(404, false), (404, false)]) }
+        to answers_both_targets_with_404_without_the_content_of_x { equal([(404, Body::Shell), (404, Body::Shell)]) }
     }
 
 

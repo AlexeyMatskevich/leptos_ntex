@@ -1,0 +1,41 @@
+about = "the registration of LeptosRoutes and register_leptos_routes adds a route that answers HEAD of the path /missing, which no route has, with a 404 without fields whose body is missing and leaves GET of that path to the default service of the application or of ntex"
+spec = "tests/integration.rs"
+target = "integration"
+fails = [
+    "expect_wire_head_parity::when_endpoint_is_missing::to_preserve_not_found",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""
+replace = """
+        services.push(crate::entry::resource(
+            &NtexPattern::literal("/missing"),
+            vec![crate::entry::plain_route(
+                crate::entry::Methods::Only(ntex::http::Method::HEAD),
+                |_, ()| async {
+                    crate::entry::Reply::server_fn(
+                        crate::server_fn::handlers::ChainOutput::of(
+                            ntex::web::HttpResponse::NotFound().body("missing"),
+                            None,
+                        ),
+                        None,
+                    )
+                },
+            )],
+            Unlisted::ToFallback,
+        ));
+        for listing in paths.iter().filter(|p| !p.exclude) {
+"""
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+#[cfg(test)]
+impl ChainOutput {
+"""
+replace = """
+impl ChainOutput {
+"""

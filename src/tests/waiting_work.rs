@@ -1248,10 +1248,11 @@ enum AtTheFirstPoll {
     FunctionWithoutAPath,
 }
 
-/// The status of the answer of the route of `route` to its request with a
-/// body of [`SHORT`] bytes, under [`FailingBody`], and whether its body is
-/// empty; `None` when no answer comes within half the step deadline.
-fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(u16, bool)> {
+/// What the answer of the route of `route` to its request with a body of
+/// [`SHORT`] bytes, under [`FailingBody`], shows of who answered, and
+/// whether its body is empty; `None` when no answer comes within half the
+/// step deadline.
+fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(Answered, bool)> {
     support::runtime::run(move || async move {
         let entry = match route {
             AtTheFirstPoll::PackageOtherMethod => Waiting::PackageFile,
@@ -1300,7 +1301,7 @@ fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(u16, bool)> {
                     wire::Body::Complete(body) => body.is_empty(),
                     wire::Body::Forbidden => true,
                 };
-                (response.head.status, empty)
+                (Answered::of(&response.head), empty)
             });
         drop(root);
         answer
@@ -1416,14 +1417,14 @@ lets_expect! {
     expect(answer_at_the_first_poll(route)) as the_answer_that_a_handler_gives_at_its_first_poll_when_the_request_body_fails {
         let route = AtTheFirstPoll::PackageOtherMethod;
 
-        to is_the_405_of_the_package_scope { equal(Some((405, true))) }
+        to is_the_405_of_the_package_scope { equal(Some((Answered::refused_method("GET, HEAD"), true))) }
         when it_is_the_404_of_a_static_route_to_another_spelling_of_its_path {
             let route = AtTheFirstPoll::StaticOtherSpelling;
-            to is_that_404 { equal(Some((404, true))) }
+            to is_that_404 { equal(Some((Answered::refusal(404), true))) }
         }
         when it_is_the_400_of_the_route_of_server_functions_to_a_path_without_a_function {
             let route = AtTheFirstPoll::FunctionWithoutAPath;
-            to is_that_400_with_its_diagnostic { equal(Some((400, false))) }
+            to is_that_400_with_its_diagnostic { equal(Some((Answered::refusal(400), false))) }
         }
     }
     expect(counted_after_the_head(framing)) as the_input_of_a_function_whose_middleware_waits_when_its_body_comes_after_its_head {

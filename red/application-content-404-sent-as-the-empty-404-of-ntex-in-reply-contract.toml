@@ -1,0 +1,29 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_answering_with_an_empty_body::to_are_sent_as_they_are_under_the_compress_middleware_of_ntex",
+    "tests::reply_contract::expect_the_entries_of_the_adapter::to_are_each_answered_by_their_own_handler",
+    "tests::reply_contract::expect_the_entries_of_the_adapter::when_over_http_2::to_are_each_answered_by_their_own_handler",
+    "tests::reply_contract::expect_the_entries_running_the_context_of_the_application::to_send_its_application_field_and_none_of_its_protocol_fields",
+    "tests::reply_contract::expect_the_shell_of_the_file_fallback::when_its_context_leaves_no_status::to_answers_404",
+    "tests::reply_contract::expect_the_shell_of_the_file_fallback::when_its_context_sets_200::to_answers_404",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

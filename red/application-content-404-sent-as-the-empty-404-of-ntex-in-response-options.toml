@@ -1,0 +1,24 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_the_shell_of_the_file_fallback::to_are_open_while_the_shell_renders_and_committed_once_it_is_answered",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

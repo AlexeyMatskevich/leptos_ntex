@@ -450,12 +450,15 @@ struct ShellReads {
     /// in the shell before its `Suspense` and once its resource is loaded,
     /// in that order.
     read: Vec<Read>,
-    status: u16,
+    /// The status of the answer, and whether its body holds the loaded
+    /// shell.
+    answer: (u16, bool),
 }
 
 /// What the application of `file_and_error_handler_with_context` at
 /// `/{tail}*` over an empty site root reads from its options for a request
-/// of `method` to `/missing`, and the status of the answer, when it does
+/// of `method` to `/missing`, and the status and the shell of the answer,
+/// when it does
 /// with the status what `set` says. Its shell waits under a `Suspense` for a
 /// resource, which loads once the shell reads it and the other tasks of the
 /// run settled; the view of the `Suspense` reads and sets on its first run
@@ -551,20 +554,23 @@ async fn shell_reading_its_options(set: ShellStatus, method: HttpMethod) -> Shel
         )
         .await;
         let status = response.status().as_u16();
-        test::read_body(response).await;
-        status
+        let body = test::read_body(response).await;
+        (
+            status,
+            String::from_utf8_lossy(&body).contains(LOADED_SHELL),
+        )
     };
     let lets_load = async move {
         gate.reached("the shell reads its resource").await;
         support::runtime::settle().await;
         gate.open();
     };
-    let (status, ()) = futures::join!(
+    let (answer, ()) = futures::join!(
         support::runtime::within("the shell answers", answer),
         lets_load
     );
     let read = reads.lock().unwrap().clone();
-    ShellReads { read, status }
+    ShellReads { read, answer }
 }
 
 // The options that the application of the shell of the file fallback reads
@@ -576,27 +582,27 @@ lets_expect! {
         let method = HttpMethod::GET;
 
         to are_empty_at_each_read_and_the_answer_is_404 {
-            equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 404 })
+            equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], answer: (404, true) })
         }
 
         when the_context_sets_200 {
             let set = ShellStatus::SetByTheContext(StatusCode::OK);
             to are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404 {
-                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], status: 404 })
+                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], answer: (404, true) })
             }
         }
 
         when the_context_sets_a_status_that_leaves_the_shell_its_content {
             let set = ShellStatus::SetByTheContext(StatusCode::ACCEPTED);
             to are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it {
-                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], status: 202 })
+                equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], answer: (202, true) })
             }
         }
 
         when the_shell_sets_a_status_once_its_resource_is_loaded {
             let set = ShellStatus::SetOnceLoaded(StatusCode::FOUND);
             to are_empty_at_each_read_before_it_and_the_answer_has_that_status {
-                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 302 })
+                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], answer: (302, true) })
             }
         }
 
@@ -604,27 +610,27 @@ lets_expect! {
             let method = HttpMethod::HEAD;
 
             to are_empty_at_each_read_and_the_answer_is_404 {
-                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 404 })
+                equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], answer: (404, true) })
             }
 
             when the_context_sets_200 {
                 let set = ShellStatus::SetByTheContext(StatusCode::OK);
                 to are_empty_in_the_context_and_hold_200_after_it_and_the_answer_is_404 {
-                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], status: 404 })
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(200), 0)), Some((Some(200), 0))], answer: (404, true) })
                 }
             }
 
             when the_context_sets_a_status_that_leaves_the_shell_its_content {
                 let set = ShellStatus::SetByTheContext(StatusCode::ACCEPTED);
                 to are_empty_in_the_context_and_hold_that_status_after_it_and_the_answer_has_it {
-                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], status: 202 })
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((Some(202), 0)), Some((Some(202), 0))], answer: (202, true) })
                 }
             }
 
             when the_shell_sets_a_status_once_its_resource_is_loaded {
                 let set = ShellStatus::SetOnceLoaded(StatusCode::FOUND);
                 to are_empty_at_each_read_before_it_and_the_answer_has_that_status {
-                    equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], status: 302 })
+                    equal(ShellReads { read: vec![Some((None, 0)), Some((None, 0)), Some((None, 0))], answer: (302, true) })
                 }
             }
         }
@@ -726,17 +732,17 @@ lets_expect! {
         let route = FileRoute::FallbackWithContext(FallbackContext::default());
         let target = "/../secret.txt";
         let call = Call::get(target);
-        to rejects_parent_traversal { have_status(404), have_header("content-type", None), have_body("") }
+        to rejects_parent_traversal { answered_as(Answered::refusal(404)), have_header("content-type", None), have_body("") }
         when the_method_is_head {
             let call = Call::head(target);
-            to rejects_parent_traversal { have_status(404), have_header("content-type", None), have_body("") }
+            to rejects_parent_traversal { answered_as(Answered::refusal(404)), have_header("content-type", None), have_body("") }
         }
         when parent_is_percent_encoded {
             let target = "/%2e%2e/secret.txt";
-            to rejects_encoded_parent { have_status(404), have_header("content-type", None), have_body("") }
+            to rejects_encoded_parent { answered_as(Answered::refusal(404)), have_header("content-type", None), have_body("") }
             when the_method_is_head {
                 let call = Call::head(target);
-                to rejects_encoded_parent { have_status(404), have_header("content-type", None), have_body("") }
+                to rejects_encoded_parent { answered_as(Answered::refusal(404)), have_header("content-type", None), have_body("") }
             }
         }
         when the_path_has_an_absolute_root_shape {
@@ -758,7 +764,7 @@ lets_expect! {
         when the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores {
             let route = FileRoute::Package;
             let target = "/assets/%EF%BB%BF.env";
-            to hides_the_file { have_status(404), omit("SECRET") }
+            to hides_the_file { answered_as(Answered::refusal(404)), omit("SECRET") }
         }
         when the_separator_is_encoded {
             let target = "/subdir%2F.env";
@@ -794,10 +800,10 @@ lets_expect! {
         when the_symlink_is_in_the_package_directory {
             let route = FileRoute::Package;
             let call = Call::get("/assets/escape.txt");
-            to keeps_the_external_file_private { have_status(404), omit("SECRET") }
+            to keeps_the_external_file_private { answered_as(Answered::refusal(404)), omit("SECRET") }
             when its_target_is_a_file_of_the_site_root_outside_the_package_directory {
                 let call = Call::get("/assets/up.txt");
-                to keeps_the_file_of_the_site_root_private { have_status(404), omit("FILE site") }
+                to keeps_the_file_of_the_site_root_private { answered_as(Answered::refusal(404)), omit("FILE site") }
             }
             when its_target_is_a_file_of_the_package_directory {
                 let call = Call::get("/assets/alias.txt");
@@ -1636,22 +1642,22 @@ lets_expect! {
         when the_well_known_directory_is_below_the_first_segment {
             let target = "/a/.well-known/x";
             let content = "FILE well-known below the root";
-            to hides_the_file { have_status(404), omit(content) }
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit(content) }
         }
         when the_name_holds_a_c0_control_character {
             let target = "/a%1Bb.txt";
             let content = "FILE escape";
-            to hides_the_file { have_status(404), omit(content) }
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit(content) }
         }
         when the_name_holds_the_delete_character {
             let target = "/a%7Fb.txt";
             let content = "FILE delete";
-            to hides_the_file { have_status(404), omit(content) }
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit(content) }
         }
         when the_name_holds_a_c1_control_character {
             let target = "/a%C2%85b.txt";
             let content = "FILE next line";
-            to hides_the_file { have_status(404), omit(content) }
+            to hides_the_file { have_status(404), contain("Not Found Shell"), omit(content) }
         }
         when an_escape_of_the_path_is_not_utf8 {
             let target = "/caf%E9/plain.txt";
@@ -1673,29 +1679,29 @@ lets_expect! {
             }
             when a_parent_segment_leads_to_a_file_of_the_site_root {
                 let target = "/assets/../plain.txt";
-                to serves_no_file { have_status(404), omit("FILE ") }
+                to serves_no_file { answered_as(Answered::refusal(404)), omit("FILE ") }
                 when the_segment_is_percent_encoded {
                     let target = "/assets/%2e%2e/plain.txt";
-                    to serves_no_file { have_status(404), omit("FILE ") }
+                    to serves_no_file { answered_as(Answered::refusal(404)), omit("FILE ") }
                 }
             }
             when a_parent_segment_comes_after_a_directory_of_the_package_directory {
                 let target = "/assets/caf%C3%A9/../plain.txt";
-                to serves_no_file { have_status(404), omit("FILE ") }
+                to serves_no_file { answered_as(Answered::refusal(404)), omit("FILE ") }
             }
             when the_well_known_directory_is_the_first_segment_of_the_package_directory {
                 let target = "/assets/.well-known/x";
                 let content = "FILE package well-known";
-                to hides_the_file { have_status(404), omit(content) }
+                to hides_the_file { answered_as(Answered::refusal(404)), omit(content) }
             }
             when the_name_holds_a_c0_control_character {
                 let target = "/assets/a%1Bb.txt";
                 let content = "FILE package escape";
-                to hides_the_file { have_status(404), omit(content) }
+                to hides_the_file { answered_as(Answered::refusal(404)), omit(content) }
             }
             when an_escape_of_the_path_is_not_utf8 {
                 let target = "/assets/caf%E9/plain.txt";
-                to serves_no_file { have_status(404), omit("FILE ") }
+                to serves_no_file { answered_as(Answered::refusal(404)), omit("FILE ") }
             }
             when an_escape_of_the_path_is_utf8_beyond_ascii {
                 let target = "/assets/caf%C3%A9/plain.txt";
@@ -2024,8 +2030,7 @@ mod methods {
     /// and whether the shell or the `additional_context` of the fallback ran.
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Answer {
-        status: u16,
-        allow: Option<String>,
+        answered: Answered,
         content_type: Option<String>,
         content: Content,
         taken: Option<Taken>,
@@ -2185,9 +2190,8 @@ mod methods {
                     }
                     None => (support::http::answer(&app, request).await, None),
                 };
-                let allow = answer.head.field("allow");
+                let answered = Answered::of(&answer.head);
                 let content_type = answer.head.field("content-type");
-                let status = answer.head.status;
                 let body = String::from_utf8(answer.body).unwrap();
                 let content = if body.is_empty() {
                     Content::Empty
@@ -2201,8 +2205,7 @@ mod methods {
                 answers.push((
                     format!("{method} {path}"),
                     Answer {
-                        status,
-                        allow,
+                        answered,
                         content_type,
                         content,
                         taken,
@@ -2247,11 +2250,15 @@ mod methods {
         on_each_mount(state, None, target, requests).await
     }
 
-    /// The statuses of the answers to a request of each method of
-    /// [`Target::methods`] with a body within [`LIMIT`] to the path of
-    /// `target`, from the application that registers its route for those
+    /// What the answers to a request of each method of [`Target::methods`]
+    /// with a body within [`LIMIT`] to the path of `target` show of who
+    /// answered, from the application that registers its route for those
     /// methods at `place` as `order` says.
-    async fn own_route_answers(target: Target, place: Place, order: Order) -> Vec<(String, u16)> {
+    async fn own_route_answers(
+        target: Target,
+        place: Place,
+        order: Order,
+    ) -> Vec<(String, Answered)> {
         let requests = target
             .methods()
             .into_iter()
@@ -2265,7 +2272,7 @@ mod methods {
         )
         .await
         .into_iter()
-        .map(|(name, answer)| (name, answer.status))
+        .map(|(name, answer)| (name, answer.answered))
         .collect()
     }
 
@@ -2282,10 +2289,9 @@ mod methods {
     /// An answer without a `Content-Type` and with an empty body, after
     /// which neither the shell nor the `additional_context` of the fallback
     /// ran.
-    fn answer(status: u16, allow: Option<&str>, taken: Option<Taken>) -> Answer {
+    fn answer(answered: Answered, taken: Option<Taken>) -> Answer {
         Answer {
-            status,
-            allow: allow.map(str::to_owned),
+            answered,
             content_type: None,
             content: Content::Empty,
             taken,
@@ -2293,28 +2299,21 @@ mod methods {
         }
     }
 
-    /// That the status, `Allow`, `Content-Type` and content of each named
-    /// answer of a subject equal `status`, `allow`, `content_type` and
+    /// That what each named answer of a subject shows of who answered, its
+    /// `Content-Type` and its content equal `answered`, `content_type` and
     /// `content`, naming those that differ.
     fn each_response(
-        status: u16,
-        allow: Option<&str>,
+        answered: Answered,
         content_type: &str,
         content: Content,
     ) -> impl Fn(&Vec<(String, Answer)>) -> lets_expect::AssertionResult {
-        let expected = (
-            status,
-            allow.map(str::to_owned),
-            Some(content_type.to_owned()),
-            content,
-        );
+        let expected = (answered, Some(content_type.to_owned()), content);
         move |all| {
             let seen = all
                 .iter()
                 .map(|(name, answer)| {
                     let response = (
-                        answer.status,
-                        answer.allow.clone(),
+                        answer.answered.clone(),
                         answer.content_type.clone(),
                         answer.content.clone(),
                     );
@@ -2353,101 +2352,101 @@ mod methods {
             let target = Target::Nothing;
             let body = RequestBody::WithinTheLimit;
             let state = State::WithLeptosOptions;
-            to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
+            to is_an_empty_404_after_the_body_is_read { each_equal(answer(Answered::refusal(404), Some(Taken::whole(2)))) }
             when the_request_has_no_body {
                 let body = RequestBody::None;
-                to is_an_empty_404 { each_equal(answer(404, None, None)) }
+                to is_an_empty_404 { each_equal(answer(Answered::refusal(404), None)) }
             }
             when the_body_exceeds_the_payload_limit {
                 let body = RequestBody::BeyondTheLimit;
-                to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(404, None, Some(Taken::left_after(5)))) }
+                to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(Answered::refusal(404), Some(Taken::left_after(5)))) }
             }
             when the_request_carries_the_connection {
                 let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
-                to is_an_empty_404_without_reading_the_body { each_equal(answer(404, None, Some(Taken::NOTHING))) }
+                to is_an_empty_404_without_reading_the_body { each_equal(answer(Answered::refusal(404), Some(Taken::NOTHING))) }
             }
             when the_application_state_has_no_leptos_options {
                 let state = State::WithoutLeptosOptions;
-                to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(Taken::whole(2)))) }
+                to is_an_empty_500_after_the_body_is_read { each_equal(answer(Answered::refusal(500), Some(Taken::whole(2)))) }
                 when the_path_is_a_file {
                     let target = Target::AFile;
-                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(Taken::whole(2)))) }
+                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(Answered::refusal(500), Some(Taken::whole(2)))) }
                 }
             }
             when the_path_is_a_file {
                 let target = Target::AFile;
-                to is_a_405_that_allows_get_and_head_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_get_and_head_after_the_body_is_read { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::whole(2)))) }
                 when the_request_has_no_body {
                     let body = RequestBody::None;
-                    to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), None)) }
+                    to is_a_405_that_allows_get_and_head { each_equal(answer(Answered::refused_method("GET, HEAD"), None)) }
                 }
                 when the_body_exceeds_the_payload_limit {
                     let body = RequestBody::BeyondTheLimit;
-                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::left_after(5)))) }
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::left_after(5)))) }
                 }
                 when the_request_carries_the_connection {
                     let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
-                    to is_a_405_that_allows_get_and_head_without_reading_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::NOTHING))) }
+                    to is_a_405_that_allows_get_and_head_without_reading_the_body { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::NOTHING))) }
                 }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::whole(2)))) }
                 when the_request_has_no_body {
                     let body = RequestBody::None;
-                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), None)) }
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("GET, HEAD"), None)) }
                 }
                 when the_body_exceeds_the_payload_limit {
                     let body = RequestBody::BeyondTheLimit;
-                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::left_after(5)))) }
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::left_after(5)))) }
                 }
             }
             when the_path_matches_a_template_with_a_parameter {
                 let target = Target::AParameterTemplate;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("POST"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_a_template_with_a_tail_match {
                 let target = Target::ATailTemplate;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("GET, HEAD, POST"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_the_templates_of_two_pages {
                 let target = Target::TwoTemplates;
-                to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(405, Some("POST, GET, HEAD"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(Answered::refused_method("POST, GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_matches_the_templates_of_two_pages_that_do_not_list_get {
                 let target = Target::TwoTemplatesWithoutGet;
-                to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_both { each_equal(answer(Answered::refused_method("POST, PUT"), Some(Taken::whole(2)))) }
             }
             when the_path_is_a_file_whose_codings_the_request_refuses {
                 let target = Target::AFileWhoseCodingsTheRequestRefuses;
-                to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_get_and_head { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_is_a_file_at_the_template_of_a_page {
                 let target = Target::AFileAtATemplate;
-                to is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page { each_equal(answer(Answered::refused_method("GET, HEAD, POST"), Some(Taken::whole(2)))) }
                 when the_page_lists_get {
                     let target = Target::AFileAtATemplateOfGet;
-                    to is_a_405_that_allows_each_method_once { each_equal(answer(405, Some("GET, HEAD, POST"), Some(Taken::whole(2)))) }
+                    to is_a_405_that_allows_each_method_once { each_equal(answer(Answered::refused_method("GET, HEAD, POST"), Some(Taken::whole(2)))) }
                 }
                 when the_file_is_at_the_templates_of_two_pages {
                     let target = Target::AFileAtTwoTemplatesWithoutGet;
-                    to is_a_405_that_allows_get_and_head_and_then_the_methods_of_both { each_equal(answer(405, Some("GET, HEAD, POST, PUT"), Some(Taken::whole(2)))) }
+                    to is_a_405_that_allows_get_and_head_and_then_the_methods_of_both { each_equal(answer(Answered::refused_method("GET, HEAD, POST, PUT"), Some(Taken::whole(2)))) }
                 }
             }
             when the_path_matches_the_template_of_a_page_of_each_mode {
                 let target = Target::APageOfEachMode;
-                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), Some(Taken::whole(2)))) }
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("GET, HEAD"), Some(Taken::whole(2)))) }
             }
             when the_path_is_that_of_a_route_that_the_application_registers_with_render_app_async {
                 let target = Target::AnApplicationRoute;
-                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(Answered::refusal(404), Some(Taken::whole(2)))) }
             }
             when the_path_is_the_file_of_a_published_page {
                 let target = Target::APublishedPage;
-                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(Taken::whole(2)))) }
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(Answered::refusal(404), Some(Taken::whole(2)))) }
                 when the_file_is_at_the_template_of_a_page {
                     let target = Target::APublishedPageAtATemplate;
-                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(Taken::whole(2)))) }
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("POST"), Some(Taken::whole(2)))) }
                 }
             }
         }
@@ -2458,33 +2457,33 @@ mod methods {
             let target = Target::Nothing;
             let place = Place::TheSamePath;
             let order = Order::BeforeThePages;
-            to comes_from_the_route_of_the_application { each_equal(OWN) }
+            to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
             when the_route_is_registered_after_the_pages {
                 let order = Order::AfterThePages;
-                to comes_from_the_route_of_the_application { each_equal(OWN) }
+                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
             }
             when the_route_is_registered_after_the_fallback {
                 let order = Order::AfterTheFallback;
-                to comes_from_the_fallback { each_equal(404) }
+                to comes_from_the_fallback { each_equal(Answered::refusal(404)) }
             }
             when the_route_is_at_a_tail_match {
                 let place = Place::ATail;
-                to comes_from_the_route_of_the_application { each_equal(OWN) }
+                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                 when the_route_is_registered_after_the_pages {
                     let order = Order::AfterThePages;
-                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                 }
                 when the_route_is_registered_after_the_fallback {
                     let order = Order::AfterTheFallback;
-                    to comes_from_the_fallback { each_equal(404) }
+                    to comes_from_the_fallback { each_equal(Answered::refusal(404)) }
                 }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to comes_from_the_route_of_the_application { each_equal(OWN) }
+                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                 when the_route_is_registered_after_the_pages {
                     let order = Order::AfterThePages;
-                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                 }
                 when the_route_is_registered_after_the_fallback {
                     // The router of ntex keeps the resources of one pattern
@@ -2492,18 +2491,18 @@ mod methods {
                     // this route with the page `/page`, before the fallback
                     // (`Tree::insert_path` of ntex-router 2.3.0).
                     let order = Order::AfterTheFallback;
-                    to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal(OWN) }
+                    to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal(Answered::without_fields(OWN)) }
                 }
                 when the_route_is_at_a_tail_match {
                     let place = Place::ATail;
-                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                     when the_route_is_registered_after_the_pages {
                         let order = Order::AfterThePages;
-                        to comes_from_the_route_of_the_application { each_equal(OWN) }
+                        to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
                     }
                     when the_route_is_registered_after_the_fallback {
                         let order = Order::AfterTheFallback;
-                        to comes_from_the_fallback { each_equal(405) }
+                        to comes_from_the_fallback { each_equal(Answered::refused_method("GET, HEAD")) }
                     }
                 }
             }
@@ -2515,72 +2514,72 @@ mod methods {
             let target = Target::AFile;
             let method = "GET";
             let body = RequestBody::None;
-            to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
+            to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
             when the_method_is_head {
                 let method = "HEAD";
-                to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
+                to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
             }
             when the_request_has_a_body {
                 let body = RequestBody::WithinTheLimit;
-                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
             }
             when the_file_is_at_the_template_of_a_page_that_does_not_list_get {
                 let target = Target::AFileAtATemplate;
-                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("card".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned())) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("card".to_owned())) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned())) }
                 }
             }
             when the_file_is_at_the_templates_of_two_pages_that_do_not_list_get {
                 let target = Target::AFileAtTwoTemplatesWithoutGet;
-                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("note".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned())) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(200, None, TEXT_TYPE, Content::Text("note".to_owned())) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned())) }
                 }
             }
             when the_file_is_at_the_template_of_a_page_that_lists_get {
                 let target = Target::AFileAtATemplateOfGet;
-                to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
+                to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(200, None, HTML_TYPE, Content::Page) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
                 }
             }
             when the_path_has_no_file {
                 let target = Target::Nothing;
-                to renders_the_shell_with_404 { each_response(404, None, HTML_TYPE, Content::Shell) }
+                to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(404, None, HTML_TYPE, Content::Shell) }
+                    to answers_as_for_get { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
                 }
                 when the_request_has_a_body {
                     let body = RequestBody::WithinTheLimit;
-                    to renders_the_shell_with_404 { each_response(404, None, HTML_TYPE, Content::Shell) }
+                    to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
                 }
                 when the_path_matches_the_template_of_a_page_that_does_not_list_get {
                     let target = Target::AParameterTemplate;
-                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), None)) }
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("POST"), None)) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), None)) }
+                        to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(Answered::refused_method("POST"), None)) }
                     }
                 }
                 when the_path_matches_the_templates_of_two_pages_that_do_not_list_get {
                     let target = Target::TwoTemplatesWithoutGet;
-                    to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), None)) }
+                    to is_a_405_that_allows_the_methods_of_both { each_equal(answer(Answered::refused_method("POST, PUT"), None)) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), None)) }
+                        to is_a_405_that_allows_the_methods_of_both { each_equal(answer(Answered::refused_method("POST, PUT"), None)) }
                     }
                 }
                 when the_path_matches_the_template_of_a_page_that_lists_get {
                     let target = Target::APage;
-                    to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
+                    to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to answers_as_for_get { each_response(200, None, HTML_TYPE, Content::Page) }
+                        to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
                     }
                 }
             }
@@ -2591,7 +2590,7 @@ mod methods {
     /// [`two_posts_on_one_connection`], in bytes.
     const WIRE_LIMIT: usize = 2 * 1024 * 1024;
 
-    /// The statuses of the answers to two `POST` requests with a body of
+    /// What the answers to two `POST` requests with a body of
     /// 1 MiB to the path of `target`, the second sent after the answer to the
     /// first, over one HTTP/1.1 connection to the application of the wiring
     /// of the README, which mounts `site_pkg_dir_service` for the directory
@@ -2599,8 +2598,8 @@ mod methods {
     /// `pkg/app.js`, with a payload
     /// limit of server functions of [`WIRE_LIMIT`]; `Err` of the message of a
     /// run that failed, such as the one of a connection that the server ended
-    /// before the second answer.
-    fn two_posts_on_one_connection(target: Target) -> Result<Vec<u16>, String> {
+    /// before the second answer. Each shows who answered.
+    fn two_posts_on_one_connection(target: Target) -> Result<Vec<Answered>, String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::tests::support::runtime::run(move || async move {
                 let parent = crate::tests::support::root::TempRoot::new("fallback_methods_wire");
@@ -2638,17 +2637,17 @@ mod methods {
                     panic!("the wire table asks one path of each target");
                 };
                 let call = Call::post(path).body([vec![b'a'; 1024 * 1024]]);
-                let mut statuses = Vec::new();
+                let mut answers = Vec::new();
                 for _ in 0..2 {
                     peer.send(&wire::request(
                         &call,
                         Version::Http11,
                         Framing::ContentLength,
                     ));
-                    statuses.push(peer.response(&call).await.head.status);
+                    answers.push(Answered::of(&peer.response(&call).await.head));
                 }
                 drop(parent);
-                statuses
+                answers
             })
         }))
         .map_err(|payload| {
@@ -2667,22 +2666,22 @@ mod methods {
     lets_expect! {
         expect(two_posts_on_one_connection(target)) as the_answers_to_two_posts_with_a_body_on_one_connection {
             let target = Target::Nothing;
-            to are_both_404 { equal(Ok(vec![404, 404])) }
+            to are_both_404 { equal(Ok(vec![Answered::refusal(404), Answered::refusal(404)])) }
             when the_path_is_a_file {
                 let target = Target::AFile;
-                to are_both_405 { equal(Ok(vec![405, 405])) }
+                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to are_both_405 { equal(Ok(vec![405, 405])) }
+                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
             }
             when the_path_is_a_file_of_the_package_directory {
                 let target = Target::AFileOfThePackageDirectory;
-                to are_both_405 { equal(Ok(vec![405, 405])) }
+                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
             }
             when the_path_is_the_package_directory_without_a_trailing_slash {
                 let target = Target::ThePackageDirectory;
-                to are_both_405 { equal(Ok(vec![405, 405])) }
+                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
             }
         }
     }
@@ -2753,8 +2752,8 @@ struct FileAnswer {
     below: &'static str,
     /// The method of the request.
     method: &'static str,
-    /// The status of the answer.
-    status: u16,
+    /// What the answer shows of who answered.
+    answered: Answered,
     /// The size of the body that the response reports.
     size: BodySize,
     /// The body of the answer.
@@ -2769,10 +2768,8 @@ struct OtherMethodAnswer {
     below: &'static str,
     /// The method of the request.
     method: &'static str,
-    /// The status of the answer.
-    status: u16,
-    /// The `Allow` field of the answer.
-    allow: Option<String>,
+    /// What the answer shows of who answered.
+    answered: Answered,
 }
 
 /// The answers of [`package_mount_answers`].
@@ -2843,22 +2840,20 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
                 .method(HttpMethod::from_bytes(method.as_bytes()).unwrap())
                 .to_request();
             let response = test::call_service(&app, request).await;
-            let status = response.status().as_u16();
+            let answered = Answered::of_fields(response.status().as_u16(), response.headers());
             let size = response.body().size();
-            let allow = field(response.headers(), header::ALLOW);
             let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             if OTHER_METHODS.contains(&method) {
                 answers.other_methods.push(OtherMethodAnswer {
                     below,
                     method,
-                    status,
-                    allow,
+                    answered,
                 });
             } else {
                 answers.files.push(FileAnswer {
                     below,
                     method,
-                    status,
+                    answered,
                     size,
                     body,
                 });
@@ -2872,8 +2867,8 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
 /// The answers to `GET` and `HEAD` of [`package_mount_answers`] that serve
 /// the file of the directory that each path below it names, with the size
 /// and the body of that file for both methods, and answer the path of the
-/// directory itself, with and without a trailing `/`, with the `404` of the
-/// package scope.
+/// directory itself, with and without a trailing `/`, with the `404`
+/// refusal of the package scope.
 fn the_files_below_the_package_directory() -> Vec<FileAnswer> {
     let mut answers = Vec::new();
     for (below, body) in [
@@ -2891,14 +2886,14 @@ fn the_files_below_the_package_directory() -> Vec<FileAnswer> {
             answers.push(FileAnswer {
                 below,
                 method: "GET",
-                status: 404,
+                answered: Answered::refusal(404),
                 size: BodySize::Empty,
                 body: String::new(),
             });
             answers.push(FileAnswer {
                 below,
                 method: "HEAD",
-                status: 404,
+                answered: Answered::refusal(404),
                 size: BodySize::Empty,
                 body: String::new(),
             });
@@ -2907,14 +2902,14 @@ fn the_files_below_the_package_directory() -> Vec<FileAnswer> {
             answers.push(FileAnswer {
                 below,
                 method: "GET",
-                status: 200,
+                answered: Answered::without_fields(200),
                 size,
                 body: body.to_owned(),
             });
             answers.push(FileAnswer {
                 below,
                 method: "HEAD",
-                status: 200,
+                answered: Answered::without_fields(200),
                 size,
                 body: body.to_owned(),
             });
@@ -2924,8 +2919,8 @@ fn the_files_below_the_package_directory() -> Vec<FileAnswer> {
 }
 
 /// The answers to each method of [`OTHER_METHODS`] of
-/// [`package_mount_answers`]: for each path below the directory, a `405`
-/// that allows `GET` and `HEAD`.
+/// [`package_mount_answers`]: for each path below the directory, the `405`
+/// refusal that allows `GET` and `HEAD`.
 fn a_405_below_the_package_directory() -> Vec<OtherMethodAnswer> {
     let mut answers = Vec::new();
     for below in [
@@ -2940,8 +2935,7 @@ fn a_405_below_the_package_directory() -> Vec<OtherMethodAnswer> {
             answers.push(OtherMethodAnswer {
                 below,
                 method,
-                status: 405,
-                allow: Some("GET, HEAD".to_owned()),
+                answered: Answered::refused_method("GET, HEAD"),
             });
         }
     }
@@ -3247,14 +3241,16 @@ mod lookup {
         }
     }
 
-    /// What the answer of a route shows of its lookup: its status and
-    /// `Content-Encoding`, the runs of the context and the renders of the
-    /// shell of the route, and the reports of the route with the path of the
-    /// served directory written `<dir>`.
+    /// What the answer of a route shows of its lookup: who answered, its
+    /// `Content-Encoding` and whether its body holds the shell, the runs of
+    /// the context and the renders of the shell of the route, and the
+    /// reports of the route with the path of the served directory written
+    /// `<dir>`.
     #[derive(Debug, PartialEq)]
     struct Answer {
-        status: u16,
+        answered: Answered,
         content_encoding: Option<String>,
+        holds_the_shell: bool,
         context_runs: usize,
         shell_renders: usize,
         reports: Vec<String>,
@@ -3553,9 +3549,10 @@ mod lookup {
             request = request.header(header::ACCEPT_ENCODING, value);
         }
         let response = test::call_service(&app, request.to_request()).await;
-        let status = response.status().as_u16();
+        let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let content_encoding = field(response.headers(), header::CONTENT_ENCODING);
-        drop(test::read_body(response).await);
+        let body = test::read_body(response).await;
+        let holds_the_shell = String::from_utf8_lossy(&body).contains("Not Found Shell");
         let dir = served.display().to_string();
         let reports = reports
             .notes()
@@ -3564,20 +3561,22 @@ mod lookup {
             .collect();
         drop(restore);
         Answer {
-            status,
+            answered,
             content_encoding,
+            holds_the_shell,
             context_runs: runs.load(Ordering::SeqCst),
             shell_renders: renders.load(Ordering::SeqCst),
             reports,
         }
     }
 
-    /// An answer of `status` without `Content-Encoding`, without a run of
+    /// The answer `answered` without `Content-Encoding`, without a run of
     /// the context, without the shell and without a report.
-    fn bare(status: u16) -> Answer {
+    fn bare(answered: Answered) -> Answer {
         Answer {
-            status,
+            answered,
             content_encoding: None,
+            holds_the_shell: false,
             context_runs: 0,
             shell_renders: 0,
             reports: Vec::new(),
@@ -3596,26 +3595,27 @@ mod lookup {
     fn gzip() -> Answer {
         Answer {
             content_encoding: Some("gzip".to_owned()),
-            ..bare(200)
+            ..bare(Answered::without_fields(200))
         }
     }
 
     /// The `404` of the shell, rendered once, after one run of the context.
     fn shell() -> Answer {
         Answer {
+            holds_the_shell: true,
             shell_renders: 1,
-            ..in_context(bare(404))
+            ..in_context(bare(Answered::without_fields(404)))
         }
     }
 
-    /// A `500` with one report that the request for `path` could not be
+    /// The `500` refusal with one report that the request for `path` could not be
     /// served from the served directory because of `error`.
     fn unserved(path: &str, error: &str) -> Answer {
         Answer {
             reports: vec![format!(
                 "file {path} could not be served from <dir>: {error}"
             )],
-            ..bare(500)
+            ..bare(Answered::refusal(500))
         }
     }
 
@@ -3629,14 +3629,14 @@ mod lookup {
             let page = Page::None;
             let storage = Storage::ReadableFile;
             let method = "GET";
-            to serves_the_file { equal(in_context(bare(200))) }
+            to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
             when the_method_is_head {
                 let method = "HEAD";
-                to serves_the_file { equal(in_context(bare(200))) }
+                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
             }
             when the_method_is_post {
                 let method = "POST";
-                to is_a_405 { equal(bare(405)) }
+                to is_a_405 { equal(bare(Answered::refused_method("GET, HEAD"))) }
             }
             when nothing_is_at_the_name {
                 let storage = Storage::NoEntry;
@@ -3647,7 +3647,7 @@ mod lookup {
                 }
                 when the_method_is_post {
                     let method = "POST";
-                    to is_a_404_without_the_shell { equal(bare(404)) }
+                    to is_a_404_without_the_shell { equal(bare(Answered::refusal(404))) }
                 }
             }
             when the_name_is_below_a_regular_file {
@@ -3704,7 +3704,7 @@ mod lookup {
             }
             when the_request_refuses_each_stored_coding {
                 let storage = Storage::RefusedCoding;
-                to is_a_406 { equal(in_context(bare(406))) }
+                to is_a_406 { equal(in_context(bare(Answered::refusal(406)))) }
             }
             when the_request_accepts_br_and_gzip {
                 let storage = Storage::Br(Sibling::Absent);
@@ -3735,14 +3735,14 @@ mod lookup {
                 }
                 when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
                     let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
-                    to serves_the_file { equal(in_context(bare(200))) }
+                    to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                     when the_file_of_the_page_is_in_another_directory {
                         let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
-                        to serves_the_file { equal(in_context(bare(200))) }
+                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                     }
                     when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
                         let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
-                        to serves_the_file { equal(in_context(bare(200))) }
+                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                     }
                     when the_metadata_directory_of_the_page_has_no_permissions {
                         let storage = Storage::GzipSibling(
@@ -3753,11 +3753,11 @@ mod lookup {
                     }
                     when the_request_refuses_identity {
                         let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::GzipWithoutIdentity);
-                        to is_a_406 { equal(in_context(bare(406))) }
+                        to is_a_406 { equal(in_context(bare(Answered::refusal(406)))) }
                     }
                     when the_request_accepts_br_and_the_br_sibling_is_a_symlink_to_that_file {
                         let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::BrAndGzip);
-                        to serves_the_file { equal(in_context(bare(200))) }
+                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                     }
                 }
                 when a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open {
@@ -3765,7 +3765,7 @@ mod lookup {
                         Gz::LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen,
                         Accepting::Gzip,
                     );
-                    to serves_the_file { equal(in_context(bare(200))) }
+                    to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                 }
             }
             when the_name_is_the_file_of_a_published_page {
@@ -3777,11 +3777,11 @@ mod lookup {
                 }
                 when the_method_is_post {
                     let method = "POST";
-                    to is_a_404_without_the_shell { equal(bare(404)) }
+                    to is_a_404_without_the_shell { equal(bare(Answered::refusal(404))) }
                 }
                 when the_name_is_in_another_spelling {
                     let storage = Storage::PublishedPage(Naming::AnotherSpelling);
-                    to is_a_404_without_the_shell { equal(bare(404)) }
+                    to is_a_404_without_the_shell { equal(bare(Answered::refusal(404))) }
                 }
                 when the_name_is_a_link_to_that_file {
                     let storage = Storage::PublishedPage(Naming::ALink);
@@ -3834,7 +3834,7 @@ mod lookup {
             }
             when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
                 let storage = Storage::HtmlWithoutARecordNextToAPage;
-                to serves_the_file { equal(in_context(bare(200))) }
+                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
             }
             when a_page_is_published_at_the_name_after_its_file_is_opened {
                 let storage = Storage::PagePublishedAfterTheOpen;
@@ -3842,14 +3842,14 @@ mod lookup {
             }
             when the_path_matches_the_template_of_a_page_that_does_not_list_the_method {
                 let page = Page::ForPostAtEachName;
-                to serves_the_file { equal(in_context(bare(200))) }
+                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
                 when the_method_is_delete {
                     let method = "DELETE";
-                    to is_a_405 { equal(bare(405)) }
+                    to is_a_405 { equal(bare(Answered::refused_method("GET, HEAD, POST"))) }
                 }
                 when nothing_is_at_the_name {
                     let storage = Storage::NoEntry;
-                    to is_a_405_without_the_shell { equal(bare(405)) }
+                    to is_a_405_without_the_shell { equal(bare(Answered::refused_method("POST"))) }
                 }
                 when the_file_has_no_permissions {
                     let storage = Storage::FileWithoutPermissions;
@@ -3877,55 +3877,55 @@ mod lookup {
                 }
                 when the_request_refuses_each_stored_coding {
                     let storage = Storage::RefusedCoding;
-                    to is_a_406 { equal(in_context(bare(406))) }
+                    to is_a_406 { equal(in_context(bare(Answered::refusal(406)))) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_406 { equal(in_context(bare(406))) }
+                        to is_a_406 { equal(in_context(bare(Answered::refusal(406)))) }
                     }
                     when the_method_is_delete {
                         let method = "DELETE";
-                        to is_a_405 { equal(bare(405)) }
+                        to is_a_405 { equal(bare(Answered::refused_method("GET, HEAD, POST"))) }
                     }
                 }
                 when the_name_is_the_file_of_a_published_page {
                     let storage = Storage::PublishedPage(Naming::ItsName);
-                    to is_a_405 { equal(bare(405)) }
+                    to is_a_405 { equal(bare(Answered::refused_method("POST"))) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_405 { equal(bare(405)) }
+                        to is_a_405 { equal(bare(Answered::refused_method("POST"))) }
                     }
                 }
             }
             when the_route_is_the_package_service {
                 let route = Route::Package;
-                to serves_the_file { equal(bare(200)) }
+                to serves_the_file { equal(bare(Answered::without_fields(200))) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to serves_the_file { equal(bare(200)) }
+                    to serves_the_file { equal(bare(Answered::without_fields(200))) }
                 }
                 when nothing_is_at_the_name {
                     let storage = Storage::NoEntry;
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_404 { equal(bare(404)) }
+                        to is_a_404 { equal(bare(Answered::refusal(404))) }
                     }
                 }
                 when the_name_is_below_a_regular_file {
                     let storage = Storage::BelowARegularFile;
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                 }
                 when the_name_is_longer_than_the_file_system_holds {
                     let storage = Storage::OverlongName;
-                    to is_a_404_without_a_report { equal(bare(404)) }
+                    to is_a_404_without_a_report { equal(bare(Answered::refusal(404))) }
                 }
                 when the_name_is_a_directory {
                     let storage = Storage::Directory;
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                 }
                 when the_served_directory_does_not_exist {
                     let storage = Storage::NoServedDirectory;
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                 }
                 when the_name_is_in_a_directory_without_permissions {
                     let storage = Storage::InADirectoryWithoutPermissions;
@@ -3949,7 +3949,7 @@ mod lookup {
                 }
                 when the_request_refuses_each_stored_coding {
                     let storage = Storage::RefusedCoding;
-                    to is_a_406 { equal(bare(406)) }
+                    to is_a_406 { equal(bare(Answered::refusal(406))) }
                 }
                 when the_request_accepts_br_and_gzip {
                     let storage = Storage::Br(Sibling::Absent);
@@ -3972,35 +3972,35 @@ mod lookup {
                     to serves_the_gzip_sibling { equal(gzip()) }
                     when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
                         let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
-                        to serves_the_file { equal(bare(200)) }
+                        to serves_the_file { equal(bare(Answered::without_fields(200))) }
                         when the_file_of_the_page_is_in_another_directory {
                             let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
-                            to serves_the_file { equal(bare(200)) }
+                            to serves_the_file { equal(bare(Answered::without_fields(200))) }
                         }
                         when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
                             let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
-                            to serves_the_file { equal(bare(200)) }
+                            to serves_the_file { equal(bare(Answered::without_fields(200))) }
                         }
                         when the_request_refuses_identity {
                             let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::GzipWithoutIdentity);
-                            to is_a_406 { equal(bare(406)) }
+                            to is_a_406 { equal(bare(Answered::refusal(406))) }
                         }
                     }
                 }
                 when the_name_is_the_file_of_a_published_page {
                     let storage = Storage::PublishedPage(Naming::ItsName);
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to is_a_404 { equal(bare(404)) }
+                        to is_a_404 { equal(bare(Answered::refusal(404))) }
                     }
                     when the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored {
                         let storage = Storage::PublishedPageWithAGzipSibling;
-                        to is_a_404 { equal(bare(404)) }
+                        to is_a_404 { equal(bare(Answered::refusal(404))) }
                     }
                     when the_request_refuses_each_stored_coding {
                         let storage = Storage::PublishedPageInARefusedCoding;
-                        to is_a_404 { equal(bare(404)) }
+                        to is_a_404 { equal(bare(Answered::refusal(404))) }
                     }
                     when the_metadata_directory_has_no_permissions {
                         let storage = Storage::PublishedPageInAMetadataDirectoryWithoutPermissions;
@@ -4009,15 +4009,15 @@ mod lookup {
                 }
                 when a_regular_file_is_at_the_name_of_the_metadata_directory {
                     let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::AnHtmlFile);
-                    to is_a_404 { equal(bare(404)) }
+                    to is_a_404 { equal(bare(Answered::refusal(404))) }
                     when the_name_is_that_of_a_text_file {
                         let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::ATextFile);
-                        to is_a_404 { equal(bare(404)) }
+                        to is_a_404 { equal(bare(Answered::refusal(404))) }
                     }
                 }
                 when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
                     let storage = Storage::HtmlWithoutARecordNextToAPage;
-                    to serves_the_file { equal(bare(200)) }
+                    to serves_the_file { equal(bare(Answered::without_fields(200))) }
                 }
             }
         }

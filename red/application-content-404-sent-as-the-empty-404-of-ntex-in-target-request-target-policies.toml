@@ -1,0 +1,31 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "tests/request_target_policies.rs"
+target = "request_target_policies"
+fails = [
+    "expect_the_answers_to_request_targets::when_dot_segments_lead_out_of_the_site_root::when_ntex_normalizes_targets::to_are_the_shell_of_the_path_under_the_site_root",
+    "expect_the_answers_to_request_targets::when_the_dot_of_a_hidden_file_is_percent_encoded::when_ntex_normalizes_targets::to_is_the_shell_without_the_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::when_ntex_normalizes_targets::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::when_ntex_validates_targets::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_the_static_page_has_an_empty_segment::to_is_the_shell_of_that_path",
+    "expect_the_answers_to_request_targets::when_the_path_of_the_static_page_has_an_empty_segment::when_ntex_normalizes_targets::to_is_the_shell_of_that_path",
+    "expect_the_answers_to_request_targets::when_the_path_of_the_static_page_has_an_empty_segment::when_ntex_validates_targets::to_is_the_shell_of_that_path",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

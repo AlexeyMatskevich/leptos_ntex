@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 struct Page {
-    status: StatusCode,
+    answered: Answered,
     content_type: Option<String>,
     html: String,
 }
@@ -18,8 +18,11 @@ struct Page {
 fn render_page(marker: &'static str) -> impl Fn(&Page) -> AssertionResult {
     move |page| {
         let mut errors = Vec::new();
-        if page.status != StatusCode::OK {
-            errors.push(format!("expected 200, got {}", page.status));
+        if page.answered != Answered::without_fields(200) {
+            errors.push(format!(
+                "expected the answer of a page, got {:?}",
+                page.answered
+            ));
         }
         if page.content_type.as_deref() != Some("text/html; charset=utf-8") {
             errors.push(format!(
@@ -54,11 +57,11 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
             .to_request(),
     )
     .await;
-    let status = response.status();
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
     let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
     let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     Page {
-        status,
+        answered,
         content_type,
         html,
     }
@@ -74,7 +77,7 @@ lets_expect! {
         }
         when requesting_an_unregistered_path {
             let uri = "/missing";
-            to falls_through_to_the_app_default { have(status) equal(StatusCode::NOT_FOUND) }
+            to falls_through_to_the_app_default { have(answered) equal(Answered::without_fields(404)), have(html.clone()) equal(String::new()) }
         }
     }
     expect(support::runtime::run(move || registered_page(SplatApp, splat_shell, uri, HttpMethod::GET))) as parameter_route_matching {
@@ -82,11 +85,11 @@ lets_expect! {
         to matches_one_segment { render_page("User Param") }
         when the_parameter_is_absent {
             let uri = "/users/";
-            to rejects_the_missing_parameter { have(status) equal(StatusCode::NOT_FOUND) }
+            to rejects_the_missing_parameter { have(answered) equal(Answered::without_fields(404)), have(html.clone()) equal(String::new()) }
         }
         when the_parameter_has_an_extra_segment {
             let uri = "/users/42/extra";
-            to rejects_more_than_one_segment { have(status) equal(StatusCode::NOT_FOUND) }
+            to rejects_more_than_one_segment { have(answered) equal(Answered::without_fields(404)), have(html.clone()) equal(String::new()) }
         }
     }
     expect(support::runtime::run(move || registered_page(SplatApp, splat_shell, uri, HttpMethod::GET))) as splat_route_matching {
@@ -974,13 +977,32 @@ lets_expect! {
     }
 }
 
+/// Whether the body of an answer is empty.
+#[derive(Debug, PartialEq)]
+enum Body {
+    Empty,
+    NotEmpty,
+}
+
+impl Page {
+    /// What this answer shows of who answered, and whether its body is empty.
+    fn shown(&self) -> (Answered, Body) {
+        let body = if self.html.is_empty() {
+            Body::Empty
+        } else {
+            Body::NotEmpty
+        };
+        (self.answered.clone(), body)
+    }
+}
+
 /// The answers of a page to `GET` and to `HEAD` side by side.
 #[derive(Debug, PartialEq)]
 struct HeadParity {
-    /// The status of the answer to `GET`.
-    get_status: StatusCode,
-    /// The status of the answer to `HEAD`.
-    head_status: StatusCode,
+    /// What the answer to `GET` shows of who answered, and its body.
+    get: (Answered, Body),
+    /// What the answer to `HEAD` shows of who answered, and its body.
+    head: (Answered, Body),
     /// Whether both answers carry the same `Content-Type`.
     same_content_type: bool,
 }
@@ -992,8 +1014,8 @@ fn head_parity(uri: &'static str) -> HeadParity {
         let get = registered_page(MixedApp, mixed_shell, uri, HttpMethod::GET).await;
         let head = registered_page(MixedApp, mixed_shell, uri, HttpMethod::HEAD).await;
         HeadParity {
-            get_status: get.status,
-            head_status: head.status,
+            get: get.shown(),
+            head: head.shown(),
             same_content_type: get.content_type == head.content_type,
         }
     })
@@ -1001,10 +1023,10 @@ fn head_parity(uri: &'static str) -> HeadParity {
 lets_expect! {
     expect(head_parity(uri)) as head_response_parity {
         let uri = "/out";
-        to mirrors_get_status_and_content_type { equal(HeadParity { get_status: StatusCode::OK, head_status: StatusCode::OK, same_content_type: true }) }
+        to mirrors_get_status_and_content_type { equal(HeadParity { get: (Answered::without_fields(200), Body::NotEmpty), head: (Answered::without_fields(200), Body::NotEmpty), same_content_type: true }) }
         when the_route_is_missing {
             let uri = "/totally-bogus-path";
-            to preserves_the_not_found_result { equal(HeadParity { get_status: StatusCode::NOT_FOUND, head_status: StatusCode::NOT_FOUND, same_content_type: true }) }
+            to preserves_the_not_found_result { equal(HeadParity { get: (Answered::without_fields(404), Body::Empty), head: (Answered::without_fields(404), Body::Empty), same_content_type: true }) }
         }
     }
 }
@@ -1035,11 +1057,11 @@ async fn helper_page(helper: Helper) -> Page {
     };
     let app = test::init_service(NtexApp::new().route("/", route)).await;
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
-    let status = response.status();
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
     let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
     let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     Page {
-        status,
+        answered,
         content_type,
         html,
     }
@@ -1271,11 +1293,11 @@ fn prefetch_page_with(
             let app = test::init_service(NtexApp::new().route("/", route)).await;
             let response =
                 test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
-            let status = response.status();
+            let answered = Answered::of_fields(response.status().as_u16(), response.headers());
             let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
             let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             Page {
-                status,
+                answered,
                 content_type,
                 html,
             }
@@ -1601,11 +1623,11 @@ mod keyed_lists {
         if let Some(release) = release {
             let _ = release.send(());
         }
-        let status = response.status();
+        let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let content_type = support::http::field(response.headers(), header::CONTENT_TYPE);
         let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         Page {
-            status,
+            answered,
             content_type,
             html,
         }

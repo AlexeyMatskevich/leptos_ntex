@@ -157,11 +157,13 @@ enum Shown {
     Other(String),
 }
 
-/// What answered a request: the status, the values of its `Content-Type`
+/// What answered a request: the status, its `Cache-Control`, which only a
+/// refusal of the adapter sets here, the values of its `Content-Type`
 /// lines, and what its body shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Answer {
     status: u16,
+    cache_control: Option<String>,
     content_type: Vec<String>,
     shown: Shown,
 }
@@ -209,6 +211,7 @@ async fn exchange(connect: &impl Fn() -> MemoryPeer, target: &str) -> (Answer, S
     };
     let answer = Answer {
         status: response.head.status,
+        cache_control: response.head.field("cache-control"),
         content_type: response
             .head
             .values("content-type")
@@ -395,10 +398,12 @@ fn disclosures(policy: Policy) -> Vec<String> {
     })
 }
 
-/// The refusal of the adapter: `404` with an empty body.
+/// The refusal of the adapter: `404` with `Cache-Control: no-store` and an
+/// empty body.
 fn empty_404() -> Answer {
     Answer {
         status: 404,
+        cache_control: Some("no-store".to_owned()),
         content_type: Vec::new(),
         shown: Shown::Nothing,
     }
@@ -408,6 +413,7 @@ fn empty_404() -> Answer {
 fn bad_request() -> Answer {
     Answer {
         status: 400,
+        cache_control: None,
         content_type: Vec::new(),
         shown: Shown::Nothing,
     }
@@ -417,6 +423,7 @@ fn bad_request() -> Answer {
 fn located(status: u16, pathname: &str) -> Answer {
     Answer {
         status,
+        cache_control: None,
         content_type: vec!["text/html; charset=utf-8".to_owned()],
         shown: Shown::Location(pathname.to_owned()),
     }
@@ -436,6 +443,7 @@ fn shell(pathname: &str) -> Answer {
 fn static_post() -> Answer {
     Answer {
         status: 200,
+        cache_control: None,
         content_type: vec!["text/html; charset=utf-8".to_owned()],
         shown: Shown::StaticPage,
     }
@@ -445,6 +453,7 @@ fn static_post() -> Answer {
 fn file(name: &str, content_type: &str) -> Answer {
     Answer {
         status: 200,
+        cache_control: None,
         content_type: vec![content_type.to_owned()],
         shown: Shown::File(name.to_owned()),
     }

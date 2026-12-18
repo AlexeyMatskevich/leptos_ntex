@@ -33,6 +33,8 @@ impl Drop for Root {
 #[derive(Debug)]
 struct Observation {
     status: StatusCode,
+    /// The `Cache-Control` of the first response.
+    cache_control: Option<String>,
     body: Vec<u8>,
     second_status: StatusCode,
     second_body: Vec<u8>,
@@ -91,6 +93,7 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
         .await;
         let first = test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
         let status = first.status();
+        let cache_control = support::http::field(first.headers(), header::CACHE_CONTROL);
         let etag = first.headers().get(header::ETAG).cloned();
         let body = test::read_body(first).await.to_vec();
         #[cfg(unix)]
@@ -130,6 +133,7 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
         let second_body = test::read_body(second).await.to_vec();
         Observation {
             status,
+            cache_control,
             body,
             second_status,
             second_body,
@@ -161,7 +165,7 @@ lets_expect! {
         when html_reaches_name_max { let segment = "a".repeat(250); to publishes_and_reads_a_complete_response { complete }
         }
         when the_long_route_segment_uses_multibyte_utf8 { let segment = format!("{}a", "界".repeat(83)); to publishes_and_reads_a_complete_response { complete } }
-        when html_exceeds_name_max { let segment = "a".repeat(251); to is_not_found { have(status) equal(StatusCode::NOT_FOUND) } }
+        when html_exceeds_name_max { let segment = "a".repeat(251); to is_not_found { have(status) equal(StatusCode::NOT_FOUND), have(cache_control) equal(Some("no-store".into())) } }
         when existing_html_reaches_name_max { let segment = "a".repeat(250); let legacy = true; to reads_the_existing_representation { complete } }
     }
     expect(run("page".into(), false, condition, false)) as static_representation_metadata {

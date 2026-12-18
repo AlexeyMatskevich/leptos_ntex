@@ -406,12 +406,12 @@ impl Stand {
     ];
 }
 
-/// What a request saw: the status of its answer, the values of its
-/// `Content-Type` lines, and a text that its body shows, if the body shows
-/// one.
+/// What a request saw: what its answer shows of who answered, the values
+/// of its `Content-Type` lines, and a text that its body shows, if the body
+/// shows one.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
-    status: u16,
+    answered: Answered,
     content_type: Vec<String>,
     text: Option<String>,
 }
@@ -516,7 +516,7 @@ fn answers(
                     }
                 };
                 let seen = Seen {
-                    status: head.status,
+                    answered: Answered::of(&head),
                     content_type: head
                         .values("content-type")
                         .into_iter()
@@ -588,32 +588,32 @@ fn shown(stand: Stand, method: &str, text: String) -> Option<String> {
     (stand == Stand::InProcess || method != "HEAD").then_some(text)
 }
 
-/// For each stand and each route that takes `method`, the status of a page
+/// For each stand and each route that takes `method`, the answer of a page
 /// of the route, the `Content-Type` of a page, and the prefix of the route
 /// followed by `rest`.
 fn located(rest: &'static str, method: &'static str) -> Vec<(String, Seen)> {
     each_cell(method, |stand, mounted| Seen {
-        status: mounted.page_status(),
+        answered: Answered::without_fields(mounted.page_status()),
         content_type: vec![PAGE_TYPE.to_owned()],
         text: shown(stand, method, format!("{}{rest}", mounted.prefix)),
     })
 }
 
-/// For each stand and each route that takes `method`, the status of a page
+/// For each stand and each route that takes `method`, the answer of a page
 /// of the route, the `Content-Type` of a page, and `name`.
 fn named(name: &'static str, method: &'static str) -> Vec<(String, Seen)> {
     each_cell(method, |stand, mounted| Seen {
-        status: mounted.page_status(),
+        answered: Answered::without_fields(mounted.page_status()),
         content_type: vec![PAGE_TYPE.to_owned()],
         text: shown(stand, method, name.to_owned()),
     })
 }
 
-/// For each stand and each route that takes `method`, `404` without a
-/// `Content-Type` and with an empty body.
+/// For each stand and each route that takes `method`, the `404` refusal of
+/// the adapter, without a `Content-Type` and with an empty body.
 fn refused(method: &'static str) -> Vec<(String, Seen)> {
     each_cell(method, |_, _| Seen {
-        status: 404,
+        answered: Answered::refusal(404),
         content_type: Vec::new(),
         text: Some(String::new()),
     })

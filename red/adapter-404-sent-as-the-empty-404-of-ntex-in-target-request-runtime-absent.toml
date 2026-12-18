@@ -1,0 +1,24 @@
+about = "the adapter sends each of its refusals with the status 404 as the empty 404 of ntex, without its fields and its body"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = [
+    "expect_a_route_that_runs_the_application_after_its_request_scope_closed_without_a_system::when_its_handler_decides_the_answer_before_it_needs_application_code::to_answers_as_its_handler_decides_and_reports_no_missing_scope",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

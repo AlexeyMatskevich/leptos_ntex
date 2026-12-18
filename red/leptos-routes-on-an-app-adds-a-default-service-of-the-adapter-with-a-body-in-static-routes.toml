@@ -1,0 +1,44 @@
+about = "the registration of LeptosRoutes on an App adds a default service that answers each request with a 404 without fields whose body is missing"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_method_dispatch::when_registered_on_the_app::when_only_post_is_listed::when_the_request_is_get::to_obeys_the_method_listing",
+    "tests::static_routes::expect_the_static_method_dispatch::when_registered_on_the_app::when_only_post_is_listed::when_the_request_is_head::to_obeys_the_method_listing",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""
+replace = """
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
+        .default_service(
+            crate::entry::plain_route(crate::entry::Methods::Any, |_, ()| async {
+                crate::entry::Reply::server_fn(
+                    crate::server_fn::handlers::ChainOutput::of(
+                        ntex::web::HttpResponse::NotFound().body("missing"),
+                        None,
+                    ),
+                    None,
+                )
+            })
+            .into_route(),
+        )
+    }
+}
+
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
+"""

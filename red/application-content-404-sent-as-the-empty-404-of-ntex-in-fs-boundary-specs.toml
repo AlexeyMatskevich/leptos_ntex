@@ -1,0 +1,30 @@
+about = "the adapter sends each answer of 404 that carries the content of the application as the empty 404 of ntex, without its fields and its body"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file::to_answers_both_targets_with_404_without_the_content_of_x",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_directory_is_removed::to_answers_404",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_directory_without_the_file_is_replaced_by_one_with_it::to_answers_404",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_directory_is_removed::to_answers_404",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_directory_without_the_sibling_is_replaced_by_one_with_it::to_answers_404",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink::when_the_directory_is_removed::to_answers_404",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink::when_the_directory_without_the_symlink_is_replaced_by_one_with_it::to_answers_404",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && !refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

@@ -466,11 +466,11 @@ impl Kept {
     }
 }
 
-/// The status of the answer, `None` for a static generation, and
-/// [`Kept::read`] once it arrived.
+/// The status of the answer and whether its body is empty, `None` for a
+/// static generation, and [`Kept::read`] once it arrived.
 #[derive(Debug, PartialEq)]
 struct Seen {
-    status: Option<u16>,
+    answer: Option<(u16, bool)>,
     kept: Vec<(bool, bool)>,
 }
 
@@ -563,15 +563,16 @@ async fn own_handler(
     answer.await.take()
 }
 
-/// The status of the answer to a request to `entry`, and what
+/// The status of the answer to a request to `entry` and whether its body is
+/// empty, and what
 /// [`Kept::read`] gives once it arrived, or once the static generation of
 /// `entry` returned.
 fn committed_by(entry: Entry) -> Seen {
     support::runtime::run(move || async move {
         let kept = Kept::default();
-        let status = requested(entry, kept.clone()).await;
+        let answer = requested(entry, kept.clone()).await;
         Seen {
-            status,
+            answer,
             kept: kept.read(),
         }
     })
@@ -588,15 +589,15 @@ fn first_read_by(entry: Entry) -> Vec<Option<Parts>> {
 }
 
 /// A request to `entry` over a [`MemoryPeer`], whose application code keeps
-/// its options in `kept`, and the status of its answer; or the static
-/// generation of `entry`, and `None`.
-async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
+/// its options in `kept`, and the status of its answer and whether its body
+/// is empty; or the static generation of `entry`, and `None`.
+async fn requested(entry: Entry, kept: Kept) -> Option<(u16, bool)> {
     if let Entry::PublishedStatic | Entry::InlineStatic | Entry::SuspendedStatic = entry {
         generated(entry, kept).await;
         return None;
     }
     if let Entry::SuspendedPage = entry {
-        return Some(suspended(kept).await);
+        return Some((suspended(kept).await, false));
     }
     let site = crate::tests::support::root::TempRoot::new("response_options_commit");
     std::fs::write(site.join("hello.txt"), "world!").unwrap();
@@ -699,7 +700,12 @@ async fn requested(entry: Entry, kept: Kept) -> Option<u16> {
         Version::Http11,
         Framing::ContentLength,
     ));
-    Some(peer.response(&call).await.head.status)
+    let response = peer.response(&call).await;
+    let empty = match response.body {
+        wire::Body::Complete(body) => body.is_empty(),
+        wire::Body::Forbidden => true,
+    };
+    Some((response.head.status, empty))
 }
 
 /// A GET of the page of [`Entry::SuspendedPage`], served in process: the
@@ -859,33 +865,33 @@ lets_expect! {
         let entry = Entry::Page;
 
         to are_open_while_the_page_renders_and_committed_once_it_is_answered {
-            equal(Seen { status: Some(200), kept: vec![(false, true)] })
+            equal(Seen { answer: Some((200, false)), kept: vec![(false, true)] })
         }
 
         when a_suspense_of_the_page_resolves_after_the_head {
             let entry = Entry::SuspendedPage;
             to are_committed_in_the_fragment_and_its_status_does_not_reach_the_answer {
-                equal(Seen { status: Some(200), kept: vec![(false, true), (true, true)] })
+                equal(Seen { answer: Some((200, false)), kept: vec![(false, true), (true, true)] })
             }
         }
 
         when it_is_the_shell_of_the_file_fallback {
             let entry = Entry::Shell;
             to are_open_while_the_shell_renders_and_committed_once_it_is_answered {
-                equal(Seen { status: Some(404), kept: vec![(false, true)] })
+                equal(Seen { answer: Some((404, false)), kept: vec![(false, true)] })
             }
         }
 
         when it_is_a_file_that_the_fallback_finds {
             let entry = Entry::FoundFile;
             to are_open_in_the_callback_and_committed_once_the_file_is_answered {
-                equal(Seen { status: Some(200), kept: vec![(false, true)] })
+                equal(Seen { answer: Some((200, false)), kept: vec![(false, true)] })
             }
 
             when the_request_refuses_each_coding_of_the_file {
                 let entry = Entry::RefusedFile;
                 to are_open_in_the_callback_and_committed_once_the_406_is_answered {
-                    equal(Seen { status: Some(406), kept: vec![(false, true)] })
+                    equal(Seen { answer: Some((406, true)), kept: vec![(false, true)] })
                 }
             }
         }
@@ -893,26 +899,26 @@ lets_expect! {
         when it_is_a_server_function {
             let entry = Entry::ServerFn;
             to are_open_in_the_function_and_committed_once_it_is_answered {
-                equal(Seen { status: Some(200), kept: vec![(false, true)] })
+                equal(Seen { answer: Some((200, false)), kept: vec![(false, true)] })
             }
 
             when the_function_panics {
                 let entry = Entry::PanickingServerFn;
                 to are_open_in_the_function_and_committed_once_the_panic_is_answered {
-                    equal(Seen { status: Some(500), kept: vec![(false, true)] })
+                    equal(Seen { answer: Some((500, true)), kept: vec![(false, true)] })
                 }
             }
 
             when it_is_a_websocket_function {
                 let entry = Entry::WebSocket;
                 to are_open_in_the_function_and_committed_once_the_101_is_answered {
-                    equal(Seen { status: Some(101), kept: vec![(false, true)] })
+                    equal(Seen { answer: Some((101, true)), kept: vec![(false, true)] })
                 }
 
                 when a_handler_of_the_application_runs_its_service {
                     let entry = Entry::WebSocketService;
                     to are_open_in_the_function_and_committed_once_the_101_is_answered {
-                        equal(Seen { status: Some(101), kept: vec![(false, true)] })
+                        equal(Seen { answer: Some((101, true)), kept: vec![(false, true)] })
                     }
                 }
             }
@@ -921,20 +927,20 @@ lets_expect! {
         when it_is_a_static_route_whose_render_is_published {
             let entry = Entry::PublishedStatic;
             to are_open_while_the_view_renders_and_committed_once_the_generation_returns {
-                equal(Seen { status: None, kept: vec![(false, true)] })
+                equal(Seen { answer: None, kept: vec![(false, true)] })
             }
 
             when the_render_sets_an_error_status {
                 let entry = Entry::InlineStatic;
                 to are_open_while_the_view_renders_and_committed_once_the_generation_returns {
-                    equal(Seen { status: None, kept: vec![(false, true)] })
+                    equal(Seen { answer: None, kept: vec![(false, true)] })
                 }
             }
 
             when a_suspense_of_its_page_resolves_once_its_resource_is_loaded {
                 let entry = Entry::SuspendedStatic;
                 to are_open_in_the_fragment_and_committed_once_the_generation_returns {
-                    equal(Seen { status: None, kept: vec![(false, true), (false, true)] })
+                    equal(Seen { answer: None, kept: vec![(false, true), (false, true)] })
                 }
             }
         }

@@ -1,0 +1,46 @@
+about = "the adapter sends each of its refusals with the status 404 as the empty 404 of ntex, without its fields and its body"
+spec = "tests/request_target_policies.rs"
+target = "request_target_policies"
+fails = [
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_file::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_file::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_package_file::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_package_file::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_page::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_a_page::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_the_static_page::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_a_dot_segment_comes_before_the_path_of_the_static_page::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_an_unreserved_character_of_the_path_of_a_page_is_percent_encoded::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_an_unreserved_character_of_the_path_of_a_page_is_percent_encoded::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_an_unreserved_character_of_the_path_of_the_static_page_is_percent_encoded::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_an_unreserved_character_of_the_path_of_the_static_page_is_percent_encoded::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_dot_segments_lead_out_of_the_site_root::to_are_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_dot_segments_lead_out_of_the_site_root::when_ntex_validates_targets::to_are_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_dot_of_a_hidden_file_is_percent_encoded::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_dot_of_a_hidden_file_is_percent_encoded::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::when_ntex_normalizes_targets::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_file_has_an_encoded_slash::when_ntex_validates_targets::to_serve_no_file",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_page_has_a_character_that_ntex_percent_encodes_in_normalization::when_ntex_normalizes_targets::to_are_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_page_has_an_encoded_slash::when_its_hex_digit_is_lowercase::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_path_of_a_page_has_an_encoded_slash::when_its_hex_digit_is_lowercase::when_ntex_validates_targets::to_is_refused_by_the_adapter",
+    "expect_the_answers_to_request_targets::when_the_target_is_malformed::to_are_refused_by_the_adapter",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

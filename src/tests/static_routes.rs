@@ -213,6 +213,23 @@ struct StaticObservation {
     disk_exists: bool,
 }
 
+impl StaticObservation {
+    /// What the response shows of who answered.
+    fn answered(&self) -> Answered {
+        let field = |name: &str| {
+            self.fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value.clone())
+        };
+        Answered {
+            status: self.status.as_u16(),
+            allow: field("allow"),
+            cache_control: field("cache-control"),
+        }
+    }
+}
+
 /// What an [`Answer`] keeps of `ETag` or `Last-Modified`, whose values one
 /// site does not share with another.
 #[derive(Debug, PartialEq)]
@@ -905,7 +922,7 @@ lets_expect::lets_expect! {
     expect(support::runtime::run(move || static_request(request))) as the_static_error_response {
         let uri = "/gone";
         let request = StaticRequest { kind: StaticAppKind::Status, uri, pregenerate: false, ..Default::default() };
-        to preserves_the_client_error_without_caching { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
+        to preserves_the_client_error_without_caching { have(answered()) equal(Answered::without_fields(404)), have(body.clone()) contains_html("Gone Body"), have(disk_exists) be_false }
         to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         when the_render_has_a_server_error {
             let uri = "/server-error";
@@ -934,10 +951,10 @@ lets_expect::lets_expect! {
     expect(support::runtime::run(move || static_request(request))) as the_static_path_rejection {
         let uri = "/files/../secret";
         let request = StaticRequest { kind: StaticAppKind::Splat, uri, pregenerate: false, ..Default::default() };
-        to rejects_traversal { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
+        to rejects_traversal { have(answered()) equal(Answered::refusal(404)), have(disk_exists) be_false }
         when the_path_contains_a_dotfile {
             let uri = "/files/.env";
-            to rejects_the_dotfile { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
+            to rejects_the_dotfile { have(answered()) equal(Answered::refusal(404)), have(disk_exists) be_false }
         }
     }
 }
@@ -1217,11 +1234,14 @@ lets_expect::lets_expect! {
         }
     }
 }
+/// What the answer to `method` at the path of a static route listed for
+/// `POST`, and for `GET` when `allow_get` holds, shows of who answered, and
+/// whether its body is empty.
 async fn static_method_response(
     configuration: bool,
     allow_get: bool,
     method: ntex::http::Method,
-) -> StatusCode {
+) -> (Answered, bool) {
     use crate::{LeptosRoutes, NtexRouteListing};
     let root = crate::tests::support::root::TempRoot::new("static_method_contract");
     std::fs::create_dir_all(&*root).unwrap();
@@ -1252,14 +1272,15 @@ async fn static_method_response(
         app.leptos_routes(routes, || "rendered")
     };
     let app = test::init_service(app).await;
-    test::call_service(
+    let response = test::call_service(
         &app,
         test::TestRequest::with_uri("/method")
             .method(method)
             .to_request(),
     )
-    .await
-    .status()
+    .await;
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
+    (answered, test::read_body(response).await.is_empty())
 }
 lets_expect::lets_expect! {
     expect(support::runtime::run(move || static_method_response(configuration, allow_get, method))) as the_static_method_dispatch {
@@ -1268,29 +1289,29 @@ lets_expect::lets_expect! {
         let method = ntex::http::Method::POST;
         when registered_on_the_app {
             when only_post_is_listed {
-                to accepts_the_listed_post { equal(StatusCode::OK) }
-                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal(StatusCode::NOT_FOUND) } }
-                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal(StatusCode::NOT_FOUND) } }
+                to accepts_the_listed_post { equal((Answered::without_fields(200), false)) }
+                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal((Answered::without_fields(404), true)) } }
+                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal((Answered::without_fields(404), true)) } }
             }
             when get_is_also_listed {
                 let allow_get = true;
-                to accepts_the_listed_post { equal(StatusCode::OK) }
-                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal(StatusCode::OK) } }
-                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal(StatusCode::OK) } }
+                to accepts_the_listed_post { equal((Answered::without_fields(200), false)) }
+                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal((Answered::without_fields(200), false)) } }
+                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal((Answered::without_fields(200), false)) } }
             }
         }
         when registered_on_service_configuration {
             let configuration = true;
             when only_post_is_listed {
-                to accepts_the_listed_post { equal(StatusCode::OK) }
-                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal(StatusCode::NOT_FOUND) } }
-                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal(StatusCode::NOT_FOUND) } }
+                to accepts_the_listed_post { equal((Answered::without_fields(200), false)) }
+                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal((Answered::without_fields(404), true)) } }
+                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal((Answered::without_fields(404), true)) } }
             }
             when get_is_also_listed {
                 let allow_get = true;
-                to accepts_the_listed_post { equal(StatusCode::OK) }
-                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal(StatusCode::OK) } }
-                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal(StatusCode::OK) } }
+                to accepts_the_listed_post { equal((Answered::without_fields(200), false)) }
+                when the_request_is_get { let method = ntex::http::Method::GET; to obeys_the_method_listing { equal((Answered::without_fields(200), false)) } }
+                when the_request_is_head { let method = ntex::http::Method::HEAD; to obeys_the_method_listing { equal((Answered::without_fields(200), false)) } }
             }
         }
     }
@@ -1569,7 +1590,7 @@ lets_expect::lets_expect! {
 
 #[derive(Debug)]
 struct StaticNameObservation {
-    status: StatusCode,
+    answered: Answered,
     rendered: usize,
     published: bool,
 }
@@ -1596,7 +1617,7 @@ async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNam
     let before = count.load(std::sync::atomic::Ordering::Relaxed);
     let response = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
     StaticNameObservation {
-        status: response.status(),
+        answered: Answered::of_fields(response.status().as_u16(), response.headers()),
         rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
         published: root.join(file).exists(),
     }
@@ -1606,79 +1627,80 @@ lets_expect::lets_expect! {
     expect(support::runtime::run(move || static_name_request(uri, file))) as the_static_page_name {
         let uri = "/files/plain";
         let file = "files/plain.html";
-        to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
+        to publishes_the_page { have(answered) equal(Answered::without_fields(200)), have(published) be_true }
         // Only below a path that is kept: a refused path is refused before
         // its query could mean anything.
         when the_request_has_a_query {
             let uri = "/files/plain?v=2";
-            to publishes_the_page_of_its_path { have(status) equal(StatusCode::OK), have(published) be_true }
+            to publishes_the_page_of_its_path { have(answered) equal(Answered::without_fields(200)), have(published) be_true }
             when the_query_holds_what_a_path_is_refused_for {
                 let uri = "/files/plain?next=/files/../.env";
-                to publishes_the_page_of_its_path { have(status) equal(StatusCode::OK), have(published) be_true }
+                to publishes_the_page_of_its_path { have(answered) equal(Answered::without_fields(200)), have(published) be_true }
             }
         }
         when the_well_known_directory_is_below_the_first_segment {
             let uri = "/files/.well-known/x";
             let file = "files/.well-known/x.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
         }
         when the_name_holds_a_c0_control_character {
             let uri = "/files/a%1Bb";
             let file = "files/a\u{1b}b.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
         }
         when the_name_holds_the_delete_character {
             let uri = "/files/a%7Fb";
             let file = "files/a\u{7f}b.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
         }
         when the_name_holds_a_c1_control_character {
             let uri = "/files/a%C2%85b";
             let file = "files/a\u{85}b.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
         }
         when the_last_segment_is_index {
             let uri = "/files/index";
             let file = "files/index.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
             when it_differs_in_case {
                 let uri = "/files/Index";
                 let file = "files/Index.html";
-                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+                to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
             }
             when a_code_point_that_hfs_plus_ignores_is_inside_it {
                 let uri = "/files/ind%E2%80%8Cex";
                 let file = "files/ind\u{200C}ex.html";
-                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+                to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
             }
         }
         when a_directory_segment_ends_with_html {
             let uri = "/files/guide.html/x";
             let file = "files/guide.html/x.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
             when the_suffix_differs_in_case {
                 let uri = "/files/guide.HTML/x";
                 let file = "files/guide.HTML/x.html";
-                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+                to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
             }
         }
         when the_name_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores {
             let uri = "/files/%E2%80%8C.x";
             let file = "files/\u{200C}.x.html";
-            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            to refuses_the_path_without_rendering { have(answered) equal(Answered::refusal(404)), have(rendered) equal(0_usize), have(published) be_false }
         }
         when the_name_holds_a_code_point_that_hfs_plus_ignores {
             let uri = "/files/a%E2%80%8Cb";
             let file = "files/a\u{200C}b.html";
-            to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
+            to publishes_the_page { have(answered) equal(Answered::without_fields(200)), have(published) be_true }
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct CollidingDirectoryObservation {
-    /// The statuses of the responses to the two requests, in order.
-    statuses: (StatusCode, StatusCode),
+    /// What the responses to the two requests show of who answered, in
+    /// order.
+    statuses: (Answered, Answered),
     /// Whether `files/guide.html` under the site root is a file after both.
     page_is_a_file: bool,
 }
@@ -1701,10 +1723,14 @@ async fn colliding_directory_request(
     for uri in [first, second] {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-        statuses.push(response.status());
+        statuses.push(Answered::of_fields(
+            response.status().as_u16(),
+            response.headers(),
+        ));
     }
+    let second = statuses.pop().unwrap();
     CollidingDirectoryObservation {
-        statuses: (statuses[0], statuses[1]),
+        statuses: (statuses.pop().unwrap(), second),
         page_is_a_file: root.join("files/guide.html").is_file(),
     }
 }
@@ -1715,7 +1741,7 @@ lets_expect::lets_expect! {
         let second = "/files/guide";
         to refuses_the_path_below_the_page_and_publishes_the_page {
             equal(CollidingDirectoryObservation {
-                statuses: (StatusCode::NOT_FOUND, StatusCode::OK),
+                statuses: (Answered::refusal(404), Answered::without_fields(200)),
                 page_is_a_file: true,
             })
         }
@@ -1724,7 +1750,7 @@ lets_expect::lets_expect! {
             let second = "/files/guide.html/x";
             to publishes_the_page_and_refuses_the_path_below_it {
                 equal(CollidingDirectoryObservation {
-                    statuses: (StatusCode::OK, StatusCode::NOT_FOUND),
+                    statuses: (Answered::without_fields(200), Answered::refusal(404)),
                     page_is_a_file: true,
                 })
             }
@@ -1904,8 +1930,9 @@ fn alias_page(body: &str) -> Option<&'static str> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct AliasObservation {
-    /// The status and page of the response to the first request.
-    first: (StatusCode, Option<&'static str>),
+    /// What the response to the first request shows of who answered, and
+    /// its page.
+    first: (Answered, Option<&'static str>),
     /// The page served for `/about` after the first request.
     about: Option<&'static str>,
     /// The page served for `/` after the first request.
@@ -1927,14 +1954,14 @@ async fn alias_request(first: &'static str) -> AliasObservation {
     for uri in [first, "/about", "/"] {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-        let status = response.status();
+        let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-        pages.push((status, alias_page(&body)));
+        pages.push((answered, alias_page(&body)));
     }
     AliasObservation {
-        first: pages[0],
         about: pages[1].1,
         home: pages[2].1,
+        first: pages.swap_remove(0),
     }
 }
 
@@ -1943,7 +1970,7 @@ lets_expect::lets_expect! {
         let first = "/about";
         to serves_each_page_under_its_own_path {
             equal(AliasObservation {
-                first: (StatusCode::OK, Some("ABOUT-PAGE")),
+                first: (Answered::without_fields(200), Some("ABOUT-PAGE")),
                 about: Some("ABOUT-PAGE"),
                 home: Some("HOME-PAGE"),
             })
@@ -1952,7 +1979,7 @@ lets_expect::lets_expect! {
             let first = "/index";
             to is_refused_and_keeps_each_page {
                 equal(AliasObservation {
-                    first: (StatusCode::NOT_FOUND, None),
+                    first: (Answered::refusal(404), None),
                     about: Some("ABOUT-PAGE"),
                     home: Some("HOME-PAGE"),
                 })
@@ -1961,7 +1988,7 @@ lets_expect::lets_expect! {
                 let first = "/Index";
                 to is_refused_and_keeps_each_page {
                     equal(AliasObservation {
-                        first: (StatusCode::NOT_FOUND, None),
+                        first: (Answered::refusal(404), None),
                         about: Some("ABOUT-PAGE"),
                         home: Some("HOME-PAGE"),
                     })
@@ -1987,9 +2014,9 @@ struct SpellingObservation {
     /// When the page is published first: the status of the response to the
     /// request that published it and the pages under the site root after it.
     published: Option<(StatusCode, Vec<String>)>,
-    /// The status of the response to the request for the spelling and the
-    /// page that it shows.
-    response: (StatusCode, Option<&'static str>),
+    /// What the response to the request for the spelling shows of who
+    /// answered, and the page that it shows.
+    response: (Answered, Option<&'static str>),
     /// How many times the app rendered for the request for the spelling.
     rendered: usize,
     /// The pages under the site root after the request for the spelling.
@@ -2032,11 +2059,11 @@ async fn spelling_request(
     let before = count.load(std::sync::atomic::Ordering::Relaxed);
     let response =
         test::call_service(&app, test::TestRequest::with_uri(spelling).to_request()).await;
-    let status = response.status();
+    let answered = Answered::of_fields(response.status().as_u16(), response.headers());
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     SpellingObservation {
         published,
-        response: (status, alias_page(&body)),
+        response: (answered, alias_page(&body)),
         rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
         pages: pages_under(&root),
     }
@@ -2050,7 +2077,7 @@ lets_expect::lets_expect! {
         to renders_and_publishes_the_page {
             equal(SpellingObservation {
                 published: None,
-                response: (StatusCode::OK, Some("ABOUT-PAGE")),
+                response: (Answered::without_fields(200), Some("ABOUT-PAGE")),
                 rendered: 1,
                 pages: vec!["about.html".to_owned()],
             })
@@ -2060,7 +2087,7 @@ lets_expect::lets_expect! {
             to serves_the_published_page_without_rendering {
                 equal(SpellingObservation {
                     published: Some((StatusCode::OK, vec!["about.html".to_owned()])),
-                    response: (StatusCode::OK, Some("ABOUT-PAGE")),
+                    response: (Answered::without_fields(200), Some("ABOUT-PAGE")),
                     rendered: 0,
                     pages: vec!["about.html".to_owned()],
                 })
@@ -2071,7 +2098,7 @@ lets_expect::lets_expect! {
             to is_refused_without_rendering_or_publishing {
                 equal(SpellingObservation {
                     published: None,
-                    response: (StatusCode::NOT_FOUND, None),
+                    response: (Answered::refusal(404), None),
                     rendered: 0,
                     pages: Vec::new(),
                 })
@@ -2081,7 +2108,7 @@ lets_expect::lets_expect! {
                 to is_refused_without_serving_the_published_page {
                     equal(SpellingObservation {
                         published: Some((StatusCode::OK, vec!["about.html".to_owned()])),
-                        response: (StatusCode::NOT_FOUND, None),
+                        response: (Answered::refusal(404), None),
                         rendered: 0,
                         pages: vec!["about.html".to_owned()],
                     })
@@ -2094,7 +2121,7 @@ lets_expect::lets_expect! {
             to renders_and_publishes_the_page {
                 equal(SpellingObservation {
                     published: None,
-                    response: (StatusCode::OK, Some("SLUG-PAGE")),
+                    response: (Answered::without_fields(200), Some("SLUG-PAGE")),
                     rendered: 1,
                     pages: vec!["caf\u{e9}.html".to_owned()],
                 })
@@ -2104,7 +2131,7 @@ lets_expect::lets_expect! {
                 to serves_the_published_page_without_rendering {
                     equal(SpellingObservation {
                         published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
-                        response: (StatusCode::OK, Some("SLUG-PAGE")),
+                        response: (Answered::without_fields(200), Some("SLUG-PAGE")),
                         rendered: 0,
                         pages: vec!["caf\u{e9}.html".to_owned()],
                     })
@@ -2115,7 +2142,7 @@ lets_expect::lets_expect! {
                 to is_refused_without_rendering_or_publishing {
                     equal(SpellingObservation {
                         published: None,
-                        response: (StatusCode::NOT_FOUND, None),
+                        response: (Answered::refusal(404), None),
                         rendered: 0,
                         pages: Vec::new(),
                     })
@@ -2125,7 +2152,7 @@ lets_expect::lets_expect! {
                     to is_refused_without_serving_the_published_page {
                         equal(SpellingObservation {
                             published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
-                            response: (StatusCode::NOT_FOUND, None),
+                            response: (Answered::refusal(404), None),
                             rendered: 0,
                             pages: vec!["caf\u{e9}.html".to_owned()],
                         })
@@ -2137,7 +2164,7 @@ lets_expect::lets_expect! {
                 to is_refused_without_rendering_or_publishing {
                     equal(SpellingObservation {
                         published: None,
-                        response: (StatusCode::NOT_FOUND, None),
+                        response: (Answered::refusal(404), None),
                         rendered: 0,
                         pages: Vec::new(),
                     })
@@ -2147,7 +2174,7 @@ lets_expect::lets_expect! {
                     to is_refused_without_serving_the_published_page {
                         equal(SpellingObservation {
                             published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
-                            response: (StatusCode::NOT_FOUND, None),
+                            response: (Answered::refusal(404), None),
                             rendered: 0,
                             pages: vec!["caf\u{e9}.html".to_owned()],
                         })
@@ -2161,7 +2188,7 @@ lets_expect::lets_expect! {
             to renders_and_publishes_the_page {
                 equal(SpellingObservation {
                     published: None,
-                    response: (StatusCode::OK, Some("SLUG-PAGE")),
+                    response: (Answered::without_fields(200), Some("SLUG-PAGE")),
                     rendered: 1,
                     pages: vec!["50%.html".to_owned()],
                 })
@@ -2171,7 +2198,7 @@ lets_expect::lets_expect! {
                 to serves_the_published_page_without_rendering {
                     equal(SpellingObservation {
                         published: Some((StatusCode::OK, vec!["50%.html".to_owned()])),
-                        response: (StatusCode::OK, Some("SLUG-PAGE")),
+                        response: (Answered::without_fields(200), Some("SLUG-PAGE")),
                         rendered: 0,
                         pages: vec!["50%.html".to_owned()],
                     })
@@ -2182,7 +2209,7 @@ lets_expect::lets_expect! {
                 to is_refused_without_rendering_or_publishing {
                     equal(SpellingObservation {
                         published: None,
-                        response: (StatusCode::NOT_FOUND, None),
+                        response: (Answered::refusal(404), None),
                         rendered: 0,
                         pages: Vec::new(),
                     })
@@ -2192,7 +2219,7 @@ lets_expect::lets_expect! {
                     to is_refused_without_serving_the_published_page {
                         equal(SpellingObservation {
                             published: Some((StatusCode::OK, vec!["50%.html".to_owned()])),
-                            response: (StatusCode::NOT_FOUND, None),
+                            response: (Answered::refusal(404), None),
                             rendered: 0,
                             pages: vec!["50%.html".to_owned()],
                         })
@@ -2238,9 +2265,9 @@ fn shown_rest(body: &str) -> Option<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct EmptySegmentObservation {
-    /// The status of the response to the first request, the value its page
-    /// shows, and how many times the app rendered for it.
-    first: (StatusCode, Option<String>, usize),
+    /// What the response to the first request shows of who answered, the
+    /// value its page shows, and how many times the app rendered for it.
+    first: (Answered, Option<String>, usize),
     /// The value that the page served for the path without empty segments
     /// shows after the first request.
     canonical: Option<String>,
@@ -2273,10 +2300,10 @@ async fn empty_segment_request(
         let before = count.load(std::sync::atomic::Ordering::Relaxed);
         let response =
             test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-        let status = response.status();
+        let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
         let rendered = count.load(std::sync::atomic::Ordering::Relaxed) - before;
-        pages.push((status, shown_rest(&body), rendered));
+        pages.push((answered, shown_rest(&body), rendered));
     }
     let canonical = pages.pop().and_then(|(_, shown, _)| shown);
     EmptySegmentObservation {
@@ -2291,7 +2318,7 @@ lets_expect::lets_expect! {
         let canonical = "/files/a/x";
         to serves_the_page_of_its_path {
             equal(EmptySegmentObservation {
-                first: (StatusCode::OK, Some("a/x".to_owned()), 1),
+                first: (Answered::without_fields(200), Some("a/x".to_owned()), 1),
                 canonical: Some("a/x".to_owned()),
             })
         }
@@ -2299,7 +2326,7 @@ lets_expect::lets_expect! {
             let first = "/files//a/x";
             to is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it {
                 equal(EmptySegmentObservation {
-                    first: (StatusCode::NOT_FOUND, None, 0),
+                    first: (Answered::refusal(404), None, 0),
                     canonical: Some("a/x".to_owned()),
                 })
             }
@@ -2308,7 +2335,7 @@ lets_expect::lets_expect! {
             let first = "/files/a//x";
             to is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it {
                 equal(EmptySegmentObservation {
-                    first: (StatusCode::NOT_FOUND, None, 0),
+                    first: (Answered::refusal(404), None, 0),
                     canonical: Some("a/x".to_owned()),
                 })
             }
@@ -2466,7 +2493,7 @@ fn outcome(value: impl std::fmt::Debug) -> Result<String, String> {
     reason = "a child prints the fields as the `Debug` text of its outcome"
 )]
 struct LongRouteRequest {
-    status: StatusCode,
+    answered: Answered,
     rendered: usize,
     /// The pages under `files/` of the site root after the request.
     published: Vec<String>,
@@ -2497,7 +2524,7 @@ fn long_route_request(uri: String) -> Result<String, String> {
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
             LongRouteRequest {
-                status: response.status(),
+                answered: Answered::of_fields(response.status().as_u16(), response.headers()),
                 rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
                 published: pages_under(&root.join("files")),
             }
@@ -2518,7 +2545,7 @@ lets_expect::lets_expect! {
 
         to is_refused_without_rendering {
             equal(outcome(LongRouteRequest {
-                status: StatusCode::NOT_FOUND,
+                answered: Answered::refusal(404),
                 rendered: 0,
                 published: Vec::new(),
             }))
@@ -2530,7 +2557,7 @@ lets_expect::lets_expect! {
             let uri = format!("/files/{}{}", format!("{}/", "%".repeat(67)).repeat(324), "%".repeat(27));
             to is_refused_without_rendering {
                 equal(outcome(LongRouteRequest {
-                    status: StatusCode::NOT_FOUND,
+                    answered: Answered::refusal(404),
                     rendered: 0,
                     published: Vec::new(),
                 }))
@@ -2542,7 +2569,7 @@ lets_expect::lets_expect! {
                 let uri = format!("/files/{}{}xxxx", format!("{}/", "é".repeat(33)).repeat(329), "é".repeat(9));
                 to is_refused_without_rendering {
                     equal(outcome(LongRouteRequest {
-                        status: StatusCode::NOT_FOUND,
+                        answered: Answered::refusal(404),
                         rendered: 0,
                         published: Vec::new(),
                     }))
@@ -2909,8 +2936,9 @@ struct SlashParentGeneration {
     /// The status of `GET /blog/post` after generation, and whether its
     /// body is the page of the child.
     post: (StatusCode, bool),
-    /// The status of `GET /blog//post` after generation.
-    doubled: StatusCode,
+    /// What the answer to `GET /blog//post` after generation shows of who
+    /// answered, and whether its body is empty.
+    doubled: (Answered, bool),
 }
 
 /// Runs `try_generate` over [`slash_parent_app`], then requests
@@ -2943,8 +2971,11 @@ fn slash_parent_generation() -> SlashParentGeneration {
             &app,
             test::TestRequest::with_uri("/blog//post").to_request(),
         )
-        .await
-        .status();
+        .await;
+        let doubled = (
+            Answered::of_fields(doubled.status().as_u16(), doubled.headers()),
+            test::read_body(doubled).await.is_empty(),
+        );
         SlashParentGeneration {
             generated,
             pages,
@@ -2965,7 +2996,7 @@ lets_expect::lets_expect! {
                     "blog/post.html".to_owned(),
                 ],
                 post: (StatusCode::OK, true),
-                doubled: StatusCode::NOT_FOUND,
+                doubled: (Answered::without_fields(404), true),
             })
         }
     }

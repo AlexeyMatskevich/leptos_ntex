@@ -1,0 +1,70 @@
+about = "the adapter sends each of its refusals with the status 404 as the empty 404 of ntex, without its fields and its body"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_external_symlink_response::when_the_symlink_is_in_the_package_directory::to_keeps_the_external_file_private",
+    "tests::file_fallback::expect_the_external_symlink_response::when_the_symlink_is_in_the_package_directory::when_its_target_is_a_file_of_the_site_root_outside_the_package_directory::to_keeps_the_file_of_the_site_root_private",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_comes_after_a_directory_of_the_package_directory::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_leads_to_a_file_of_the_site_root::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_a_parent_segment_leads_to_a_file_of_the_site_root::when_the_segment_is_percent_encoded::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_an_escape_of_the_path_is_not_utf8::to_serves_no_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_the_name_holds_a_c0_control_character::to_hides_the_file",
+    "tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_the_well_known_directory_is_the_first_segment_of_the_package_directory::to_hides_the_file",
+    "tests::file_fallback::expect_the_package_scope_mount::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_rejected_file_path_response::to_rejects_parent_traversal",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_parent_is_percent_encoded::to_rejects_encoded_parent",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_parent_is_percent_encoded::when_the_method_is_head::to_rejects_encoded_parent",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores::to_hides_the_file",
+    "tests::file_fallback::expect_the_rejected_file_path_response::when_the_method_is_head::to_rejects_parent_traversal",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::when_the_method_is_post::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_method_is_post::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_in_another_spelling::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_nothing_is_at_the_name::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_nothing_is_at_the_name::when_the_method_is_head::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_a_directory::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_below_a_regular_file::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_longer_than_the_file_system_holds::to_is_a_404_without_a_report",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_request_refuses_each_stored_coding::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_served_directory_does_not_exist::to_is_a_404",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::to_is_an_empty_404_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_body_exceeds_the_payload_limit::to_is_an_empty_404_that_leaves_the_rest_of_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_that_of_a_route_that_the_application_registers_with_render_app_async::to_is_an_empty_404_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_the_file_of_a_published_page::to_is_an_empty_404_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_request_carries_the_connection::to_is_an_empty_404_without_reading_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_request_has_no_body::to_is_an_empty_404",
+    "tests::file_fallback::methods::expect_the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route::when_the_route_is_at_a_tail_match::when_the_route_is_registered_after_the_fallback::to_comes_from_the_fallback",
+    "tests::file_fallback::methods::expect_the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route::when_the_route_is_registered_after_the_fallback::to_comes_from_the_fallback",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::to_are_both_404",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 404 && refused {
+        HttpResponse::NotFound().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

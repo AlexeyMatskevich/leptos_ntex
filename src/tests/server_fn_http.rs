@@ -856,30 +856,6 @@ async fn answers_on_applications(
     answers
 }
 
-/// What a response shows of who answered it: a refusal of the adapter
-/// carries `Cache-Control: no-store`, and its `405` also `Allow`; the
-/// answers of ntex, of the default service and of a handler of the
-/// application carry neither.
-#[derive(Clone, Debug, PartialEq)]
-struct Answered {
-    status: u16,
-    /// The `Allow` of the response.
-    allow: Option<String>,
-    /// The `Cache-Control` of the response.
-    cache_control: Option<String>,
-}
-
-impl Answered {
-    /// What `head` shows of who answered.
-    fn of(head: &support::http::Head) -> Self {
-        Self {
-            status: head.status,
-            allow: head.field("allow"),
-            cache_control: head.field("cache-control"),
-        }
-    }
-}
-
 /// The answer of a server function of this file that answered.
 fn answered_by_the_function() -> Answered {
     Answered {

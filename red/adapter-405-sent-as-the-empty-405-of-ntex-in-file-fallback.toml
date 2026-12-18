@@ -1,0 +1,65 @@
+about = "the adapter sends each of its refusals with the status 405 as the empty 405 of ntex, without its fields and its body"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_method_is_post::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_nothing_is_at_the_name::to_is_a_405_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_method_is_delete::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_name_is_the_file_of_a_published_page::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_request_refuses_each_stored_coding::when_the_method_is_delete::to_is_a_405",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::to_is_a_405_that_allows_get_and_head_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::when_the_body_exceeds_the_payload_limit::to_is_a_405_that_leaves_the_rest_of_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::when_the_request_carries_the_connection::to_is_a_405_that_allows_get_and_head_without_reading_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::when_the_request_has_no_body::to_is_a_405_that_allows_get_and_head",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file_at_the_template_of_a_page::to_is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file_at_the_template_of_a_page::when_the_file_is_at_the_templates_of_two_pages::to_is_a_405_that_allows_get_and_head_and_then_the_methods_of_both",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file_at_the_template_of_a_page::when_the_page_lists_get::to_is_a_405_that_allows_each_method_once",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file_whose_codings_the_request_refuses::to_is_a_405_that_allows_get_and_head",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_the_file_of_a_published_page::when_the_file_is_at_the_template_of_a_page::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_a_template_with_a_parameter::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_a_template_with_a_tail_match::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page::to_is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page::when_the_body_exceeds_the_payload_limit::to_is_a_405_that_leaves_the_rest_of_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page::when_the_request_has_no_body::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page_of_each_mode::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_templates_of_two_pages::to_is_a_405_that_allows_the_methods_of_both_each_once",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_templates_of_two_pages_that_do_not_list_get::to_is_a_405_that_allows_the_methods_of_both",
+    "tests::file_fallback::methods::expect_the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route::when_the_path_matches_the_template_of_a_page::when_the_route_is_at_a_tail_match::when_the_route_is_registered_after_the_fallback::to_comes_from_the_fallback",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_does_not_list_get::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_does_not_list_get::when_the_method_is_head::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_templates_of_two_pages_that_do_not_list_get::to_is_a_405_that_allows_the_methods_of_both",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_templates_of_two_pages_that_do_not_list_get::when_the_method_is_head::to_is_a_405_that_allows_the_methods_of_both",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_is_a_file::to_are_both_405",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_is_a_file_of_the_package_directory::to_are_both_405",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_is_the_package_directory_without_a_trailing_slash::to_are_both_405",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_matches_the_template_of_a_page::to_are_both_405",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 405 && refused {
+        HttpResponse::MethodNotAllowed().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

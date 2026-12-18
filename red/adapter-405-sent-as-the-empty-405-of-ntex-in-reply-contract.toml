@@ -1,0 +1,27 @@
+about = "the adapter sends each of its refusals with the status 405 as the empty 405 of ntex, without its fields and its body"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_answering_with_an_empty_body::to_are_sent_as_they_are_under_the_compress_middleware_of_ntex",
+    "tests::reply_contract::expect_the_entries_of_the_adapter::to_are_each_answered_by_their_own_handler",
+    "tests::reply_contract::expect_the_entries_of_the_adapter::when_over_http_2::to_are_each_answered_by_their_own_handler",
+    "tests::reply_contract::expect_the_entries_without_fields_of_the_application::to_send_no_store_with_a_refusal_and_no_cache_control_otherwise",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 405 && refused {
+        HttpResponse::MethodNotAllowed().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""

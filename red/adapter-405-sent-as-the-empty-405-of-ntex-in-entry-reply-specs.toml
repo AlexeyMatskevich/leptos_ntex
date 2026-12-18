@@ -1,0 +1,24 @@
+about = "the adapter sends each of its refusals with the status 405 as the empty 405 of ntex, without its fields and its body"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_replies_of_the_refusals_after_the_freshness_fields_of_the_application::to_carry_no_store_in_their_place_and_the_application_field",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    let io = held(version, io);
+"""
+replace = """
+    let refused = response
+        .headers()
+        .get(ntex::http::header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store");
+    let response = if response.status().as_u16() == 405 && refused {
+        HttpResponse::MethodNotAllowed().build()
+    } else {
+        response
+    };
+    let io = held(version, io);
+"""
