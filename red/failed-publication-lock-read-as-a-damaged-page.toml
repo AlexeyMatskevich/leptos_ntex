@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                Err(error) => Err(Unread::Failed(error)),\n            })\n        };\n"
-replace = "                Err(error) => Err(Unread::Damaged(error)),\n            })\n        };\n"
+find = "                    .map_err(Unread::Failed)\n            })\n        };\n"
+replace = "                    .map_err(Unread::Damaged)\n            })\n        };\n"

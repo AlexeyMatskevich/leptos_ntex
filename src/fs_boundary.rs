@@ -28,6 +28,8 @@ pub(crate) struct Directory {
     canonical: PathBuf,
     /// The spellings of the directory that [`Directory::spelled`] reads.
     spellings: Mutex<Vec<PathBuf>>,
+    /// Lock entries kept open by reads.
+    kept: KeptLocks,
 }
 
 /// The site root that a `site_root` path names, as [`SiteRoot::of_with`]
@@ -402,6 +404,7 @@ impl Directory {
             dir,
             canonical,
             spellings: Mutex::new(spellings),
+            kept: KeptLocks::new(KEPT_LOCKS),
         };
         Ok((directory, identity))
     }
@@ -541,14 +544,13 @@ impl Directory {
 
     /// The regular file that `relative` names below the root.
     ///
-    /// The directory of the entry is opened as
-    /// [`Directory::named_dir_below`] opens it, and the entry is looked at
-    /// in it without being followed; an entry that is a symlink stands for the
+    /// The entry is looked at in [`Directory::directory_of`] without being
+    /// followed; an entry that is a symlink stands for the
     /// canonical path that [`Directory::canonical_below`] gives for
     /// `relative`, and is not a regular file unless the metadata that it
     /// gives is the one of a regular file. [`OpenFault::of`] classifies the
     /// error of the step that fails. [`Directory::read`] is its entry.
-    fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
+    fn locate(&self, relative: &crate::path::Relative) -> Result<Located<'_>, OpenFault> {
         self.locate_path(relative.as_path(), Rc::default())
     }
 
@@ -561,7 +563,7 @@ impl Directory {
     pub(crate) fn read<T>(
         &self,
         relative: &crate::path::Relative,
-        read: impl Fn(&Located) -> T,
+        read: impl Fn(&Located<'_>) -> T,
     ) -> Result<T, OpenFault> {
         let (value, again) = self.attempt(relative, &read)?;
         if !again {
@@ -576,7 +578,7 @@ impl Directory {
     fn attempt<T>(
         &self,
         relative: &crate::path::Relative,
-        read: &impl Fn(&Located) -> T,
+        read: &impl Fn(&Located<'_>) -> T,
     ) -> Result<(T, bool), OpenFault> {
         let located = self.locate(relative)?;
         let value = read(&located);
@@ -587,28 +589,35 @@ impl Directory {
     /// The regular file `<name>.<extension>` next to the file of `located`,
     /// found as [`Directory::locate`] finds a file, in the read of
     /// `located`.
-    pub(crate) fn sibling(&self, located: &Located, extension: &str) -> Result<Located, OpenFault> {
+    pub(crate) fn sibling(
+        &self,
+        located: &Located<'_>,
+        extension: &str,
+    ) -> Result<Located<'_>, OpenFault> {
         let mut path = located.entry.clone().into_os_string();
         path.push(".");
         path.push(extension);
         self.locate_path(Path::new(&path), located.again.clone())
     }
 
-    fn locate_path(&self, path: &Path, again: Rc<Cell<bool>>) -> Result<Located, OpenFault> {
+    fn locate_path(&self, path: &Path, again: Rc<Cell<bool>>) -> Result<Located<'_>, OpenFault> {
         self.located(path, again).map_err(OpenFault::of)
     }
 
-    fn located(&self, path: &Path, again: Rc<Cell<bool>>) -> io::Result<Located> {
-        let (dir, name, entry) = self.directory_of(path)?;
-        let metadata = dir.symlink_metadata(&name)?;
-        let (dir, name, entry) = if metadata.is_symlink() {
+    fn located(&self, path: &Path, again: Rc<Cell<bool>>) -> io::Result<Located<'_>> {
+        let (below, name, entry) = self.directory_of(path)?;
+        let metadata = below
+            .as_ref()
+            .unwrap_or(&self.dir)
+            .symlink_metadata(&name)?;
+        let (below, name, entry) = if metadata.is_symlink() {
             let (target, followed) = self.canonical_below(path)?;
             if !followed.is_file() {
                 return Err(not_regular());
             }
             self.directory_of(&target)?
         } else if metadata.is_file() {
-            (dir, name, entry)
+            (below, name, entry)
         } else {
             return Err(not_regular());
         };
@@ -619,7 +628,8 @@ impl Directory {
         )?;
         Ok(Located {
             path: self.canonical.join(&entry),
-            dir,
+            root: self,
+            below,
             name,
             entry,
             again,
@@ -627,16 +637,16 @@ impl Directory {
     }
 
     /// The directory that holds the entry `path`, as
-    /// [`Directory::named_dir_below`] opens and names it, the name of the
-    /// entry in it, and the path of the entry below the root: the name
-    /// under the path that names the directory, or the name alone when that
-    /// path is `.`. A path without a last name is the root, which is not a
-    /// regular file.
-    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString, PathBuf)> {
+    /// [`Directory::named_dir_below`] opens and names it, or `None` for a
+    /// parent that is empty or `.`, the name of the entry in it, and the
+    /// path of the entry below the root: the name under the path that names
+    /// the directory, or the name alone when that path is `.`. A path
+    /// without a last name is the root, which is not a regular file.
+    fn directory_of(&self, path: &Path) -> io::Result<(Option<Dir>, OsString, PathBuf)> {
         let name = path.file_name().ok_or_else(not_regular)?;
         let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
+            Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => parent,
+            _ => return Ok((None, name.to_os_string(), PathBuf::from(name))),
         };
         let (dir, named) = self.named_dir_below(parent)?;
         let entry = if named == Path::new(".") {
@@ -644,7 +654,7 @@ impl Directory {
         } else {
             named.join(name)
         };
-        Ok((dir, name.to_os_string(), entry))
+        Ok((Some(dir), name.to_os_string(), entry))
     }
 }
 
@@ -674,6 +684,11 @@ mod beneath {
         pub(super) fn named_dir_below(&self, path: &Path) -> io::Result<(Dir, PathBuf)> {
             self.below(path, |at| {
                 let dir = self.dir.open_dir(at)?;
+                #[cfg(test)]
+                crate::checkpoint::observed(
+                    crate::checkpoint::Observed::DirectoryOpened,
+                    crate::checkpoint::Key::address(self),
+                );
                 let named = if at == path {
                     path.to_path_buf()
                 } else {
@@ -925,10 +940,13 @@ impl Hash for RootKey {
 }
 
 /// A regular file below a site root, as [`Directory::locate`] found it.
-pub(crate) struct Located {
-    /// The directory that holds the entry, opened through the root.
-    dir: Dir,
-    /// The name of the entry in `dir`.
+pub(crate) struct Located<'a> {
+    /// The root of the entry.
+    root: &'a Directory,
+    /// The directory that holds the entry below the root; `None` for the
+    /// root.
+    below: Option<Dir>,
+    /// The name of the entry in its directory.
     name: OsString,
     /// The path of the entry below the root.
     entry: PathBuf,
@@ -939,24 +957,75 @@ pub(crate) struct Located {
     again: Rc<Cell<bool>>,
 }
 
-impl Located {
+impl<'a> Located<'a> {
+    fn dir(&self) -> &Dir {
+        self.below.as_ref().unwrap_or(&self.root.dir)
+    }
+
     /// Opens the file with [`crate::platform::open_entry`], checked as
     /// [`Opened::regular`] checks its open, with [`OpenFault::of`] of an
     /// error; an error for which [`crate::platform::names_a_symlink`] holds
     /// is the error of an entry that is not a regular file. A failure calls
     /// [`Located::look_again`].
     pub(crate) fn open(&self) -> Result<Opened, OpenFault> {
-        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {
+        let opened = crate::platform::open_entry(self.dir(), &self.name).map_err(|error| {
             if crate::platform::names_a_symlink(&error) {
                 not_regular()
             } else {
                 error
             }
         });
-        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {
+        Opened::checked(self.dir(), Path::new(&self.name), opened).map_err(|error| {
             self.look_again();
             OpenFault::of(error)
         })
+    }
+
+    /// The shared lock of the lock entry `name` beside the entry, or `None`
+    /// when `name` is not found: a kept file, taken below the root only while
+    /// a lookup of `name` gives its object, else [`open_lock_entry`] of `name`.
+    pub(crate) fn shared_lock(&self, name: &Path) -> io::Result<Option<SharedLock<'a>>> {
+        let home = &self.root.kept;
+        let kept = match &self.below {
+            None => home.take(&KeptBy::InTheRoot(name.to_path_buf())),
+            Some(dir) => match Anchor::Capability(dir).entry(name) {
+                Ok(NamedEntry {
+                    regular: true,
+                    object: Some(object),
+                }) => home.take(&KeptBy::Object(object)),
+                _ => None,
+            },
+        };
+        let shareable = match kept {
+            Some(shareable) => shareable,
+            None => match self.open_shareable(name)? {
+                Some(shareable) => shareable,
+                None => return Ok(None),
+            },
+        };
+        let key = match self.below {
+            None => Some(KeptBy::InTheRoot(name.to_path_buf())),
+            Some(_) => shareable.object.map(KeptBy::Object),
+        };
+        let lock = FileLock::acquire_known(shareable.file, shareable.object, LockMode::Shared)?;
+        Ok(Some(SharedLock { lock, key, home }))
+    }
+
+    fn open_shareable(&self, name: &Path) -> io::Result<Option<Shareable>> {
+        let file = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {
+            Ok(file) => file,
+            Err(error) if error.is_not_found() => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(test)]
+        crate::checkpoint::observed(
+            crate::checkpoint::Observed::LockEntryOpened,
+            crate::checkpoint::Key::address(self.root),
+        );
+        Ok(Some(Shareable {
+            object: crate::platform::object(&file.metadata()?),
+            file,
+        }))
     }
 
     /// Has [`Directory::read`] of the entry look its path up once more when
@@ -975,11 +1044,11 @@ impl Located {
         &self,
         open: impl FnOnce(&Dir, &Path) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
-        let opened = open(&self.dir, Path::new(&self.name));
+        let opened = open(self.dir(), Path::new(&self.name));
         if let Ok(Some(_)) = opened {
             return opened;
         }
-        let fault = match named(&self.dir) {
+        let fault = match named(self.dir()) {
             Ok(true) => return opened,
             Ok(false) => OpenFault::of(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -995,6 +1064,125 @@ impl Located {
     /// the root.
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[derive(Debug)]
+struct Shareable {
+    file: fs::File,
+    object: Option<crate::platform::Object>,
+}
+
+const KEPT_LOCKS: usize = 64;
+
+/// What a kept lock entry is found by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum KeptBy {
+    /// The name of an entry of the root.
+    InTheRoot(PathBuf),
+    /// The object of an entry below the root.
+    Object(crate::platform::Object),
+}
+
+/// At most `room` open lock entries by [`KeptBy`]; a taken entry is no
+/// longer kept.
+#[derive(Debug)]
+struct KeptLocks {
+    room: usize,
+    entries: Mutex<KeptEntries>,
+}
+
+#[derive(Debug, Default)]
+struct KeptEntries {
+    count: usize,
+    by_key: HashMap<KeptBy, Vec<Shareable>>,
+}
+
+impl KeptEntries {
+    fn pop(&mut self, key: &KeptBy) -> Option<Shareable> {
+        let entries = self.by_key.get_mut(key)?;
+        let popped = entries.pop();
+        if entries.is_empty() {
+            self.by_key.remove(key);
+        }
+        self.count -= usize::from(popped.is_some());
+        popped
+    }
+
+    fn push(&mut self, key: KeptBy, shareable: Shareable) {
+        self.by_key.entry(key).or_default().push(shareable);
+        self.count += 1;
+    }
+}
+
+impl KeptLocks {
+    fn new(room: usize) -> Self {
+        Self {
+            room,
+            entries: Mutex::default(),
+        }
+    }
+
+    fn take(&self, key: &KeptBy) -> Option<Shareable> {
+        self.entries.lock().or_poisoned().pop(key)
+    }
+
+    /// Keeps `shareable` for `key`; when full, closes an entry of another
+    /// key in its place, or else `shareable`, outside the mutex.
+    fn keep(&self, key: KeptBy, shareable: Shareable) {
+        let closed = {
+            let mut kept = self.entries.lock().or_poisoned();
+            if kept.count < self.room {
+                kept.push(key, shareable);
+                None
+            } else {
+                let other = kept.by_key.keys().find(|other| **other != key).cloned();
+                match other {
+                    Some(other) => {
+                        let closed = kept.pop(&other);
+                        kept.push(key, shareable);
+                        closed
+                    }
+                    None => Some(shareable),
+                }
+            }
+        };
+        drop(closed);
+    }
+}
+
+/// A lock of [`Located::shared_lock`].
+pub(crate) struct SharedLock<'a> {
+    lock: FileLock,
+    /// `None` when its file is not kept.
+    key: Option<KeptBy>,
+    home: &'a KeptLocks,
+}
+
+impl<'a> SharedLock<'a> {
+    /// Unlocks; the entry stays open.
+    pub(crate) fn release(self) -> Released<'a> {
+        Released {
+            entry: self.lock.unlocked(),
+            key: self.key,
+            home: self.home,
+        }
+    }
+}
+
+/// An unlocked entry; dropped, it is closed.
+pub(crate) struct Released<'a> {
+    entry: Shareable,
+    key: Option<KeptBy>,
+    home: &'a KeptLocks,
+}
+
+impl Released<'_> {
+    /// Hands the entry to [`KeptLocks::keep`], or closes it without a key.
+    pub(crate) fn keep(self) {
+        if let Some(key) = self.key {
+            self.home.keep(key, self.entry);
+        }
     }
 }
 
@@ -1405,7 +1593,8 @@ fn with_held<T>(f: impl FnOnce(&mut Vec<crate::platform::Object>) -> T) -> Optio
     HELD.try_with(|held| f(&mut held.borrow_mut())).ok()
 }
 
-/// An advisory lock whose lease ends explicitly when the guard drops.
+/// An advisory lock whose lease ends explicitly when the guard drops, or
+/// when [`FileLock::unlocked`] takes its file.
 ///
 /// A concurrent fork can retain a reference to this open file description
 /// until exec. Closing our descriptor alone would then prolong the lease
@@ -1419,7 +1608,7 @@ fn with_held<T>(f: impl FnOnce(&mut Vec<crate::platform::Object>) -> T) -> Optio
 /// for the release of a lock of its own thread would wait without end.
 #[derive(Debug)]
 pub(crate) struct FileLock {
-    file: fs::File,
+    file: Option<fs::File>,
     object: Option<crate::platform::Object>,
     thread: PhantomData<*const ()>,
 }
@@ -1429,7 +1618,15 @@ impl FileLock {
     /// and waits only when another holder has the file in a mode that
     /// excludes `mode`.
     pub(crate) fn acquire(file: fs::File, mode: LockMode) -> io::Result<Self> {
-        let object = Self::not_held(&file)?;
+        let object = crate::platform::object(&file.metadata()?);
+        Self::acquire_known(file, object, mode)
+    }
+    fn acquire_known(
+        file: fs::File,
+        object: Option<crate::platform::Object>,
+        mode: LockMode,
+    ) -> io::Result<Self> {
+        Self::not_held(object)?;
         if !Self::locked_now(&file, mode)? {
             #[cfg(test)]
             if let Some(object) = object {
@@ -1449,7 +1646,8 @@ impl FileLock {
     /// holds it (see [`FileLock`]): `None` while another holder has it in a
     /// mode that excludes `mode`.
     pub(crate) fn try_acquire(file: fs::File, mode: LockMode) -> io::Result<Option<Self>> {
-        let object = Self::not_held(&file)?;
+        let object = crate::platform::object(&file.metadata()?);
+        Self::not_held(object)?;
         Ok(Self::locked_now(&file, mode)?.then(|| Self::held(file, object)))
     }
     /// Whether `file` is now locked in `mode`, by a lock that does not
@@ -1466,10 +1664,9 @@ impl FileLock {
             Err(fs4::TryLockError::Error(error)) => Err(error),
         }
     }
-    /// The object of `file`, or the refusal of [`FileLock`] when a live
-    /// lock of this thread holds it.
-    fn not_held(file: &fs::File) -> io::Result<Option<crate::platform::Object>> {
-        let object = crate::platform::object(&file.metadata()?);
+    /// The refusal of [`FileLock`] when a live lock of this thread holds
+    /// the file of `object`.
+    fn not_held(object: Option<crate::platform::Object>) -> io::Result<()> {
         if let Some(object) = object
             && with_held(|held| held.contains(&object)).unwrap_or(false)
         {
@@ -1478,7 +1675,7 @@ impl FileLock {
                 "this thread already holds a lock on the file",
             ));
         }
-        Ok(object)
+        Ok(())
     }
     /// The lock of the locked `file`, counted among the locks of this thread.
     fn held(file: fs::File, object: Option<crate::platform::Object>) -> Self {
@@ -1486,19 +1683,32 @@ impl FileLock {
             with_held(|held| held.push(object));
         }
         Self {
-            file,
+            file: Some(file),
             object,
             thread: PhantomData,
         }
     }
     pub(crate) fn file_mut(&mut self) -> &mut fs::File {
-        &mut self.file
+        self.file
+            .as_mut()
+            .expect("a lock holds its file until `FileLock::unlocked` takes it")
     }
-}
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = fs4::FileExt::unlock(&self.file);
-        if let Some(object) = self.object {
+    /// Ends the lease as a drop does and gives the open file.
+    fn unlocked(mut self) -> Shareable {
+        let file = self
+            .file
+            .take()
+            .expect("a lock holds its file until `FileLock::unlocked` takes it");
+        Self::end(&file, self.object);
+        Shareable {
+            file,
+            object: self.object,
+        }
+    }
+    /// Unlocks `file` and forgets `object` among the locks of this thread.
+    fn end(file: &fs::File, object: Option<crate::platform::Object>) {
+        let _ = fs4::FileExt::unlock(file);
+        if let Some(object) = object {
             with_held(|held| {
                 if let Some(index) = held.iter().position(|held| *held == object) {
                     held.swap_remove(index);
@@ -1507,17 +1717,12 @@ impl Drop for FileLock {
         }
     }
 }
-
-/// Opens (creating when `write` is set) and locks a lock entry with
-/// [`FileLock::acquire`]. Writers take the exclusive lease, readers the shared one.
-pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
-    let file = open_lock_entry(Anchor::Capability(dir), name, write)?;
-    let mode = if write {
-        LockMode::Exclusive
-    } else {
-        LockMode::Shared
-    };
-    FileLock::acquire(file, mode)
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            Self::end(file, self.object);
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -14,5 +14,5 @@ replace = "            if crate::platform::names_a_symlink(&error) {\n          
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
-replace = "        Opened::checked(&self.dir, Path::new(&self.name), opened).map_err(|error| {\n"
+find = "        Opened::checked(self.dir(), Path::new(&self.name), opened).map_err(|error| {\n            self.look_again();\n"
+replace = "        Opened::checked(self.dir(), Path::new(&self.name), opened).map_err(|error| {\n"

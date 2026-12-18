@@ -22,5 +22,5 @@ replace = "        let mut snapshot = pinned.and_then(parse);\n"
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                let pinned = pin_snapshot(false)??;\n                drop(lock);\n                snapshot = parse(pinned);\n"
-replace = "                let pinned = pin_snapshot(false)?;\n                drop(lock);\n                snapshot = pinned.and_then(parse);\n"
+find = "                let pinned = pin_snapshot(false)??;\n                released = Some(lock.release());\n                snapshot = parse(pinned);\n"
+replace = "                let pinned = pin_snapshot(false)?;\n                released = Some(lock.release());\n                snapshot = pinned.and_then(parse);\n"

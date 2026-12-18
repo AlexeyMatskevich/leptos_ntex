@@ -1523,13 +1523,6 @@ pub(crate) fn pairing(located: &crate::fs_boundary::Located) -> Pairing {
     }
 }
 
-fn publication_lock(
-    dir: &cap_std::fs::Dir,
-    write: bool,
-) -> io::Result<crate::fs_boundary::FileLock> {
-    crate::fs_boundary::lock_entry(dir, Path::new(PUBLICATION_LOCK), write)
-}
-
 fn lock_name(name: &Path) -> PathBuf {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(name.as_os_str().as_encoded_bytes());
@@ -1838,7 +1831,7 @@ impl Unread {
 /// - each look for the lock of the directory of the page, through
 ///   [`Located::beside`]: [`Unread::of_fault`] of the fault that
 ///   [`Located::beside`] gives, and otherwise [`Unread::Failed`] with an
-///   error of the lock of a kind other than `NotFound`;
+///   error of [`Located::shared_lock`];
 /// - each open of the HTML, [`Located::open`]: [`Unread::of_fault`] of its
 ///   fault;
 /// - each open of the metadata record, [`Located::beside`] with
@@ -1860,6 +1853,7 @@ impl Unread {
 ///
 /// [`Directory::read`]: crate::fs_boundary::Directory::read
 /// [`Located::beside`]: crate::fs_boundary::Located::beside
+/// [`Located::shared_lock`]: crate::fs_boundary::Located::shared_lock
 /// [`Located::look_again`]: crate::fs_boundary::Located::look_again
 /// [`Located::open`]: crate::fs_boundary::Located::open
 fn read_paired_static_file(
@@ -1871,13 +1865,13 @@ fn read_paired_static_file(
     let file_path = &root.canonical().join(file.as_path());
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
-    let attempt = |located: &crate::fs_boundary::Located| -> Result<_, Unread> {
+    let attempt = |located: &crate::fs_boundary::Located<'_>| -> Result<_, Unread> {
         let path = located.path();
         let shared_lock = || {
-            located.beside(|dir, _| match publication_lock(dir, false) {
-                Ok(lock) => Ok(Some(lock)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(Unread::Failed(error)),
+            located.beside(|_, _| {
+                located
+                    .shared_lock(Path::new(PUBLICATION_LOCK))
+                    .map_err(Unread::Failed)
             })
         };
         // Under the lock, the HTML and the record that this pass opens belong
@@ -1925,7 +1919,7 @@ fn read_paired_static_file(
         let pinned = pin_snapshot(lockless)??;
         // Publishers replace both inodes. Once their handles are pinned together,
         // neither JSON parsing nor hashing needs to hold the directory read lock.
-        drop(lock);
+        let mut released = lock.map(crate::fs_boundary::SharedLock::release);
         let legacy = pinned.1.is_none();
         #[cfg(test)]
         crate::checkpoint::blocking_when(
@@ -1947,13 +1941,18 @@ fn read_paired_static_file(
             // HTML of the generation before passes against its record.
             if let Some(lock) = shared_lock()? {
                 let pinned = pin_snapshot(false)??;
-                drop(lock);
+                released = Some(lock.release());
                 snapshot = parse(pinned);
             }
         }
         let (opened, page) = snapshot?;
         let (parts, tag) = page.unzip();
-        Ok((Representation::of_page(opened, path, tag.as_ref())?, parts))
+        let page = (Representation::of_page(opened, path, tag.as_ref())?, parts);
+        // Only a pass that gives the page keeps its lock entry open.
+        if let Some(released) = released {
+            released.keep();
+        }
+        Ok(page)
     };
     root.read(file, attempt).map_err(Unread::of_fault)?
 }

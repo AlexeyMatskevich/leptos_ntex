@@ -1,0 +1,14 @@
+about = "a read of a stored page closes the publication lock that it opened, so the next read opens it by its name again"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::to_read_the_page_from_one_open_of_the_lock",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_a_publication_of_another_body_comes::to_holds_it_until_the_read_ends_then_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_file_of_the_lock_is_removed::when_a_publication_of_the_same_body_comes::to_read_the_body_with_the_parts_of_the_publication_under_the_kept_file",
+    "static_routes::locked_read_specs::expect_two_reads_of_a_page_at_once::to_each_open_the_lock_once_and_each_hold_it_then_open_nothing",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        if let Some(released) = released {\n            released.keep();\n        }\n"
+replace = "        drop(released);\n"

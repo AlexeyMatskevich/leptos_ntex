@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let fault = match named(&self.dir) {\n"
-replace = "        let fault = match named(&self.dir).map(|named| !named) {\n"
+find = "        let fault = match named(self.dir()) {\n"
+replace = "        let fault = match named(self.dir()).map(|named| !named) {\n"

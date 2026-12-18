@@ -1,0 +1,12 @@
+about = "a read keeps the publication lock that it opened open also when its pass gives no page"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_file_of_the_lock_is_removed::when_a_publication_of_another_body_comes::to_find_the_pair_damaged_then_open_the_lock_again_and_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_another_file_takes_the_name_of_the_lock::when_a_publication_of_another_body_comes::to_find_the_pair_damaged_then_open_the_lock_again_and_read_its_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let (opened, page) = snapshot?;\n"
+replace = "        if let Some(released) = released.take() {\n            released.keep();\n        }\n        let (opened, page) = snapshot?;\n"

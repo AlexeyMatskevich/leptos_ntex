@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let opened = crate::platform::open_entry(&self.dir, &self.name).map_err(|error| {\n            if crate::platform::names_a_symlink(&error) {\n                not_regular()\n            } else {\n                error\n            }\n        });\n"
-replace = "        let opened = crate::platform::open_entry(&self.dir, &self.name);\n"
+find = "        let opened = crate::platform::open_entry(self.dir(), &self.name).map_err(|error| {\n            if crate::platform::names_a_symlink(&error) {\n                not_regular()\n            } else {\n                error\n            }\n        });\n"
+replace = "        let opened = crate::platform::open_entry(self.dir(), &self.name);\n"

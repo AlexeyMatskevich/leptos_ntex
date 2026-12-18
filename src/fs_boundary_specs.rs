@@ -513,7 +513,7 @@ fn opened(
         let _armed = (after != AfterTheFailedOpen::Nothing && calls.get() == at_open).then(|| {
             arm_blocking(
                 BlockingStep::OpenFailed,
-                Key::address(&located.dir),
+                Key::address(located.dir()),
                 BlockingAction::Run(Box::new({
                     let entry = entry.clone();
                     let folder = folder.clone();
@@ -4338,6 +4338,156 @@ lets_expect! {
                 to locks_it { equal(Locking::Locked(LockMode::Shared)) }
                 when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it_once_the_holder_releases { equal(locked_after_the_release(LockMode::Exclusive)) } }
             }
+        }
+    }
+}
+
+/// Where the entry that [`directories_opened_by_a_read`] reads is, in a site
+/// root that holds `file` ("ROOT") and `folder/file` ("FOLDER").
+#[derive(Clone, Copy)]
+enum Holder {
+    /// `file`, in the site root.
+    TheRoot,
+    /// `folder/file`, in a directory below the site root.
+    ADirectoryBelowTheRoot,
+    /// `link`, in the site root, a symlink to `folder/file`.
+    ASymlinkInTheRootToAFileBelowIt,
+    /// `folder/link`, a symlink to `../file`.
+    ASymlinkBelowTheRootToAFileOfTheRoot,
+}
+
+/// What one [`Directory::read`] of the entry of `holder` reads with
+/// [`content_of`], or the class of its fault, and the directories that it
+/// opened below the [`Directory`] of the site root.
+fn directories_opened_by_a_read(holder: Holder) -> (Result<String, Fault>, u64) {
+    use crate::checkpoint::{Key, Observed, watch};
+    use std::os::unix::fs::symlink;
+    let parent = TempRoot::new("directories_opened");
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("folder")).unwrap();
+    fs::write(site.join("file"), "ROOT").unwrap();
+    fs::write(site.join("folder/file"), "FOLDER").unwrap();
+    symlink("folder/file", site.join("link")).unwrap();
+    symlink("../file", site.join("folder/link")).unwrap();
+    let root = SiteRoot::existing(&site).unwrap();
+    let opened = watch(Observed::DirectoryOpened, Key::address(root.directory()));
+    let path = match holder {
+        Holder::TheRoot => "file",
+        Holder::ADirectoryBelowTheRoot => "folder/file",
+        Holder::ASymlinkInTheRootToAFileBelowIt => "link",
+        Holder::ASymlinkBelowTheRootToAFileOfTheRoot => "folder/link",
+    };
+    let file = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
+    let read = root
+        .directory()
+        .read(file.relative(), content_of)
+        .unwrap_or_else(|fault| Err(class(fault)));
+    (read, opened.passes())
+}
+
+// A read takes the directory of an entry of the site root from the site
+// root itself, and opens only a directory below it.
+lets_expect! {
+    expect(directories_opened_by_a_read(holder)) as the_directory_of_a_found_entry {
+        let holder = Holder::TheRoot;
+        to is_the_site_root_and_is_not_opened { equal((found("ROOT"), 0)) }
+        when the_entry_is_below_the_root {
+            let holder = Holder::ADirectoryBelowTheRoot;
+            to is_opened_once { equal((found("FOLDER"), 1)) }
+        }
+        when the_entry_is_a_symlink_in_the_root_to_a_file_below_it {
+            let holder = Holder::ASymlinkInTheRootToAFileBelowIt;
+            to is_the_directory_of_the_target_and_is_opened_once { equal((found("FOLDER"), 1)) }
+        }
+        when the_entry_is_a_symlink_below_the_root_to_a_file_of_the_root {
+            let holder = Holder::ASymlinkBelowTheRootToAFileOfTheRoot;
+            to opens_the_directory_of_the_symlink_alone { equal((found("ROOT"), 1)) }
+        }
+    }
+}
+
+/// The reads of [`kept_by_a_directory_with_room_for_two`], each of the file
+/// `page` of a directory below the directory of the reads, which takes the
+/// shared lock of the lock entry `lock` beside it.
+#[derive(Clone, Copy)]
+enum Reads {
+    /// One read after the other, in the directories that it names.
+    OneAfterTheOther(&'static [&'static str]),
+    /// This many reads in `a` that hold their locks at once.
+    AtOnceInA(usize),
+}
+
+/// How many lock entries the reads of `reads` opened by their names below a
+/// [`Directory`] whose reads keep at most two of them open, and how many it
+/// keeps open after them.
+fn kept_by_a_directory_with_room_for_two(reads: Reads) -> (u64, usize) {
+    use crate::checkpoint::{Key, Observed, watch};
+    let site = TempRoot::new("kept_locks");
+    for name in ["a", "b", "c"] {
+        fs::create_dir(site.join(name)).unwrap();
+        fs::write(site.join(name).join("page"), "PAGE").unwrap();
+        fs::write(site.join(name).join("lock"), "").unwrap();
+    }
+    let (mut directory, _) = Directory::opened(&site, &site).unwrap();
+    directory.kept = KeptLocks::new(2);
+    let opened = watch(Observed::LockEntryOpened, Key::address(&directory));
+    let read_in = |name: &str, held: &std::sync::Barrier| {
+        let file =
+            crate::path::AssetPath::parse(&format!("{name}/page"), 0).expect("an accepted path");
+        directory
+            .read(file.relative(), |located| {
+                let lock = located.shared_lock(Path::new("lock"));
+                held.wait();
+                match lock {
+                    Ok(Some(lock)) => lock.release().keep(),
+                    Ok(None) => panic!("the lock entry of {name} is not found"),
+                    Err(error) => panic!("the lock entry of {name} is not locked: {error}"),
+                }
+            })
+            .unwrap_or_else(|fault| panic!("the page of {name} is not found: {fault:?}"));
+    };
+    match reads {
+        Reads::OneAfterTheOther(names) => {
+            let alone = std::sync::Barrier::new(1);
+            for name in names {
+                read_in(name, &alone);
+            }
+        }
+        Reads::AtOnceInA(count) => {
+            let together = std::sync::Barrier::new(count);
+            std::thread::scope(|scope| {
+                for _ in 0..count {
+                    scope.spawn(|| read_in("a", &together));
+                }
+            });
+        }
+    }
+    let kept = directory.kept.entries.lock().unwrap().count;
+    (opened.passes(), kept)
+}
+
+// A directory keeps the lock entries that its reads opened for the reads
+// after them, as many as it has room for, and closes an entry of another
+// directory to keep the one of the last read.
+lets_expect! {
+    expect(kept_by_a_directory_with_room_for_two(reads)) as the_lock_entries_that_a_directory_keeps_open {
+        let reads = Reads::OneAfterTheOther(&["a", "a"]);
+        to keeps_the_entry_that_the_first_read_opened_for_the_second { equal((1, 1)) }
+        when reads_in_two_directories_fill_its_room {
+            let reads = Reads::OneAfterTheOther(&["a", "b", "a", "b"]);
+            to keeps_both_entries { equal((2, 2)) }
+        }
+        when a_read_in_a_third_directory_comes {
+            let reads = Reads::OneAfterTheOther(&["a", "b", "c"]);
+            to keeps_its_entry_in_place_of_another { equal((3, 2)) }
+            when it_reads_again {
+                let reads = Reads::OneAfterTheOther(&["a", "b", "c", "c"]);
+                to opens_nothing { equal((3, 2)) }
+            }
+        }
+        when three_reads_in_one_directory_hold_their_locks_at_once {
+            let reads = Reads::AtOnceInA(3);
+            to opens_an_entry_for_each_and_keeps_two { equal((3, 2)) }
         }
     }
 }

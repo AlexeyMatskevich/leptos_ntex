@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "    Ok((Representation::of_page(opened, path, tag.as_ref())?, parts))\n"
-replace = "    Ok((Representation::of_page(opened, path, tag.as_ref().filter(|_| !lockless))?, parts))\n"
+find = "let page = (Representation::of_page(opened, path, tag.as_ref())?, parts);\n"
+replace = "let page = (Representation::of_page(opened, path, tag.as_ref().filter(|_| !lockless))?, parts);\n"

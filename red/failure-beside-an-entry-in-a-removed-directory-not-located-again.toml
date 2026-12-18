@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let opened = open(&self.dir, Path::new(&self.name));\n"
-replace = "        let opened = Ok::<_, E>(open(&self.dir, Path::new(&self.name))?);\n"
+find = "        let opened = open(self.dir(), Path::new(&self.name));\n"
+replace = "        let opened = Ok::<_, E>(open(self.dir(), Path::new(&self.name))?);\n"

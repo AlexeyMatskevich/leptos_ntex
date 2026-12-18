@@ -14,7 +14,7 @@ replace = """
             if link.is_absolute() && !link.starts_with(&self.canonical) {
                 let name = link.file_name().ok_or_else(not_regular)?.to_os_string();
                 let dir = Dir::open_ambient_dir(link.parent().ok_or_else(not_regular)?, ambient_authority())?;
-                return Ok(Located { path: link.clone(), dir, entry: PathBuf::from(&name), name, again });
+                return Ok(Located { path: link.clone(), root: self, below: Some(dir), entry: PathBuf::from(&name), name, again });
             }
             let (target, followed) = self.canonical_below(path)?;
 """

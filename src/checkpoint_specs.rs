@@ -362,7 +362,9 @@ const fn listed_observed(point: Observed) {
         | Observed::DirectoryListed
         | Observed::CaseRuleNameRead
         | Observed::CaseRuleEntryLookedUp
-        | Observed::ServerFnDisplaced => (),
+        | Observed::ServerFnDisplaced
+        | Observed::DirectoryOpened
+        | Observed::LockEntryOpened => (),
     }
 }
 const _: fn(Observed) = listed_observed;

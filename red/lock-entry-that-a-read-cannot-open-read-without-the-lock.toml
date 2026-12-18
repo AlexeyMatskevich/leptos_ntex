@@ -1,0 +1,15 @@
+about = "a read takes any failed open of the publication lock for a missing lock file, so it reads the page without the lock where the entry is not a regular file or cannot be opened"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_lock_no_read_opened_before::when_a_symlink_to_a_file_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_lock_no_read_opened_before::when_a_directory_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_lock_no_read_opened_before::when_the_file_of_the_lock_has_no_permissions::to_fail_with_the_refusal_of_its_open",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_a_symlink_to_a_file_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_a_directory_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Err(error) if error.is_not_found() => return Ok(None),\n            Err(error) => return Err(error.into()),\n"
+replace = "            Err(_) => return Ok(None),\n"

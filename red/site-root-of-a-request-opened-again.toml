@@ -1,0 +1,11 @@
+about = "a locate opens the site root again for an entry that the site root holds"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_three_requests_of_a_stored_page::to_open_the_lock_once_and_no_directory",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(\".\") => parent,\n            _ => return Ok((None, name.to_os_string(), PathBuf::from(name))),\n"
+replace = "            Some(parent) if !parent.as_os_str().is_empty() => parent,\n            _ => Path::new(\".\"),\n"

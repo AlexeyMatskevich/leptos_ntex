@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {\n"
-replace = "pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {\n    if !write {\n        return Err(io::ErrorKind::NotFound.into());\n    }\n"
+find = "        let file = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {\n"
+replace = "        let file = match Err::<fs::File, _>(LockEntryError::Io(io::ErrorKind::NotFound.into())) {\n"

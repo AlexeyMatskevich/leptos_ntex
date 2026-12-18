@@ -1,0 +1,11 @@
+about = "the kept lock entries hand a duplicate of one entry to each read, so two reads at once share one open file description and its lock"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_two_reads_of_a_page_at_once::to_each_open_the_lock_once_and_each_hold_it_then_open_nothing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        self.entries.lock().or_poisoned().pop(key)\n"
+replace = "        let kept = self.entries.lock().or_poisoned();\n        let entry = kept.by_key.get(key)?.last()?;\n        Some(Shareable {\n            file: entry.file.try_clone().ok()?,\n            object: entry.object,\n        })\n"

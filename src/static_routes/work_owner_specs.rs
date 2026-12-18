@@ -1641,7 +1641,7 @@ fn remains_holding(
             cap_std::ambient_authority(),
         )
         .unwrap();
-        drop(publication_lock(&directory, false).unwrap());
+        drop(super::publication_fixture::publication_lock(&directory).unwrap());
         match read_page(&site.root, &file) {
             Ok(_) => Page::Readable,
             Err(error) => Page::Unreadable(error.to_string()),

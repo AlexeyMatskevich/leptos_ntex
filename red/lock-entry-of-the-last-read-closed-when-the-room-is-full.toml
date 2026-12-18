@@ -1,0 +1,11 @@
+about = "the kept lock entries close the entry that a read gives back when their room is full, rather than an entry of another directory"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_a_read_in_a_third_directory_comes::when_it_reads_again::to_opens_nothing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "                    Some(other) => {\n                        let closed = kept.pop(&other);\n                        kept.push(key, shareable);\n                        closed\n                    }\n"
+replace = "                    Some(_) => Some(shareable),\n"

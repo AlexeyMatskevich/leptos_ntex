@@ -14,4 +14,9 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = "        let lock = shared_lock()?;\n"
-replace = "        let lock = match publication_lock(root.dir(), false) {\n            Ok(lock) => Some(lock),\n            Err(error) if error.kind() == io::ErrorKind::NotFound => None,\n            Err(error) => return Err(Unread::Failed(error)),\n        };\n"
+replace = "        let lock = match publication_fixture::publication_lock(root.dir()) {\n            Ok(lock) => Some(lock),\n            Err(error) if error.kind() == io::ErrorKind::NotFound => None,\n            Err(error) => return Err(Unread::Failed(error)),\n        };\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let mut released = lock.map(crate::fs_boundary::SharedLock::release);\n"
+replace = "        drop(lock);\n        let mut released = None;\n"

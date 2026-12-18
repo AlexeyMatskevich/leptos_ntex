@@ -228,6 +228,14 @@ pub(crate) enum Observed {
     /// the key is the path of the entry, and the line of the pass is the
     /// text of the report.
     ServerFnDisplaced,
+    /// A locate below a [`crate::fs_boundary::Directory`] opened the
+    /// directory of its entry; the key is the [`Key::address`] of that
+    /// `Directory`.
+    DirectoryOpened,
+    /// A read of a stored page opened the publication lock of the directory
+    /// of its page by its name; the key is the [`Key::address`] of the
+    /// [`crate::fs_boundary::Directory`] of the site root.
+    LockEntryOpened,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

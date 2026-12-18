@@ -1,0 +1,24 @@
+about = "a read below the site root takes a kept lock file by the name of the lock alone, so it locks the file of another directory or a file that the name no longer names"
+spec = "src/static_routes/locked_read_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_another_file_takes_the_name_of_the_lock::to_open_it_and_read_the_page_under_it",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_another_file_takes_the_name_of_the_lock::when_a_publication_of_another_body_comes::to_holds_it_until_the_read_ends_then_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_another_file_takes_the_name_of_the_lock::when_a_publication_of_the_same_body_comes::to_holds_it_until_the_read_ends_then_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_a_symlink_to_a_file_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_under_a_lock_that_a_read_opened_before::when_the_page_is_below_the_site_root::when_a_directory_takes_the_name_of_the_lock::to_fail_as_an_entry_that_is_not_a_regular_file",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_directory_is_replaced_after_a_read::when_the_directory_is_renamed_and_another_takes_its_name::to_open_the_lock_of_the_other_and_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_directory_is_replaced_after_a_read::when_the_directory_is_renamed_and_another_takes_its_name::when_a_publication_of_another_body_comes::to_holds_it_until_the_read_ends_then_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_directory_is_replaced_after_a_read::when_the_symlink_of_the_directory_is_pointed_at_another::to_open_the_lock_of_the_other_and_read_its_page",
+    "static_routes::locked_read_specs::expect_reads_of_a_page_whose_directory_is_replaced_after_a_read::when_the_symlink_of_the_directory_is_pointed_at_another::when_a_publication_of_another_body_comes::to_holds_it_until_the_read_ends_then_read_its_page",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Some(dir) => match Anchor::Capability(dir).entry(name) {\n                Ok(NamedEntry {\n                    regular: true,\n                    object: Some(object),\n                }) => home.take(&KeptBy::Object(object)),\n                _ => None,\n            },\n"
+replace = "            Some(_) => home.take(&KeptBy::InTheRoot(name.to_path_buf())),\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Some(_) => shareable.object.map(KeptBy::Object),\n"
+replace = "            Some(_) => Some(KeptBy::InTheRoot(name.to_path_buf())),\n"

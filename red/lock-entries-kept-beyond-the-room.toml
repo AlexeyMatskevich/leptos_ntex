@@ -1,0 +1,13 @@
+about = "the kept lock entries take every entry that a read gives back, beyond their room"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_a_read_in_a_third_directory_comes::to_keeps_its_entry_in_place_of_another",
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_a_read_in_a_third_directory_comes::when_it_reads_again::to_opens_nothing",
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_three_reads_in_one_directory_hold_their_locks_at_once::to_opens_an_entry_for_each_and_keeps_two",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            if kept.count < self.room {\n"
+replace = "            if true {\n"

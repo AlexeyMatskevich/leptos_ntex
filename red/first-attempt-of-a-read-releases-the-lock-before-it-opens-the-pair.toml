@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        let pinned = pin_snapshot(lockless)??;\n        // Publishers replace both inodes. Once their handles are pinned together,\n        // neither JSON parsing nor hashing needs to hold the directory read lock.\n        drop(lock);\n"
-replace = "        drop(lock);\n        let pinned = pin_snapshot(lockless)??;\n"
+find = "        let pinned = pin_snapshot(lockless)??;\n        // Publishers replace both inodes. Once their handles are pinned together,\n        // neither JSON parsing nor hashing needs to hold the directory read lock.\n        let mut released = lock.map(crate::fs_boundary::SharedLock::release);\n"
+replace = "        let mut released = lock.map(crate::fs_boundary::SharedLock::release);\n        let pinned = pin_snapshot(lockless)??;\n"

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                let pinned = pin_snapshot(false)??;\n                drop(lock);\n"
-replace = "                drop(lock);\n                let pinned = pin_snapshot(false)??;\n"
+find = "                let pinned = pin_snapshot(false)??;\n                released = Some(lock.release());\n"
+replace = "                released = Some(lock.release());\n                let pinned = pin_snapshot(false)??;\n"

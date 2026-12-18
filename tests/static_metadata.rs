@@ -889,9 +889,11 @@ mod read_only {
                 let artifact = Artifact::MismatchedBody;
                 to rejects_the_inconsistent_representation { reject_snapshot }
             }
-            when the_existing_lock_is_unreadable {
+            // The read of the request that published the page keeps the lock
+            // file open, and its descriptor keeps the access of its open.
+            when the_existing_lock_is_made_unreadable_after_a_read_of_the_page {
                 let artifact = Artifact::UnreadableLock;
-                to does_not_bypass_coordination_permissions { reject_snapshot }
+                to serves_the_persisted_representation_under_the_kept_lock_file { serve_snapshot }
             }
         }
     }

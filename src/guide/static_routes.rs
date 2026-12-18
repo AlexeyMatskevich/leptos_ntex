@@ -49,7 +49,7 @@
 //! open the metadata record of the page, the read looks the path up once more and
 //! answers by that lookup and the open after it. On Unix targets, so does a read
 //! that does not open the metadata record of the file, or a read of a stored page
-//! that does not open the publication lock, in the directory where its lookup
+//! that does not take the publication lock, in the directory where its lookup
 //! found the file after that directory was removed and the file system reports it
 //! with a link count of 0; the open of the file does not follow a symlink at its
 //! name, and takes a symlink there for an entry that is not a regular file. A
@@ -129,10 +129,17 @@
 //! again. Readers also support complete pairs on read-only storage without creating
 //! lock files; if a concurrent publisher creates a lock, they reopen the pair under
 //! that lock. Existing lock files must remain readable and must never be removed
-//! while cooperating processes are serving or publishing. Before applying metadata,
-//! a reader verifies the HTML digest, or may skip the check when its process
-//! published or verified the same pair before and each file of the pair keeps the
-//! stamp that the process read of it then (`verified::Stamp` in
+//! while cooperating processes are serving or publishing. A read that serves a
+//! stored page keeps its lock file open, at most 64 per site root; a later read
+//! locks a kept file without opening it, so permission changes do not reach it.
+//! Below the site root, files are kept only on Unix targets and taken only while
+//! the lock name in the directory of the page names them. For a page in the site
+//! root, after the file is removed or replaced, a read can lock another file than
+//! a publisher and find a pair whose check fails, which it does not serve.
+//! Before applying metadata, a reader verifies the HTML digest, or may skip the
+//! check when its process published or verified the same pair before and each
+//! file of the pair keeps the stamp that the process read of it then
+//! (`verified::Stamp` in
 //! `src/static_routes.rs`). A pair replaced or edited in place other than by a
 //! publication of that process, with both stamps repeated within one step of the
 //! file times, is served until two seconds after those times with the status,

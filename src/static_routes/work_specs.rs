@@ -1488,7 +1488,7 @@ async fn canceled_publication() -> (bool, bool) {
             cap_std::ambient_authority(),
         )
         .unwrap();
-        drop(publication_lock(&dir, false).unwrap());
+        drop(super::publication_fixture::publication_lock(&dir).unwrap());
         read_page(&read_root, &path).is_ok()
     })
     .await

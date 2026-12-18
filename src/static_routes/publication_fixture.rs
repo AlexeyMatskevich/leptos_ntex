@@ -3,14 +3,23 @@
 //! use.
 
 use super::{
-    METADATA_DIRECTORY, Permit, StaticPolicyError, StaticRoutePolicy, StaticStorageError, storage,
-    write_static_route_managed,
+    METADATA_DIRECTORY, PUBLICATION_LOCK, Permit, StaticPolicyError, StaticRoutePolicy,
+    StaticStorageError, storage, write_static_route_managed,
 };
 use crate::path::ArtifactPath;
 use crate::response::{ResponseOptions, ResponseParts};
 use leptos::config::LeptosOptions;
 use ntex::http::StatusCode;
 use std::path::{Path, PathBuf};
+
+/// The publication lock of `dir`, held shared.
+pub(super) fn publication_lock(
+    dir: &cap_std::fs::Dir,
+) -> std::io::Result<crate::fs_boundary::FileLock> {
+    use crate::fs_boundary::{Anchor, FileLock, LockMode, open_lock_entry};
+    let file = open_lock_entry(Anchor::Capability(dir), Path::new(PUBLICATION_LOCK), false)?;
+    FileLock::acquire(file, LockMode::Shared)
+}
 
 /// Publishes `html` as the page of `path` with the response parts of
 /// `response_options` through [`write_static_route_managed`], without a

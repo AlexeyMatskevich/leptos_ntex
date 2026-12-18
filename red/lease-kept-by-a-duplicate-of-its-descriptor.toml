@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let _ = fs4::FileExt::unlock(&self.file);\n"
+find = "        let _ = fs4::FileExt::unlock(file);\n"
 replace = ""

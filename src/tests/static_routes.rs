@@ -4051,3 +4051,107 @@ lets_expect::lets_expect! {
         }
     }
 }
+
+/// Two static routes: `/top`, whose page is stored in the site root, and
+/// `/nested/page`, whose page is stored below it.
+#[component]
+fn StaticDepthApp() -> impl IntoView {
+    provide_meta_context();
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/top")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| view! { <h1>"Top"</h1> }
+                    />
+                    <Route
+                        path=path!("/nested/page")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| view! { <h1>"Nested"</h1> }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// What three requests of a stored page of [`StaticDepthApp`] gave and
+/// opened.
+#[derive(Debug, PartialEq)]
+struct HitsOfAStoredPage {
+    statuses: Vec<StatusCode>,
+    /// The renders that the requests ran.
+    renders: usize,
+    /// How many times the requests opened the publication lock of the
+    /// directory of the page by its name.
+    lock_entries_opened: u64,
+    /// How many directories the requests opened below the site root.
+    directories_opened: u64,
+}
+
+/// Three requests of `uri` through the routes of [`StaticDepthApp`], whose
+/// pages the generation stored before.
+async fn hits_of_a_stored_page(uri: &'static str) -> HitsOfAStoredPage {
+    use crate::checkpoint::{Key, Observed, watch};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let root = crate::tests::support::root::TempRoot::new("hits_of_a_stored_page");
+    let renders = Arc::new(AtomicUsize::new(0));
+    let app_fn = {
+        let renders = renders.clone();
+        move || {
+            renders.fetch_add(1, Ordering::Relaxed);
+            StaticDepthApp()
+        }
+    };
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
+    generator
+        .try_generate(&static_options(&root))
+        .await
+        .expect("static generation");
+    // The handler takes the site root that this keeps for the path.
+    let site = crate::fs_boundary::SiteRoot::existing(&root).expect("the site root exists");
+    let lock_entries = watch(Observed::LockEntryOpened, Key::address(site.directory()));
+    let directories = watch(Observed::DirectoryOpened, Key::address(site.directory()));
+    let app = test::init_service(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+    )
+    .await;
+    let before = renders.load(Ordering::Relaxed);
+    let mut statuses = Vec::new();
+    for _ in 0..3 {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        statuses.push(response.status());
+    }
+    HitsOfAStoredPage {
+        statuses,
+        renders: renders.load(Ordering::Relaxed) - before,
+        lock_entries_opened: lock_entries.passes(),
+        directories_opened: directories.passes(),
+    }
+}
+
+// The requests of a stored page open the publication lock of its directory
+// once, and a directory only below the site root.
+lets_expect::lets_expect! {
+    expect(support::runtime::run(move || hits_of_a_stored_page(uri))) as three_requests_of_a_stored_page {
+        let uri = "/top";
+        to open_the_lock_once_and_no_directory {
+            equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, directories_opened: 0 })
+        }
+        when the_page_is_below_the_site_root {
+            let uri = "/nested/page";
+            to open_the_lock_once_and_the_directory_of_the_page_each_time {
+                equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, directories_opened: 3 })
+            }
+        }
+    }
+}

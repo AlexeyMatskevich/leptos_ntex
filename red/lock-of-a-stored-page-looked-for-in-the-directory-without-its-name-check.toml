@@ -7,10 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                Ok(lock) => Ok(Some(lock)),\n"
-replace = "                Ok(lock) => Ok(Some(Some(lock))),\n"
-
-[[edit]]
-file = "src/static_routes.rs"
-find = "                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),\n                Err(error) => Err(Unread::Failed(error)),\n            })\n"
-replace = "                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(None)),\n                Err(error) => Err(Unread::Failed(error)),\n            })\n            .map(Option::flatten)\n"
+find = "            located.beside(|_, _| {\n                located\n                    .shared_lock(Path::new(PUBLICATION_LOCK))\n                    .map_err(Unread::Failed)\n            })\n"
+replace = "            located.beside(|_, _| {\n                located\n                    .shared_lock(Path::new(PUBLICATION_LOCK))\n                    .map(Some)\n                    .map_err(Unread::Failed)\n            })\n            .map(Option::flatten)\n"

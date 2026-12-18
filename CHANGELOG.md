@@ -2056,6 +2056,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   room. 0.8.0 listed the
   directory of a page twice at each page. The rustdoc of `stored_entry_name`
   in `src/platform.rs` gives the rule.
+- Read a stored page in the site root through the site root that the
+  route keeps open, and lock the publication lock file that an earlier
+  read of the directory kept open; the guide on static routes says which
+  files a process keeps and what it observes when one is removed or
+  replaced. 0.8.0 opened the site root and that lock file at each read.
 
 ### Removed
 

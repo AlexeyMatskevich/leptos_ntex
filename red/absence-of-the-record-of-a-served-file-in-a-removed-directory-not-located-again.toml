@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let fault = match named(&self.dir) {\n"
+find = "        let fault = match named(self.dir()) {\n"
 replace = "        let fault = match Ok::<bool, io::Error>(true) {\n"
