@@ -2,7 +2,7 @@
 
 use super::policy::InstallLease;
 use crate::fs_boundary::{
-    Anchor, FileLock, LockEntryError, LockMode, Probe, SiteRoot, open_existing_lock_entry,
+    Anchor, FileLock, LockEntryError, LockMode, Opened, Probe, SiteRoot, open_existing_lock_entry,
     open_lock_entry,
 };
 use cap_std::fs::Dir;
@@ -323,6 +323,10 @@ fn decode(bytes: &[u8]) -> Result<Record, StaticStorageError> {
         },
     })
 }
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the length of the record is read under the lock, after the status that the open read"
+)]
 fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError> {
     match file.metadata()?.len() {
         0 => Ok(None),
@@ -357,7 +361,7 @@ fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
     file.write_all(&generation.to_le_bytes())
 }
 
-fn open_control(anchor: Anchor<'_>, create: bool) -> Result<fs::File, StaticStorageError> {
+fn open_control(anchor: Anchor<'_>, create: bool) -> Result<Opened, StaticStorageError> {
     Ok(open_lock_entry(anchor, Path::new(CONTROL), create)?)
 }
 /// The control file of the site root `dir`, opened without making it and
@@ -365,10 +369,10 @@ fn open_control(anchor: Anchor<'_>, create: bool) -> Result<fs::File, StaticStor
 /// [`open_existing_lock_entry`] gives none or the file is empty.
 fn installed_record(dir: &Dir) -> Result<Option<(FileLock, Record)>, StaticStorageError> {
     let opened = open_existing_lock_entry(Anchor::Capability(dir), Path::new(CONTROL))?;
-    let Some(file) = opened else {
+    let Some(entry) = opened else {
         return Ok(None);
     };
-    let mut control = FileLock::acquire(file, LockMode::Exclusive)?;
+    let mut control = FileLock::acquire(entry, LockMode::Exclusive)?;
     Ok(read_record(control.file_mut())?.map(|record| (control, record)))
 }
 
@@ -387,11 +391,11 @@ fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
             crate::checkpoint::Key::path(path),
         );
     }
-    let file = match open_lock_entry(anchor, Path::new(CONTROL), false) {
+    let entry = match open_lock_entry(anchor, Path::new(CONTROL), false) {
         Err(error) if error.is_not_found() => return Ok(false),
         result => result?,
     };
-    let Some(mut control) = FileLock::try_acquire(file, LockMode::Shared)? else {
+    let Some(mut control) = FileLock::try_acquire(entry, LockMode::Shared)? else {
         return Ok(true);
     };
     Ok(read_record(control.file_mut())?.is_some())
@@ -464,7 +468,7 @@ impl Storage {
         if previous.is_some_and(|previous| previous.limits != limits) {
             return Err(StaticStorageError::PolicyMismatch);
         }
-        let control_object = crate::platform::object(&control.file_mut().metadata()?);
+        let control_object = control.object();
         let (mut usage, names) = inventory_naming(dir, control_object)?;
         if previous.is_none() {
             let record = (RECORD_LEN as u64)
@@ -728,7 +732,7 @@ impl PublicationGuard {
     /// destination is not managed.
     pub(super) fn admit(
         &self,
-        probe: &Probe,
+        probe: &Probe<'_>,
         file: &crate::path::Relative,
         html_bytes: u64,
         metadata_bytes: u64,

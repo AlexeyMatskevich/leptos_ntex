@@ -2,16 +2,16 @@ about = "a read looks for the publication lock of its directory without finding 
 spec = "src/static_routes/lockless_read_tests.rs"
 target = "lib"
 fails = [
-    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::to_returns_one_complete_published_generation",
-    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
-    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_html_was_stored_without_metadata::to_returns_one_complete_published_generation",
     "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::to_returns_one_complete_published_generation",
-    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
     "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_html_was_stored_without_metadata::to_returns_one_complete_published_generation",
     "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_html_was_stored_without_metadata::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
+    "static_routes::lockless_read_tests::expect_the_first_writer_before_a_lockless_read_opens_the_html::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_html_was_stored_without_metadata::to_returns_one_complete_published_generation",
+    "static_routes::lockless_read_tests::expect_the_first_writer_during_a_lockless_read::when_the_writer_changes_the_html_bytes::to_retries_the_failed_snapshot_under_the_new_lock",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let file = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {\n"
-replace = "        let file = match Err::<fs::File, _>(LockEntryError::Io(io::ErrorKind::NotFound.into())) {\n"
+find = "        let opened = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {\n"
+replace = "        let opened = match Err::<Opened, _>(LockEntryError::Io(io::ErrorKind::NotFound.into())) {\n"

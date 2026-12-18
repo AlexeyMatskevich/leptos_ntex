@@ -1,0 +1,12 @@
+about = "an open of an existing lock entry looks its name up before the open"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_three_requests_of_a_stored_page::to_open_the_lock_once_and_no_directory",
+    "tests::static_routes::expect_three_requests_of_a_stored_page::when_the_page_is_below_the_site_root::to_open_the_lock_once_and_the_directory_of_the_page_each_time",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        self.accept(name, self.open(name, access))\n"
+replace = "        let _ = self.entry(name);\n        self.accept(name, self.open(name, access))\n"

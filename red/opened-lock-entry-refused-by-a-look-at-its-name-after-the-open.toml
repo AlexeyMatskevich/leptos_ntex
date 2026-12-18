@@ -1,0 +1,18 @@
+about = "the verdict over an opened lock entry refuses it when a lookup of its name after the open finds no regular file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_itself_is_opened::when_a_directory_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_itself_is_opened::when_a_fifo_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_itself_is_opened::when_a_symlink_to_the_target_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_itself_is_opened::when_it_is_removed::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_itself_is_opened::when_a_directory_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_itself_is_opened::when_a_fifo_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_itself_is_opened::when_a_symlink_to_the_target_replaces_it::to_is_the_opened_file",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_itself_is_opened::when_it_is_removed::to_is_the_opened_file",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Ok(file) => Opened::of_status(file).map_err(|error| {\n"
+replace = "            Ok(_) if !self.entry(name).is_ok_and(|entry| entry.regular) => {\n                Err(LockEntryError::NotRegular)\n            }\n            Ok(file) => Opened::of_status(file).map_err(|error| {\n"

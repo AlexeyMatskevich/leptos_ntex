@@ -453,16 +453,16 @@ impl Directory {
     /// the last name of `relative` is looked up in [`Probe::deepest`]
     /// without following a link, and a failure of a lookup other than
     /// `NotFound` ends the probe with that error. Nothing is made.
-    pub(crate) fn probe(&self, relative: &crate::path::Relative) -> io::Result<Probe> {
+    pub(crate) fn probe(&self, relative: &crate::path::Relative) -> io::Result<Probe<'_>> {
         let names = directories_of(relative)?;
         let last = relative.as_path().file_name().ok_or_else(not_regular)?;
-        let mut deepest = self.dir.try_clone()?;
+        let mut deepest = Reached::Root(&self.dir);
         let mut path = PathBuf::new();
         let mut missing = Vec::new();
         for (index, name) in names.iter().enumerate() {
             match self.open_dir_below(&path.join(name)) {
                 Ok(dir) => {
-                    deepest = dir;
+                    deepest = Reached::Opened(dir);
                     path.push(name);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -492,14 +492,14 @@ impl Directory {
     /// [`Directory::canonical_below`] gives for its path, and each directory
     /// that a name of the canonical path ends is opened through the
     /// capability.
-    pub(crate) fn ancestry(&self, probe: &Probe) -> io::Result<Vec<Dir>> {
+    pub(crate) fn ancestry(&self, probe: &Probe<'_>) -> io::Result<Vec<Dir>> {
         self.lineage(probe)
             .map(|lineage| lineage.into_iter().map(|(_, dir)| dir).collect())
     }
 
     /// [`Directory::ancestry`] of `probe`, each directory with the name
     /// that ends it in the canonical path.
-    pub(crate) fn lineage(&self, probe: &Probe) -> io::Result<Vec<(OsString, Dir)>> {
+    pub(crate) fn lineage(&self, probe: &Probe<'_>) -> io::Result<Vec<(OsString, Dir)>> {
         if probe.path.as_os_str().is_empty() {
             return Ok(Vec::new());
         }
@@ -525,9 +525,9 @@ impl Directory {
         &self,
         relative: &crate::path::Relative,
         make: impl Fn(&Dir, &Path) -> io::Result<()>,
-    ) -> io::Result<(Dir, OsString)> {
+    ) -> io::Result<(Reached<'_>, OsString)> {
         let names = directories_of(relative)?;
-        let mut dir = self.dir.try_clone()?;
+        let mut dir = Reached::Root(&self.dir);
         let mut path = PathBuf::new();
         for name in &names {
             match make(&dir, Path::new(name)) {
@@ -536,7 +536,7 @@ impl Directory {
                 Err(error) => return Err(error),
             }
             path.push(name);
-            dir = self.open_dir_below(&path)?;
+            dir = Reached::Opened(self.open_dir_below(&path)?);
         }
         let name = relative.as_path().file_name().ok_or_else(not_regular)?;
         Ok((dir, name.to_os_string()))
@@ -605,19 +605,16 @@ impl Directory {
     }
 
     fn located(&self, path: &Path, again: Rc<Cell<bool>>) -> io::Result<Located<'_>> {
-        let (below, name, entry) = self.directory_of(path)?;
-        let metadata = below
-            .as_ref()
-            .unwrap_or(&self.dir)
-            .symlink_metadata(&name)?;
-        let (below, name, entry) = if metadata.is_symlink() {
+        let (dir, name, entry) = self.directory_of(path)?;
+        let metadata = dir.symlink_metadata(&name)?;
+        let (dir, name, entry) = if metadata.is_symlink() {
             let (target, followed) = self.canonical_below(path)?;
             if !followed.is_file() {
                 return Err(not_regular());
             }
             self.directory_of(&target)?
         } else if metadata.is_file() {
-            (below, name, entry)
+            (dir, name, entry)
         } else {
             return Err(not_regular());
         };
@@ -629,7 +626,7 @@ impl Directory {
         Ok(Located {
             path: self.canonical.join(&entry),
             root: self,
-            below,
+            dir,
             name,
             entry,
             again,
@@ -637,16 +634,22 @@ impl Directory {
     }
 
     /// The directory that holds the entry `path`, as
-    /// [`Directory::named_dir_below`] opens and names it, or `None` for a
+    /// [`Directory::named_dir_below`] opens and names it, or the root for a
     /// parent that is empty or `.`, the name of the entry in it, and the
     /// path of the entry below the root: the name under the path that names
     /// the directory, or the name alone when that path is `.`. A path
     /// without a last name is the root, which is not a regular file.
-    fn directory_of(&self, path: &Path) -> io::Result<(Option<Dir>, OsString, PathBuf)> {
+    fn directory_of(&self, path: &Path) -> io::Result<(Reached<'_>, OsString, PathBuf)> {
         let name = path.file_name().ok_or_else(not_regular)?;
         let parent = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => parent,
-            _ => return Ok((None, name.to_os_string(), PathBuf::from(name))),
+            _ => {
+                return Ok((
+                    Reached::Root(&self.dir),
+                    name.to_os_string(),
+                    PathBuf::from(name),
+                ));
+            }
         };
         let (dir, named) = self.named_dir_below(parent)?;
         let entry = if named == Path::new(".") {
@@ -654,7 +657,7 @@ impl Directory {
         } else {
             named.join(name)
         };
-        Ok((Some(dir), name.to_os_string(), entry))
+        Ok((Reached::Opened(dir), name.to_os_string(), entry))
     }
 }
 
@@ -885,10 +888,44 @@ mod beneath {
     }
 }
 
+/// The directory that a walk below the root of a [`Directory`] reached:
+/// the capability of the root itself, or a directory opened below it.
+#[derive(Debug)]
+pub(crate) enum Reached<'a> {
+    Root(&'a Dir),
+    Opened(Dir),
+}
+
+impl std::ops::Deref for Reached<'_> {
+    type Target = Dir;
+
+    fn deref(&self) -> &Dir {
+        match self {
+            Self::Root(dir) => dir,
+            Self::Opened(dir) => dir,
+        }
+    }
+}
+
+impl<'a> Reached<'a> {
+    /// The same directory once more: the root by reference, a directory
+    /// opened below it by a duplicate of its descriptor.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a directory below the root is duplicated here, and the root is not"
+    )]
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Root(dir) => Self::Root(dir),
+            Self::Opened(dir) => Self::Opened(dir.try_clone()?),
+        })
+    }
+}
+
 /// What [`Directory::probe`] found of the directories of a path.
-pub(crate) struct Probe {
+pub(crate) struct Probe<'a> {
     /// The last directory of the path that exists, or the root.
-    pub(crate) deepest: Dir,
+    pub(crate) deepest: Reached<'a>,
     /// The path of [`Probe::deepest`] below the root, as the path names it.
     path: PathBuf,
     /// The names of the directories of the path below
@@ -943,9 +980,8 @@ impl Hash for RootKey {
 pub(crate) struct Located<'a> {
     /// The root of the entry.
     root: &'a Directory,
-    /// The directory that holds the entry below the root; `None` for the
-    /// root.
-    below: Option<Dir>,
+    /// The directory that holds the entry.
+    dir: Reached<'a>,
     /// The name of the entry in its directory.
     name: OsString,
     /// The path of the entry below the root.
@@ -959,7 +995,7 @@ pub(crate) struct Located<'a> {
 
 impl<'a> Located<'a> {
     fn dir(&self) -> &Dir {
-        self.below.as_ref().unwrap_or(&self.root.dir)
+        &self.dir
     }
 
     /// Opens the file with [`crate::platform::open_entry`], checked as
@@ -986,9 +1022,9 @@ impl<'a> Located<'a> {
     /// a lookup of `name` gives its object, else [`open_lock_entry`] of `name`.
     pub(crate) fn shared_lock(&self, name: &Path) -> io::Result<Option<SharedLock<'a>>> {
         let home = &self.root.kept;
-        let kept = match &self.below {
-            None => home.take(&KeptBy::InTheRoot(name.to_path_buf())),
-            Some(dir) => match Anchor::Capability(dir).entry(name) {
+        let kept = match &self.dir {
+            Reached::Root(_) => home.take(&KeptBy::InTheRoot(name.to_path_buf())),
+            Reached::Opened(dir) => match Anchor::Capability(dir).entry(name) {
                 Ok(NamedEntry {
                     regular: true,
                     object: Some(object),
@@ -1003,17 +1039,17 @@ impl<'a> Located<'a> {
                 None => return Ok(None),
             },
         };
-        let key = match self.below {
-            None => Some(KeptBy::InTheRoot(name.to_path_buf())),
-            Some(_) => shareable.object.map(KeptBy::Object),
+        let key = match self.dir {
+            Reached::Root(_) => Some(KeptBy::InTheRoot(name.to_path_buf())),
+            Reached::Opened(_) => shareable.object.map(KeptBy::Object),
         };
         let lock = FileLock::acquire_known(shareable.file, shareable.object, LockMode::Shared)?;
         Ok(Some(SharedLock { lock, key, home }))
     }
 
     fn open_shareable(&self, name: &Path) -> io::Result<Option<Shareable>> {
-        let file = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {
-            Ok(file) => file,
+        let opened = match open_lock_entry(Anchor::Capability(self.dir()), name, false) {
+            Ok(opened) => opened,
             Err(error) if error.is_not_found() => return Ok(None),
             Err(error) => return Err(error.into()),
         };
@@ -1023,8 +1059,8 @@ impl<'a> Located<'a> {
             crate::checkpoint::Key::address(self.root),
         );
         Ok(Some(Shareable {
-            object: crate::platform::object(&file.metadata()?),
-            file,
+            object: crate::platform::object(&opened.metadata),
+            file: opened.file,
         }))
     }
 
@@ -1204,11 +1240,7 @@ impl OpenFault {
     /// kind `NotFound`, `NotADirectory` or `InvalidFilename` is
     /// [`OpenFault::Absent`]. Any other error is [`OpenFault::Failed`].
     pub(crate) fn of(error: io::Error) -> Self {
-        if escapes(&error)
-            || error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<NotRegular>())
-        {
+        if escapes(&error) || is_not_regular(&error) {
             return Self::Refused(error);
         }
         match error.kind() {
@@ -1248,6 +1280,13 @@ impl std::error::Error for NotRegular {}
 /// The error of an entry that is not a regular file.
 fn not_regular() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, NotRegular)
+}
+
+/// Whether `error` is an error of [`not_regular`].
+fn is_not_regular(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<NotRegular>())
 }
 
 /// Canonicalizes the longest prefix of `path` that resolves, popping trailing
@@ -1304,8 +1343,7 @@ pub(crate) fn existing_prefix(
     canonicalize_existing_prefix(path, retry)
 }
 
-/// A regular file opened for reading, with the status of the file that
-/// [`Opened::regular`] or [`Located::open`] read when it opened it.
+/// A regular file, opened, with its status, read once when it was opened.
 pub(crate) struct Opened {
     pub(crate) file: fs::File,
     pub(crate) metadata: fs::Metadata,
@@ -1350,6 +1388,16 @@ impl Opened {
                 );
             }
         };
+        Self::of_status(file)
+    }
+
+    /// `file` with its status, read here; the error of [`not_regular`]
+    /// when the status is not the one of a regular file.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the status of an opened file is read here, once"
+    )]
+    fn of_status(file: fs::File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(not_regular());
@@ -1385,8 +1433,8 @@ pub(crate) enum Anchor<'a> {
 /// A lock entry could not be opened as a regular file.
 #[derive(Debug)]
 pub(crate) enum LockEntryError {
-    /// The entry is refused as not a regular file: [`open_existing`] and
-    /// [`Anchor::accept`] say when.
+    /// The entry is refused as not a regular file: [`Anchor::accept`] says
+    /// when.
     NotRegular,
     /// Any other filesystem failure, including a missing entry.
     Io(io::Error),
@@ -1414,29 +1462,31 @@ impl LockEntryError {
 }
 
 /// Opens the regular file `name` used as a lock or control record: with
-/// `create`, the file of [`open_or_make_lock_entry`]; without it,
-/// [`open_existing`] of `name` for reading. On Unix, the descriptor is
-/// nonblocking so that a planted special file cannot stall the opener.
+/// `create`, the file of [`open_or_make_lock_entry`]; without it, what
+/// [`Anchor::accept`] gives for its open for reading. On Unix, the
+/// descriptor is nonblocking so that a planted special file cannot stall
+/// the opener.
 pub(crate) fn open_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
     create: bool,
-) -> Result<fs::File, LockEntryError> {
+) -> Result<Opened, LockEntryError> {
     if create {
-        return open_or_make_lock_entry(anchor, name).map(|(file, _)| file);
+        return open_or_make_lock_entry(anchor, name).map(|(opened, _)| opened);
     }
-    open_existing(anchor, name, false)
+    anchor.opened(name, crate::platform::Access::Read)
 }
 
-/// [`open_existing`] of `name` for reading and writing; `None` when the
-/// entry is not found in a directory that still has a name. In a directory
-/// that has been removed, the `NotFound` error is returned, and an error of
-/// [`Anchor::named`] is returned as [`LockEntryError::Io`].
+/// What [`Anchor::accept`] gives for the open of `name` for reading and
+/// writing; `None` when the entry is not found in a directory that still
+/// has a name. In a directory that has been removed, the `NotFound` error
+/// is returned, and an error of [`Anchor::named`] is returned as
+/// [`LockEntryError::Io`].
 pub(crate) fn open_existing_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
-) -> Result<Option<fs::File>, LockEntryError> {
-    match open_existing(anchor, name, true) {
+) -> Result<Option<Opened>, LockEntryError> {
+    match anchor.opened(name, crate::platform::Access::ReadWrite) {
         Err(error) if error.is_not_found() && anchor.named()? => Ok(None),
         opened => opened.map(Some),
     }
@@ -1444,40 +1494,17 @@ pub(crate) fn open_existing_lock_entry(
 
 /// The lock entry `name`, opened for reading and writing, and whether this
 /// created it: what [`Anchor::accept`] gives for its creation, or, when the
-/// creation finds the name taken, [`open_existing`] of `name`.
+/// creation finds the name taken, for its open for reading and writing.
 pub(crate) fn open_or_make_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
-) -> Result<(fs::File, bool), LockEntryError> {
+) -> Result<(Opened, bool), LockEntryError> {
     match anchor.open(name, crate::platform::Access::CreateNew) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            open_existing(anchor, name, true).map(|file| (file, false))
-        }
-        created => anchor.accept(name, created).map(|file| (file, true)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => anchor
+            .opened(name, crate::platform::Access::ReadWrite)
+            .map(|opened| (opened, false)),
+        created => anchor.accept(name, created).map(|opened| (opened, true)),
     }
-}
-
-/// The lock entry `name`, opened for reading, and for writing when `write`
-/// is set, without being created. The entry is looked up by its name
-/// before it is opened: an error of the lookup is returned as
-/// [`LockEntryError::Io`], and an entry that is not a regular file as
-/// [`LockEntryError::NotRegular`]. Otherwise this returns what
-/// [`Anchor::accept`] returns for the result of the open.
-fn open_existing(anchor: Anchor<'_>, name: &Path, write: bool) -> Result<fs::File, LockEntryError> {
-    if !anchor.entry(name)?.regular {
-        return Err(LockEntryError::NotRegular);
-    }
-    #[cfg(test)]
-    crate::checkpoint::blocking(
-        crate::checkpoint::BlockingStep::LockEntryClassified,
-        anchor.key(),
-    )?;
-    let access = if write {
-        crate::platform::Access::ReadWrite
-    } else {
-        crate::platform::Access::Read
-    };
-    anchor.accept(name, anchor.open(name, access))
 }
 
 /// What the lookup of a lock entry by its name reads, without following a
@@ -1497,10 +1524,21 @@ fn named(dir: &Dir) -> io::Result<bool> {
 }
 
 impl Anchor<'_> {
+    /// The key of the directory: the [`crate::checkpoint::Key::Object`] of a
+    /// capability, or its address when its status gives no object, and the
+    /// path of a path.
     #[cfg(test)]
     fn key(self) -> crate::checkpoint::Key {
         match self {
-            Self::Capability(dir) => crate::checkpoint::Key::address(dir),
+            Self::Capability(dir) => dir
+                .dir_metadata()
+                .ok()
+                .as_ref()
+                .and_then(crate::platform::capability_object)
+                .map_or_else(
+                    || crate::checkpoint::Key::address(dir),
+                    crate::checkpoint::Key::Object,
+                ),
             Self::Ambient(path) => crate::checkpoint::Key::path(path),
         }
     }
@@ -1515,6 +1553,8 @@ impl Anchor<'_> {
     }
 
     fn entry(self, name: &Path) -> io::Result<NamedEntry> {
+        #[cfg(test)]
+        crate::checkpoint::observed(crate::checkpoint::Observed::LockEntryLookedUp, self.key());
         let (regular, object) = match self {
             Self::Capability(dir) => {
                 let metadata = dir.symlink_metadata(name)?;
@@ -1531,42 +1571,48 @@ impl Anchor<'_> {
         Ok(NamedEntry { regular, object })
     }
 
+    /// What [`Anchor::accept`] gives for the open of the lock entry `name`
+    /// as `access` asks.
+    fn opened(
+        self,
+        name: &Path,
+        access: crate::platform::Access,
+    ) -> Result<Opened, LockEntryError> {
+        self.accept(name, self.open(name, access))
+    }
+
     /// What `opened`, the result of an open or of a creation of the lock
-    /// entry `name`, gives, by the [`NamedEntry`] that a lookup of `name`
-    /// reads after the open: the first of these that applies.
+    /// entry `name` that did not follow a symlink at `name`, gives: the
+    /// first of these that applies.
     ///
-    /// 1. a [`NamedEntry`] that is not a regular file:
-    ///    [`LockEntryError::NotRegular`];
-    /// 2. an error of `opened`, then an error of the lookup, then an error
-    ///    of reading the metadata of the opened file:
-    ///    [`LockEntryError::Io`] with it;
-    /// 3. an opened file that is not a regular file, or whose object
-    ///    ([`crate::platform::object`]) and the object of the
-    ///    [`NamedEntry`] are both `Some` and differ:
-    ///    [`LockEntryError::NotRegular`];
-    /// 4. otherwise the opened file.
-    fn accept(self, name: &Path, opened: io::Result<fs::File>) -> Result<fs::File, LockEntryError> {
-        let entry = self.entry(name);
-        if entry.as_ref().is_ok_and(|entry| !entry.regular) {
-            return Err(LockEntryError::NotRegular);
+    /// 1. an opened file: [`Opened`] with its status, read once, or
+    ///    [`LockEntryError::NotRegular`] when that status is not the one of
+    ///    a regular file; what the name holds after the open is not read;
+    /// 2. an error of the kind `NotFound`: [`LockEntryError::Io`] with it;
+    /// 3. another error: [`LockEntryError::NotRegular`] when a lookup of
+    ///    `name` finds an entry that is not a regular file, and otherwise
+    ///    [`LockEntryError::Io`] with the error of the open.
+    fn accept(self, name: &Path, opened: io::Result<fs::File>) -> Result<Opened, LockEntryError> {
+        match opened {
+            Ok(file) => Opened::of_status(file).map_err(|error| {
+                if is_not_regular(&error) {
+                    LockEntryError::NotRegular
+                } else {
+                    LockEntryError::Io(error)
+                }
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(LockEntryError::Io(error)),
+            Err(error) => match self.entry(name) {
+                Ok(entry) if !entry.regular => Err(LockEntryError::NotRegular),
+                _ => Err(LockEntryError::Io(error)),
+            },
         }
-        let file = opened?;
-        let entry = entry?;
-        let metadata = file.metadata()?;
-        let another = entry
-            .object
-            .zip(crate::platform::object(&metadata))
-            .is_some_and(|(named, opened)| named != opened);
-        if !metadata.is_file() || another {
-            return Err(LockEntryError::NotRegular);
-        }
-        Ok(file)
     }
 
     /// The lock entry `name`, opened as `access` asks by
     /// [`crate::platform::open_entry_as`] through a capability and by
-    /// [`crate::platform::open_entry_by_path`] by path; on Unix, neither
-    /// follows a symlink at `name`.
+    /// [`crate::platform::open_entry_by_path`] by path; neither follows a
+    /// symlink at `name`.
     fn open(self, name: &Path, access: crate::platform::Access) -> io::Result<fs::File> {
         match self {
             Self::Capability(dir) => crate::platform::open_entry_as(dir, name.as_os_str(), access),
@@ -1605,7 +1651,8 @@ fn with_held<T>(f: impl FnOnce(&mut Vec<crate::platform::Object>) -> T) -> Optio
 /// [`crate::platform::object`] is `Some` and is the object of the file of a
 /// live `FileLock` of the calling thread, before they lock it, with an
 /// error of the kind [`io::ErrorKind::InvalidData`]: a lock that waited
-/// for the release of a lock of its own thread would wait without end.
+/// for the release of a lock of its own thread would wait without end. The
+/// object is the one of the status that the [`Opened`] they take carries.
 #[derive(Debug)]
 pub(crate) struct FileLock {
     file: Option<fs::File>,
@@ -1613,13 +1660,13 @@ pub(crate) struct FileLock {
     thread: PhantomData<*const ()>,
 }
 impl FileLock {
-    /// Locks `file` in `mode` with a wait, unless the calling thread
-    /// holds it: see [`FileLock`]. It first tries the lock without waiting,
+    /// Locks the file of `entry` in `mode` with a wait, unless the calling
+    /// thread holds it: see [`FileLock`]. It first tries the lock without waiting,
     /// and waits only when another holder has the file in a mode that
     /// excludes `mode`.
-    pub(crate) fn acquire(file: fs::File, mode: LockMode) -> io::Result<Self> {
-        let object = crate::platform::object(&file.metadata()?);
-        Self::acquire_known(file, object, mode)
+    pub(crate) fn acquire(entry: Opened, mode: LockMode) -> io::Result<Self> {
+        let object = crate::platform::object(&entry.metadata);
+        Self::acquire_known(entry.file, object, mode)
     }
     fn acquire_known(
         file: fs::File,
@@ -1642,13 +1689,18 @@ impl FileLock {
         }
         Ok(Self::held(file, object))
     }
-    /// Locks `file` in `mode` without waiting, unless the calling thread
-    /// holds it (see [`FileLock`]): `None` while another holder has it in a
+    /// Locks the file of `entry` in `mode` without waiting, unless the
+    /// calling thread holds it (see [`FileLock`]): `None` while another holder has it in a
     /// mode that excludes `mode`.
-    pub(crate) fn try_acquire(file: fs::File, mode: LockMode) -> io::Result<Option<Self>> {
-        let object = crate::platform::object(&file.metadata()?);
+    pub(crate) fn try_acquire(entry: Opened, mode: LockMode) -> io::Result<Option<Self>> {
+        let object = crate::platform::object(&entry.metadata);
         Self::not_held(object)?;
-        Ok(Self::locked_now(&file, mode)?.then(|| Self::held(file, object)))
+        Ok(Self::locked_now(&entry.file, mode)?.then(|| Self::held(entry.file, object)))
+    }
+    /// The object of the locked file, as its status read at its open gives
+    /// it.
+    pub(crate) fn object(&self) -> Option<crate::platform::Object> {
+        self.object
     }
     /// Whether `file` is now locked in `mode`, by a lock that does not
     /// wait: `false` while another holder has it in a mode that excludes

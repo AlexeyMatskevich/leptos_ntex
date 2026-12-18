@@ -2,15 +2,15 @@ about = "a look at the control file of a directory other than the site root trie
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
     "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_is_empty::when_another_holder_holds_it_shared::to_finds_no_policy_at_once",
     "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_is_shorter_than_a_record::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
-    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
     "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_is_empty::when_another_holder_holds_it_shared::to_finds_no_policy_at_once",
     "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_is_shorter_than_a_record::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
-    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_shared::to_refuses_the_record_at_once",
 ]
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "FileLock::try_acquire(file, LockMode::Shared)?"
-replace = "FileLock::try_acquire(file, LockMode::Exclusive)?"
+find = "FileLock::try_acquire(entry, LockMode::Shared)?"
+replace = "FileLock::try_acquire(entry, LockMode::Exclusive)?"

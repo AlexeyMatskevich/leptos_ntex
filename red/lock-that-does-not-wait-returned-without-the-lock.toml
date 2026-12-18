@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        Ok(Self::locked_now(&file, mode)?.then(|| Self::held(file, object)))\n"
-replace = "        Ok(Self::locked_now(&file, mode)?.then(|| {\n            let _ = fs4::FileExt::unlock(&file);\n            Self::held(file, object)\n        }))\n"
+find = "        Ok(Self::locked_now(&entry.file, mode)?.then(|| Self::held(entry.file, object)))\n"
+replace = "        Ok(Self::locked_now(&entry.file, mode)?.then(|| {\n            let _ = fs4::FileExt::unlock(&entry.file);\n            Self::held(entry.file, object)\n        }))\n"

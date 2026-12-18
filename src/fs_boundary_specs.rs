@@ -15,9 +15,8 @@
 //! the answer of a reader after a first answer of the same or another
 //! reader, by what the path of the site root names after the first answer;
 //! what [`open_lock_entry`] returns for a lock entry, by what its name holds
-//! and what becomes of the name after its lookup; what [`Anchor::accept`]
-//! returns, by the result of the open that it is given and what the name
-//! holds after the open; what [`Anchor::open`] through either [`Anchor`]
+//! and whether it is created; what [`Anchor::accept`] returns, by the result
+//! of the open that it is given and what the name holds after the open; what [`Anchor::open`] through either [`Anchor`]
 //! opens for a lock entry, by what its name holds and the access asked; and
 //! what
 //! [`FileLock::acquire`] and [`FileLock::try_acquire`] return, by what the
@@ -3308,25 +3307,10 @@ enum Planted {
     Fifo,
     /// Nothing, and `site` is removed after it is opened.
     NoDirectory,
-}
-
-/// What becomes of the name `.probe.lock` at
-/// [`BlockingStep::LockEntryClassified`](crate::checkpoint::BlockingStep::LockEntryClassified).
-#[derive(Clone, Copy)]
-enum Replaced {
-    /// Nothing.
-    Nothing,
-    /// The entry is removed and the name is made a symlink to the regular
-    /// file `target` ("TARGET").
-    BySymlink,
-    /// The regular file `other` ("REPLACED") is renamed onto the name.
-    ByRename,
-    /// The entry is removed and a FIFO is made at the name.
-    ByFifo,
-    /// The entry is removed and a directory is made at the name.
-    ByDirectory,
-    /// The entry is removed.
-    Removed,
+    /// A regular file that holds "ENTRY", with the mode 000.
+    RegularWithoutPermissions,
+    /// A directory with the mode 000.
+    DirectoryWithoutPermissions,
 }
 
 /// What an opened file is: the text it reads, whether its descriptor
@@ -3402,6 +3386,14 @@ fn plant_lock_entry(site: &Path, planted: Planted) {
             fs::hard_link(&path, site.join("alias")).unwrap();
         }
         Planted::Fifo => support::fifo::fifo(&path, 0o600),
+        Planted::RegularWithoutPermissions => {
+            fs::write(&path, "ENTRY").unwrap();
+            crate::tests::support::mode::set(&path, 0o0).unwrap();
+        }
+        Planted::DirectoryWithoutPermissions => {
+            fs::create_dir(&path).unwrap();
+            crate::tests::support::mode::set(&path, 0o0).unwrap();
+        }
     }
 }
 
@@ -3496,68 +3488,27 @@ fn opened_by_its_name(via: Via, planted: Planted, access: Access) -> Result<Open
 }
 
 /// What [`open_lock_entry`] returns for `.probe.lock` of `site` through
-/// `via`, when the name holds `planted` and becomes what `replaced` says
-/// after its lookup: the text that the returned file reads, whether its
-/// descriptor is nonblocking and whether it is open for reading and
-/// writing, or the error, `not-regular` for
+/// `via`, when the name holds `planted`: the text that the returned file
+/// reads, whether its descriptor is nonblocking and whether it is open for
+/// reading and writing, or the error, `not-regular` for
 /// [`LockEntryError::NotRegular`] and the kind of an [`LockEntryError::Io`].
-fn lock_entry_outcome(
-    via: Via,
-    planted: Planted,
-    replaced: Replaced,
-    create: bool,
-) -> Result<OpenedEntry, String> {
-    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+fn lock_entry_outcome(via: Via, planted: Planted, create: bool) -> Result<OpenedEntry, String> {
     let site = TempRoot::new("lock_entry");
     let name = Path::new(".probe.lock");
     plant_lock_entry(&site, planted);
+    let _restore = matches!(planted, Planted::DirectoryWithoutPermissions)
+        .then(|| RestoreMode(site.join(name)));
     let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
     if let Planted::NoDirectory = planted {
         fs::remove_dir(&site).unwrap();
     }
-    let key = match via {
-        Via::Capability => Key::address(&dir),
-        Via::Ambient => Key::path(&site),
-    };
-    let _armed = arm_blocking(
-        BlockingStep::LockEntryClassified,
-        key,
-        BlockingAction::Run(Box::new({
-            let site = site.clone();
-            move || {
-                let path = site.join(".probe.lock");
-                match replaced {
-                    Replaced::Nothing => {}
-                    Replaced::BySymlink => {
-                        fs::write(site.join("target"), "TARGET")?;
-                        fs::remove_file(&path)?;
-                        std::os::unix::fs::symlink("target", &path)?;
-                    }
-                    Replaced::ByRename => {
-                        fs::write(site.join("other"), "REPLACED")?;
-                        fs::rename(site.join("other"), &path)?;
-                    }
-                    Replaced::ByFifo => {
-                        fs::remove_file(&path)?;
-                        support::fifo::fifo(&path, 0o600);
-                    }
-                    Replaced::ByDirectory => {
-                        fs::remove_file(&path)?;
-                        fs::create_dir(&path)?;
-                    }
-                    Replaced::Removed => fs::remove_file(&path)?,
-                }
-                Ok(())
-            }
-        })),
-    );
     let anchor = match via {
         Via::Capability => Anchor::Capability(&dir),
         Via::Ambient => Anchor::Ambient(&site),
     };
     open_lock_entry(anchor, name, create)
         .map_err(lock_entry_fault)
-        .and_then(OpenedEntry::of)
+        .and_then(|opened| OpenedEntry::of(opened.file))
 }
 
 /// The text that `file` reads, or `unreadable` and the kind of the error.
@@ -3569,11 +3520,31 @@ fn text_of(mut file: fs::File) -> Result<String, String> {
     Ok(text)
 }
 
-/// `not-regular`, or the kind of the error of `error`.
+/// `not-regular`, or the kind of the error of `error` when it is the error
+/// of the OS that an open which fails so returns, and otherwise its kind and
+/// its text.
 fn lock_entry_fault(error: LockEntryError) -> String {
+    use rustix::io::Errno;
     match error {
         LockEntryError::NotRegular => "not-regular".to_owned(),
-        LockEntryError::Io(error) => format!("{:?}", error.kind()),
+        LockEntryError::Io(error) => {
+            let kind = format!("{:?}", error.kind());
+            let code = Errno::from_io_error(&error);
+            let of_the_os = [
+                (Errno::NOENT, "NotFound"),
+                (Errno::ACCESS, "PermissionDenied"),
+                (Errno::LOOP, "FilesystemLoop"),
+                (Errno::EXIST, "AlreadyExists"),
+                (Errno::ISDIR, "IsADirectory"),
+            ]
+            .iter()
+            .any(|&(errno, name)| code == Some(errno) && kind == name);
+            if of_the_os {
+                kind
+            } else {
+                format!("{kind}, not that error of the OS: {error}")
+            }
+        }
     }
 }
 
@@ -3594,10 +3565,9 @@ lets_expect! {
     expect(regular_outcome()) as the_regular_file_opened_by_its_name {
         to opens_it_with_a_nonblocking_descriptor { equal(nonblocking("REGULAR")) }
     }
-    expect(support::blocking::bounded("the open of a lock entry", move || lock_entry_outcome(via, planted, replaced, create))) as the_lock_entry {
+    expect(support::blocking::bounded("the open of a lock entry", move || lock_entry_outcome(via, planted, create))) as the_lock_entry {
         let via = Via::Capability;
         let planted = Planted::Regular;
-        let replaced = Replaced::Nothing;
         let create = false;
         to opens_the_regular_file { equal(nonblocking("ENTRY")) }
         when creation_is_requested { let create = true; to opens_the_regular_file { equal(nonblocking_writable("ENTRY")) } }
@@ -3626,32 +3596,17 @@ lets_expect! {
             to refuses_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
             when creation_is_requested { let create = true; to refuses_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
         }
+        when a_regular_file_without_permissions_occupies_the_name {
+            let planted = Planted::RegularWithoutPermissions;
+            to reports_the_refused_permission { equal(Err("PermissionDenied".to_owned())) }
+            when creation_is_requested { let create = true; to reports_the_refused_permission { equal(Err("PermissionDenied".to_owned())) } }
+        }
+        when a_directory_without_permissions_occupies_the_name {
+            let planted = Planted::DirectoryWithoutPermissions;
+            to refuses_it { equal(Err("not-regular".to_owned())) }
+            when creation_is_requested { let create = true; to refuses_it { equal(Err("not-regular".to_owned())) } }
+        }
         when the_directory_is_removed_and_creation_is_requested { let planted = Planted::NoDirectory; let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-        when a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup {
-            let replaced = Replaced::BySymlink;
-            to refuses_the_symlink { equal(Err("not-regular".to_owned())) }
-            when creation_is_requested { let create = true; to refuses_the_symlink { equal(Err("not-regular".to_owned())) } }
-        }
-        when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
-            let replaced = Replaced::ByRename;
-            to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
-            when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking_writable("REPLACED")) } }
-        }
-        when a_fifo_replaces_the_entry_after_its_lookup {
-            let replaced = Replaced::ByFifo;
-            to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
-            when creation_is_requested { let create = true; to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
-        }
-        when a_directory_replaces_the_entry_after_its_lookup {
-            let replaced = Replaced::ByDirectory;
-            to refuses_the_directory { equal(Err("not-regular".to_owned())) }
-            when creation_is_requested { let create = true; to refuses_the_directory { equal(Err("not-regular".to_owned())) } }
-        }
-        when the_entry_is_removed_after_its_lookup {
-            let replaced = Replaced::Removed;
-            to reports_not_found { equal(Err("NotFound".to_owned())) }
-            when creation_is_requested { let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-        }
         when the_entry_is_looked_up_by_the_path_of_its_directory {
             let via = Via::Ambient;
             to opens_the_regular_file { equal(nonblocking("ENTRY")) }
@@ -3681,32 +3636,17 @@ lets_expect! {
                 to refuses_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
                 when creation_is_requested { let create = true; to refuses_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
             }
+            when a_regular_file_without_permissions_occupies_the_name {
+                let planted = Planted::RegularWithoutPermissions;
+                to reports_the_refused_permission { equal(Err("PermissionDenied".to_owned())) }
+                when creation_is_requested { let create = true; to reports_the_refused_permission { equal(Err("PermissionDenied".to_owned())) } }
+            }
+            when a_directory_without_permissions_occupies_the_name {
+                let planted = Planted::DirectoryWithoutPermissions;
+                to refuses_it { equal(Err("not-regular".to_owned())) }
+                when creation_is_requested { let create = true; to refuses_it { equal(Err("not-regular".to_owned())) } }
+            }
             when the_directory_is_removed_and_creation_is_requested { let planted = Planted::NoDirectory; let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-            when a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup {
-                let replaced = Replaced::BySymlink;
-                to refuses_the_symlink { equal(Err("not-regular".to_owned())) }
-                when creation_is_requested { let create = true; to refuses_the_symlink { equal(Err("not-regular".to_owned())) } }
-            }
-            when a_regular_file_is_renamed_onto_the_entry_after_its_lookup {
-                let replaced = Replaced::ByRename;
-                to opens_the_renamed_file { equal(nonblocking("REPLACED")) }
-                when creation_is_requested { let create = true; to opens_the_renamed_file { equal(nonblocking_writable("REPLACED")) } }
-            }
-            when a_fifo_replaces_the_entry_after_its_lookup {
-                let replaced = Replaced::ByFifo;
-                to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) }
-                when creation_is_requested { let create = true; to refuses_the_fifo_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
-            }
-            when a_directory_replaces_the_entry_after_its_lookup {
-                let replaced = Replaced::ByDirectory;
-                to refuses_the_directory { equal(Err("not-regular".to_owned())) }
-                when creation_is_requested { let create = true; to refuses_the_directory { equal(Err("not-regular".to_owned())) } }
-            }
-            when the_entry_is_removed_after_its_lookup {
-                let replaced = Replaced::Removed;
-                to reports_not_found { equal(Err("NotFound".to_owned())) }
-                when creation_is_requested { let create = true; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-            }
         }
     }
 }
@@ -3776,87 +3716,112 @@ lets_expect! {
     }
 }
 
-/// The result of an open that [`Anchor::accept`] is given for `.probe.lock`
-/// of the directory `site`, which holds the regular files `.probe.lock`
-/// ("ENTRY"), `target` ("TARGET") and `other` ("OTHER"), the directory
-/// `folder`, and the symlink `link` to `target`.
+/// What the name `.probe.lock` of the directory `site`, beside the regular
+/// files `target` ("TARGET") and `other` ("OTHER"), holds when it is opened,
+/// and the result of that open that [`Anchor::accept`] is given.
 #[derive(Clone, Copy)]
 enum Opened {
-    /// The file `.probe.lock`.
+    /// A regular file ("ENTRY"), opened.
     TheEntry,
-    /// The file `target`.
-    TheTarget,
-    /// The file `other`.
-    TheOther,
-    /// The directory `folder`.
+    /// A directory, opened.
     ADirectory,
-    /// The error of [`Anchor::open`] by the path of `site` for `link`.
+    /// A FIFO, opened with `O_NONBLOCK`.
+    AFifo,
+    /// A symlink to `target`; the error of [`Anchor::open`] by the path of
+    /// `site`.
     ASymlinkRefused,
-    /// The error of [`Anchor::open`] by the path of `site` for `missing`,
-    /// which is not there.
+    /// Nothing; the error of [`Anchor::open`] by the path of `site`.
     AMissingEntry,
 }
 
 /// What becomes of the name `.probe.lock` after the open and before
-/// [`Anchor::accept`].
+/// [`Anchor::accept`]: what it held when it was opened is taken away from
+/// it, unless the step is [`After::Nothing`].
 #[derive(Clone, Copy)]
 enum After {
     /// Nothing.
     Nothing,
-    /// The entry is removed and the name is made a symlink to `target`.
+    /// The name is made a symlink to `target`.
     ASymlinkToTheTarget,
     /// The file `other` is renamed onto the name.
     TheOtherRenamedOntoIt,
-    /// The entry is removed and a directory is made at the name.
+    /// A directory is made at the name.
     ADirectory,
-    /// The entry is removed and a FIFO is made at the name.
+    /// A FIFO is made at the name.
     AFifo,
-    /// The entry is removed.
+    /// Nothing is left at the name.
     Removed,
 }
 
+/// Removes what the name `path` holds, if anything.
+fn clear(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(entry) if entry.is_dir() => fs::remove_dir(path).unwrap(),
+        Ok(_) => fs::remove_file(path).unwrap(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot look at {}: {error}", path.display()),
+    }
+}
+
 /// What [`Anchor::accept`] through `via` returns for `.probe.lock` and the
-/// result of an open that `opened` says, when the name became what `after`
-/// says after the open: the text that the accepted file reads, or the
-/// error as [`lock_entry_fault`] spells it.
+/// result of its open, when the name held what `opened` says at the open
+/// and became what `after` says after it: the text that the accepted file
+/// reads, or the error as [`lock_entry_fault`] spells it.
 fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     let site = TempRoot::new("accepted_lock_entry");
     let name = Path::new(".probe.lock");
     let path = site.join(name);
-    fs::write(&path, "ENTRY").unwrap();
     fs::write(site.join("target"), "TARGET").unwrap();
     fs::write(site.join("other"), "OTHER").unwrap();
-    fs::create_dir(site.join("folder")).unwrap();
-    std::os::unix::fs::symlink("target", site.join("link")).unwrap();
     let by_path = Anchor::Ambient(&site);
     let opened = match opened {
-        Opened::TheEntry => fs::File::open(&path),
-        Opened::TheTarget => fs::File::open(site.join("target")),
-        Opened::TheOther => fs::File::open(site.join("other")),
-        Opened::ADirectory => fs::File::open(site.join("folder")),
-        Opened::ASymlinkRefused => Err(by_path
-            .open(Path::new("link"), Access::Read)
-            .expect_err("an open by path does not follow a symlink")),
+        Opened::TheEntry => {
+            fs::write(&path, "ENTRY").unwrap();
+            fs::File::open(&path)
+        }
+        Opened::ADirectory => {
+            fs::create_dir(&path).unwrap();
+            fs::File::open(&path)
+        }
+        Opened::AFifo => {
+            support::fifo::fifo(&path, 0o600);
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                .open(&path)
+        }
+        Opened::ASymlinkRefused => {
+            std::os::unix::fs::symlink("target", &path).unwrap();
+            Err(by_path
+                .open(name, Access::Read)
+                .expect_err("an open by path does not follow a symlink"))
+        }
         Opened::AMissingEntry => Err(by_path
-            .open(Path::new("missing"), Access::Read)
+            .open(name, Access::Read)
             .expect_err("the entry is missing")),
     };
     match after {
         After::Nothing => {}
         After::ASymlinkToTheTarget => {
-            fs::remove_file(&path).unwrap();
+            clear(&path);
             std::os::unix::fs::symlink("target", &path).unwrap();
         }
-        After::TheOtherRenamedOntoIt => fs::rename(site.join("other"), &path).unwrap(),
+        After::TheOtherRenamedOntoIt => {
+            if path.is_dir() {
+                clear(&path);
+            }
+            fs::rename(site.join("other"), &path).unwrap();
+        }
         After::ADirectory => {
-            fs::remove_file(&path).unwrap();
+            clear(&path);
             fs::create_dir(&path).unwrap();
         }
         After::AFifo => {
-            fs::remove_file(&path).unwrap();
+            clear(&path);
             support::fifo::fifo(&path, 0o600);
         }
-        After::Removed => fs::remove_file(&path).unwrap(),
+        After::Removed => clear(&path),
     }
     let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
     let anchor = match via {
@@ -3866,7 +3831,7 @@ fn accepted(via: Via, opened: Opened, after: After) -> Result<String, String> {
     anchor
         .accept(name, opened)
         .map_err(lock_entry_fault)
-        .and_then(text_of)
+        .and_then(|opened| text_of(opened.file))
 }
 
 lets_expect! {
@@ -3876,29 +3841,11 @@ lets_expect! {
         when the_entry_itself_is_opened {
             let opened = Opened::TheEntry;
             to is_the_opened_file { equal(Ok("ENTRY".to_owned())) }
-            when a_symlink_to_the_target_replaces_it { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_other_file_is_renamed_onto_it { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_directory_replaces_it { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_fifo_replaces_it { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when it_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-        }
-        when the_target_of_the_symlink_is_opened {
-            let opened = Opened::TheTarget;
-            to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
-            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-        }
-        when the_other_file_is_opened {
-            let opened = Opened::TheOther;
-            to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
-            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when it_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_the_opened_file { equal(Ok("OTHER".to_owned())) } }
-            when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+            when a_symlink_to_the_target_replaces_it { let after = After::ASymlinkToTheTarget; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+            when the_other_file_is_renamed_onto_it { let after = After::TheOtherRenamedOntoIt; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+            when a_directory_replaces_it { let after = After::ADirectory; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+            when a_fifo_replaces_it { let after = After::AFifo; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+            when it_is_removed { let after = After::Removed; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
         }
         when a_directory_is_opened {
             let opened = Opened::ADirectory;
@@ -3907,12 +3854,21 @@ lets_expect! {
             when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
             when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
             when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+            when the_entry_is_removed { let after = After::Removed; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+        }
+        when a_fifo_is_opened {
+            let opened = Opened::AFifo;
+            to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
+            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            when the_entry_is_removed { let after = After::Removed; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
         }
         when the_open_of_a_symlink_was_refused {
             let opened = Opened::ASymlinkRefused;
-            to reports_the_error_of_the_open { equal(Err("FilesystemLoop".to_owned())) }
-            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
+            // A symlink to the target that replaces it leaves the name as it was.
             when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to reports_the_error_of_the_open { equal(Err("FilesystemLoop".to_owned())) } }
             when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
             when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
@@ -3921,40 +3877,22 @@ lets_expect! {
         when the_open_found_no_entry {
             let opened = Opened::AMissingEntry;
             to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) }
-            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
             when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
-            when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-            when the_entry_is_removed { let after = After::Removed; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+            when a_directory_replaces_the_entry { let after = After::ADirectory; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+            when a_fifo_replaces_the_entry { let after = After::AFifo; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+            // A removal leaves the name as it was: empty.
         }
         when the_entry_is_looked_up_by_the_path_of_its_directory {
             let via = Via::Ambient;
             when the_entry_itself_is_opened {
                 let opened = Opened::TheEntry;
                 to is_the_opened_file { equal(Ok("ENTRY".to_owned())) }
-                when a_symlink_to_the_target_replaces_it { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_other_file_is_renamed_onto_it { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_directory_replaces_it { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_fifo_replaces_it { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when it_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-            }
-            when the_target_of_the_symlink_is_opened {
-                let opened = Opened::TheTarget;
-                to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
-                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
-            }
-            when the_other_file_is_opened {
-                let opened = Opened::TheOther;
-                to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
-                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when it_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_the_opened_file { equal(Ok("OTHER".to_owned())) } }
-                when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+                when a_symlink_to_the_target_replaces_it { let after = After::ASymlinkToTheTarget; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+                when the_other_file_is_renamed_onto_it { let after = After::TheOtherRenamedOntoIt; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+                when a_directory_replaces_it { let after = After::ADirectory; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+                when a_fifo_replaces_it { let after = After::AFifo; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
+                when it_is_removed { let after = After::Removed; to is_the_opened_file { equal(Ok("ENTRY".to_owned())) } }
             }
             when a_directory_is_opened {
                 let opened = Opened::ADirectory;
@@ -3963,12 +3901,21 @@ lets_expect! {
                 when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
                 when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
                 when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_entry_is_removed { let after = After::Removed; to reports_not_found { equal(Err("NotFound".to_owned())) } }
+                when the_entry_is_removed { let after = After::Removed; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+            }
+            when a_fifo_is_opened {
+                let opened = Opened::AFifo;
+                to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
+                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                when the_entry_is_removed { let after = After::Removed; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
             }
             when the_open_of_a_symlink_was_refused {
                 let opened = Opened::ASymlinkRefused;
-                to reports_the_error_of_the_open { equal(Err("FilesystemLoop".to_owned())) }
-                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) }
+                // A symlink to the target that replaces it leaves the name as it was.
                 when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to reports_the_error_of_the_open { equal(Err("FilesystemLoop".to_owned())) } }
                 when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
                 when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
@@ -3977,11 +3924,11 @@ lets_expect! {
             when the_open_found_no_entry {
                 let opened = Opened::AMissingEntry;
                 to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) }
-                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
+                when a_symlink_to_the_target_replaces_the_entry { let after = After::ASymlinkToTheTarget; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
                 when the_other_file_is_renamed_onto_the_entry { let after = After::TheOtherRenamedOntoIt; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
-                when a_directory_replaces_the_entry { let after = After::ADirectory; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
-                when the_entry_is_removed { let after = After::Removed; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+                when a_directory_replaces_the_entry { let after = After::ADirectory; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+                when a_fifo_replaces_the_entry { let after = After::AFifo; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
+                // A removal leaves the name as it was: empty.
             }
         }
     }
@@ -4112,7 +4059,7 @@ fn another_holder(file: fs::File, mode: LockMode) -> (OtherThread, Taking) {
     let (release, released) = channel::<()>();
     let thread = std::thread::spawn(move || {
         if asked.recv().is_ok() {
-            let _lock = FileLock::acquire(file, mode).unwrap();
+            let _lock = FileLock::acquire(super::Opened::of(file), mode).unwrap();
             taken.send(()).unwrap();
             let _ = released.recv();
         }
@@ -4188,12 +4135,14 @@ fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode)
             crate::tests::contention_at(&lock, contention)
         };
         let _held = match held {
-            Held::TheFile(mode) => Some(FileLock::acquire(own, mode).unwrap()),
+            Held::TheFile(mode) => Some(FileLock::acquire(super::Opened::of(own), mode).unwrap()),
             Held::TheFileReleased => {
-                drop(FileLock::acquire(own, LockMode::Exclusive).unwrap());
+                drop(FileLock::acquire(super::Opened::of(own), LockMode::Exclusive).unwrap());
                 None
             }
-            Held::AnotherFile => Some(FileLock::acquire(other, LockMode::Exclusive).unwrap()),
+            Held::AnotherFile => {
+                Some(FileLock::acquire(super::Opened::of(other), LockMode::Exclusive).unwrap())
+            }
             Held::Nothing => None,
         };
         if let Some(taking) = taking {
@@ -4201,9 +4150,9 @@ fn locking(held: Held, beside: Beside, reach: Reach, wait: Wait, mode: LockMode)
         }
         let observe = |lock: FileLock| observed(&lock, releasing.as_ref(), &probe);
         let locked = match wait {
-            Wait::Without => FileLock::try_acquire(attempted, mode)
+            Wait::Without => FileLock::try_acquire(super::Opened::of(attempted), mode)
                 .map(|lock| lock.map_or(Locking::Contended, observe)),
-            Wait::With => FileLock::acquire(attempted, mode).map(observe),
+            Wait::With => FileLock::acquire(super::Opened::of(attempted), mode).map(observe),
         };
         if waited.load(std::sync::atomic::Ordering::SeqCst) {
             return Locking::WaitsWithNoOtherHolder;

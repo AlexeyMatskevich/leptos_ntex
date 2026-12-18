@@ -7,7 +7,7 @@ use super::*;
 /// from [`ScratchLock::acquire`] until it is dropped. It changes the
 /// directory through a [`Tracked`] directory of its ledger.
 pub(super) struct ScratchLock<'l> {
-    dir: cap_std::fs::Dir,
+    dir: crate::fs_boundary::Reached<'l>,
     name: PathBuf,
     file_path: PathBuf,
     ledger: &'l storage::Ledger,
@@ -79,7 +79,7 @@ impl<'l> ScratchLock<'l> {
     /// staged files make. `file_path` is the path of the page file, by which
     /// a [`Staged`] of the lock names the page in a report.
     pub(super) fn acquire(
-        dir: cap_std::fs::Dir,
+        dir: crate::fs_boundary::Reached<'l>,
         name: &Path,
         file_path: &Path,
         ledger: &'l storage::Ledger,
@@ -113,10 +113,10 @@ impl<'l> ScratchLock<'l> {
     /// does not exist. It creates and removes nothing, so it can run before
     /// the publication is announced, and [`ScratchLock::acquire`] over what
     /// it returns removes those files.
-    pub(super) fn find_staged_files(
-        probe: &crate::fs_boundary::Probe,
+    pub(super) fn find_staged_files<'p>(
+        probe: &crate::fs_boundary::Probe<'p>,
         file: &crate::path::Relative,
-    ) -> io::Result<Option<(cap_std::fs::Dir, PathBuf)>> {
+    ) -> io::Result<Option<(crate::fs_boundary::Reached<'p>, PathBuf)>> {
         let Some(name) = file.as_path().file_name() else {
             return Ok(None);
         };

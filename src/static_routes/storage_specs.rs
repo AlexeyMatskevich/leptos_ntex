@@ -1020,7 +1020,11 @@ mod filesystem {
 
     /// Holds the file at `path` in `mode` through a description of its own.
     fn hold(path: &Path, mode: LockMode) -> FileLock {
-        FileLock::acquire(fs::File::open(path).unwrap(), mode).unwrap()
+        FileLock::acquire(
+            crate::fs_boundary::Opened::of(fs::File::open(path).unwrap()),
+            mode,
+        )
+        .unwrap()
     }
 
     /// What the name of the control file of a directory holds.

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "            Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(\".\") => parent,\n            _ => return Ok((None, name.to_os_string(), PathBuf::from(name))),\n"
+find = "            Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(\".\") => parent,\n            _ => {\n                return Ok((\n                    Reached::Root(&self.dir),\n                    name.to_os_string(),\n                    PathBuf::from(name),\n                ));\n            }\n"
 replace = "            Some(parent) if !parent.as_os_str().is_empty() => parent,\n            _ => Path::new(\".\"),\n"

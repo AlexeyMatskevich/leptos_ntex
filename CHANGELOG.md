@@ -1407,8 +1407,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   .leptos-<digest>.tmp beside the static page <page file>, a temporary file
   that its publication staged: <error>`. In 0.8.0, the file was left without
   a report.
-- Refuse a lock or control file of static pages whose name a symlink took
-  after its lookup without opening the file that the symlink names, also on
+- Refuse a lock or control file of static pages whose name a symlink holds
+  when it is opened without opening the file that the symlink names, also on
   Unix targets where cap-std resolves the path itself, such as macOS. There,
   0.8.0 opened that file when it opened the lock or control file through a
   handle of its directory and the symlink was relative and did not leave the
@@ -2061,6 +2061,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read of the directory kept open; the guide on static routes says which
   files a process keeps and what it observes when one is removed or
   replaced. 0.8.0 opened the site root and that lock file at each read.
+- Open an entry that is not a regular file at the name of a lock or control
+  file of static pages before refusing it, when that open succeeds. 0.8.0
+  did not open an entry that a lookup of its name found not to be a regular
+  file.
+- Depend on `cap-fs-ext` 4.0.3, through which the adapter opens a lock or
+  control file of static pages and a file that a route serves without
+  following a symlink at their name.
 
 ### Removed
 

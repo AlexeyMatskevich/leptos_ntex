@@ -107,11 +107,6 @@ pub(crate) enum BlockingStep {
     /// the path exists, or `Place::make` made the directory of its place;
     /// the directory is opened next.
     SiteRootOpening,
-    /// The lookup of a lock or control entry by its name found a regular
-    /// file, and the entry is opened next; the key is the [`Key::address`]
-    /// of the directory capability that the entry is looked up through, or
-    /// the path of the directory that names the entry.
-    LockEntryClassified,
     /// The open of [`Opened::regular`] or [`Located::open`] failed, and its
     /// error is classified next; the key is the [`Key::address`] of the
     /// directory capability that the entry is opened through.
@@ -236,6 +231,11 @@ pub(crate) enum Observed {
     /// of its page by its name; the key is the [`Key::address`] of the
     /// [`crate::fs_boundary::Directory`] of the site root.
     LockEntryOpened,
+    /// [`crate::fs_boundary::Anchor::entry`] looks a lock or control entry up
+    /// by its name; the key is the [`Key::Object`] of the directory
+    /// capability that it is looked up through, or the path of the directory
+    /// that names it.
+    LockEntryLookedUp,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

@@ -137,7 +137,7 @@ impl<'a> Tracked<'a> {
     /// one entry when it made it.
     ///
     /// [`open_or_make_lock_entry`]: crate::fs_boundary::open_or_make_lock_entry
-    pub(super) fn lock_entry(&self, name: &Path) -> io::Result<std::fs::File> {
+    pub(super) fn lock_entry(&self, name: &Path) -> io::Result<crate::fs_boundary::Opened> {
         let opened = crate::fs_boundary::open_or_make_lock_entry(
             crate::fs_boundary::Anchor::Capability(self.dir),
             name,
@@ -150,7 +150,7 @@ impl<'a> Tracked<'a> {
                     if *made { Effect::made(0) } else { Effect::NONE }
                 },
             )
-            .map(|(file, _)| file)
+            .map(|(opened, _)| opened)
     }
 
     /// Holds the lock entry `name`, which [`Tracked::lock_entry`] opens,

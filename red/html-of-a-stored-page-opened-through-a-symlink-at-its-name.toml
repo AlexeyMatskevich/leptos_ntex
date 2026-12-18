@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/platform.rs"
-find = "asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC"
-replace = "asked | OFlags::NONBLOCK | OFlags::CLOEXEC"
+find = "        .follow(FollowSymlinks::No);\n"
+replace = "        .follow(FollowSymlinks::Yes);\n"

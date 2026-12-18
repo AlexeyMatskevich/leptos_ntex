@@ -33,7 +33,7 @@ fn occupied_temporary() -> ForeignEntry {
         cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
     let ledger = storage::Ledger::new();
     let lock = ScratchLock::acquire(
-        dir,
+        crate::fs_boundary::Reached::Opened(dir),
         Path::new("page.html"),
         &root.join("page.html"),
         &ledger,
@@ -111,7 +111,7 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
         cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
     let ledger = storage::Ledger::new();
     let lock = ScratchLock::acquire(
-        dir,
+        crate::fs_boundary::Reached::Opened(dir),
         Path::new("page.html"),
         &root.join("page.html"),
         &ledger,

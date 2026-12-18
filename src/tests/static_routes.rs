@@ -4119,6 +4119,9 @@ struct HitsOfAStoredPage {
     /// How many times the requests opened the publication lock of the
     /// directory of the page by its name.
     lock_entries_opened: u64,
+    /// How many times the requests looked a lock entry of the directory of
+    /// the page up by its name.
+    lock_entries_looked_up: u64,
     /// How many directories the requests opened below the site root.
     directories_opened: u64,
 }
@@ -4148,6 +4151,22 @@ async fn hits_of_a_stored_page(uri: &'static str) -> HitsOfAStoredPage {
     // The handler takes the site root that this keeps for the path.
     let site = crate::fs_boundary::SiteRoot::existing(&root).expect("the site root exists");
     let lock_entries = watch(Observed::LockEntryOpened, Key::address(site.directory()));
+    let page_directory = crate::path::ArtifactPath::parse(uri)
+        .expect("the fixture names a stored page")
+        .file()
+        .as_path()
+        .parent()
+        .map_or_else(|| root.to_path_buf(), |parent| root.join(parent));
+    let page_directory =
+        cap_std::fs::Dir::open_ambient_dir(&page_directory, cap_std::ambient_authority())
+            .expect("the generation made the directory of the page");
+    let lookups = watch(
+        Observed::LockEntryLookedUp,
+        Key::Object(
+            crate::platform::capability_object(&page_directory.dir_metadata().unwrap())
+                .expect("a directory has an object on Unix"),
+        ),
+    );
     let directories = watch(Observed::DirectoryOpened, Key::address(site.directory()));
     let app = test::init_service(
         NtexApp::new()
@@ -4166,22 +4185,24 @@ async fn hits_of_a_stored_page(uri: &'static str) -> HitsOfAStoredPage {
         statuses,
         renders: renders.load(Ordering::Relaxed) - before,
         lock_entries_opened: lock_entries.passes(),
+        lock_entries_looked_up: lookups.passes(),
         directories_opened: directories.passes(),
     }
 }
 
 // The requests of a stored page open the publication lock of its directory
-// once, and a directory only below the site root.
+// once, and a directory only below the site root. They look the lock up by
+// its name only below the site root, where the name finds the kept lock.
 lets_expect::lets_expect! {
     expect(support::runtime::run(move || hits_of_a_stored_page(uri))) as three_requests_of_a_stored_page {
         let uri = "/top";
         to open_the_lock_once_and_no_directory {
-            equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, directories_opened: 0 })
+            equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, lock_entries_looked_up: 0, directories_opened: 0 })
         }
         when the_page_is_below_the_site_root {
             let uri = "/nested/page";
             to open_the_lock_once_and_the_directory_of_the_page_each_time {
-                equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, directories_opened: 3 })
+                equal(HitsOfAStoredPage { statuses: vec![StatusCode::OK; 3], renders: 0, lock_entries_opened: 1, lock_entries_looked_up: 3, directories_opened: 3 })
             }
         }
     }

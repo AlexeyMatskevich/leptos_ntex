@@ -1,0 +1,12 @@
+about = "the verdict over a lock entry that a publication opened or made looks its name up after the open"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::to_looks_up_no_lock_entry_by_its_name",
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_an_earlier_page_is_stored::to_looks_up_no_lock_entry_by_its_name",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Ok(file) => Opened::of_status(file).map_err(|error| {\n"
+replace = "            Ok(_) if !self.entry(name).is_ok_and(|entry| entry.regular) => {\n                Err(LockEntryError::NotRegular)\n            }\n            Ok(file) => Opened::of_status(file).map_err(|error| {\n"

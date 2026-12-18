@@ -47,6 +47,8 @@ disallowed-methods = [
     { path = "std::fs::canonicalize", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
     { path = "std::path::absolute", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
     { path = "cap_std::fs::Dir::open_ambient_dir", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
+    { path = "std::fs::File::metadata", reason = "the library reads the status of an opened file once, with fs_boundary::Opened in src/fs_boundary.rs, and keeps it with the file" },
+    { path = "cap_std::fs::Dir::try_clone", reason = "the library hands out the directory of a site root by reference and duplicates a directory below it with fs_boundary::Reached::try_clone in src/fs_boundary.rs" },
     { path = "cap_std::fs::Dir::canonicalize", reason = "the library names the canonical path below a directory with fs_boundary::Directory::canonical_below in src/fs_boundary.rs" },
     { path = "leptos_ntex_unofficial::fs_boundary::Located::open", reason = "the library opens a located file for a response with files::opened_for_response in src/files.rs or static_routes::read_paired_static_file in src/static_routes.rs" },
     { path = "leptos_router::RouteListing::into_static_paths", reason = "the library resolves the static paths of a route with routes::ListedRoute::into_static_paths in src/routes.rs" },

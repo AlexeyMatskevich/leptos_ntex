@@ -1,4 +1,5 @@
-//! Target-dependent definitions: the `imp` module.
+//! Target-dependent definitions: the `imp` module, and the opens of an
+//! entry that do not follow a symlink at its name.
 //!
 //! Each item that the `imp` module makes visible to the crate has one
 //! definition for Unix targets and one for the others. Which `cfg`
@@ -7,7 +8,7 @@
 //! `the_conditionals_of_the_library_sources`.
 
 use cap_std::fs::Dir;
-use std::{fs, io, time::SystemTime};
+use std::{ffi::OsStr, fs, io, path::Path, time::SystemTime};
 
 pub(crate) use imp::*;
 
@@ -21,6 +22,60 @@ pub(crate) enum Access {
     /// Reading and writing of an entry that the open makes; the open fails
     /// when the name is taken.
     CreateNew,
+}
+
+/// The options of an open as `access` asks that does not follow a symlink
+/// at the last name of its path, with what [`nonblocking`] sets.
+fn unfollowed(access: Access) -> cap_std::fs::OpenOptions {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    let mut options = cap_std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(access != Access::Read)
+        .create_new(access == Access::CreateNew)
+        .follow(FollowSymlinks::No);
+    nonblocking(&mut options);
+    options
+}
+
+/// What `open` gives once it fails other than with an error of the kind
+/// `Interrupted`.
+fn uninterrupted(open: impl Fn() -> io::Result<cap_std::fs::File>) -> io::Result<fs::File> {
+    loop {
+        match open() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            opened => return opened.map(cap_std::fs::File::into_std),
+        }
+    }
+}
+
+/// [`open_entry_as`] of `name` for reading.
+pub(crate) fn open_entry(dir: &Dir, name: &OsStr) -> io::Result<fs::File> {
+    open_entry_as(dir, name, Access::Read)
+}
+
+/// The entry `name` of `dir`, opened as `access` asks by [`Dir::open_with`]
+/// without following a symlink at `name`; `InvalidInput` when `name` is not
+/// one normal component.
+pub(crate) fn open_entry_as(dir: &Dir, name: &OsStr, access: Access) -> io::Result<fs::File> {
+    if Path::new(name).file_name() != Some(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not the name of an entry",
+        ));
+    }
+    let options = unfollowed(access);
+    uninterrupted(|| dir.open_with(name, &options))
+}
+
+/// The entry at `path`, opened as `access` asks by
+/// [`cap_std::fs::File::open_ambient_with`] without following a symlink at
+/// the last name of `path`.
+pub(crate) fn open_entry_by_path(path: &Path, access: Access) -> io::Result<fs::File> {
+    let options = unfollowed(access);
+    uninterrupted(|| {
+        cap_std::fs::File::open_ambient_with(path, &options, cap_std::ambient_authority())
+    })
 }
 
 /// What [`opposite_case`] finds.
@@ -141,51 +196,6 @@ mod imp {
     /// that the open gives for a socket on this target: `SOCKET_OPEN_ERROR`.
     pub(crate) fn names_no_regular_file(error: &io::Error) -> bool {
         rustix::io::Errno::from_io_error(error) == Some(SOCKET_OPEN_ERROR)
-    }
-
-    /// `path`, looked up from `at`, opened as `access` asks by one `openat`
-    /// with `O_NOFOLLOW`, `O_NONBLOCK` and `O_CLOEXEC`, so that a symlink at
-    /// the last name of `path` is not followed; an entry that the open makes
-    /// gets the mode 0o666, less the umask.
-    fn open_unfollowed(
-        at: impl std::os::fd::AsFd,
-        path: &Path,
-        access: Access,
-    ) -> io::Result<fs::File> {
-        use rustix::fs::{Mode, OFlags};
-        let (asked, mode) = match access {
-            Access::Read => (OFlags::RDONLY, Mode::empty()),
-            Access::ReadWrite => (OFlags::RDWR, Mode::empty()),
-            Access::CreateNew => (
-                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
-                Mode::from_raw_mode(0o666),
-            ),
-        };
-        let flags = asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        Ok(rustix::io::retry_on_intr(|| rustix::fs::openat(&at, path, flags, mode))?.into())
-    }
-
-    /// [`open_entry_as`] of `name` for reading.
-    pub(crate) fn open_entry(dir: &Dir, name: &OsStr) -> io::Result<fs::File> {
-        open_entry_as(dir, name, Access::Read)
-    }
-
-    /// The entry `name` of `dir`, opened by [`open_unfollowed`];
-    /// `InvalidInput` when `name` is not one normal component.
-    pub(crate) fn open_entry_as(dir: &Dir, name: &OsStr, access: Access) -> io::Result<fs::File> {
-        if Path::new(name).file_name() != Some(name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not the name of an entry",
-            ));
-        }
-        open_unfollowed(dir, Path::new(name), access)
-    }
-
-    /// The entry at `path`, opened by [`open_unfollowed`] from the current
-    /// directory.
-    pub(crate) fn open_entry_by_path(path: &Path, access: Access) -> io::Result<fs::File> {
-        open_unfollowed(rustix::fs::CWD, path, access)
     }
 
     /// What `openat` with `O_NOFOLLOW` gives for a symlink at the name, as
@@ -774,36 +784,14 @@ mod imp {
         false
     }
 
-    /// The entry `name` of `dir`, opened by [`Dir::open`], which follows a
-    /// symlink at `name`.
-    pub(crate) fn open_entry(dir: &Dir, name: &OsStr) -> io::Result<fs::File> {
-        dir.open(name).map(cap_std::fs::File::into_std)
-    }
+    /// `ERROR_STOPPED_ON_SYMLINK`, 681, which cap-primitives 4.0.3 gives in
+    /// src/windows/fs/open_unchecked.rs for a symlink at the name of an
+    /// open that does not follow it.
+    const SYMLINK_OPEN_ERROR: i32 = 681;
 
-    /// The entry `name` of `dir`, opened as `access` asks by
-    /// [`Dir::open_with`], which follows a symlink at `name`.
-    pub(crate) fn open_entry_as(dir: &Dir, name: &OsStr, access: Access) -> io::Result<fs::File> {
-        let mut options = cap_std::fs::OpenOptions::new();
-        options
-            .read(true)
-            .write(access != Access::Read)
-            .create_new(access == Access::CreateNew);
-        Ok(dir.open_with(name, &options)?.into_std())
-    }
-
-    /// The entry at `path`, opened as `access` asks by
-    /// [`fs::OpenOptions::open`], which follows a symlink at `path`.
-    pub(crate) fn open_entry_by_path(path: &Path, access: Access) -> io::Result<fs::File> {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(access != Access::Read)
-            .create_new(access == Access::CreateNew)
-            .open(path)
-    }
-
-    /// `false`.
-    pub(crate) fn names_a_symlink(_error: &io::Error) -> bool {
-        false
+    /// Whether `error` is `SYMLINK_OPEN_ERROR`.
+    pub(crate) fn names_a_symlink(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(SYMLINK_OPEN_ERROR)
     }
 
     /// An error of the kind `Other`, of too many symlinks in a path.

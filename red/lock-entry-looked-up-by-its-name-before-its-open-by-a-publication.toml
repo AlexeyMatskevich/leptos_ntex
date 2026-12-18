@@ -1,0 +1,11 @@
+about = "an open of an existing lock entry looks its name up before the open"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_an_earlier_page_is_stored::to_looks_up_no_lock_entry_by_its_name",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        self.accept(name, self.open(name, access))\n"
+replace = "        let _ = self.entry(name);\n        self.accept(name, self.open(name, access))\n"

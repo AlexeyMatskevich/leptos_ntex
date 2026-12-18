@@ -25,17 +25,18 @@ fn page(path: &str) -> crate::path::Relative {
 // A new entry precedes the sync, which `sync_dir` is there to record.
 fn synced_directory(opened: Opened) -> Result<(), String> {
     let site = TempRoot::new("sync_dir");
+    let root = SiteRoot::existing(&site).unwrap();
     let dir = match opened {
-        Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
+        Opened::FromItsPath => crate::fs_boundary::Reached::Opened(
+            Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
+        ),
         Opened::AsTheSiteRootBeneathItself => {
-            let root = SiteRoot::existing(&site).unwrap();
             root.directory()
                 .destination(&page("page.html"), |dir, name| dir.create_dir(name))
                 .unwrap()
                 .0
         }
         Opened::AsAFolderBeneathTheSiteRoot => {
-            let root = SiteRoot::existing(&site).unwrap();
             root.directory()
                 .destination(&page("folder/page.html"), |dir, name| dir.create_dir(name))
                 .unwrap()

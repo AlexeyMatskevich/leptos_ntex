@@ -70,6 +70,9 @@ struct Publication {
     stray_entries: Result<usize, io::ErrorKind>,
     directory_kept: bool,
     metadata_written: bool,
+    /// How many times the publication looked a lock entry of the site root
+    /// up by its name.
+    root_lock_entries_looked_up: u64,
 }
 
 async fn publication(before: Before) -> Publication {
@@ -92,6 +95,15 @@ async fn publication(before: Before) -> Publication {
         Before::Directory => fs::create_dir(&file).expect("the directory of the fixture"),
         Before::Nothing | Before::MissingDirectories => {}
     }
+    let root_dir = cap_std::fs::Dir::open_ambient_dir(&*root, cap_std::ambient_authority())
+        .expect("the site root of the fixture");
+    let lookups = crate::checkpoint::watch(
+        crate::checkpoint::Observed::LockEntryLookedUp,
+        crate::checkpoint::Key::Object(
+            crate::platform::capability_object(&root_dir.dir_metadata().unwrap())
+                .expect("a directory has an object on Unix"),
+        ),
+    );
     let published = publish(
         &options,
         with_status(StatusCode::CREATED),
@@ -100,6 +112,7 @@ async fn publication(before: Before) -> Publication {
     )
     .await
     .map_err(io_kind);
+    let root_lock_entries_looked_up = lookups.passes();
     let dir = file.parent().expect("a page file is in a directory");
     Publication {
         published,
@@ -110,6 +123,7 @@ async fn publication(before: Before) -> Publication {
             .join(METADATA_DIRECTORY)
             .join(file.file_name().expect("a page file has a name"))
             .exists(),
+        root_lock_entries_looked_up,
     }
 }
 
@@ -118,6 +132,7 @@ lets_expect! {
         let before = Before::Nothing;
         to stores_the_body_with_its_status { have(published) equal(Ok(())), have(stored) equal(Ok(("new-body".to_owned(), Some(StatusCode::CREATED)))) }
         to leaves_no_staged_file { have(stray_entries) equal(Ok(0_usize)) }
+        to looks_up_no_lock_entry_by_its_name { have(root_lock_entries_looked_up) equal(0_u64) }
         when the_directories_of_the_page_are_missing {
             let before = Before::MissingDirectories;
             to creates_them_inside_the_root_and_stores_the_page { have(published) equal(Ok(())), have(stored) equal(Ok(("new-body".to_owned(), Some(StatusCode::CREATED)))) }
@@ -127,6 +142,7 @@ lets_expect! {
             let before = Before::EarlierPage;
             to replaces_its_body_and_status { have(published) equal(Ok(())), have(stored) equal(Ok(("new-body".to_owned(), Some(StatusCode::CREATED)))) }
             to leaves_no_staged_file { have(stray_entries) equal(Ok(0_usize)) }
+            to looks_up_no_lock_entry_by_its_name { have(root_lock_entries_looked_up) equal(0_u64) }
         }
         when a_directory_has_the_name_of_the_page {
             let before = Before::Directory;

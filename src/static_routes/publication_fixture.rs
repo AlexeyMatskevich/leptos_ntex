@@ -17,8 +17,8 @@ pub(super) fn publication_lock(
     dir: &cap_std::fs::Dir,
 ) -> std::io::Result<crate::fs_boundary::FileLock> {
     use crate::fs_boundary::{Anchor, FileLock, LockMode, open_lock_entry};
-    let file = open_lock_entry(Anchor::Capability(dir), Path::new(PUBLICATION_LOCK), false)?;
-    FileLock::acquire(file, LockMode::Shared)
+    let entry = open_lock_entry(Anchor::Capability(dir), Path::new(PUBLICATION_LOCK), false)?;
+    FileLock::acquire(entry, LockMode::Shared)
 }
 
 /// Publishes `html` as the page of `path` with the response parts of

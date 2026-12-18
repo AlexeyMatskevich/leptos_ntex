@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        if !metadata.is_file() || another {\n"
-replace = "        if !metadata.is_file() || another || crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {\n"
+find = "            Ok(file) => Opened::of_status(file).map_err(|error| {\n"
+replace = "            Ok(file)\n                if file\n                    .metadata()\n                    .ok()\n                    .and_then(|metadata| crate::platform::link_count(&metadata))\n                    .is_some_and(|links| links != 1) =>\n            {\n                Err(LockEntryError::NotRegular)\n            }\n            Ok(file) => Opened::of_status(file).map_err(|error| {\n"

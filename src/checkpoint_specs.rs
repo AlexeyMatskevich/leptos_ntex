@@ -329,7 +329,6 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::PolicyStorageOpening
         | BlockingStep::PolicyRuntimeLocking
         | BlockingStep::SiteRootOpening
-        | BlockingStep::LockEntryClassified
         | BlockingStep::OpenFailed
         | BlockingStep::EntryLocated
         | BlockingStep::EntryLookedUp
@@ -364,7 +363,8 @@ const fn listed_observed(point: Observed) {
         | Observed::CaseRuleEntryLookedUp
         | Observed::ServerFnDisplaced
         | Observed::DirectoryOpened
-        | Observed::LockEntryOpened => (),
+        | Observed::LockEntryOpened
+        | Observed::LockEntryLookedUp => (),
     }
 }
 const _: fn(Observed) = listed_observed;

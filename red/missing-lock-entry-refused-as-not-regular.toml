@@ -1,12 +1,24 @@
-about = "the lookup of an existing lock entry before its open folds a failed lookup into the refusal of an entry that is not a regular file"
+about = "the verdict over a lock entry takes an open that found no entry for the refusal of an entry that is not a regular file"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_directory_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_fifo_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_symlink_to_the_target_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_the_other_file_is_renamed_onto_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_directory_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_fifo_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_symlink_to_the_target_replaces_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_the_other_file_is_renamed_onto_the_entry::to_reports_the_error_of_the_open",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_directory_is_removed_and_creation_is_requested::to_reports_not_found",
     "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_absent::to_reports_not_found",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_directory_is_removed_and_creation_is_requested::to_reports_not_found",
     "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_entry_is_absent::to_reports_not_found",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "    if !anchor.entry(name)?.regular {\n"
-replace = "    if !anchor.entry(name).is_ok_and(|entry| entry.regular) {\n"
+find = "            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(LockEntryError::Io(error)),\n"
+replace = "            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(LockEntryError::NotRegular),\n"

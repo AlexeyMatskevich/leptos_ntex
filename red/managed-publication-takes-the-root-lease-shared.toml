@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "    let mut control = FileLock::acquire(file, LockMode::Exclusive)?;\n"
-replace = "    let mut control = FileLock::acquire(file, LockMode::Shared)?;\n"
+find = "    let mut control = FileLock::acquire(entry, LockMode::Exclusive)?;\n"
+replace = "    let mut control = FileLock::acquire(entry, LockMode::Shared)?;\n"

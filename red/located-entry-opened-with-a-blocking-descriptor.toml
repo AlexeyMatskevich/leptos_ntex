@@ -3,16 +3,16 @@ spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
     "fs_boundary::specs::expect_the_read_located_entry::to_opens_the_file",
-    "fs_boundary::specs::expect_the_read_located_entry::when_another_regular_file_replaced_the_file::to_opens_the_file_that_the_name_holds",
-    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
-    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
-    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_reads_the_target",
     "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_another_directory_of_the_root_replaced_the_file::to_reads_the_target",
+    "fs_boundary::specs::expect_the_read_located_entry::when_a_relative_symlink_to_a_file_of_its_directory_replaced_the_file::to_reads_the_target",
     "fs_boundary::specs::expect_the_read_located_entry::when_an_absolute_symlink_to_a_file_of_the_root_replaced_the_file::to_reads_the_target",
+    "fs_boundary::specs::expect_the_read_located_entry::when_another_regular_file_replaced_the_file::to_opens_the_file_that_the_name_holds",
+    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_was_moved_out_of_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
+    "fs_boundary::specs::expect_the_read_located_entry::when_its_directory_was_moved_within_the_root_and_a_symlink_out_of_the_root_took_its_path::to_opens_the_located_file",
     "fs_boundary::specs::expect_the_read_located_entry::when_the_file_was_removed::when_a_symlink_to_a_regular_file_takes_its_name_after_the_open_failed::to_reads_the_target",
 ]
 
 [[edit]]
 file = "src/platform.rs"
-find = "        let flags = asked | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;\n"
-replace = "        let flags = asked | OFlags::NOFOLLOW | OFlags::CLOEXEC;\n"
+find = "    nonblocking(&mut options);\n    options\n"
+replace = "    options\n"

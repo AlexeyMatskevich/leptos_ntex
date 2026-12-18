@@ -16,5 +16,5 @@ replace = "                Err(error)\n                    if matches!(\n       
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let names = directories_of(relative)?;\n        let mut dir = self.dir.try_clone()?;\n"
-replace = "        if let Some(parent) = relative.as_path().parent() {\n            fs::create_dir_all(self.canonical.join(parent))?;\n        }\n        let names = directories_of(relative)?;\n        let mut dir = self.dir.try_clone()?;\n"
+find = "        let names = directories_of(relative)?;\n        let mut dir = Reached::Root(&self.dir);\n"
+replace = "        if let Some(parent) = relative.as_path().parent() {\n            fs::create_dir_all(self.canonical.join(parent))?;\n        }\n        let names = directories_of(relative)?;\n        let mut dir = Reached::Root(&self.dir);\n"
