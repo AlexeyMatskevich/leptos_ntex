@@ -2027,7 +2027,8 @@ mod methods {
     /// What a client receives; what the application took of the body of the
     /// request by the time it answered and while its answer was read, `None`
     /// for a request without a body;
-    /// and whether the shell or the `additional_context` of the fallback ran.
+    /// whether the shell or the `additional_context` of the fallback ran;
+    /// and whether the request reached the file lookup of the fallback.
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Answer {
         answered: Answered,
@@ -2035,6 +2036,7 @@ mod methods {
         content: Content,
         taken: Option<Taken>,
         application_code_ran: bool,
+        lookup: FileLookup,
     }
 
     /// The fallback of `fallback`, whose shell and `additional_context` set
@@ -2182,6 +2184,7 @@ mod methods {
                     RequestBody::BeyondTheLimit => Some(8),
                 };
                 ran.store(false, Ordering::SeqCst);
+                let lookup = FileLookup::watch(&parent);
                 let (answer, taken) = match chunks {
                     Some(chunks) => {
                         let (answer, taken) =
@@ -2210,6 +2213,7 @@ mod methods {
                         content,
                         taken,
                         application_code_ran: ran.load(Ordering::SeqCst),
+                        lookup: lookup.seen(),
                     },
                 ));
             }
@@ -2252,13 +2256,14 @@ mod methods {
 
     /// What the answers to a request of each method of [`Target::methods`]
     /// with a body within [`LIMIT`] to the path of `target` show of who
-    /// answered, from the application that registers its route for those
+    /// answered, and whether each request reached the file lookup of the
+    /// fallback, from the application that registers its route for those
     /// methods at `place` as `order` says.
     async fn own_route_answers(
         target: Target,
         place: Place,
         order: Order,
-    ) -> Vec<(String, Answered)> {
+    ) -> Vec<(String, (Answered, FileLookup))> {
         let requests = target
             .methods()
             .into_iter()
@@ -2272,7 +2277,7 @@ mod methods {
         )
         .await
         .into_iter()
-        .map(|(name, answer)| (name, answer.answered))
+        .map(|(name, answer)| (name, (answer.answered, answer.lookup)))
         .collect()
     }
 
@@ -2286,9 +2291,9 @@ mod methods {
         on_each_mount(State::WithLeptosOptions, None, target, vec![(method, body)]).await
     }
 
-    /// An answer without a `Content-Type` and with an empty body, after
-    /// which neither the shell nor the `additional_context` of the fallback
-    /// ran.
+    /// An answer of the fallback after its file lookup, without a
+    /// `Content-Type` and with an empty body, after which neither the shell
+    /// nor the `additional_context` of the fallback ran.
     fn answer(answered: Answered, taken: Option<Taken>) -> Answer {
         Answer {
             answered,
@@ -2296,18 +2301,29 @@ mod methods {
             content: Content::Empty,
             taken,
             application_code_ran: false,
+            lookup: FileLookup::Reached,
+        }
+    }
+
+    /// [`answer`] given before the file lookup.
+    fn answer_before_the_lookup(answered: Answered, taken: Option<Taken>) -> Answer {
+        Answer {
+            lookup: FileLookup::NotReached,
+            ..answer(answered, taken)
         }
     }
 
     /// That what each named answer of a subject shows of who answered, its
-    /// `Content-Type` and its content equal `answered`, `content_type` and
-    /// `content`, naming those that differ.
+    /// `Content-Type`, its content and whether its request reached the file
+    /// lookup of the fallback equal `answered`, `content_type`, `content` and
+    /// `lookup`, naming those that differ.
     fn each_response(
         answered: Answered,
         content_type: &str,
         content: Content,
+        lookup: FileLookup,
     ) -> impl Fn(&Vec<(String, Answer)>) -> lets_expect::AssertionResult {
-        let expected = (answered, Some(content_type.to_owned()), content);
+        let expected = (answered, Some(content_type.to_owned()), content, lookup);
         move |all| {
             let seen = all
                 .iter()
@@ -2316,6 +2332,7 @@ mod methods {
                         answer.answered.clone(),
                         answer.content_type.clone(),
                         answer.content.clone(),
+                        answer.lookup,
                     );
                     (name.clone(), response)
                 })
@@ -2367,10 +2384,10 @@ mod methods {
             }
             when the_application_state_has_no_leptos_options {
                 let state = State::WithoutLeptosOptions;
-                to is_an_empty_500_after_the_body_is_read { each_equal(answer(Answered::refusal(500), Some(Taken::whole(2)))) }
+                to is_an_empty_500_after_the_body_is_read { each_equal(answer_before_the_lookup(Answered::refusal(500), Some(Taken::whole(2)))) }
                 when the_path_is_a_file {
                     let target = Target::AFile;
-                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(Answered::refusal(500), Some(Taken::whole(2)))) }
+                    to is_an_empty_500_after_the_body_is_read { each_equal(answer_before_the_lookup(Answered::refusal(500), Some(Taken::whole(2)))) }
                 }
             }
             when the_path_is_a_file {
@@ -2457,33 +2474,33 @@ mod methods {
             let target = Target::Nothing;
             let place = Place::TheSamePath;
             let order = Order::BeforeThePages;
-            to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+            to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
             when the_route_is_registered_after_the_pages {
                 let order = Order::AfterThePages;
-                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
             }
             when the_route_is_registered_after_the_fallback {
                 let order = Order::AfterTheFallback;
-                to comes_from_the_fallback { each_equal(Answered::refusal(404)) }
+                to comes_from_the_fallback { each_equal((Answered::refusal(404), FileLookup::Reached)) }
             }
             when the_route_is_at_a_tail_match {
                 let place = Place::ATail;
-                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                 when the_route_is_registered_after_the_pages {
                     let order = Order::AfterThePages;
-                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                    to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                 }
                 when the_route_is_registered_after_the_fallback {
                     let order = Order::AfterTheFallback;
-                    to comes_from_the_fallback { each_equal(Answered::refusal(404)) }
+                    to comes_from_the_fallback { each_equal((Answered::refusal(404), FileLookup::Reached)) }
                 }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                 when the_route_is_registered_after_the_pages {
                     let order = Order::AfterThePages;
-                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                    to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                 }
                 when the_route_is_registered_after_the_fallback {
                     // The router of ntex keeps the resources of one pattern
@@ -2491,18 +2508,18 @@ mod methods {
                     // this route with the page `/page`, before the fallback
                     // (`Tree::insert_path` of ntex-router 2.3.0).
                     let order = Order::AfterTheFallback;
-                    to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal(Answered::without_fields(OWN)) }
+                    to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                 }
                 when the_route_is_at_a_tail_match {
                     let place = Place::ATail;
-                    to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                    to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                     when the_route_is_registered_after_the_pages {
                         let order = Order::AfterThePages;
-                        to comes_from_the_route_of_the_application { each_equal(Answered::without_fields(OWN)) }
+                        to comes_from_the_route_of_the_application { each_equal((Answered::without_fields(OWN), FileLookup::NotReached)) }
                     }
                     when the_route_is_registered_after_the_fallback {
                         let order = Order::AfterTheFallback;
-                        to comes_from_the_fallback { each_equal(Answered::refused_method("GET, HEAD")) }
+                        to comes_from_the_fallback { each_equal((Answered::refused_method("GET, HEAD"), FileLookup::Reached)) }
                     }
                 }
             }
@@ -2514,49 +2531,49 @@ mod methods {
             let target = Target::AFile;
             let method = "GET";
             let body = RequestBody::None;
-            to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
+            to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned()), FileLookup::Reached) }
             when the_method_is_head {
                 let method = "HEAD";
-                to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
+                to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned()), FileLookup::Reached) }
             }
             when the_request_has_a_body {
                 let body = RequestBody::WithinTheLimit;
-                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("world!".to_owned()), FileLookup::Reached) }
             }
             when the_file_is_at_the_template_of_a_page_that_does_not_list_get {
                 let target = Target::AFileAtATemplate;
-                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned()), FileLookup::Reached) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned())) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("card".to_owned()), FileLookup::Reached) }
                 }
             }
             when the_file_is_at_the_templates_of_two_pages_that_do_not_list_get {
                 let target = Target::AFileAtTwoTemplatesWithoutGet;
-                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned())) }
+                to serves_the_file { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned()), FileLookup::Reached) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned())) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), TEXT_TYPE, Content::Text("note".to_owned()), FileLookup::Reached) }
                 }
             }
             when the_file_is_at_the_template_of_a_page_that_lists_get {
                 let target = Target::AFileAtATemplateOfGet;
-                to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
+                to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page, FileLookup::NotReached) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
+                    to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page, FileLookup::NotReached) }
                 }
             }
             when the_path_has_no_file {
                 let target = Target::Nothing;
-                to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
+                to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell, FileLookup::Reached) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
+                    to answers_as_for_get { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell, FileLookup::Reached) }
                 }
                 when the_request_has_a_body {
                     let body = RequestBody::WithinTheLimit;
-                    to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell) }
+                    to renders_the_shell_with_404 { each_response(Answered::without_fields(404), HTML_TYPE, Content::Shell, FileLookup::Reached) }
                 }
                 when the_path_matches_the_template_of_a_page_that_does_not_list_get {
                     let target = Target::AParameterTemplate;
@@ -2576,10 +2593,10 @@ mod methods {
                 }
                 when the_path_matches_the_template_of_a_page_that_lists_get {
                     let target = Target::APage;
-                    to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
+                    to comes_from_the_page { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page, FileLookup::NotReached) }
                     when the_method_is_head {
                         let method = "HEAD";
-                        to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page) }
+                        to answers_as_for_get { each_response(Answered::without_fields(200), HTML_TYPE, Content::Page, FileLookup::NotReached) }
                     }
                 }
             }
@@ -2598,8 +2615,9 @@ mod methods {
     /// `pkg/app.js`, with a payload
     /// limit of server functions of [`WIRE_LIMIT`]; `Err` of the message of a
     /// run that failed, such as the one of a connection that the server ended
-    /// before the second answer. Each shows who answered.
-    fn two_posts_on_one_connection(target: Target) -> Result<Vec<Answered>, String> {
+    /// before the second answer. Each shows who answered, beside whether its
+    /// request reached the file lookup of the fallback.
+    fn two_posts_on_one_connection(target: Target) -> Result<Vec<(Answered, FileLookup)>, String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::tests::support::runtime::run(move || async move {
                 let parent = crate::tests::support::root::TempRoot::new("fallback_methods_wire");
@@ -2639,12 +2657,14 @@ mod methods {
                 let call = Call::post(path).body([vec![b'a'; 1024 * 1024]]);
                 let mut answers = Vec::new();
                 for _ in 0..2 {
+                    let lookup = FileLookup::watch(&parent);
                     peer.send(&wire::request(
                         &call,
                         Version::Http11,
                         Framing::ContentLength,
                     ));
-                    answers.push(Answered::of(&peer.response(&call).await.head));
+                    let answered = Answered::of(&peer.response(&call).await.head);
+                    answers.push((answered, lookup.seen()));
                 }
                 drop(parent);
                 answers
@@ -2666,22 +2686,22 @@ mod methods {
     lets_expect! {
         expect(two_posts_on_one_connection(target)) as the_answers_to_two_posts_with_a_body_on_one_connection {
             let target = Target::Nothing;
-            to are_both_404 { equal(Ok(vec![Answered::refusal(404), Answered::refusal(404)])) }
+            to are_both_404 { equal(Ok(vec![(Answered::refusal(404), FileLookup::Reached), (Answered::refusal(404), FileLookup::Reached)])) }
             when the_path_is_a_file {
                 let target = Target::AFile;
-                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
+                to are_both_405 { equal(Ok(vec![(Answered::refused_method("GET, HEAD"), FileLookup::Reached), (Answered::refused_method("GET, HEAD"), FileLookup::Reached)])) }
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
-                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
+                to are_both_405 { equal(Ok(vec![(Answered::refused_method("GET, HEAD"), FileLookup::Reached), (Answered::refused_method("GET, HEAD"), FileLookup::Reached)])) }
             }
             when the_path_is_a_file_of_the_package_directory {
                 let target = Target::AFileOfThePackageDirectory;
-                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
+                to are_both_405 { equal(Ok(vec![(Answered::refused_method("GET, HEAD"), FileLookup::NotReached), (Answered::refused_method("GET, HEAD"), FileLookup::NotReached)])) }
             }
             when the_path_is_the_package_directory_without_a_trailing_slash {
                 let target = Target::ThePackageDirectory;
-                to are_both_405 { equal(Ok(vec![Answered::refused_method("GET, HEAD"), Answered::refused_method("GET, HEAD")])) }
+                to are_both_405 { equal(Ok(vec![(Answered::refused_method("GET, HEAD"), FileLookup::NotReached), (Answered::refused_method("GET, HEAD"), FileLookup::NotReached)])) }
             }
         }
     }

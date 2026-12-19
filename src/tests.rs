@@ -636,6 +636,61 @@ impl Answered {
     }
 }
 
+/// Whether a request reached the file lookup of the file fallback in the
+/// site root, which the fallback makes before it answers, unless the
+/// configuration holds no `LeptosOptions`, and which a route of a page or of
+/// a server function and the package scope of a directory below the site
+/// root do not make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileLookup {
+    Reached,
+    NotReached,
+}
+
+/// The first pass of a request through the file lookup in the site root,
+/// watched from [`FileLookup::watch`] until [`LookupWatch::seen`].
+pub(crate) struct LookupWatch {
+    reached: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _armed: crate::checkpoint::Armed,
+}
+
+impl FileLookup {
+    /// Watches the file lookup in the site root at `root` for one request.
+    pub(crate) fn watch(root: &std::path::Path) -> LookupWatch {
+        use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+        use std::sync::{Arc, atomic::AtomicBool};
+        let reached = Arc::new(AtomicBool::new(false));
+        let set = reached.clone();
+        let armed = arm_blocking(
+            BlockingStep::AssetOpening,
+            Key::path(
+                &root
+                    .canonicalize()
+                    .expect("the site root of the stand exists"),
+            ),
+            BlockingAction::Run(Box::new(move || {
+                set.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })),
+        );
+        LookupWatch {
+            reached,
+            _armed: armed,
+        }
+    }
+}
+
+impl LookupWatch {
+    /// Whether the request reached the lookup; ends the watch.
+    pub(crate) fn seen(self) -> FileLookup {
+        if self.reached.load(std::sync::atomic::Ordering::SeqCst) {
+            FileLookup::Reached
+        } else {
+            FileLookup::NotReached
+        }
+    }
+}
+
 /// The response shows `expected` of who answered it.
 pub(crate) fn answered_as(
     expected: Answered,

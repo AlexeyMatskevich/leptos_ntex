@@ -64,7 +64,7 @@
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
 use crate::tests::support::http::Taken;
 use crate::tests::support::surface::{Runs, SURFACE};
-use crate::tests::{Answered, support};
+use crate::tests::{Answered, FileLookup, support};
 use crate::{LeptosRoutes, NtexRouteListing};
 use leptos::config::LeptosOptions;
 use leptos_router::{Method as Listed, SsrMode, static_routes::StaticRoute};
@@ -967,13 +967,16 @@ const SCOPE_ROOT_REQUESTS: [(&str, &str, &str, bool); 13] = [
 ];
 
 /// What a client receives: the fields of an [`Answered`], and whether the
-/// body is not empty.
+/// body is not empty; the service that answers; and whether the request
+/// reached the file lookup of the file fallback.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Seen {
     status: u16,
     allow: Option<&'static str>,
     cache_control: Option<&'static str>,
     has_a_body: bool,
+    answered_by: By,
+    lookup: FileLookup,
 }
 
 /// An answer of [`mounted_answers`]: the name of its request and what a
@@ -984,6 +987,8 @@ struct Mounted {
     answered: Answered,
     /// Whether the body is not empty.
     has_a_body: bool,
+    answered_by: By,
+    lookup: FileLookup,
 }
 
 /// The empty `404` of ntex, or of a scope, where no service takes the
@@ -993,6 +998,8 @@ const EMPTY_404: Seen = Seen {
     allow: None,
     cache_control: None,
     has_a_body: false,
+    answered_by: By::AnotherService,
+    lookup: FileLookup::NotReached,
 };
 /// The `404` refusal of the adapter.
 const REFUSED_404: Seen = Seen {
@@ -1000,6 +1007,8 @@ const REFUSED_404: Seen = Seen {
     allow: None,
     cache_control: Some("no-store"),
     has_a_body: false,
+    answered_by: By::AnotherService,
+    lookup: FileLookup::Reached,
 };
 /// The shell of `file_and_error_handler`.
 const SHELL_404: Seen = Seen {
@@ -1007,6 +1016,8 @@ const SHELL_404: Seen = Seen {
     allow: None,
     cache_control: None,
     has_a_body: true,
+    answered_by: By::AnotherService,
+    lookup: FileLookup::Reached,
 };
 /// The `405` of `file_and_error_handler` for the page of `GET`.
 const PAGE_405: Seen = Seen {
@@ -1014,6 +1025,26 @@ const PAGE_405: Seen = Seen {
     allow: Some("GET, HEAD"),
     cache_control: Some("no-store"),
     has_a_body: false,
+    answered_by: By::AnotherService,
+    lookup: FileLookup::Reached,
+};
+/// [`PAGE_405`] from `file_and_error_handler` as the default service of the
+/// scope.
+const PAGE_405_OF_THE_SCOPE: Seen = Seen {
+    answered_by: By::TheDefaultServiceOfTheScope,
+    ..PAGE_405
+};
+/// [`SHELL_404`] from `file_and_error_handler` as the default service of the
+/// scope.
+const SHELL_404_OF_THE_SCOPE: Seen = Seen {
+    answered_by: By::TheDefaultServiceOfTheScope,
+    ..SHELL_404
+};
+/// [`REFUSED_404`] from `file_and_error_handler` as the default service of
+/// the scope.
+const REFUSED_404_OF_THE_SCOPE: Seen = Seen {
+    answered_by: By::TheDefaultServiceOfTheScope,
+    ..REFUSED_404
 };
 /// The default service of the application that answers [`DEFAULT`].
 const OF_THE_APPLICATION: Seen = Seen {
@@ -1021,6 +1052,8 @@ const OF_THE_APPLICATION: Seen = Seen {
     allow: None,
     cache_control: None,
     has_a_body: false,
+    answered_by: By::AnotherService,
+    lookup: FileLookup::NotReached,
 };
 /// The default service of the scope that answers [`INNER_DEFAULT`].
 const OF_THE_SCOPE: Seen = Seen {
@@ -1028,6 +1061,8 @@ const OF_THE_SCOPE: Seen = Seen {
     allow: None,
     cache_control: None,
     has_a_body: false,
+    answered_by: By::TheDefaultServiceOfTheScope,
+    lookup: FileLookup::NotReached,
 };
 
 /// The answers of [`mounted_answers`] to the requests of
@@ -1045,6 +1080,8 @@ fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> V
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             page,
             Seen {
@@ -1052,24 +1089,32 @@ fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> V
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 405,
                 allow: Some("POST"),
                 cache_control: Some("no-store"),
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 200,
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 405,
                 allow: Some("GET, HEAD"),
                 cache_control: Some("no-store"),
                 has_a_body: false,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             missing_get,
             missing_put,
@@ -1078,6 +1123,8 @@ fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> V
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             missing_put,
             outside,
@@ -1103,6 +1150,8 @@ fn mounted_at_the_root(
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             page,
             missing_get,
@@ -1112,24 +1161,32 @@ fn mounted_at_the_root(
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 405,
                 allow: Some("POST"),
                 cache_control: Some("no-store"),
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 200,
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             Seen {
                 status: 405,
                 allow: Some("GET, HEAD"),
                 cache_control: Some("no-store"),
                 has_a_body: false,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             missing_get,
             missing_put,
@@ -1138,6 +1195,8 @@ fn mounted_at_the_root(
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             missing_put,
             outside,
@@ -1160,6 +1219,8 @@ fn mounted_behind_a_get_guard(of_the_application: Seen) -> Vec<Mounted> {
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             a,
             a,
@@ -1169,6 +1230,8 @@ fn mounted_behind_a_get_guard(of_the_application: Seen) -> Vec<Mounted> {
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             a,
             OF_THE_SCOPE,
@@ -1178,6 +1241,8 @@ fn mounted_behind_a_get_guard(of_the_application: Seen) -> Vec<Mounted> {
                 allow: None,
                 cache_control: None,
                 has_a_body: true,
+                answered_by: By::AnotherService,
+                lookup: FileLookup::NotReached,
             },
             a,
             a,
@@ -1202,6 +1267,8 @@ fn named<const N: usize>(
                 cache_control: seen.cache_control.map(str::to_owned),
             },
             has_a_body: seen.has_a_body,
+            answered_by: seen.answered_by,
+            lookup: seen.lookup,
         })
         .collect()
 }
@@ -1233,10 +1300,12 @@ async fn mounted_answers(
     )
     .await
     .into_iter()
-    .map(|(request, answered, body, _)| Mounted {
+    .map(|(request, answered, body, answered_by, lookup)| Mounted {
         request,
         answered,
         has_a_body: !body.is_empty(),
+        answered_by,
+        lookup,
     })
     .collect()
 }
@@ -1300,6 +1369,16 @@ enum By {
     AnotherService,
 }
 
+impl By {
+    /// The service that answered a response with the fields `headers`.
+    fn of(headers: &ntex::http::HeaderMap) -> Self {
+        match headers.get(MARK.0) {
+            Some(value) if value == MARK.1 => Self::TheDefaultServiceOfTheScope,
+            _ => Self::AnotherService,
+        }
+    }
+}
+
 /// The header that [`marked`] puts on each answer of the default service of
 /// the scope.
 const MARK: (&str, &str) = ("x-answered-by", "the default service of the scope");
@@ -1337,6 +1416,7 @@ struct Heard {
     body: Body,
     /// The service that answers.
     answered_by: By,
+    lookup: FileLookup,
 }
 
 /// An answer of [`scope_path_answers`]: the name of its request and what a
@@ -1348,6 +1428,8 @@ struct AtTheScope {
     body: Body,
     /// The service that answers.
     answered_by: By,
+    /// Whether the request reached the file lookup of the file fallback.
+    lookup: FileLookup,
 }
 
 /// The page.
@@ -1357,6 +1439,7 @@ const PAGE: Heard = Heard {
     cache_control: None,
     body: Body::ThePage,
     answered_by: By::AnotherService,
+    lookup: FileLookup::NotReached,
 };
 /// The file of [`SiteFile::AtThePathOfTheScope`] from `file_and_error_handler`.
 const THE_FILE: Heard = Heard {
@@ -1365,6 +1448,7 @@ const THE_FILE: Heard = Heard {
     cache_control: None,
     body: Body::TheFile,
     answered_by: By::TheDefaultServiceOfTheScope,
+    lookup: FileLookup::Reached,
 };
 /// The empty `404` of the scope where no service of the scope takes the
 /// request.
@@ -1374,6 +1458,7 @@ const SCOPE_404: Heard = Heard {
     cache_control: None,
     body: Body::Empty,
     answered_by: By::AnotherService,
+    lookup: FileLookup::NotReached,
 };
 /// The default service of the scope that answers [`INNER_DEFAULT`].
 const SCOPE_DEFAULT: Heard = Heard {
@@ -1382,6 +1467,7 @@ const SCOPE_DEFAULT: Heard = Heard {
     cache_control: None,
     body: Body::Empty,
     answered_by: By::TheDefaultServiceOfTheScope,
+    lookup: FileLookup::NotReached,
 };
 
 /// The `405` of `file_and_error_handler` whose `Allow` field is `allow`.
@@ -1392,6 +1478,7 @@ fn the_405_of_the_fallback(allow: &'static str) -> Heard {
         cache_control: Some("no-store"),
         body: Body::Empty,
         answered_by: By::TheDefaultServiceOfTheScope,
+        lookup: FileLookup::Reached,
     }
 }
 
@@ -1409,6 +1496,7 @@ fn at_the_scope(get: Heard, head: Heard, post: Heard, put: Heard) -> Vec<AtTheSc
             },
             body: heard.body,
             answered_by: heard.answered_by,
+            lookup: heard.lookup,
         })
         .collect()
 }
@@ -1427,7 +1515,7 @@ async fn scope_path_answers(mount: Mount, listed: ListingOf, file: SiteFile) -> 
     )
     .await
     .into_iter()
-    .map(|(name, answered, body, by)| {
+    .map(|(name, answered, body, by, lookup)| {
         let body = match String::from_utf8_lossy(&body).into_owned() {
             text if text == SITE_FILE => Body::TheFile,
             text if text.is_empty() => Body::Empty,
@@ -1439,13 +1527,15 @@ async fn scope_path_answers(mount: Mount, listed: ListingOf, file: SiteFile) -> 
             answered,
             body,
             answered_by: by,
+            lookup,
         }
     })
     .collect()
 }
 
-/// What the answer to each of `requests` shows of who answered, its body
-/// and its service, with the prefix `/app` before a path below the prefix
+/// What the answer to each of `requests` shows of who answered, its body,
+/// its service and whether its request reached the file lookup of the file
+/// fallback, with the prefix `/app` before a path below the prefix
 /// of a scope, from an application whose configuration holds
 /// `LeptosOptions`, whose default service is that of `default`, and which
 /// registers, as `mount` says, the routes of `leptos_routes_service` for a
@@ -1460,7 +1550,7 @@ async fn stand_answers(
     listing: (&'static str, &'static [Listed]),
     file: SiteFile,
     requests: &[(&'static str, &'static str, &'static str, bool)],
-) -> Vec<(&'static str, Answered, ntex::util::Bytes, By)> {
+) -> Vec<(&'static str, Answered, ntex::util::Bytes, By, FileLookup)> {
     let root = crate::tests::support::root::TempRoot::new("method_ownership_mounted");
     std::fs::create_dir(root.join("pkg")).unwrap();
     std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
@@ -1556,14 +1646,12 @@ async fn stand_answers(
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .header(ntex::http::header::ACCEPT, "application/json")
             .to_request();
+        let lookup = FileLookup::watch(&root);
         let response = test::call_service(&app, request).await;
         let answered = Answered::of_fields(response.status().as_u16(), response.headers());
-        let by = match response.headers().get(MARK.0) {
-            Some(value) if value == MARK.1 => By::TheDefaultServiceOfTheScope,
-            _ => By::AnotherService,
-        };
+        let by = By::of(response.headers());
         let body = test::read_body(response).await;
-        answers.push((name, answered, body, by));
+        answers.push((name, answered, body, by, lookup.seen()));
     }
     drop(root);
     answers
@@ -1636,13 +1724,17 @@ async fn beside_a_route_of_the_application(
         let request = test::TestRequest::with_uri(path)
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .to_request();
+        let lookup = FileLookup::watch(&root);
         let response = test::call_service(&app, request).await;
         let answered = Answered::of_fields(response.status().as_u16(), response.headers());
+        let answered_by = By::of(response.headers());
         let body = test::read_body(response).await;
         answers.push(Mounted {
             request: name,
             answered,
             has_a_body: !body.is_empty(),
+            answered_by,
+            lookup: lookup.seen(),
         });
     }
     drop(root);
@@ -2583,50 +2675,50 @@ lets_expect! {
 
         when the_routes_are_registered_in_a_scope_whose_default_service_is_the_file_fallback {
             let mount = Mount::ScopeWithTheFileFallback;
-            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, EMPTY_404)) }
+            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, EMPTY_404)) }
             when the_listing_has_an_empty_path {
                 let listing = ListingAt::TheScopeItself;
-                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, EMPTY_404)) }
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, EMPTY_404)) }
             }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
-                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, SHELL_404)) }
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, SHELL_404)) }
                 when the_listing_has_an_empty_path {
                     let listing = ListingAt::TheScopeItself;
-                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, SHELL_404)) }
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, SHELL_404)) }
                 }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
-                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, OF_THE_APPLICATION)) }
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, OF_THE_APPLICATION)) }
                 when the_listing_has_an_empty_path {
                     let listing = ListingAt::TheScopeItself;
-                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, OF_THE_APPLICATION)) }
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, OF_THE_APPLICATION)) }
                 }
             }
         }
 
         when the_routes_are_registered_by_register_leptos_routes_in_a_scope_whose_default_service_is_the_file_fallback {
             let mount = Mount::ScopeConfiguredWithTheFileFallback;
-            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, EMPTY_404)) }
+            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, EMPTY_404)) }
             when the_listing_has_an_empty_path {
                 let listing = ListingAt::TheScopeItself;
-                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, EMPTY_404)) }
+                to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, EMPTY_404)) }
             }
             when the_application_has_the_file_fallback_as_its_default_service {
                 let default = ApplicationDefault::FileAndErrorHandler;
-                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, SHELL_404)) }
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, SHELL_404)) }
                 when the_listing_has_an_empty_path {
                     let listing = ListingAt::TheScopeItself;
-                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, SHELL_404)) }
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, SHELL_404)) }
                 }
             }
             when the_application_has_a_default_service_of_its_own {
                 let default = ApplicationDefault::OfItsOwn;
-                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, REFUSED_404, OF_THE_APPLICATION)) }
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, OF_THE_APPLICATION)) }
                 when the_listing_has_an_empty_path {
                     let listing = ListingAt::TheScopeItself;
-                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405, SHELL_404, REFUSED_404, OF_THE_APPLICATION)) }
+                    to is_the_page_at_the_path_of_the_scope_alone { equal(mounted_at_the_root(PAGE_405_OF_THE_SCOPE, SHELL_404_OF_THE_SCOPE, REFUSED_404_OF_THE_SCOPE, OF_THE_APPLICATION)) }
                 }
             }
         }
@@ -2743,14 +2835,14 @@ lets_expect! {
     expect(support::runtime::run(move || beside_a_route_of_the_application(default, own))) as the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes {
         let default = ApplicationDefault::FileAndErrorHandler;
         let own = Option::<Order>::None;
-        to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), cache_control: Some("no-store"), has_a_body: false })) }
+        to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), cache_control: Some("no-store"), has_a_body: false, answered_by: By::AnotherService, lookup: FileLookup::Reached })) }
         when the_application_routes_patch_at_the_path_before_the_pages {
             let own = Some(Order::Before);
-            to is_a_405_that_names_the_page_of_get_first { equal(untaken(Seen { status: 405, allow: Some("GET, HEAD, POST"), cache_control: Some("no-store"), has_a_body: false })) }
+            to is_a_405_that_names_the_page_of_get_first { equal(untaken(Seen { status: 405, allow: Some("GET, HEAD, POST"), cache_control: Some("no-store"), has_a_body: false, answered_by: By::AnotherService, lookup: FileLookup::Reached })) }
         }
         when the_application_routes_patch_at_the_path_after_the_pages {
             let own = Some(Order::After);
-            to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), cache_control: Some("no-store"), has_a_body: false })) }
+            to is_a_405_that_names_the_page_of_post_first { equal(untaken(Seen { status: 405, allow: Some("POST, GET, HEAD"), cache_control: Some("no-store"), has_a_body: false, answered_by: By::AnotherService, lookup: FileLookup::Reached })) }
         }
 
         when the_application_has_no_default_service {
