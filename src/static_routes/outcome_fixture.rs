@@ -5,13 +5,45 @@ use super::{StaticGenerationError, StaticGenerationReport, StaticPolicyError, St
 use crate::request::RequestAccessError;
 use std::io;
 
+/// An `io::Error` as a value that a leaf compares: the code of an error of
+/// the OS, or the kind and the text of an error without such a code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IoValue {
+    /// An error that carries a code of the OS, by that code: its kind and its
+    /// text follow from the code.
+    Os(i32),
+    /// An error without a code of the OS: its kind and its text.
+    Made(io::ErrorKind, String),
+}
+
+impl IoValue {
+    /// The value of `error`.
+    pub(crate) fn of(error: &io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(code) => Self::Os(code),
+            None => Self::Made(error.kind(), error.to_string()),
+        }
+    }
+
+    /// The value of an error of the OS of `errno`.
+    #[cfg(unix)]
+    pub(crate) fn os(errno: rustix::io::Errno) -> Self {
+        Self::Os(errno.raw_os_error())
+    }
+
+    /// The value of the error that a [`crate::checkpoint::BlockingAction::Fail`]
+    /// of `kind` returns.
+    pub(crate) fn armed(kind: io::ErrorKind) -> Self {
+        Self::of(&crate::checkpoint::failure(kind))
+    }
+}
+
 /// A [`StaticPolicyError`] as a value that a leaf compares: its variant and
-/// the fields that the rustdoc of the variant names. An `io::Error` is held
-/// by its kind.
+/// the fields that the rustdoc of the variant names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PolicyErrorValue {
-    /// [`StaticStorageError::Io`], by the kind of its `io::Error`.
-    Io(io::ErrorKind),
+    /// [`StaticStorageError::Io`], by the [`IoValue`] of its `io::Error`.
+    Io(IoValue),
     /// [`StaticPolicyError::Storage`] of any other [`StaticStorageError`].
     Storage(StaticStorageError),
     /// [`StaticPolicyError::WorkCapacity`].
@@ -36,7 +68,9 @@ impl PolicyErrorValue {
     /// The value of `error`.
     pub(crate) fn of(error: &StaticPolicyError) -> Self {
         match error {
-            StaticPolicyError::Storage(StaticStorageError::Io(error)) => Self::Io(error.kind()),
+            StaticPolicyError::Storage(StaticStorageError::Io(error)) => {
+                Self::Io(IoValue::of(error))
+            }
             StaticPolicyError::Storage(error) => Self::Storage(error.clone()),
             StaticPolicyError::WorkCapacity { resource, limit } => Self::WorkCapacity {
                 resource,

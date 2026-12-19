@@ -1,0 +1,17 @@
+about = "an io error of the storage keeps its kind and takes another message"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_chain_of_an_io_error_of_the_storage::to_is_the_text_of_the_wrapped_error_then_its_cause",
+    "static_routes::policy::specs::expect_the_io_error_of_the_storage::to_keeps_its_kind_and_its_text",
+    "static_routes::policy::specs::installation::expect_an_open_of_a_policy_below_a_regular_file::to_fails_with_the_error_of_the_path",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_below_a_file::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_below_a_file::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(io::Error::new(error.kind(), \"a storage operation failed\")))\n"

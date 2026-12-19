@@ -1,0 +1,18 @@
+about = "the error of the sync after the metadata directory was made is rebuilt from its kind"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::to_fails_after_removing_its_staged_files_and_reports_nothing",
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_directory_of_the_page_refuses_changes_from_that_step_on::to_fails_and_reports_each_staged_file_that_it_cannot_remove",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::to_fails_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_fails_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::to_fails_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_a_publisher_that_ended_left_a_staged_file::to_fails_after_removing_the_file",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "            crate::platform::sync_dir(dir)\n        })?;\n"
+replace = "            crate::platform::sync_dir(dir)\n        })\n        .map_err(|error| io::Error::from(error.kind()))?;\n"

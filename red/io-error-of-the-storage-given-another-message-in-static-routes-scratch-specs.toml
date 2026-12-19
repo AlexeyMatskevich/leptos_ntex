@@ -1,0 +1,13 @@
+about = "an io error of the storage keeps its kind and takes another message"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::to_fails_with_an_error_that_names_the_staged_file",
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::to_fails_with_an_error_that_names_the_staged_file",
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::when_one_entry_is_missing::to_fails_with_an_error_that_names_the_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(io::Error::new(error.kind(), \"a storage operation failed\")))\n"

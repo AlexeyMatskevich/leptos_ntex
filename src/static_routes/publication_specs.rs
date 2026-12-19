@@ -2,6 +2,7 @@
 //! what the name of the page and its directories hold before.
 
 use super::*;
+use crate::static_routes::outcome_fixture::IoValue;
 use crate::tests::support::{self, root::TempRoot};
 use lets_expect::*;
 use std::io::Read;
@@ -19,11 +20,11 @@ fn with_status(status: StatusCode) -> Option<ResponseOptions> {
     Some(response)
 }
 
-/// The kind of the filesystem error that a publication failed with; `None`
-/// for a failure of another kind.
-fn io_kind(error: StaticPolicyError) -> Option<io::ErrorKind> {
+/// The filesystem error that a publication failed with; `None` for a
+/// failure of another kind.
+fn io_error(error: StaticPolicyError) -> Option<IoValue> {
     match error {
-        StaticPolicyError::Storage(StaticStorageError::Io(error)) => Some(error.kind()),
+        StaticPolicyError::Storage(StaticStorageError::Io(error)) => Some(IoValue::of(&error)),
         _ => None,
     }
 }
@@ -65,7 +66,7 @@ enum Before {
 
 #[derive(Debug)]
 struct Publication {
-    published: Result<(), Option<io::ErrorKind>>,
+    published: Result<(), Option<IoValue>>,
     stored: Page,
     stray_entries: Result<usize, io::ErrorKind>,
     directory_kept: bool,
@@ -111,7 +112,7 @@ async fn publication(before: Before) -> Publication {
         "new-body".into(),
     )
     .await
-    .map_err(io_kind);
+    .map_err(io_error);
     let root_lock_entries_looked_up = lookups.passes();
     let dir = file.parent().expect("a page file is in a directory");
     Publication {
@@ -217,9 +218,17 @@ lets_expect! {
 mod unix {
     use super::*;
 
+    /// The text of the error of cap-std for a path that leads out of the
+    /// directory it is resolved in.
+    const LED_OUTSIDE: &str = "a path led outside of the filesystem";
+
+    /// The text of the error of a path whose absolute symlink leads out of the
+    /// site root.
+    const ESCAPES: &str = "file escapes site_root";
+
     #[derive(Debug)]
     struct Escape {
-        published: Result<(), Option<io::ErrorKind>>,
+        published: Result<(), Option<IoValue>>,
         created_outside: bool,
         read_outside: Page,
     }
@@ -243,7 +252,7 @@ mod unix {
             "new-body".into(),
         )
         .await
-        .map_err(io_kind);
+        .map_err(io_error);
         Escape {
             published,
             created_outside: outside.join("new").exists(),
@@ -349,7 +358,7 @@ mod unix {
     #[derive(Debug, PartialEq)]
     struct Landing {
         /// The outcome of the publication or of the installation.
-        published: Result<(), Option<io::ErrorKind>>,
+        published: Result<(), Option<IoValue>>,
         /// The directory that was at the path when the fixture took the
         /// site root holds the entry.
         in_the_first_directory: bool,
@@ -425,7 +434,7 @@ mod unix {
             None,
         )
         .await
-        .map_err(io_kind);
+        .map_err(io_error);
         drop(held);
         Landing {
             published,
@@ -447,7 +456,7 @@ mod unix {
             StaticRoutePolicy::open(&site, StaticStorageLimits::new(), StaticWorkLimits::new())
                 .await
                 .map(drop)
-                .map_err(io_kind);
+                .map_err(io_error);
         drop(held);
         Landing {
             published: installed,
@@ -469,7 +478,7 @@ mod unix {
                 }
                 when the_directory_is_removed {
                     let since = Since::Removed;
-                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
+                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(IoValue::os(rustix::io::Errno::NOENT))), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
                 }
                 when the_root_symlink_is_repointed {
                     let since = Since::Repointed;
@@ -485,7 +494,7 @@ mod unix {
                 }
                 when the_directory_is_removed {
                     let since = Since::Removed;
-                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
+                    to fails_without_making_a_directory_at_the_path { equal(Landing { published: Err(Some(IoValue::os(rustix::io::Errno::NOENT))), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
                 }
                 when the_root_symlink_is_repointed {
                     let since = Since::Repointed;
@@ -505,7 +514,7 @@ mod unix {
             }
             when the_directory_is_removed {
                 let since = Since::Removed;
-                to fails_and_installs_nothing_at_the_path { equal(Landing { published: Err(Some(io::ErrorKind::NotFound)), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
+                to fails_and_installs_nothing_at_the_path { equal(Landing { published: Err(Some(IoValue::os(rustix::io::Errno::NOENT))), in_the_first_directory: false, at_the_path: false, the_path: PathEntry::Nothing }) }
             }
             when the_root_symlink_is_repointed {
                 let since = Since::Repointed;
@@ -554,7 +563,7 @@ mod unix {
     /// Where the publication of `/alias/page` put `page.html`.
     #[derive(Debug, PartialEq)]
     struct Written {
-        published: Result<(), Option<io::ErrorKind>>,
+        published: Result<(), Option<IoValue>>,
         /// In `a` of the directory that was at the path of the site root
         /// when the fixture took the root.
         in_the_target: bool,
@@ -638,7 +647,7 @@ mod unix {
             None,
         )
         .await
-        .map_err(io_kind);
+        .map_err(io_error);
         drop(held);
         let mut elsewhere = vec![first.join("b/page.html"), outside.join("page.html")];
         if let Some(after) = after {
@@ -664,7 +673,7 @@ mod unix {
 
     fn removed() -> Written {
         Written {
-            published: Err(Some(io::ErrorKind::NotFound)),
+            published: Err(Some(IoValue::os(rustix::io::Errno::NOENT))),
             in_the_target: false,
             elsewhere: false,
             the_path: PathEntry::Nothing,
@@ -748,7 +757,7 @@ mod unix {
     /// What the publication of the page below `c` gave.
     #[derive(Debug, PartialEq)]
     struct Placement {
-        published: Result<(), Option<io::ErrorKind>>,
+        published: Result<(), Option<IoValue>>,
         /// `page.html` is in the directory that the path of the page names,
         /// with `c` followed to its target.
         at_the_target: bool,
@@ -828,7 +837,7 @@ mod unix {
             None,
         )
         .await
-        .map_err(io_kind);
+        .map_err(io_error);
         Placement {
             published,
             at_the_target: file.is_file(),
@@ -846,9 +855,14 @@ mod unix {
         }
     }
 
-    fn denied() -> Placement {
+    /// The publication refused with the error of `text` that says that the
+    /// path leaves the root.
+    fn denied(text: &str) -> Placement {
         Placement {
-            published: Err(Some(io::ErrorKind::PermissionDenied)),
+            published: Err(Some(IoValue::Made(
+                io::ErrorKind::PermissionDenied,
+                text.to_owned(),
+            ))),
             at_the_target: false,
             outside: Ok(0),
         }
@@ -856,7 +870,7 @@ mod unix {
 
     fn not_a_directory() -> Placement {
         Placement {
-            published: Err(Some(io::ErrorKind::NotADirectory)),
+            published: Err(Some(IoValue::os(rustix::io::Errno::NOTDIR))),
             at_the_target: false,
             outside: Ok(0),
         }
@@ -888,13 +902,13 @@ mod unix {
                 }
                 when it_is_a_relative_symlink_out_of_the_root {
                     let component = Component::RelativeLinkOutOfTheRoot;
-                    to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing_outside { equal(denied(LED_OUTSIDE)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied(LED_OUTSIDE)) } }
                 }
                 when it_is_an_absolute_symlink_out_of_the_root {
                     let component = Component::AbsoluteLinkOutOfTheRoot;
-                    to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing_outside { equal(denied(ESCAPES)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied(ESCAPES)) } }
                 }
                 when it_is_an_absolute_symlink_to_the_root {
                     let component = Component::AbsoluteLinkToTheRoot;
@@ -903,8 +917,8 @@ mod unix {
                 }
                 when it_is_a_relative_symlink_out_of_the_root_and_back {
                     let component = Component::RelativeLinkOutOfTheRootAndBack;
-                    to refuses_as_denied_and_writes_nothing { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing { equal(denied(LED_OUTSIDE)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied(LED_OUTSIDE)) } }
                 }
                 when it_is_a_relative_symlink_through_a_regular_file {
                     let component = Component::RelativeLinkThroughAFile;
@@ -941,13 +955,13 @@ mod unix {
                 }
                 when it_is_a_relative_symlink_out_of_the_root {
                     let component = Component::RelativeLinkOutOfTheRoot;
-                    to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing_outside { equal(denied(LED_OUTSIDE)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied(LED_OUTSIDE)) } }
                 }
                 when it_is_an_absolute_symlink_out_of_the_root {
                     let component = Component::AbsoluteLinkOutOfTheRoot;
-                    to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing_outside { equal(denied(ESCAPES)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied(ESCAPES)) } }
                 }
                 when it_is_an_absolute_symlink_to_the_root {
                     let component = Component::AbsoluteLinkToTheRoot;
@@ -956,8 +970,8 @@ mod unix {
                 }
                 when it_is_a_relative_symlink_out_of_the_root_and_back {
                     let component = Component::RelativeLinkOutOfTheRootAndBack;
-                    to refuses_as_denied_and_writes_nothing { equal(denied()) }
-                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
+                    to refuses_as_denied_and_writes_nothing { equal(denied(LED_OUTSIDE)) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied(LED_OUTSIDE)) } }
                 }
                 when it_is_a_relative_symlink_through_a_regular_file {
                     let component = Component::RelativeLinkThroughAFile;
@@ -1191,7 +1205,7 @@ mod unix {
 
     lets_expect! {
         expect(support::runtime::run(through_an_escaping_symlink)) as a_page_behind_a_symlink_that_leaves_the_root {
-            to refuses_the_publication_as_denied { have(published) equal(Err(Some(io::ErrorKind::PermissionDenied))) }
+            to refuses_the_publication_as_denied { have(published) equal(Err(Some(IoValue::Made(io::ErrorKind::PermissionDenied, ESCAPES.to_owned())))) }
             to creates_no_directory_outside_the_root { have(created_outside) be_false }
             to refuses_the_read_as_denied { have(read_outside) equal(Err(io::ErrorKind::PermissionDenied)) }
         }
@@ -1215,8 +1229,8 @@ mod steps {
     enum Outcome {
         /// It returned `Ok`.
         Published,
-        /// It returned the I/O error of this kind.
-        Failed(io::ErrorKind),
+        /// It returned this I/O error.
+        Failed(IoValue),
         /// Its blocking task panicked.
         Incomplete,
     }
@@ -1225,7 +1239,7 @@ mod steps {
         match result {
             Ok(()) => Outcome::Published,
             Err(StaticPolicyError::Storage(StaticStorageError::Io(error))) => {
-                Outcome::Failed(error.kind())
+                Outcome::Failed(IoValue::of(&error))
             }
             Err(StaticPolicyError::Blocking {
                 step: "static page publication",
@@ -1421,11 +1435,7 @@ mod steps {
 
     /// The next publication, over a directory at the name of the page.
     fn refused_next() -> (Outcome, Read, Result<usize, io::ErrorKind>) {
-        (
-            Outcome::Failed(io::ErrorKind::IsADirectory),
-            Read::Damaged,
-            Ok(0),
-        )
+        (Outcome::Failed(at_a_directory()), Read::Damaged, Ok(0))
     }
 
     /// The publication ended with `outcome`, after it moved `generations`
@@ -1469,8 +1479,17 @@ mod steps {
         }
     }
 
+    /// The error of a publication that finds a directory at the name of the
+    /// page.
+    fn at_a_directory() -> IoValue {
+        IoValue::Made(
+            io::ErrorKind::IsADirectory,
+            "a directory is at the name of the static page page.html".to_owned(),
+        )
+    }
+
     fn failed() -> Outcome {
-        Outcome::Failed(io::ErrorKind::Other)
+        Outcome::Failed(IoValue::armed(io::ErrorKind::Other))
     }
 
     fn earlier() -> Read {
@@ -1663,7 +1682,7 @@ mod steps {
                 when a_directory_has_the_name_of_the_page {
                     let holds = Holds::ADirectoryAtThePage;
                     to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) }
-                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 2)) } }
+                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(at_a_directory()), 2)) } }
                 }
                 when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 when it_panics {
@@ -1674,7 +1693,7 @@ mod steps {
                     when a_directory_has_the_name_of_the_page {
                         let holds = Holds::ADirectoryAtThePage;
                         to stops_with_the_directory_in_place { equal(beside_a_directory(Outcome::Incomplete, 1)) }
-                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 2)) } }
+                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(at_a_directory()), 2)) } }
                     }
                     when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 }
@@ -1686,7 +1705,7 @@ mod steps {
                     when a_directory_has_the_name_of_the_page {
                         let holds = Holds::ADirectoryAtThePage;
                         to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 0)) }
-                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 0)) } }
+                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(at_a_directory()), 0)) } }
                     }
                     when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 0)) } }
                     when it_panics {
@@ -1697,7 +1716,7 @@ mod steps {
                         when a_directory_has_the_name_of_the_page {
                             let holds = Holds::ADirectoryAtThePage;
                             to stops_with_the_directory_in_place { equal(beside_a_directory(Outcome::Incomplete, 0)) }
-                            when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 0)) } }
+                            when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(at_a_directory()), 0)) } }
                         }
                         when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 0)) } }
                     }
@@ -1957,7 +1976,7 @@ mod steps {
 
     fn refused_before_any_change() -> Refused {
         Refused {
-            outcome: Outcome::Failed(io::ErrorKind::InvalidFilename),
+            outcome: Outcome::Failed(IoValue::os(rustix::io::Errno::NAMETOOLONG)),
             entries_kept: true,
             generations: 0,
         }
@@ -2029,7 +2048,7 @@ mod steps {
             Key::path(&file),
             BlockingAction::Run(Box::new(move || {
                 first.through_blocking();
-                Err(io::ErrorKind::Other.into())
+                Err(crate::checkpoint::failure(io::ErrorKind::Other))
             })),
         );
         let publisher = |body: &'static str, status| {
@@ -2723,7 +2742,7 @@ mod steps {
             when the_record_is_a_symlink { let names = Names::ASymlinkAtTheRecord; to keeps_the_inventory_without_the_symlink { equal((Outcome::Published, Cache::Kept)) } }
             when the_metadata_directory_is_a_symlink_to_a_directory_of_the_root { let names = Names::ASymlinkToADirectoryAtTheMetadataDirectory; to keeps_the_inventory_with_the_record_in_that_directory { equal((Outcome::Published, Cache::Kept)) } }
             when the_record_is_an_empty_directory { let names = Names::AnEmptyDirectoryAtTheRecord; to keeps_the_inventory_without_the_directory { equal((Outcome::Published, Cache::Kept)) } }
-            when the_record_is_a_directory_with_an_entry { let names = Names::ADirectoryWithAnEntryAtTheRecord; to fails_and_drops_the_inventory { equal((Outcome::Failed(io::ErrorKind::DirectoryNotEmpty), Cache::Dropped)) } }
+            when the_record_is_a_directory_with_an_entry { let names = Names::ADirectoryWithAnEntryAtTheRecord; to fails_and_drops_the_inventory { equal((Outcome::Failed(IoValue::os(rustix::io::Errno::NOTEMPTY)), Cache::Dropped)) } }
         }
     }
 
@@ -2896,14 +2915,14 @@ mod steps {
             when another_page_is_published {
                 let page = "/other";
                 to keeps_the_inventory_with_what_that_publisher_left { equal((Outcome::Published, Cache::Kept)) }
-                when the_admission_fails { let step = Some(Step::Admission); to keeps_no_inventory { equal((Outcome::Failed(io::ErrorKind::Other), Cache::Dropped)) } }
+                when the_admission_fails { let step = Some(Step::Admission); to keeps_no_inventory { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), Cache::Dropped)) } }
             }
             // The lookup of the names ends the publication before it reads
             // an inventory, whatever the page. The publication reads one
             // before it removes a staged file of the page, or else in its
             // admission; a step that ends it after that is a step of
             // `cached_storage_inventory`.
-            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to keeps_no_inventory { equal((Outcome::Failed(io::ErrorKind::Other), Cache::Dropped)) } }
+            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to keeps_no_inventory { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), Cache::Dropped)) } }
             // Another page here is `cached_storage_inventory_over_the_names_of_a_page`.
             when the_policy_is_installed_after_that_publisher_ended { let installed = Installed::AfterThatPublisherEnded; to keeps_the_inventory_after_removing_the_staged_file { equal((Outcome::Published, Cache::Kept)) } }
         }
@@ -3036,16 +3055,16 @@ mod steps {
             // file and after it; and after both. `/other` has no staged file,
             // so its publication does not take `Step::Reclaim`. The steps
             // after `Step::Staging` read none, as it reads none.
-            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
-            when the_removal_of_the_staged_file_fails { let step = Some(Step::Reclaim); to takes_one_before_it { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
-            when the_admission_fails { let step = Some(Step::Admission); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
-            when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+            when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 0)) } }
+            when the_removal_of_the_staged_file_fails { let step = Some(Step::Reclaim); to takes_one_before_it { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 1)) } }
+            when the_admission_fails { let step = Some(Step::Admission); to takes_one { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 1)) } }
+            when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 1)) } }
             when another_page_is_published {
                 let page = "/other";
                 to takes_one { equal((Outcome::Published, 1)) }
-                when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
-                when the_admission_fails { let step = Some(Step::Admission); to takes_none { equal((Outcome::Failed(io::ErrorKind::Other), 0)) } }
-                when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(io::ErrorKind::Other), 1)) } }
+                when the_lookup_of_the_names_fails { let step = Some(Step::Names); to takes_none { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 0)) } }
+                when the_admission_fails { let step = Some(Step::Admission); to takes_none { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 0)) } }
+                when the_staging_fails { let step = Some(Step::Staging); to takes_one { equal((Outcome::Failed(IoValue::armed(io::ErrorKind::Other)), 1)) } }
             }
             // Here the storage keeps the inventory of the generation that the
             // record carries, so the whole publication takes none, and one that
@@ -3135,7 +3154,7 @@ mod staged_files_left {
                 crate::tests::support::mode::set(&refused, 0o555)?;
             }
             match ends {
-                Ends::WithAnError => Err(io::ErrorKind::Other.into()),
+                Ends::WithAnError => Err(crate::checkpoint::failure(io::ErrorKind::Other)),
                 Ends::WithAPanic => std::panic::resume_unwind(Box::new("the step panics")),
                 Ends::ThroughItsAction => Ok(()),
             }
@@ -3155,7 +3174,7 @@ mod staged_files_left {
             .expect("the directory of the page accepts changes again");
         let outcome = match published {
             Ok(Ok(())) => "published".to_owned(),
-            Ok(Err(StaticStorageError::Io(error))) => format!("failed with {:?}", error.kind()),
+            Ok(Err(StaticStorageError::Io(error))) => failed_with(&IoValue::of(&error)),
             Ok(Err(error)) => panic!("the publication failed outside I/O: {error}"),
             Err(payload) => {
                 drop(payload);
@@ -3196,6 +3215,23 @@ mod staged_files_left {
                 (diagnostics, outcome)
             })
             .collect()
+    }
+
+    /// The outcome of a publication that failed with `error`.
+    fn failed_with(error: &IoValue) -> String {
+        format!("failed with {error:?}")
+    }
+
+    /// The outcome of a publication whose step failed as
+    /// [`Ends::WithAnError`] says.
+    fn failed() -> String {
+        failed_with(&IoValue::armed(io::ErrorKind::Other))
+    }
+
+    /// The outcome of a publication whose operation the directory of the
+    /// page refused.
+    fn denied() -> String {
+        failed_with(&IoValue::os(rustix::io::Errno::ACCESS))
     }
 
     /// The warning about the staged file `staging` that cannot be removed.
@@ -3243,7 +3279,7 @@ mod staged_files_left {
             let directory = Directory::AcceptsChanges;
             let ends = Ends::WithAnError;
             to fails_after_removing_its_staged_files_and_reports_nothing {
-                equal(vec![removed("failed with Other"), removed("failed with Other"), removed("failed with Other"), removed("failed with Other"), removed("failed with Other")])
+                equal(vec![removed(&failed()), removed(&failed()), removed(&failed()), removed(&failed()), removed(&failed())])
             }
             when the_step_panics {
                 let ends = Ends::WithAPanic;
@@ -3260,7 +3296,7 @@ mod staged_files_left {
             when the_directory_of_the_page_refuses_changes_from_that_step_on {
                 let directory = Directory::RefusesChanges;
                 to fails_and_reports_each_staged_file_that_it_cannot_remove {
-                    equal(vec![both_left("failed with Other"), both_left("failed with Other"), both_left("failed with Other"), html_left("failed with Other"), html_left("failed with Other")])
+                    equal(vec![both_left(&failed()), both_left(&failed()), both_left(&failed()), html_left(&failed()), html_left(&failed())])
                 }
                 when the_step_panics {
                     let ends = Ends::WithAPanic;
@@ -3271,7 +3307,7 @@ mod staged_files_left {
                 when the_step_takes_its_action {
                     let ends = Ends::ThroughItsAction;
                     to fails_with_the_refusal_of_its_operation_and_reports_each_staged_file_that_it_cannot_remove {
-                        equal(vec![both_left("failed with PermissionDenied"), both_left("failed with PermissionDenied"), both_left("failed with PermissionDenied"), html_left("failed with PermissionDenied"), html_left("failed with PermissionDenied")])
+                        equal(vec![both_left(&denied()), both_left(&denied()), both_left(&denied()), html_left(&denied()), html_left(&denied())])
                     }
                 }
             }

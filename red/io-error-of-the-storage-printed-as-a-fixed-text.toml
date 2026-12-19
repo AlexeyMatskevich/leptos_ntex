@@ -1,0 +1,11 @@
+about = "the Display of an io error of the storage writes a fixed text instead of the text of its io::Error"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_chain_of_an_io_error_of_the_storage::to_is_the_text_of_the_wrapped_error_then_its_cause",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Self::Io(error) => error.fmt(f),\n"
+replace = "            Self::Io(_) => f.write_str(\"static storage I/O failure\"),\n"

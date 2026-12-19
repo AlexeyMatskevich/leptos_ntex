@@ -1,0 +1,12 @@
+about = "an io error of the storage that the OS refused for permission takes the code of another error of the same kind"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(match error.raw_os_error() {\n            Some(13) => io::Error::from_raw_os_error(1),\n            _ => error,\n        }))\n"

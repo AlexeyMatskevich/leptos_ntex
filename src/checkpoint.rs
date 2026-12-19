@@ -150,7 +150,7 @@ pub(crate) enum InventoryStep {
 pub(crate) enum BlockingAction {
     /// Blocks the calling thread until the gate of the pass opens.
     Hold(Pass),
-    /// Returns an error of this kind.
+    /// Returns the error that [`failure`] makes of this kind.
     Fail(io::ErrorKind),
     /// Runs once in place of the pause and returns what it returns.
     Run(Box<dyn FnOnce() -> io::Result<()> + Send>),
@@ -238,6 +238,13 @@ pub(crate) enum Observed {
     LockEntryLookedUp,
 }
 
+/// The error of a step that a fixture makes fail: of `kind`, with a text
+/// that differs from the text of an error made of a kind alone, so that a
+/// leaf tells this error from one rebuilt from its kind.
+pub(crate) fn failure(kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, "a failure armed at a step")
+}
+
 /// Passes `step` for `key`: runs the first action armed there, if any.
 ///
 /// # Errors
@@ -250,7 +257,7 @@ pub(crate) fn blocking(step: BlockingStep, key: Key) -> io::Result<()> {
             pass.through_blocking();
             Ok(())
         }
-        Some(Action::Blocking(BlockingAction::Fail(kind))) => Err(kind.into()),
+        Some(Action::Blocking(BlockingAction::Fail(kind))) => Err(failure(kind)),
         Some(Action::Blocking(BlockingAction::Run(run))) => run(),
         Some(Action::Async(_)) => unreachable!("an async action is armed only at an async step"),
     }

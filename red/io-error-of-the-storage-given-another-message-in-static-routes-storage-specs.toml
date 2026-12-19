@@ -1,0 +1,22 @@
+about = "an io error of the storage keeps its kind and takes another message"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::when_it_is_the_installation_of_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_publication_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_publication_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_scratch_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_scratch_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_is_the_publication_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_is_the_publication_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_storage_inventory::when_a_directory_cannot_be_read::to_propagates_the_inventory_error",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_its_file_cannot_be_read::to_reports_the_denied_open_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_its_file_cannot_be_read::to_reports_the_denied_open_at_once",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(io::Error::new(error.kind(), \"a storage operation failed\")))\n"

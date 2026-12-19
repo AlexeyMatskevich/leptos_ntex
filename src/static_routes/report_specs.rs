@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::LeptosRoutes;
-use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
+use crate::static_routes::outcome_fixture::{Generated, IoValue, PolicyErrorValue};
 use crate::tests::support::runtime::run;
 use futures::channel::{mpsc, oneshot};
 use leptos::prelude::*;
@@ -688,7 +688,7 @@ fn refused_before_its_render() -> Startup {
             completed: 0,
             failures: vec![(
                 overlong_path(),
-                PolicyErrorValue::Io(io::ErrorKind::InvalidFilename),
+                PolicyErrorValue::Io(IoValue::os(rustix::io::Errno::NAMETOOLONG)),
             )],
         },
         renders: 0,
@@ -697,12 +697,13 @@ fn refused_before_its_render() -> Startup {
 }
 
 /// What `try_generate` of [`overlong_page`] gives when the publication of
-/// its one render fails with an `io::Error` of `kind` and `message`.
-fn failed_after_its_render(kind: io::ErrorKind, message: &str) -> Startup {
+/// its one render fails with an `io::Error` of the OS of `errno` and
+/// `message`.
+fn failed_after_its_render(errno: rustix::io::Errno, message: &str) -> Startup {
     Startup {
         generated: Generated::Error {
             completed: 0,
-            failures: vec![(overlong_path(), PolicyErrorValue::Io(kind))],
+            failures: vec![(overlong_path(), PolicyErrorValue::Io(IoValue::os(errno)))],
         },
         renders: 1,
         reports: vec![overlong_failed(&message)],
@@ -838,7 +839,7 @@ lets_expect! {
         }
         when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
             let site = Site::ARegularFileAtThePagesDirectory;
-            to renders_the_page_and_lists_its_failed_publication { equal(failed_after_its_render(io::ErrorKind::NotADirectory, "Not a directory (os error 20)")) }
+            to renders_the_page_and_lists_its_failed_publication { equal(failed_after_its_render(rustix::io::Errno::NOTDIR, "Not a directory (os error 20)")) }
         }
         when the_site_root_is_not_made_yet {
             let site = Site::NoRoot;

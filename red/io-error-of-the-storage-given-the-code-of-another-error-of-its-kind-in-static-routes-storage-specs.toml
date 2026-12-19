@@ -1,0 +1,13 @@
+about = "an io error of the storage that the OS refused for permission takes the code of another error of the same kind"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_storage_inventory::when_a_directory_cannot_be_read::to_propagates_the_inventory_error",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_its_file_cannot_be_read::to_reports_the_denied_open_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_its_file_cannot_be_read::to_reports_the_denied_open_at_once",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(match error.raw_os_error() {\n            Some(13) => io::Error::from_raw_os_error(1),\n            _ => error,\n        }))\n"

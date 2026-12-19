@@ -1,4 +1,5 @@
 use super::*;
+use crate::static_routes::outcome_fixture::IoValue;
 use crate::tests::support::root::TempRoot;
 use lets_expect::*;
 
@@ -53,13 +54,13 @@ fn coordinate_unbound(root: &Path) -> Result<PublicationGuard, StaticStorageErro
 }
 
 #[cfg(all(test, unix))]
-fn have_io_kind<T: fmt::Debug>(
-    kind: io::ErrorKind,
+fn have_io_error<T: fmt::Debug>(
+    expected: IoValue,
 ) -> impl Fn(&Result<T, StaticStorageError>) -> AssertionResult {
     move |result| match result {
-        Err(StaticStorageError::Io(error)) if error.kind() == kind => Ok(()),
+        Err(StaticStorageError::Io(error)) if IoValue::of(error) == expected => Ok(()),
         other => Err(AssertionError::new(vec![format!(
-            "expected I/O {kind:?}, received {other:?}"
+            "expected I/O {expected:?}, received {other:?}"
         )])),
     }
 }
@@ -1120,15 +1121,17 @@ mod filesystem {
             }
         })
     }
-    fn completed_with_io_kind(
-        kind: io::ErrorKind,
+    fn completed_with_io_error(
+        expected: IoValue,
     ) -> impl Fn(&(Attempt, Result<bool, StaticStorageError>)) -> AssertionResult {
         move |(attempt, result)| match (attempt, result) {
-            (Attempt::Completed, Err(StaticStorageError::Io(error))) if error.kind() == kind => {
+            (Attempt::Completed, Err(StaticStorageError::Io(error)))
+                if IoValue::of(error) == expected =>
+            {
                 Ok(())
             }
             other => Err(AssertionError::new(vec![format!(
-                "expected a completed attempt with I/O {kind:?}, received {other:?}"
+                "expected a completed attempt with I/O {expected:?}, received {other:?}"
             )])),
         }
     }
@@ -1767,7 +1770,7 @@ mod filesystem {
             }
             when a_directory_cannot_be_read {
                 let contents = Contents::Unreadable;
-                to propagates_the_inventory_error { have_io_kind(io::ErrorKind::PermissionDenied) }
+                to propagates_the_inventory_error { have_io_error(IoValue::os(rustix::io::Errno::ACCESS)) }
             }
         }
         expect(bounded("the inventory beside a writer", move || vanishing(holding, at, step, writer))) as an_entry_gone_during_the_inventory {
@@ -2185,7 +2188,7 @@ mod filesystem {
                 when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when its_file_has_a_second_name { let name = ControlName::SecondName; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
-                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
+                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_error(IoValue::os(rustix::io::Errno::ACCESS)) } }
             }
             when it_is_reached_through_a_handle_of_its_directory {
                 let reached = Reached::ThroughItsHandle;
@@ -2218,7 +2221,7 @@ mod filesystem {
                 when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when its_file_has_a_second_name { let name = ControlName::SecondName; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
-                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
+                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_error(IoValue::os(rustix::io::Errno::ACCESS)) } }
             }
         }
         expect(beside_held(operation, held_at, record)) as an_operation_beside_a_control_file_held_exclusively {

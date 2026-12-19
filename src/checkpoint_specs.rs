@@ -19,9 +19,19 @@ fn unique_key() -> (TempRoot, Key) {
 // A pass that this spec polls more than once is fused: a poll after it
 // completed reads as not ready instead of resuming a completed future.
 
-/// The text of an outcome of a pass, for a comparison with a literal.
-fn text(outcome: io::Result<()>) -> Result<(), String> {
-    outcome.map_err(|error| error.to_string())
+/// The kind and the text of an error of a pass.
+type Failed = (io::ErrorKind, String);
+
+/// The kind and the text of the error of an outcome of a pass, for a
+/// comparison with a literal.
+fn text(outcome: io::Result<()>) -> Result<(), Failed> {
+    outcome.map_err(|error| (error.kind(), error.to_string()))
+}
+
+/// The outcome of a pass that an armed [`BlockingAction::Fail`] of
+/// `PermissionDenied` failed: the error that [`failure`] makes of that kind.
+fn denied() -> Result<(), Failed> {
+    text(Err(failure(io::ErrorKind::PermissionDenied)))
 }
 
 /// What a blocking step does without a pause.
@@ -33,7 +43,7 @@ enum Blocking {
 
 /// Two passes of a blocking step at which `action` is armed: how often the
 /// action ran and the outcome of each pass.
-fn blocking_passes(action: Blocking) -> (usize, [Result<(), String>; 2]) {
+fn blocking_passes(action: Blocking) -> (usize, [Result<(), Failed>; 2]) {
     let (_root, key) = unique_key();
     let runs = Arc::new(Mutex::new(0_usize));
     let action = match action {
@@ -66,12 +76,12 @@ enum First {
 /// the gate, or the return of the pass, with its outcome.
 enum Heard {
     Arrived(crate::tests::support::gate::Gate),
-    Returned(Result<(), String>),
+    Returned(Result<(), Failed>),
 }
 
 /// A pass of a blocking step for `condition` at which a failing action is
 /// armed, then a pass of the step: the outcome of each.
-fn conditional_pass(condition: bool) -> [Result<(), String>; 2] {
+fn conditional_pass(condition: bool) -> [Result<(), Failed>; 2] {
     let (_root, key) = unique_key();
     let _armed = arm_blocking(
         BLOCKING,
@@ -88,7 +98,7 @@ fn conditional_pass(condition: bool) -> [Result<(), String>; 2] {
 ///
 /// The arrival is awaited on a thread of its own as well, so that a pass that
 /// returns without arriving gives its value instead of a missed deadline.
-fn held_blocking_pass() -> (First, Result<(), String>) {
+fn held_blocking_pass() -> (First, Result<(), Failed>) {
     let (_root, key) = unique_key();
     let (mut gate, pass) = gate();
     let _armed = arm_blocking(BLOCKING, key.clone(), BlockingAction::Hold(pass));
@@ -267,7 +277,7 @@ fn disarmed_meeting() -> (bool, bool) {
 
 /// A pass of each kind of step where nothing is armed: the outcome of the
 /// blocking step, and whether the async step was ready in its first poll.
-fn unarmed_passes() -> (Result<(), String>, bool) {
+fn unarmed_passes() -> (Result<(), Failed>, bool) {
     let (_root, key) = unique_key();
     (
         text(blocking(BLOCKING, key.clone())),
@@ -374,13 +384,13 @@ lets_expect! {
         when its_action_runs {
             let action = Blocking::Run;
             to runs_it_once_in_place_of_the_pause_and_returns_what_it_returns {
-                equal((1, [Err("the action ran".to_owned()), Ok(())]))
+                equal((1, [Err((io::ErrorKind::Other, "the action ran".to_owned())), Ok(())]))
             }
         }
         when its_action_fails {
             let action = Blocking::Fail;
             to fails_the_first_pass_with_its_kind {
-                equal((0, [Err("permission denied".to_owned()), Ok(())]))
+                equal((0, [denied(), Ok(())]))
             }
         }
     }
@@ -388,11 +398,11 @@ lets_expect! {
     expect(conditional_pass(condition)) as a_blocking_step_passed_on_a_condition {
         when the_condition_holds {
             let condition = true;
-            to takes_the_action_armed_there { equal([Err("permission denied".to_owned()), Ok(())]) }
+            to takes_the_action_armed_there { equal([denied(), Ok(())]) }
         }
         when the_condition_does_not_hold {
             let condition = false;
-            to leaves_the_action_to_a_later_pass { equal([Ok(()), Err("permission denied".to_owned())]) }
+            to leaves_the_action_to_a_later_pass { equal([Ok(()), denied()]) }
         }
     }
 

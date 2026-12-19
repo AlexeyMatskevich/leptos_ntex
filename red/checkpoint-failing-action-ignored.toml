@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/checkpoint.rs"
-find = "Some(Action::Blocking(BlockingAction::Fail(kind))) => Err(kind.into()),"
+find = "Some(Action::Blocking(BlockingAction::Fail(kind))) => Err(failure(kind)),"
 replace = "Some(Action::Blocking(BlockingAction::Fail(kind))) => Ok({\n            let _ = kind;\n        }),"

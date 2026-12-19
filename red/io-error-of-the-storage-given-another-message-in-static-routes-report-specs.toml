@@ -1,0 +1,21 @@
+about = "an io error of the storage keeps its kind and takes another message"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_failed_generation::when_nobody_waits::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_a_failed_generation::when_one_caller_waits::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_a_failed_generation::when_two_callers_wait::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_a_generation_whose_staging_name_another_entry_takes::when_it_is_the_name_of_the_metadata::to_reports_the_entry",
+    "static_routes::report_specs::expect_a_generation_whose_staging_name_another_entry_takes::when_it_is_the_name_of_the_page::to_reports_the_entry",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::to_is_listed_and_reported_without_a_render",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_a_policy_binds_the_generator::to_is_listed_and_reported_without_a_render",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_a_regular_file_is_at_the_name_of_the_directory_of_the_page::to_renders_the_page_and_lists_its_failed_publication",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_its_view_sets_the_status_404::to_is_listed_and_reported_without_a_render",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_the_site_root_has_no_directory_of_the_page::to_is_listed_and_reported_without_a_render",
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_the_site_root_is_not_made_yet::to_is_listed_and_reported_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(io::Error::new(error.kind(), \"a storage operation failed\")))\n"

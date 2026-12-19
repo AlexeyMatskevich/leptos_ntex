@@ -1,0 +1,11 @@
+about = "an io error of the storage that the OS refused for permission takes the code of another error of the same kind"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::staged_files_left::expect_a_publication_that_a_step_after_its_staging_ends::when_the_directory_of_the_page_refuses_changes_from_that_step_on::when_the_step_takes_its_action::to_fails_with_the_refusal_of_its_operation_and_reports_each_staged_file_that_it_cannot_remove",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(match error.raw_os_error() {\n            Some(13) => io::Error::from_raw_os_error(1),\n            _ => error,\n        }))\n"

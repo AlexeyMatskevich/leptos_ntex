@@ -1,6 +1,6 @@
 use super::*;
 use crate::register_leptos_routes;
-use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
+use crate::static_routes::outcome_fixture::{Generated, IoValue, PolicyErrorValue};
 use leptos::config::LeptosOptions;
 use leptos_meta::provide_meta_context;
 use leptos_router::{
@@ -1847,7 +1847,7 @@ fn name_too_long(completed: usize, path: &str) -> Generated {
         completed,
         vec![(
             path.to_owned(),
-            PolicyErrorValue::Io(std::io::ErrorKind::InvalidFilename),
+            PolicyErrorValue::Io(IoValue::os(rustix::io::Errno::NAMETOOLONG)),
         )],
     )
 }

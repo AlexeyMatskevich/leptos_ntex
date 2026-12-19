@@ -1,0 +1,12 @@
+about = "an io error of the storage keeps its kind and takes another message"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_generated_long_route::to_fails_without_rendering_and_publishes_the_others",
+    "tests::static_routes::expect_the_generated_long_route::when_the_route_is_one_byte_longer::to_fails_without_rendering_and_publishes_the_others",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        Self::Io(Arc::new(error))\n"
+replace = "        Self::Io(Arc::new(io::Error::new(error.kind(), \"a storage operation failed\")))\n"

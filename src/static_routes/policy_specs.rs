@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(all(test, unix))]
-use crate::static_routes::outcome_fixture::{Generated, PolicyErrorValue};
+use crate::static_routes::outcome_fixture::{Generated, IoValue, PolicyErrorValue};
 use lets_expect::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2620,12 +2620,12 @@ mod start {
         }
     }
 
-    /// The generation and the open of the policy after it fail with an
-    /// `io::Error` of `kind`.
-    fn unresolved(kind: io::ErrorKind) -> Start {
+    /// The generation and the open of the policy after it fail with the
+    /// `io::Error` of the OS of `errno`.
+    fn unresolved(errno: rustix::io::Errno) -> Start {
         Start {
-            generated: page_refused(PolicyErrorValue::Io(kind)),
-            bound: Some(Err(PolicyErrorValue::Io(kind))),
+            generated: page_refused(PolicyErrorValue::Io(IoValue::os(errno))),
+            bound: Some(Err(PolicyErrorValue::Io(IoValue::os(errno)))),
             renders: 0,
         }
     }
@@ -2665,11 +2665,11 @@ mod start {
                 }
                 when the_site_root_is_below_a_file {
                     let root = Root::BelowAFile;
-                    to fails_before_rendering { equal(unresolved(io::ErrorKind::NotADirectory)) }
+                    to fails_before_rendering { equal(unresolved(rustix::io::Errno::NOTDIR)) }
                 }
                 when the_site_root_is_below_an_unsearchable_directory {
                     let root = Root::BelowAnUnsearchableDirectory;
-                    to fails_before_rendering { equal(unresolved(io::ErrorKind::PermissionDenied)) }
+                    to fails_before_rendering { equal(unresolved(rustix::io::Errno::ACCESS)) }
                 }
             }
             when a_cache_miss_starts_it {
@@ -2700,11 +2700,11 @@ mod start {
                 }
                 when the_site_root_is_below_a_file {
                     let root = Root::BelowAFile;
-                    to fails_before_rendering { equal(unresolved(io::ErrorKind::NotADirectory)) }
+                    to fails_before_rendering { equal(unresolved(rustix::io::Errno::NOTDIR)) }
                 }
                 when the_site_root_is_below_an_unsearchable_directory {
                     let root = Root::BelowAnUnsearchableDirectory;
-                    to fails_before_rendering { equal(unresolved(io::ErrorKind::PermissionDenied)) }
+                    to fails_before_rendering { equal(unresolved(rustix::io::Errno::ACCESS)) }
                 }
             }
         }
@@ -4096,7 +4096,7 @@ mod installation {
         }
 
         expect(crate::tests::support::runtime::run(opened_below_a_file)) as an_open_of_a_policy_below_a_regular_file {
-            to fails_with_the_error_of_the_path { equal(Err(PolicyErrorValue::Io(io::ErrorKind::NotADirectory))) }
+            to fails_with_the_error_of_the_path { equal(Err(PolicyErrorValue::Io(IoValue::os(rustix::io::Errno::NOTDIR)))) }
         }
 
         expect(crate::tests::support::runtime::run(move || started_into(before, pages))) as try_generate_into_a_site_root {
