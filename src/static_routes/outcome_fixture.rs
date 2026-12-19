@@ -26,7 +26,6 @@ impl IoValue {
     }
 
     /// The value of an error of the OS of `errno`.
-    #[cfg(unix)]
     pub(crate) fn os(errno: rustix::io::Errno) -> Self {
         Self::Os(errno.raw_os_error())
     }
