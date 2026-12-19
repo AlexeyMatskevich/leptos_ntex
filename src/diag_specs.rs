@@ -219,7 +219,7 @@ fn keep(payload: Box<dyn std::any::Any + Send>) {
 /// `thrown` in the first call of `failing`.
 fn journal(failing: Failing, events: Events, thrown: Thrown) -> Vec<String> {
     let journal = Journal::default();
-    let _default = tracing::subscriber::set_default(Recording {
+    let _default = crate::tests::tracing_default::subscribed(Recording {
         journal: journal.clone(),
         failing,
         thrown,

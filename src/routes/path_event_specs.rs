@@ -42,7 +42,10 @@ impl tracing::Subscriber for Recording {
 /// included.
 fn recorded(work: impl FnOnce()) -> Vec<String> {
     let events = Arc::new(Mutex::new(Vec::new()));
-    tracing::subscriber::with_default(Recording(events.clone()), work);
+    {
+        let _default = crate::tests::tracing_default::subscribed(Recording(events.clone()));
+        work();
+    }
     std::mem::take(&mut *events.lock().unwrap())
 }
 

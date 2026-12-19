@@ -281,6 +281,10 @@ where
     let make = {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         move || {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the dispatcher of the calling thread is already registered, so this registers none"
+            )]
             let installed = tracing::dispatcher::set_default(&dispatch);
             let future = make();
             async move {
@@ -384,6 +388,7 @@ use tracing_sink::{Subscriber, raw, under};
 
 #[cfg(all(test, feature = "tracing"))]
 mod tracing_sink {
+    use crate::tests::tracing_default::subscribed;
     use std::sync::{Arc, Mutex};
 
     /// The subscriber of the thread of a leaf.
@@ -490,14 +495,77 @@ mod tracing_sink {
             events: events.clone(),
             kind: subscriber,
         };
-        let reached = tracing::subscriber::with_default(installed, reach);
+        let reached = {
+            let _installed = subscribed(installed);
+            reach()
+        };
         let events = std::mem::take(&mut *events.lock().unwrap());
         (events, reached)
     }
 }
 
+/// When a thread without a subscriber reaches a callsite that the thread of
+/// a leaf reaches after it.
+#[cfg(all(test, feature = "tracing"))]
+#[derive(Clone, Copy)]
+enum ReachedFirst {
+    BeforeTheRecording,
+    DuringTheRecording,
+}
+
+/// Emits a warning naming `by` at the callsite of `first`, which no other
+/// code reaches.
+#[cfg(all(test, feature = "tracing"))]
+fn warn_at_the_site_of(first: ReachedFirst, by: &str) {
+    match first {
+        ReachedFirst::BeforeTheRecording => {
+            tracing::warn!("{by} at a site that another thread reaches before the recording");
+        }
+        ReachedFirst::DuringTheRecording => {
+            tracing::warn!("{by} at a site that another thread reaches during the recording");
+        }
+    }
+}
+
+/// The events that a leaf records at the callsite of `first`, which another
+/// thread without a subscriber reaches first, as `first` says.
+#[cfg(all(test, feature = "tracing"))]
+fn recorded_at_a_site_reached_first_elsewhere(first: ReachedFirst) -> Vec<String> {
+    let elsewhere = move || {
+        std::thread::spawn(move || warn_at_the_site_of(first, "another thread"))
+            .join()
+            .expect("the other thread returns");
+    };
+    if let ReachedFirst::BeforeTheRecording = first {
+        elsewhere();
+    }
+    let (events, ()) = under(Subscriber::Recording, || {
+        if let ReachedFirst::DuringTheRecording = first {
+            elsewhere();
+        }
+        warn_at_the_site_of(first, "the leaf");
+    });
+    raw(&events)
+}
+
 #[cfg(all(test, feature = "tracing"))]
 lets_expect! {
+    expect(recorded_at_a_site_reached_first_elsewhere(first)) as the_events_recorded_at_a_site_that_a_thread_without_a_subscriber_reaches_first {
+        when it_reaches_the_site_before_the_recording {
+            let first = ReachedFirst::BeforeTheRecording;
+            to are_the_one_event_of_the_thread_of_the_leaf {
+                equal(vec!["WARN leptos_ntex_unofficial::tests::diagnostic_sites the leaf at a site that another thread reaches before the recording".to_owned()])
+            }
+        }
+
+        when it_reaches_the_site_during_the_recording {
+            let first = ReachedFirst::DuringTheRecording;
+            to are_the_one_event_of_the_thread_of_the_leaf {
+                equal(vec!["WARN leptos_ntex_unofficial::tests::diagnostic_sites the leaf at a site that another thread reaches during the recording".to_owned()])
+            }
+        }
+    }
+
     expect(SITES.map(|site| raw(&under(Subscriber::Recording, || outcome_of(site)).0))) as the_events_of_each_site_under_tracing {
         to are_one_event_of_the_diagnostics_module_with_the_level_and_the_text_of_the_site {
             equal([

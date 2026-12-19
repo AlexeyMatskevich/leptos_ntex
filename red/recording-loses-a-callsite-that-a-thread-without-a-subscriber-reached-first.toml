@@ -1,0 +1,11 @@
+about = "the library tests keep no dispatcher for the process, so the cached interest of a callsite is decided by the thread that reaches it first"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_the_events_recorded_at_a_site_that_a_thread_without_a_subscriber_reaches_first::when_it_reaches_the_site_during_the_recording::to_are_the_one_event_of_the_thread_of_the_leaf",
+]
+
+[[edit]]
+file = "src/tests/tracing_default.rs"
+find = "            tracing::Dispatch::new(Absent),\n            tracing::Dispatch::new(Absent),\n"
+replace = "            tracing::Dispatch::none(),\n            tracing::Dispatch::none(),\n"

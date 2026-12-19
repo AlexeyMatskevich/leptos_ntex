@@ -361,13 +361,14 @@ mod under_tracing {
             collected: Arc::clone(&collected),
             free: Arc::clone(&free),
         };
-        tracing::subscriber::with_default(probing, || {
+        {
+            let _default = crate::tests::tracing_default::subscribed(probing);
             let registry = collected.registry();
             if let Point::RegistrationOfAnotherType = point {
                 Fixture::RegisteredFirst.register_in(registry);
                 Fixture::RegisteredSecond.register_in(registry);
             }
-        });
+        }
         std::mem::take(&mut *free.lock().unwrap())
     }
 }

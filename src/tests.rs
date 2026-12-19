@@ -774,6 +774,8 @@ mod static_routes;
 mod system_lifetime;
 mod task_ownership;
 mod task_panic_scope;
+#[cfg(all(test, feature = "tracing"))]
+pub(crate) mod tracing_default;
 mod unit_specs;
 #[cfg(all(test, target_os = "macos"))]
 mod unwind_tables;
