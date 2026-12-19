@@ -29,9 +29,12 @@ fn text(outcome: io::Result<()>) -> Result<(), Failed> {
 }
 
 /// The outcome of a pass that an armed [`BlockingAction::Fail`] of
-/// `PermissionDenied` failed: the error that [`failure`] makes of that kind.
+/// `PermissionDenied` failed.
 fn denied() -> Result<(), Failed> {
-    text(Err(failure(io::ErrorKind::PermissionDenied)))
+    Err((
+        io::ErrorKind::PermissionDenied,
+        "a failure armed at a step".to_owned(),
+    ))
 }
 
 /// What a blocking step does without a pause.

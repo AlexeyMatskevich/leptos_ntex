@@ -1,0 +1,13 @@
+about = "the error of a step that a fixture makes fail is made of its kind alone, with the text that std gives the kind"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = [
+    "checkpoint::specs::expect_a_blocking_step::when_its_action_fails::to_fails_the_first_pass_with_its_kind",
+    "checkpoint::specs::expect_a_blocking_step_passed_on_a_condition::when_the_condition_holds::to_takes_the_action_armed_there",
+    "checkpoint::specs::expect_a_blocking_step_passed_on_a_condition::when_the_condition_does_not_hold::to_leaves_the_action_to_a_later_pass",
+]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "io::Error::new(kind, \"a failure armed at a step\")"
+replace = "io::Error::from(kind)"
