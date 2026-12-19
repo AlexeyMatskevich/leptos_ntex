@@ -100,7 +100,12 @@ pub enum StaticStorageError {
     UnsupportedRoot,
     /// Bounded storage is not implemented on this platform.
     UnsupportedPlatform,
-    /// A filesystem operation failed; the original kind and message are kept.
+    /// A filesystem operation failed. The kind of the original error is kept.
+    /// Its message is kept too, except where the adapter writes its own:
+    /// when a temporary file that an earlier publication left cannot be
+    /// removed, the message names the file and ends with the original one;
+    /// when the temporary name of a page is taken by an entry that is not a
+    /// regular file, the message names the entry instead.
     Io(Arc<io::Error>),
     /// Resource accounting exceeded the range of a u64.
     Overflow,
