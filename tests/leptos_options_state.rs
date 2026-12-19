@@ -39,11 +39,33 @@ const MISSING_OPTIONS: &str = "error: leptos_ntex_unofficial: no `LeptosOptions`
      application configuration, so the routes of this adapter that read them answer 500; \
      register them with `App::with_config(WebAppConfig::new().set_value(options))`";
 
+/// The text of [`Page`].
+const PAGE_TEXT: &str = "page";
+
+/// The text of the shell of the fallback.
+const SHELL_TEXT: &str = "shell";
+
 /// What the body of an answer holds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Body {
     Empty,
-    Text,
+    /// A body that holds [`PAGE_TEXT`].
+    ThePage,
+    /// A body that holds [`SHELL_TEXT`].
+    TheShell,
+    Other(#[allow(dead_code, reason = "read through the Debug that the child prints")] String),
+}
+
+impl Body {
+    /// What the body `body` holds.
+    fn of(body: &[u8]) -> Self {
+        match String::from_utf8_lossy(body).into_owned() {
+            text if text.is_empty() => Self::Empty,
+            text if text.contains(PAGE_TEXT) => Self::ThePage,
+            text if text.contains(SHELL_TEXT) => Self::TheShell,
+            text => Self::Other(text),
+        }
+    }
 }
 
 /// An application state whose error domain is its own.
@@ -60,7 +82,7 @@ impl State for Bare {
 
 #[component]
 fn Page() -> impl IntoView {
-    view! { <p>"page"</p> }
+    view! { <p>{PAGE_TEXT}</p> }
 }
 
 /// The status and the body of each of [`REQUESTS`], sent with each of
@@ -94,7 +116,7 @@ fn answers<St: State + Clone + Send>(
         };
         let fallback = || {
             adapter::file_and_error_handler::<_, St, _>(|_: LeptosOptions| {
-                view! { <p>"shell"</p> }
+                view! { <p>{SHELL_TEXT}</p> }
             })
         };
         let on_the_app = test::init_service_st(
@@ -128,15 +150,7 @@ fn answers<St: State + Clone + Send>(
                     .to_request();
                 let response = test::call_service(app, request).await;
                 let status = response.status().as_u16();
-                let body = test::read_body(response).await;
-                answers.push((
-                    status,
-                    if body.is_empty() {
-                        Body::Empty
-                    } else {
-                        Body::Text
-                    },
-                ));
+                answers.push((status, Body::of(&test::read_body(response).await)));
             }
         }
         answers
@@ -173,12 +187,12 @@ lets_expect! {
 
         to answers_the_page_and_the_shell_of_the_fallback {
             have(observation) equal(format!("{:?}", [
-                (200, Body::Text),
-                (200, Body::Text),
-                (200, Body::Text),
-                (200, Body::Text),
-                (404, Body::Text),
-                (404, Body::Text),
+                (200, Body::ThePage),
+                (200, Body::ThePage),
+                (200, Body::ThePage),
+                (200, Body::ThePage),
+                (404, Body::TheShell),
+                (404, Body::TheShell),
             ]))
         }
 
@@ -190,7 +204,7 @@ lets_expect! {
             let case = "missing";
 
             to answers_each_request_with_an_empty_500 {
-                have(observation) equal(format!("{:?}", [(500, Body::Empty); 6]))
+                have(observation) equal(format!("{:?}", vec![(500, Body::Empty); 6]))
             }
 
             to reports_the_missing_options_once {
@@ -207,7 +221,7 @@ lets_expect! {
                 let case = "missing, requested with other methods";
 
                 to answers_each_request_with_an_empty_500 {
-                    have(observation) equal(format!("{:?}", [(500, Body::Empty); 18]))
+                    have(observation) equal(format!("{:?}", vec![(500, Body::Empty); 18]))
                 }
             }
 
@@ -215,7 +229,7 @@ lets_expect! {
                 let case = "missing with a state of its own";
 
                 to answers_each_request_with_an_empty_500 {
-                    have(observation) equal(format!("{:?}", [(500, Body::Empty); 6]))
+                    have(observation) equal(format!("{:?}", vec![(500, Body::Empty); 6]))
                 }
 
                 to reports_the_missing_options_once {

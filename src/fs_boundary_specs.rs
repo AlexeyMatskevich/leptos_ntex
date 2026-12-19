@@ -1971,8 +1971,8 @@ enum Holds {
     TheNew,
 }
 
-/// Which file the body of the second answer is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the body of an answer is.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Body {
     /// The file of the directory that was at the path at the first answer.
     Before,
@@ -1980,8 +1980,33 @@ enum Body {
     After,
     /// A body that holds the shell of the file fallback.
     Shell,
-    /// None of them: a rendered page, or no body.
-    Other,
+    /// A body that holds the render of a page of [`Pages`] for the path that
+    /// it carries.
+    Rendered(String),
+    /// No body.
+    Empty,
+    /// Any other body.
+    Other(String),
+}
+
+impl Body {
+    /// What the body `body` is.
+    fn of(body: &[u8]) -> Body {
+        let text = String::from_utf8_lossy(body);
+        match body {
+            b"BEFORE" => Body::Before,
+            b"AFTER" => Body::After,
+            b"" => Body::Empty,
+            _ if text.contains("Shell") => Body::Shell,
+            _ => match text
+                .split_once("Rendered for [")
+                .and_then(|(_, rest)| rest.split_once(']'))
+            {
+                Some((path, _)) => Body::Rendered(path.to_owned()),
+                None => Body::Other(text.into_owned()),
+            },
+        }
+    }
 }
 
 /// Writes the files of the readers into the directory `site`, which it
@@ -2039,6 +2064,14 @@ fn plant(site: &Path, configured: &Path, pins: bool, content: Option<&str>, stor
     }
 }
 
+/// The render of a page of [`Pages`]: it names the path of the render.
+fn rendered() -> impl IntoView {
+    let path = leptos_router::hooks::use_location()
+        .pathname
+        .get_untracked();
+    view! { <p>{format!("Rendered for [{path}]")}</p> }
+}
+
 /// The static routes of [`Reader::StaticHit`].
 #[component]
 fn Pages() -> impl IntoView {
@@ -2048,12 +2081,12 @@ fn Pages() -> impl IntoView {
                 <Route
                     path=path!("/pin")
                     ssr=SsrMode::Static(StaticRoute::new())
-                    view=|| view! { <p>"Rendered"</p> }
+                    view=rendered
                 />
                 <Route
                     path=path!("/about")
                     ssr=SsrMode::Static(StaticRoute::new())
-                    view=|| view! { <p>"Rendered"</p> }
+                    view=rendered
                 />
             </Routes>
         </Router>
@@ -2150,12 +2183,7 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (Answe
     let request = second.second().to_request();
     let response = test::call_service(&app, request).await;
     let answered = Answered::of_fields(response.status().as_u16(), response.headers());
-    let body = match &test::read_body(response).await[..] {
-        b"BEFORE" => Body::Before,
-        b"AFTER" => Body::After,
-        body if String::from_utf8_lossy(body).contains("Shell") => Body::Shell,
-        _ => Body::Other,
-    };
+    let body = Body::of(&test::read_body(response).await);
     drop(policy);
     (answered, body)
 }
@@ -2185,10 +2213,7 @@ async fn package_through_a_link() -> (u16, Body) {
     let request = test::TestRequest::with_uri("/pkg/app.js").to_request();
     let response = test::call_service(&app, request).await;
     let status = response.status().as_u16();
-    let body = match &test::read_body(response).await[..] {
-        b"BEFORE" => Body::Before,
-        _ => Body::Other,
-    };
+    let body = Body::of(&test::read_body(response).await);
     (status, body)
 }
 
@@ -2265,10 +2290,7 @@ async fn fallback_through_a_missing_directory() -> ThroughAMissingDirectory {
     let request = test::TestRequest::with_uri("/hello.txt").to_request();
     let response = test::call_service(&app, request).await;
     let status = response.status().as_u16();
-    let body = match &test::read_body(response).await[..] {
-        b"BEFORE" => Body::Before,
-        _ => Body::Other,
-    };
+    let body = Body::of(&test::read_body(response).await);
     ThroughAMissingDirectory {
         status,
         body,
@@ -2279,7 +2301,7 @@ async fn fallback_through_a_missing_directory() -> ThroughAMissingDirectory {
 /// The status of the answer of `file_and_error_handler` to `/absolute.txt`
 /// and to `/relative.txt`, each with its body, [`Body::Before`] for the
 /// content of `x.txt`, in a site root `site` that holds the regular files `file.txt`
-/// and `x.txt` ("X"), where `absolute.txt` is a symlink to the path of the
+/// and `x.txt` ("BEFORE"), where `absolute.txt` is a symlink to the path of the
 /// site root followed by `/file.txt/../x.txt`, and `relative.txt` a
 /// symlink to `file.txt/../x.txt`.
 async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, Body); 2] {
@@ -2287,7 +2309,7 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, Body); 2] {
     let site = parent.join("site");
     fs::create_dir_all(&site).expect("the site root");
     fs::write(site.join("file.txt"), "FILE").expect("a file of the site");
-    fs::write(site.join("x.txt"), "X").expect("a file of the site");
+    fs::write(site.join("x.txt"), "BEFORE").expect("a file of the site");
     let mut absolute = site.clone().into_os_string();
     absolute.push("/file.txt/../x.txt");
     std::os::unix::fs::symlink(absolute, site.join("absolute.txt")).expect("a symlink of the site");
@@ -2308,16 +2330,12 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, Body); 2] {
             ),
     )
     .await;
-    let mut answers = [(0, Body::Other), (0, Body::Other)];
+    let mut answers = [(0, Body::Empty), (0, Body::Empty)];
     for (answer, uri) in answers.iter_mut().zip(["/absolute.txt", "/relative.txt"]) {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
         let status = response.status().as_u16();
-        let body = match &test::read_body(response).await[..] {
-            b"X" => Body::Before,
-            body if String::from_utf8_lossy(body).contains("Shell") => Body::Shell,
-            _ => Body::Other,
-        };
+        let body = Body::of(&test::read_body(response).await);
         *answer = (status, body);
     }
     answers
@@ -2389,7 +2407,7 @@ lets_expect! {
             }
             when the_directory_without_the_file_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Empty)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -2397,7 +2415,7 @@ lets_expect! {
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Empty)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
@@ -2427,7 +2445,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Rendered("/about".to_owned()))) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -2435,7 +2453,7 @@ lets_expect! {
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Empty)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
@@ -2454,7 +2472,7 @@ lets_expect! {
             when the_file_fallback_answered_first_and_the_directory_without_the_page_is_replaced_by_one_with_it {
                 let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Rendered("/about".to_owned()))) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
@@ -2553,12 +2571,12 @@ lets_expect! {
 
         when the_file_fallback_reads_through_an_absolute_symlink_to_itself {
             let reader = Reader::FallbackAbsoluteSymlinkToItself;
-            to answers_500 { equal((Answered::refusal(500), Body::Other)) }
+            to answers_500 { equal((Answered::refusal(500), Body::Empty)) }
         }
 
         when a_static_route_reads_its_page_through_an_absolute_symlink_to_itself {
             let reader = Reader::StaticAbsoluteSymlinkToItself;
-            to answers_500 { equal((Answered::refusal(500), Body::Other)) }
+            to answers_500 { equal((Answered::refusal(500), Body::Empty)) }
         }
 
         when the_package_service_reads_a_precompressed_sibling {
@@ -2574,7 +2592,7 @@ lets_expect! {
             }
             when the_directory_without_the_sibling_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Empty)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -2582,7 +2600,7 @@ lets_expect! {
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_404 { equal((Answered::refusal(404), Body::Other)) }
+                to answers_404 { equal((Answered::refusal(404), Body::Empty)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
@@ -2607,7 +2625,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Rendered("/about".to_owned()))) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -2615,7 +2633,7 @@ lets_expect! {
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Empty)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;
@@ -2640,7 +2658,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to serves_its_render { equal((Answered::without_fields(200), Body::Other)) }
+                to serves_its_render { equal((Answered::without_fields(200), Body::Rendered("/about".to_owned()))) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -2648,7 +2666,7 @@ lets_expect! {
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
-                to answers_500 { equal((Answered::refusal(500), Body::Other)) }
+                to answers_500 { equal((Answered::refusal(500), Body::Empty)) }
             }
             when the_directory_is_made_after_the_first_answer {
                 let between = Between::Created;

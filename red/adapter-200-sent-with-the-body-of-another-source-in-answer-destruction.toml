@@ -1,0 +1,16 @@
+about = "the adapter sends each answer of 200 with a body that no source of the stand holds"
+spec = "src/tests/answer_destruction.rs"
+target = "lib"
+fails = [
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_the_service_of_get_server_fn_service::when_it_is_destroyed_after_its_output::when_the_destructor_sets_another_owner::to_answers_with_its_output_and_leaves_the_owner_of_the_caller_current",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::from("another source")) } else { body };
+"""

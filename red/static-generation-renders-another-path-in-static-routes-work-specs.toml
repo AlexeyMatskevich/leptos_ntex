@@ -1,0 +1,11 @@
+about = "a static generation renders a fixed path in place of the path of its artifact"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::to_publishes_successive_misses_with_reusable_capacity",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "let route = artifact.route().clone();"
+replace = "let route = RoutePath::canonical(\"/pages/one\").unwrap();"

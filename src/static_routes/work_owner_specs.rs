@@ -31,6 +31,43 @@ use std::{
 
 const PAGE: &str = "/pages/held";
 
+/// The text of the render of the page for [`PAGE`]: it names the path of
+/// the render.
+const PAGE_TEXT: &str = "Rendered for [/pages/held]";
+
+/// The body of an answer for the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Body {
+    Empty,
+    /// A body that holds [`PAGE_TEXT`].
+    ThePage,
+    Other(String),
+}
+
+impl Body {
+    /// The body whose bytes are `body`.
+    fn of(body: &[u8]) -> Self {
+        match String::from_utf8_lossy(body).into_owned() {
+            text if text.is_empty() => Self::Empty,
+            text if text.contains(PAGE_TEXT) => Self::ThePage,
+            text => Self::Other(text),
+        }
+    }
+}
+
+/// The status and the body of an answer for the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Answer {
+    status: StatusCode,
+    body: Body,
+}
+
+/// The page, served.
+const SERVED: Answer = Answer {
+    status: StatusCode::OK,
+    body: Body::ThePage,
+};
+
 /// What happens to the worker that started the generation of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
@@ -139,15 +176,15 @@ struct Aftermath {
     /// The status of the cache miss on another worker that joined the
     /// render; `None` when it did not come within the step deadline.
     joiner: Option<StatusCode>,
-    /// The status of the next cache miss of the page on that worker, made
+    /// The answer of the next cache miss of the page on that worker, made
     /// once the joiner was answered.
-    next_miss: Option<StatusCode>,
-    /// The status of a request for the page on another worker, made once the
+    next_miss: Option<Answer>,
+    /// The answer of a request for the page on another worker, made once the
     /// fate of the worker played out, when the standing is not
     /// [`Standing::RenderingForACaller`] and the holders are [`Holders::Kept`];
     /// `None` when that request was not made, or its answer did not come within
     /// the step deadline.
-    next_request: Option<StatusCode>,
+    next_request: Option<Answer>,
     /// Calls of the regeneration stream factory of the page once that request
     /// was answered; `0` when it was not made.
     subscriptions_after_the_next_request: usize,
@@ -344,6 +381,7 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                     let held_value = gate.held_value.lock().unwrap().take();
                     let resumed = gate.clone();
                     let request = use_context::<crate::Request>();
+                    let path = leptos_router::hooks::use_location().pathname.get_untracked();
                     Suspend::new(async move {
                         let _gone = gone;
                         let _held_value = held_value;
@@ -360,7 +398,7 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                             // that panics does.
                             std::panic::resume_unwind(Box::new(RENDER_PANIC));
                         }
-                        "page"
+                        format!("Rendered for [{path}]")
                     })
                 }/>
         </Routes></Router>
@@ -594,18 +632,18 @@ async fn app(
     )
 }
 
-/// A request for the page, a cache miss while it is not published, served by
-/// `app` in a task of this worker.
+/// The answer to a request for the page, a cache miss while it is not
+/// published, served by `app` in a task of this worker.
 fn miss(
     app: &Rc<ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>>,
-) -> ntex::rt::JoinHandle<StatusCode> {
+) -> ntex::rt::JoinHandle<Answer> {
     let app = app.clone();
     ntex::rt::spawn(async move {
         let response =
             test::call_service(&*app, test::TestRequest::with_uri(PAGE).to_request()).await;
         let status = response.status();
-        let _ = test::read_body(response).await;
-        status
+        let body = Body::of(&test::read_body(response).await);
+        Answer { status, body }
     })
 }
 
@@ -769,7 +807,7 @@ async fn owner(
             let first = within(FIRST_MISS_ANSWERED, first.take().unwrap())
                 .await
                 .unwrap();
-            assert_eq!(first, StatusCode::OK, "the page is published");
+            assert_eq!(first.status, StatusCode::OK, "the page is published");
             None
         }
         Standing::SubscribedAtStartup => {
@@ -787,7 +825,7 @@ async fn owner(
             let first = within(FIRST_MISS_ANSWERED, first.take().unwrap())
                 .await
                 .unwrap();
-            assert_eq!(first, StatusCode::OK, "the page is published");
+            assert_eq!(first.status, StatusCode::OK, "the page is published");
             *site.held_slot.lock().unwrap() = Some(site.policy.render().unwrap());
             site.streams.fire();
             site.until(
@@ -902,7 +940,7 @@ async fn joiner(
     go: oneshot::Receiver<()>,
     admitted: oneshot::Sender<()>,
     observed: oneshot::Receiver<()>,
-) -> (Option<StatusCode>, Option<StatusCode>) {
+) -> (Option<StatusCode>, Option<Answer>) {
     let app = app(site.clone()).await;
     within("the owner says that the render runs", go)
         .await
@@ -913,7 +951,9 @@ async fn joiner(
     })
     .await;
     let _ = admitted.send(());
-    let answer = within_deadline(joined).await.map(Result::unwrap);
+    let answer = within_deadline(joined)
+        .await
+        .map(|answer| answer.unwrap().status);
     within("the aftermath of the owner is observed", observed)
         .await
         .unwrap();
@@ -1784,7 +1824,7 @@ lets_expect! {
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
             }
             when subscribed_at_startup {
@@ -1793,7 +1833,7 @@ lets_expect! {
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
             }
             when rendering_for_a_caller {
@@ -1801,7 +1841,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_awaited_generations_ended { have(reports) equal(vec![AWAITED_GENERATION_ENDED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
             }
             when awaiting_a_slot_for_a_refresh {
@@ -1819,7 +1859,7 @@ lets_expect! {
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
             }
             when subscribed_at_startup {
@@ -1828,7 +1868,7 @@ lets_expect! {
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
             }
             when rendering_for_a_caller {
@@ -1836,7 +1876,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
@@ -1854,7 +1894,7 @@ lets_expect! {
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
                 when nothing_else_holds_its_static_runtime {
                     let holders = Holders::Released;
@@ -1869,7 +1909,7 @@ lets_expect! {
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
-                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(SERVED)) }
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
                 when nothing_else_holds_its_static_runtime {
                     let holders = Holders::Released;
@@ -1888,7 +1928,7 @@ lets_expect! {
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;

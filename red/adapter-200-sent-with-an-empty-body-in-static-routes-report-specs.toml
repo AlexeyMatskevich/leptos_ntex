@@ -1,0 +1,18 @@
+about = "the adapter sends each answer of 200 with an empty body"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_request_for_a_static_page::to_serves_the_page_it_published",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_page_is_stored::to_serves_the_stored_page",
+    "static_routes::report_specs::expect_a_route_that_declares_regeneration::when_its_parameters_are_unavailable::to_serves_the_page",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::Empty) } else { body };
+"""

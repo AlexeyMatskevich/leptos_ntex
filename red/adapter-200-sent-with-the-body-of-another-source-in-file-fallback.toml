@@ -1,0 +1,49 @@
+about = "the adapter sends each answer of 200 with a body that no source of the stand holds"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_an_empty_file_with_a_suffix_range::to_serves_the_empty_representation",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::to_is_sent_with_the_representation",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_method_is_head::to_is_sent_with_the_head_of_the_representation",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_method_is_head::when_the_service_is_the_package_scope::to_is_sent_with_its_head_of_the_representation",
+    "tests::file_fallback::expect_the_fallback_response::when_a_letter_of_the_file_name_is_percent_encoded::when_the_method_is_head::to_answers_with_the_head_of_the_file",
+    "tests::file_fallback::expect_the_fallback_response::when_a_single_dot_segment_comes_before_the_file::when_the_method_is_head::to_answers_with_the_head_of_the_file",
+    "tests::file_fallback::expect_the_fields_that_the_context_sets_for_a_found_file::to_are_sent_with_the_file",
+    "tests::file_fallback::expect_the_fields_that_the_context_sets_for_a_found_file::when_a_range_is_served::when_the_if_range_of_the_request_is_another_date::to_are_sent_with_the_file",
+    "tests::file_fallback::expect_the_fields_that_the_context_sets_for_a_found_file::when_the_context_names_another_field_in_vary::to_are_sent_with_the_file_before_accept_encoding",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_method_is_head::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_an_html_file_without_a_record_next_to_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_directory::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_a_fifo::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_hard_link_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_file_of_the_page_is_in_another_directory::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_request_accepts_br_and_the_br_sibling_is_a_symlink_to_that_file::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_symlink_goes_through_a_symlink_to_the_directory_of_the_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_method_is_head::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_an_html_file_without_a_record_next_to_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_directory::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_file_of_the_page_is_in_another_directory::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_symlink_goes_through_a_symlink_to_the_directory_of_the_page::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::from("another source")) } else { body };
+"""

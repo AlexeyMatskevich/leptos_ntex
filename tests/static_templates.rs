@@ -32,6 +32,8 @@ struct Marker(u8);
 #[derive(Default)]
 struct Signals {
     subscriptions: AtomicUsize,
+    /// The number of renders of the template `updated` so far.
+    renders: AtomicUsize,
     senders: Mutex<Vec<mpsc::Sender<()>>>,
     settled: Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -52,16 +54,29 @@ impl Signals {
         })
     }
 }
+/// The page of the template `source`; a render of the template `updated`
+/// also prints its number, counted from one.
 fn shell(source: &'static str, signals: Arc<Signals>) -> impl IntoView {
+    let counted = signals.clone();
+    let render = move || match source {
+        "updated" => format!(
+            ";render:{}",
+            counted.renders.fetch_add(1, Ordering::SeqCst) + 1
+        ),
+        _ => String::new(),
+    };
     view! { <Router><Routes fallback=|| "missing">
         <Route path=path!("/template") ssr=SsrMode::Static(StaticRoute::new().regenerate(move |_| signals.subscribe()))
-            view=move || format!("marker:{:?};method:{:?};source:{source};path:{}", use_context::<Marker>().map(|m| m.0), use_context::<leptos_router::Method>(), expect_context::<Request>().with(|request| request.path().to_owned()).unwrap())/>
+            view=move || format!("marker:{:?};method:{:?};source:{source};path:{}{}", use_context::<Marker>().map(|m| m.0), use_context::<leptos_router::Method>(), expect_context::<Request>().with(|request| request.path().to_owned()).unwrap(), render())/>
     </Routes></Router> }
 }
 #[derive(Debug)]
 struct Observation {
     requested: String,
     regenerated: String,
+    /// The body of the answer to a request made once the page was
+    /// regenerated.
+    served_after_regeneration: String,
     subscriptions: usize,
 }
 async fn observe(startup: bool) -> Observation {
@@ -125,35 +140,47 @@ async fn observe(startup: bool) -> Observation {
         .await
         .expect("subscription polls again after publishing its trigger");
     let regenerated = std::fs::read_to_string(root.join("template.html")).unwrap();
+    let subscriptions = signals.subscriptions.load(Ordering::SeqCst);
+    let response =
+        test::call_service(&app, test::TestRequest::with_uri("/template").to_request()).await;
+    let served_after_regeneration =
+        String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     Observation {
         requested,
         regenerated,
-        subscriptions: signals.subscriptions.load(Ordering::SeqCst),
+        served_after_regeneration,
+        subscriptions,
     }
 }
 fn run(startup: bool) -> Observation {
     support::runtime::run(move || observe(startup))
 }
-fn uses_updated_template(body: &String) -> AssertionResult {
-    let expected = "marker:Some(20);method:Some(Get);source:updated;path:/template";
-    if body.contains(expected) {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected rendered template {expected:?}, got {body:?}"
-        )]))
+/// Whether a body holds the render number `render` of the template
+/// `updated`.
+fn uses_updated_template(render: usize) -> impl Fn(&String) -> AssertionResult {
+    move |body| {
+        let expected = format!(
+            "marker:Some(20);method:Some(Get);source:updated;path:/template;render:{render}"
+        );
+        if body.contains(&expected) {
+            Ok(())
+        } else {
+            Err(AssertionError::new(vec![format!(
+                "expected rendered template {expected:?}, got {body:?}"
+            )]))
+        }
     }
 }
 lets_expect! {
     expect(run(startup)) as static_render_template {
         let startup=true;
-        to uses_the_new_template_for_a_cache_miss { have(requested) uses_updated_template }
-        to uses_the_new_template_for_regeneration { have(regenerated) uses_updated_template }
+        to uses_the_new_template_for_a_cache_miss { have(requested) uses_updated_template(1) }
+        to uses_the_new_template_for_regeneration { have(regenerated) uses_updated_template(2), have(served_after_regeneration) uses_updated_template(2) }
         to keeps_one_subscription { have(subscriptions) equal(1usize) }
         when first_generation_is_on_demand {
             let startup=false;
-            to uses_the_new_template_for_a_cache_miss { have(requested) uses_updated_template }
-            to uses_the_new_template_for_regeneration { have(regenerated) uses_updated_template }
+            to uses_the_new_template_for_a_cache_miss { have(requested) uses_updated_template(1) }
+            to uses_the_new_template_for_regeneration { have(regenerated) uses_updated_template(2), have(served_after_regeneration) uses_updated_template(2) }
             to keeps_one_subscription { have(subscriptions) equal(1usize) }
         }
     }

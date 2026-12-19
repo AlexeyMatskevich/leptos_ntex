@@ -1,0 +1,19 @@
+about = "the publication of a static page stores the path of its route in place of the HTML of its render"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_serves_the_page_to_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_subscribed_at_startup::to_serves_the_page_to_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_serves_the_page_to_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_subscribed_at_startup::to_serves_the_page_to_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_serves_the_page_to_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_subscribed_at_startup::to_serves_the_page_to_the_next_request",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "publication::publish(frame.publisher(), &artifact, &file_path, &html, &snapshot)"
+replace = "publication::publish(frame.publisher(), &artifact, &file_path, artifact.route().as_str(), &snapshot)"

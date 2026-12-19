@@ -1,0 +1,14 @@
+about = "a static generation renders a fixed path in place of the path of its artifact"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_file_fallback_answered_first_and_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "let route = artifact.route().clone();"
+replace = "let route = RoutePath::canonical(\"/pin\").unwrap();"

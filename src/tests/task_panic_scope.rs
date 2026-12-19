@@ -824,14 +824,42 @@ struct Served {
     /// request and the read of the body of its answer did not end within
     /// the wait.
     answered: Ended,
+    /// The body of the answer; [`PageBody::Empty`] when it did not end
+    /// within the wait.
+    body: PageBody,
     /// The request began a render of the page.
     rendered: bool,
 }
 
+/// The text of the render of `/regen/1` in [`regenerating_app`]: it names
+/// the path of the render.
+const REGEN_TEXT: &str = "Rendered for [/regen/1]";
+
+/// The body of an answer for the page of the regeneration rows.
+#[derive(Debug, PartialEq, Eq)]
+enum PageBody {
+    Empty,
+    /// A body that holds [`REGEN_TEXT`].
+    ThePage,
+    Other(String),
+}
+
+impl PageBody {
+    /// The body whose bytes are `body`.
+    fn of(body: &[u8]) -> Self {
+        match String::from_utf8_lossy(body).into_owned() {
+            text if text.is_empty() => Self::Empty,
+            text if text.contains(REGEN_TEXT) => Self::ThePage,
+            text => Self::Other(text),
+        }
+    }
+}
+
 /// The answer that serves the page on disk: the status of the page, which
-/// sets none, and no render.
+/// sets none, its body, and no render.
 const FROM_DISK: Served = Served {
     answered: Ended::Answered(200),
+    body: PageBody::ThePage,
     rendered: false,
 };
 
@@ -1069,7 +1097,8 @@ fn regenerating_app(probe: std::sync::Arc<Probe>) -> impl IntoView {
                         ssr=SsrMode::Static(child)
                         view=move || {
                             probe.render();
-                            "regen"
+                            let path = leptos_router::hooks::use_location().pathname.get_untracked();
+                            format!("Rendered for [{path}]")
                         }
                     />
                 </ParentRoute>
@@ -1284,17 +1313,19 @@ fn regenerated_after(
         let renders_before = probe
             .renders_so_far
             .load(std::sync::atomic::Ordering::SeqCst);
+        let mut body = PageBody::Empty;
         let answered = ended_within(async {
             let response =
                 test::call_service(&app, test::TestRequest::with_uri("/regen/1").to_request())
                     .await;
             let status = response.status().as_u16();
-            let _ = test::read_body(response).await;
+            body = PageBody::of(&test::read_body(response).await);
             Ended::Answered(status)
         })
         .await;
         let served_after_the_panic = Served {
             answered,
+            body,
             rendered: probe
                 .renders_so_far
                 .load(std::sync::atomic::Ordering::SeqCst)

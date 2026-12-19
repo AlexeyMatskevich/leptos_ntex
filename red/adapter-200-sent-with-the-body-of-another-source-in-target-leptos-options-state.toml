@@ -1,0 +1,16 @@
+about = "the adapter sends each answer of 200 with a body that no source of the stand holds"
+spec = "tests/leptos_options_state.rs"
+target = "leptos_options_state"
+fails = [
+    "expect_an_application_with_static_pages_and_the_file_fallback::to_answers_the_page_and_the_shell_of_the_fallback",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::from("another source")) } else { body };
+"""

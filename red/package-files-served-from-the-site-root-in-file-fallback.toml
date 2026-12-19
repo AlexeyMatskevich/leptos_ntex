@@ -1,0 +1,21 @@
+about = "the package service serves the files of the site root in place of the files of the package directory"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_method_is_head::when_the_service_is_the_package_scope::to_is_sent_with_its_head_of_the_representation",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_method_is_head::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_an_html_file_without_a_record_next_to_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_directory::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_file_of_the_page_is_in_another_directory::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_symlink_goes_through_a_symlink_to_the_directory_of_the_page::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "let dir = PathBuf::from(&*options.site_root).join(pkg_segment);"
+replace = "let dir = PathBuf::from(&*options.site_root);"

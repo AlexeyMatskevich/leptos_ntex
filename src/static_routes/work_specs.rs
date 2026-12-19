@@ -107,7 +107,15 @@ fn shell(
     view! {
         <Router><Routes fallback=|| "missing">
             <LeptosRoute path=path!("/pages/*tail") ssr=SsrMode::Static(route)
-                view=move || { renders.fetch_add(1, Ordering::SeqCst); if large { "x".repeat(8192) } else { "managed static page".to_owned() } }/>
+                view=move || {
+                    renders.fetch_add(1, Ordering::SeqCst);
+                    if large {
+                        "x".repeat(8192)
+                    } else {
+                        let path = leptos_router::hooks::use_location().pathname.get_untracked();
+                        format!("Rendered for [{path}]")
+                    }
+                }/>
         </Routes></Router>
     }
 }
@@ -135,11 +143,48 @@ enum RequestCase {
     /// moved into the root.
     ManagedInside,
 }
+/// The texts of the files of `/pages/one` and `/pages/two` that
+/// [`RequestCase::Cached`] stores.
+const CACHED: [&str; 2] = ["cached one", "cached two"];
+
+/// The body of an answer of [`requests`].
+#[derive(Debug, PartialEq, Eq)]
+enum Content {
+    Empty,
+    /// A body that holds the page of [`shell`], which is not large, rendered
+    /// for the path that it carries.
+    TheRenderedPage(String),
+    /// The text of [`CACHED`] that the body is.
+    TheCachedPage(&'static str),
+    Other(String),
+}
+
+impl Content {
+    /// The content of the body `body`.
+    fn of(body: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(body);
+        if text.is_empty() {
+            Self::Empty
+        } else if let Some(cached) = CACHED.into_iter().find(|cached| *cached == text) {
+            Self::TheCachedPage(cached)
+        } else if let Some((path, _)) = text
+            .split_once("Rendered for [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+        {
+            Self::TheRenderedPage(path.to_owned())
+        } else {
+            Self::Other(text.into_owned())
+        }
+    }
+}
+
 /// What two cache misses of a managed static route show.
 #[derive(Debug, PartialEq)]
 struct Misses {
     /// The status of the answer to each miss.
     statuses: Vec<StatusCode>,
+    /// The body of the answer to each miss.
+    bodies: Vec<Content>,
     /// How often the app rendered for the misses.
     renders: usize,
     /// Whether the asset that the site root held before is unchanged.
@@ -156,8 +201,8 @@ async fn requests(case: RequestCase) -> Misses {
     fs::write(root.join("asset.txt"), "existing site asset").unwrap();
     if matches!(case, RequestCase::Cached) {
         fs::create_dir(root.join("pages")).unwrap();
-        fs::write(root.join("pages/one.html"), "cached one").unwrap();
-        fs::write(root.join("pages/two.html"), "cached two").unwrap();
+        fs::write(root.join("pages/one.html"), CACHED[0]).unwrap();
+        fs::write(root.join("pages/two.html"), CACHED[1]).unwrap();
     }
     let work = match case {
         RequestCase::RenderFull | RequestCase::RenderFullBoundAfterTheRegistration => {
@@ -239,11 +284,12 @@ async fn requests(case: RequestCase) -> Misses {
         fs::rename(outside.join("managed"), root.join("managed")).unwrap();
     }
     let mut statuses = Vec::new();
+    let mut bodies = Vec::new();
     for path in ["/pages/one", "/pages/two"] {
         let response =
             test::call_service(&app, test::TestRequest::with_uri(path).to_request()).await;
         statuses.push(response.status());
-        let _ = test::read_body(response).await;
+        bodies.push(Content::of(&test::read_body(response).await));
     }
     let preserved = fs::read_to_string(root.join("asset.txt")).unwrap() == "existing site asset";
     let created = signals.created.load(Ordering::SeqCst);
@@ -259,6 +305,7 @@ async fn requests(case: RequestCase) -> Misses {
     .await;
     Misses {
         statuses,
+        bodies,
         renders: renders.load(Ordering::SeqCst),
         asset_preserved: preserved,
         subscriptions: created,
@@ -1041,30 +1088,30 @@ lets_expect! {
     // says whether it clears on its own.
     expect(run(move || requests(case))) as managed_static_request {
         let case = RequestCase::Admitted;
-        to publishes_successive_misses_with_reusable_capacity { equal(Misses { statuses: vec![StatusCode::OK; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+        to publishes_successive_misses_with_reusable_capacity { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheRenderedPage("/pages/one".to_owned()), Content::TheRenderedPage("/pages/two".to_owned())], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         when render_capacity_is_zero {
             let case = RequestCase::RenderFull;
-            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             when the_policy_is_bound_after_the_handlers_are_registered {
                 let case = RequestCase::RenderFullBoundAfterTheRegistration;
-                to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+                to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             }
         }
         when waiter_capacity_is_zero {
             let case = RequestCase::WaiterFull;
-            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when subscription_demand_exceeds_capacity {
             let case = RequestCase::SubscriptionFull;
-            to refuses_without_constructing_subscriptions { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_constructing_subscriptions { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when cached_artifacts_exist_with_zero_work_capacity {
             let case = RequestCase::Cached;
-            to serves_the_cached_artifacts { equal(Misses { statuses: vec![StatusCode::OK; 2], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to serves_the_cached_artifacts { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheCachedPage(CACHED[0]), Content::TheCachedPage(CACHED[1])], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when publication_exceeds_storage_capacity {
             let case = RequestCase::StorageFull;
-            to refuses_and_preserves_existing_data { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_and_preserves_existing_data { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 2, asset_preserved: true, subscriptions: 0 }) }
             when the_limit_is_of_namespace_entries {
                 let case = RequestCase::EntriesFull;
                 to refuses_and_preserves_existing_data {
@@ -1075,7 +1122,7 @@ lets_expect! {
         }
         when the_publisher_is_not_bound_to_the_stored_policy {
             let case = RequestCase::Unbound;
-            to reports_the_configuration_fault { equal(Misses { statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+            to reports_the_configuration_fault { equal(Misses { statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2], bodies: vec![Content::Empty, Content::Empty], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         }
         when the_record_of_the_root_was_lost_and_installed_again {
             let case = RequestCase::Reinstalled;

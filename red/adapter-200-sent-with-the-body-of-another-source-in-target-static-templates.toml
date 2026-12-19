@@ -1,0 +1,17 @@
+about = "the adapter sends each answer of 200 with a body that no source of the stand holds"
+spec = "tests/static_templates.rs"
+target = "static_templates"
+fails = [
+    "expect_static_render_template::to_uses_the_new_template_for_regeneration",
+    "expect_static_render_template::when_first_generation_is_on_demand::to_uses_the_new_template_for_regeneration",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::from("another source")) } else { body };
+"""

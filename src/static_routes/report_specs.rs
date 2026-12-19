@@ -20,6 +20,36 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 const PAGE: &str = "/pages/live";
 
+/// The text of the render of [`Page`] for [`PAGE`]: it names the path of
+/// the render.
+const PAGE_TEXT: &str = "Rendered for [/pages/live]";
+
+/// The text of a page that an earlier process stored.
+const STORED_TEXT: &str = "stored";
+
+/// The body of an answer for [`PAGE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Body {
+    Empty,
+    /// [`STORED_TEXT`].
+    TheStoredPage,
+    /// A body that holds [`PAGE_TEXT`].
+    ThePage,
+    Other(String),
+}
+
+impl Body {
+    /// The body whose bytes are `body`.
+    fn of(body: &[u8]) -> Self {
+        match String::from_utf8_lossy(body).into_owned() {
+            text if text.is_empty() => Self::Empty,
+            text if text == STORED_TEXT => Self::TheStoredPage,
+            text if text.contains(PAGE_TEXT) => Self::ThePage,
+            text => Self::Other(text),
+        }
+    }
+}
+
 /// The line of a generation of [`PAGE`] whose publication the disk refused.
 const WRITE_REFUSED: &str = "static generation of /pages/live failed: the disk refuses the page";
 /// The line of a generation of [`PAGE`] whose blocking publication task
@@ -119,7 +149,8 @@ impl Page {
                         if let Some(rendered) = on_render.lock().unwrap().take() {
                             let _ = rendered.send(());
                         }
-                        "page"
+                        let path = leptos_router::hooks::use_location().pathname.get_untracked();
+                        format!("Rendered for [{path}]")
                     }/>
             </Routes></Router>
         }
@@ -183,13 +214,13 @@ async fn site(
     (runtime, policy, app)
 }
 
+/// The status and the body of the answer of `app` to a request for [`PAGE`].
 async fn miss(
     app: &ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
-) -> StatusCode {
+) -> (StatusCode, Body) {
     let response = test::call_service(app, test::TestRequest::with_uri(PAGE).to_request()).await;
     let status = response.status();
-    let _ = test::read_body(response).await;
-    status
+    (status, Body::of(&test::read_body(response).await))
 }
 
 /// Who waits for the generation of the page that fails.
@@ -236,7 +267,7 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
     };
     match waiting {
         Waiting::Nobody => {
-            assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
+            assert_eq!(miss(&app).await.0, StatusCode::OK, "the page is published");
             let _failure = crate::checkpoint::arm_blocking(
                 crate::checkpoint::BlockingStep::DigestStarting,
                 crate::checkpoint::Key::Path(file.clone()),
@@ -258,7 +289,8 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
                 crate::checkpoint::Key::Path(file),
                 crate::checkpoint::BlockingAction::Run(Box::new(fail)),
             );
-            let misses = futures::future::join_all((0..callers).map(|_| miss(&app)));
+            let misses =
+                futures::future::join_all((0..callers).map(|_| async { miss(&app).await.0 }));
             let release_once_they_wait = async {
                 entering.await.unwrap();
                 crate::tests::support::runtime::within(
@@ -287,7 +319,7 @@ async fn error_render_of_a_published_page() -> Vec<String> {
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
-    assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
+    assert_eq!(miss(&app).await.0, StatusCode::OK, "the page is published");
     page.missing.store(true, Ordering::SeqCst);
     let rendered = page.rendered();
     page.streams.fire();
@@ -318,13 +350,13 @@ async fn refused_misses(between: Between) -> Vec<String> {
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let policy = policy.unwrap();
     let mut held = policy.render().unwrap();
-    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(miss(&app).await.0, StatusCode::SERVICE_UNAVAILABLE);
     if let Between::TheCapacityReturns = between {
         drop(held);
         held = policy.render().unwrap();
     }
-    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(miss(&app).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(miss(&app).await.0, StatusCode::SERVICE_UNAVAILABLE);
     drop(held);
     reports.notes()
 }
@@ -333,6 +365,7 @@ async fn refused_misses(between: Between) -> Vec<String> {
 #[derive(Debug)]
 struct Served {
     status: StatusCode,
+    body: Body,
     /// The lines of the static runtime afterwards.
     reports: Vec<String>,
 }
@@ -343,7 +376,7 @@ async fn unreadable_stored_page() -> Served {
     let root = crate::tests::support::root::TempRoot::new("static_reports_unreadable");
     fs::create_dir(root.join("pages")).unwrap();
     let file = root.join("pages/live.html");
-    fs::write(&file, "stored").unwrap();
+    fs::write(&file, STORED_TEXT).unwrap();
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
@@ -354,8 +387,10 @@ async fn unreadable_stored_page() -> Served {
             Err(io::Error::other("the stored page cannot be read"))
         })),
     );
+    let (status, body) = miss(&app).await;
     Served {
-        status: miss(&app).await,
+        status,
+        body,
         reports: reports.notes(),
     }
 }
@@ -427,14 +462,16 @@ async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
     let file = root.join("pages/live.html");
     if stored {
         fs::create_dir(root.join("pages")).unwrap();
-        fs::write(&file, "stored").unwrap();
+        fs::write(&file, STORED_TEXT).unwrap();
     }
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let _reads = AtRead::at_reads(&file, &[first, reopened]);
+    let (status, body) = miss(&app).await;
     Served {
-        status: miss(&app).await,
+        status,
+        body,
         reports: reports.notes(),
     }
 }
@@ -451,8 +488,10 @@ async fn staging_name_taken(part: scratch::Part) -> Served {
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
+    let (status, body) = miss(&app).await;
     Served {
-        status: miss(&app).await,
+        status,
+        body,
         reports: reports.notes(),
     }
 }
@@ -506,11 +545,13 @@ async fn regeneration_without_route_parameters() -> Served {
     let app = test::init_service(
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
-            .leptos_routes(routes, || "page"),
+            .leptos_routes(routes, || PAGE_TEXT),
     )
     .await;
+    let (status, body) = miss(&app).await;
     Served {
-        status: miss(&app).await,
+        status,
+        body,
         reports: reports.notes(),
     }
 }
@@ -807,7 +848,7 @@ lets_expect! {
 
     expect(run(regeneration_without_route_parameters)) as a_route_that_declares_regeneration {
         when its_parameters_are_unavailable {
-            to serves_the_page { have(status) equal(StatusCode::OK) }
+            to serves_the_page { have(status) equal(StatusCode::OK), have(body.clone()) equal(Body::ThePage) }
             to reports_that_regeneration_is_inactive { have(reports) equal(vec![REGENERATION_UNAVAILABLE.to_owned()]) }
         }
     }
@@ -817,7 +858,7 @@ lets_expect! {
         let first = AtRead::Nothing;
         let reopened = AtRead::Nothing;
 
-        to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+        to serves_the_page_it_published { have(status) equal(StatusCode::OK), have(body.clone()) equal(Body::ThePage) }
         to reports_nothing { have(reports) equal(Vec::<String>::new()) }
         when the_published_file_is_removed_before_it_is_read {
             let reopened = AtRead::TheFileIsRemoved;
@@ -841,7 +882,7 @@ lets_expect! {
         }
         when the_page_is_stored {
             let stored = true;
-            to serves_the_stored_page { have(status) equal(StatusCode::OK) }
+            to serves_the_stored_page { have(status) equal(StatusCode::OK), have(body.clone()) equal(Body::TheStoredPage) }
             to reports_nothing { have(reports) equal(Vec::<String>::new()) }
             when its_read_fails {
                 let first = AtRead::ItFails;

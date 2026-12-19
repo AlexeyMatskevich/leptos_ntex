@@ -1,0 +1,16 @@
+about = "the adapter sends each answer of 200 with an empty body"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_cached_artifacts_exist_with_zero_work_capacity::to_serves_the_cached_artifacts",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::Empty) } else { body };
+"""

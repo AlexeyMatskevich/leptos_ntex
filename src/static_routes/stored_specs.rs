@@ -77,8 +77,9 @@ mod outcome {
 
     /// The text of the page that the fixture stores before the request.
     const STORED: &str = "stored-page";
-    /// The text that a render of the page gives.
-    const RENDERED: &str = "rendered-page";
+    /// The text of the render of the page for `/pages/live`: it names the
+    /// path of the render.
+    const RENDERED: &str = "Rendered for [/pages/live]";
     /// The text that the fixture writes over the HTML of a stored pair.
     const TAMPERED: &str = "tampered-html";
 
@@ -263,7 +264,8 @@ mod outcome {
                 <LeptosRoute path=path!("/pages/*tail") ssr=SsrMode::Static(route)
                     view=move || {
                         renders.fetch_add(1, Ordering::SeqCst);
-                        RENDERED
+                        let path = leptos_router::hooks::use_location().pathname.get_untracked();
+                        format!("Rendered for [{path}]")
                     }/>
             </Routes></Router>
         }
@@ -522,28 +524,6 @@ mod outcome {
         }
     }
 
-    /// Holds when the answer is `expected` in every field but its body.
-    fn repeats_without_its_content(expected: Answer) -> impl Fn(&Answer) -> AssertionResult {
-        move |answer| {
-            let differing: Vec<String> = [
-                ("answered", answer.answered != expected.answered),
-                ("renders", answer.renders != expected.renders),
-                ("streams", answer.streams != expected.streams),
-                ("file", answer.file != expected.file),
-                ("reports", answer.reports != expected.reports),
-            ]
-            .into_iter()
-            .filter(|(_, differs)| *differs)
-            .map(|(field, _)| format!("{field} differs: expected {expected:?}, got {answer:?}"))
-            .collect();
-            if differing.is_empty() {
-                Ok(())
-            } else {
-                Err(AssertionError::new(differing))
-            }
-        }
-    }
-
     const DENIED: &str = "Permission denied (os error 13)";
     const NOT_A_DIRECTORY: &str = "Not a directory (os error 20)";
     /// The line of a publication of `/pages/live` that cannot make the
@@ -564,7 +544,7 @@ mod outcome {
             to renders_and_publishes_the_page { equal(a_published_render(&[])) }
             when the_method_is_head {
                 let method = Method::HEAD;
-                to renders_and_publishes_the_page { repeats_without_its_content(a_published_render(&[])) }
+                to renders_and_publishes_the_page { equal(a_published_render(&[])) }
             }
             when the_method_is_post_of_a_route_listed_for_post {
                 let listed = leptos_router::Method::Post;
@@ -602,7 +582,7 @@ mod outcome {
                 to renders_and_publishes_the_page { equal(a_published_render(&[])) }
                 when the_method_is_head {
                     let method = Method::HEAD;
-                    to renders_and_publishes_the_page { repeats_without_its_content(a_published_render(&[])) }
+                    to renders_and_publishes_the_page { equal(a_published_render(&[])) }
                 }
                 when the_method_is_post_of_a_route_listed_for_post {
                     let listed = leptos_router::Method::Post;
@@ -738,7 +718,7 @@ mod outcome {
                 to serves_it_without_a_render { equal(the_stored_page()) }
                 when the_method_is_head {
                     let method = Method::HEAD;
-                    to serves_it_without_a_render { repeats_without_its_content(the_stored_page()) }
+                    to serves_it_without_a_render { equal(the_stored_page()) }
                 }
                 when the_method_is_post_of_a_route_listed_for_post {
                     let listed = leptos_router::Method::Post;
@@ -810,7 +790,7 @@ mod outcome {
                 when the_method_is_head {
                     let method = Method::HEAD;
                     to renders_and_publishes_the_page_over_it {
-                        repeats_without_its_content(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
+                        equal(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
                     }
                 }
                 when the_method_is_post_of_a_route_listed_for_post {

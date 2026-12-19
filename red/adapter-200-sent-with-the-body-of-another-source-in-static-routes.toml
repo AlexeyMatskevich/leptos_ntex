@@ -1,0 +1,25 @@
+about = "the adapter sends each answer of 200 with a body that no source of the stand holds"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_colliding_directory_request::to_refuses_the_path_below_the_page_and_publishes_the_page",
+    "tests::static_routes::expect_the_colliding_directory_request::when_the_page_is_requested_first::to_publishes_the_page_and_refuses_the_path_below_it",
+    "tests::static_routes::expect_the_static_page_name::to_publishes_the_page",
+    "tests::static_routes::expect_the_static_page_name::when_the_name_holds_a_code_point_that_hfs_plus_ignores::to_publishes_the_page",
+    "tests::static_routes::expect_the_static_page_name::when_the_request_has_a_query::to_publishes_the_page_of_its_path",
+    "tests::static_routes::expect_the_static_page_name::when_the_request_has_a_query::when_the_query_holds_what_a_path_is_refused_for::to_publishes_the_page_of_its_path",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_holds_a_percent_sign::when_the_spelling_holds_the_percent_sign_unencoded::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_holds_the_text_unencoded::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_page_path_percent_encodes_text_outside_ascii::when_the_spelling_writes_the_hex_digits_in_lowercase::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+    "tests::static_routes::expect_the_static_page_requested_by_a_spelling::when_the_spelling_percent_encodes_a_character_that_the_page_path_holds_as_it_is::when_the_page_is_published::to_is_refused_without_serving_the_published_page",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+    response.map_body(|head, body| {
+"""
+replace = """
+    response.map_body(|head, body| {
+        let body = if head.status == StatusCode::OK { ResponseBody::Other(Body::from("another source")) } else { body };
+"""

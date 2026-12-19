@@ -317,7 +317,7 @@ lets_expect! {
             to serves_the_file { have_status(200), have_body("world!") }
             when the_method_is_head {
                 let call = Call::head("/./hello.txt");
-                to answers_with_the_head_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
+                to answers_with_the_head_of_the_file { have_status(200), have_body("world!"), have_header("content-type", Some("text/plain")) }
             }
         }
         when a_letter_of_the_file_name_is_percent_encoded {
@@ -325,7 +325,7 @@ lets_expect! {
             to serves_the_file { have_status(200), have_body("world!") }
             when the_method_is_head {
                 let call = Call::head("/hell%6F.txt");
-                to answers_with_the_head_of_the_file { have_status(200), have_header("content-type", Some("text/plain")) }
+                to answers_with_the_head_of_the_file { have_status(200), have_body("world!"), have_header("content-type", Some("text/plain")) }
             }
         }
         when the_target_is_a_well_known_resource {
@@ -919,9 +919,9 @@ lets_expect! {
             SiteEntry::File("app.js", "console.log('plain');"),
             SiteEntry::File("app.js.br", "br-bytes"),
             SiteEntry::File("app.js.gz", "gzip-bytes"),
-            SiteEntry::File("assets/app.js", "console.log('plain');"),
-            SiteEntry::File("assets/app.js.br", "br-bytes"),
-            SiteEntry::File("assets/app.js.gz", "gzip-bytes"),
+            SiteEntry::File("assets/app.js", "console.log('assets plain');"),
+            SiteEntry::File("assets/app.js.br", "assets-br-bytes"),
+            SiteEntry::File("assets/app.js.gz", "assets-gzip-bytes"),
         ];
         let route = FileRoute::FallbackWithContext(FallbackContext::default());
         let method = "GET";
@@ -929,14 +929,14 @@ lets_expect! {
         let encodings = "br";
         let condition = None;
         let call = request(method, target, [("accept-encoding", encodings)].into_iter().chain(condition));
-        to is_sent_with_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
+        to is_sent_with_the_representation { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
         when the_method_is_head {
             let method = "HEAD";
-            to is_sent_with_the_head_of_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
+            to is_sent_with_the_head_of_the_representation { have_status(200), have_body("br-bytes"), have_header("content-encoding", Some("br")) }
             when the_service_is_the_package_scope {
                 let route = FileRoute::Package;
                 let target = "/assets/app.js";
-                to is_sent_with_its_head_of_the_representation { have_status(200), have_header("content-encoding", Some("br")) }
+                to is_sent_with_its_head_of_the_representation { have_status(200), have_body("assets-br-bytes"), have_header("content-encoding", Some("br")) }
             }
         }
         when a_range_is_served {
@@ -1544,13 +1544,13 @@ lets_expect! {
         let call = request("GET", "/dated.txt", lines);
 
         to are_sent_with_the_file {
-            have_status(200), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
+            have_status(200), have_body("world!"), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
         }
 
         when the_context_names_another_field_in_vary {
             let vary: &'static [u8] = b"Origin";
             to are_sent_with_the_file_before_accept_encoding {
-                have_status(200), have_header("content-language", Some("de")),
+                have_status(200), have_body("world!"), have_header("content-language", Some("de")),
                 have_header_members("vary", &["Origin", "Accept-Encoding"]), have_field_names("vary", &["Origin", "Accept-Encoding"])
             }
         }
@@ -1571,7 +1571,7 @@ lets_expect! {
             when the_if_range_of_the_request_is_another_date {
                 let lines = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:36 GMT")];
                 to are_sent_with_the_file {
-                    have_status(200), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
+                    have_status(200), have_body("world!"), have_header("content-language", Some("de")), have_header_members("vary", &["Accept-Encoding"])
                 }
             }
         }
@@ -1712,6 +1712,45 @@ lets_expect! {
     }
 }
 
+/// The text of the shell of the fallbacks of [`methods`] and [`lookup`].
+const SHELL: &str = "Not Found Shell";
+
+/// The text of the pages of [`methods`] and [`lookup`].
+const PAGE: &str = "Page Of The Application";
+
+/// The content of an answer of [`methods`] or [`lookup`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Content {
+    Empty,
+    /// A body that holds [`SHELL`].
+    Shell,
+    /// A body that holds [`PAGE`].
+    Page,
+    /// Any other body, such as the text of a stored file.
+    Text(String),
+}
+
+impl Content {
+    /// The content of the body `body`.
+    fn of(body: Vec<u8>) -> Content {
+        let body = String::from_utf8(body).unwrap();
+        if body.is_empty() {
+            Content::Empty
+        } else if body.contains(SHELL) {
+            Content::Shell
+        } else if body.contains(PAGE) {
+            Content::Page
+        } else {
+            Content::Text(body)
+        }
+    }
+
+    /// The text `text` of a file.
+    fn text(text: &str) -> Content {
+        Content::Text(text.to_owned())
+    }
+}
+
 /// What an application whose fallback is the route of
 /// `file_and_error_handler` or of `file_and_error_handler_with_context`,
 /// mounted with `App::route` at `/{tail}*`, answers by the method of a
@@ -1744,12 +1783,6 @@ mod methods {
     /// The status of the route that the application registers for the
     /// methods outside `GET` and `HEAD`.
     const OWN: u16 = 299;
-
-    /// The text of the shell of the fallback.
-    const SHELL: &str = "Not Found Shell";
-
-    /// The text of the pages of [`pages`].
-    const PAGE: &str = "Page Of The Application";
 
     /// The `Content-Type` of the files of the site, whose names end in
     /// `.txt`.
@@ -2013,17 +2046,6 @@ mod methods {
         AfterTheFallback,
     }
 
-    /// The content of an answer.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    enum Content {
-        Empty,
-        /// A body that holds [`SHELL`].
-        Shell,
-        /// A body that holds [`PAGE`].
-        Page,
-        Text(String),
-    }
-
     /// What a client receives; what the application took of the body of the
     /// request by the time it answered and while its answer was read, `None`
     /// for a request without a body;
@@ -2195,16 +2217,7 @@ mod methods {
                 };
                 let answered = Answered::of(&answer.head);
                 let content_type = answer.head.field("content-type");
-                let body = String::from_utf8(answer.body).unwrap();
-                let content = if body.is_empty() {
-                    Content::Empty
-                } else if body.contains(SHELL) {
-                    Content::Shell
-                } else if body.contains(PAGE) {
-                    Content::Page
-                } else {
-                    Content::Text(body)
-                };
+                let content = Content::of(answer.body);
                 answers.push((
                     format!("{method} {path}"),
                     Answer {
@@ -3107,7 +3120,7 @@ mod lookup {
 
     /// The text of the page of [`Page::ForPostAtEachName`].
     fn page_view() -> impl IntoView {
-        "Page Of The Application"
+        PAGE
     }
 
     /// What the lookup meets in the served directory, which holds the
@@ -3262,15 +3275,14 @@ mod lookup {
     }
 
     /// What the answer of a route shows of its lookup: who answered, its
-    /// `Content-Encoding` and whether its body holds the shell, the runs of
-    /// the context and the renders of the shell of the route, and the
-    /// reports of the route with the path of the served directory written
-    /// `<dir>`.
+    /// `Content-Encoding` and its content, the runs of the context and the
+    /// renders of the shell of the route, and the reports of the route with
+    /// the path of the served directory written `<dir>`.
     #[derive(Debug, PartialEq)]
     struct Answer {
         answered: Answered,
         content_encoding: Option<String>,
-        holds_the_shell: bool,
+        content: Content,
         context_runs: usize,
         shell_renders: usize,
         reports: Vec<String>,
@@ -3527,7 +3539,7 @@ mod lookup {
             let renders = renders.clone();
             move |_: LeptosOptions| {
                 renders.fetch_add(1, Ordering::SeqCst);
-                view! { <h1>"Not Found Shell"</h1> }
+                view! { <h1>{SHELL}</h1> }
             }
         };
         let app =
@@ -3571,8 +3583,7 @@ mod lookup {
         let response = test::call_service(&app, request.to_request()).await;
         let answered = Answered::of_fields(response.status().as_u16(), response.headers());
         let content_encoding = field(response.headers(), header::CONTENT_ENCODING);
-        let body = test::read_body(response).await;
-        let holds_the_shell = String::from_utf8_lossy(&body).contains("Not Found Shell");
+        let content = Content::of(test::read_body(response).await.to_vec());
         let dir = served.display().to_string();
         let reports = reports
             .notes()
@@ -3583,20 +3594,20 @@ mod lookup {
         Answer {
             answered,
             content_encoding,
-            holds_the_shell,
+            content,
             context_runs: runs.load(Ordering::SeqCst),
             shell_renders: renders.load(Ordering::SeqCst),
             reports,
         }
     }
 
-    /// The answer `answered` without `Content-Encoding`, without a run of
-    /// the context, without the shell and without a report.
+    /// The answer `answered` without `Content-Encoding`, without content,
+    /// without a run of the context, without the shell and without a report.
     fn bare(answered: Answered) -> Answer {
         Answer {
             answered,
             content_encoding: None,
-            holds_the_shell: false,
+            content: Content::Empty,
             context_runs: 0,
             shell_renders: 0,
             reports: Vec::new(),
@@ -3611,18 +3622,27 @@ mod lookup {
         }
     }
 
-    /// The answer with the file stored in `gzip`.
-    fn gzip() -> Answer {
+    /// The `200` of the stored file whose text is `text`, without
+    /// `Content-Encoding`.
+    fn file(text: &str) -> Answer {
+        Answer {
+            content: Content::text(text),
+            ..bare(Answered::without_fields(200))
+        }
+    }
+
+    /// The answer with the file stored in `gzip` whose text is `text`.
+    fn gzip(text: &str) -> Answer {
         Answer {
             content_encoding: Some("gzip".to_owned()),
-            ..bare(Answered::without_fields(200))
+            ..file(text)
         }
     }
 
     /// The `404` of the shell, rendered once, after one run of the context.
     fn shell() -> Answer {
         Answer {
-            holds_the_shell: true,
+            content: Content::Shell,
             shell_renders: 1,
             ..in_context(bare(Answered::without_fields(404)))
         }
@@ -3649,10 +3669,10 @@ mod lookup {
             let page = Page::None;
             let storage = Storage::ReadableFile;
             let method = "GET";
-            to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+            to serves_the_file { equal(in_context(file("world!"))) }
             when the_method_is_head {
                 let method = "HEAD";
-                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                to serves_the_file { equal(in_context(file("world!"))) }
             }
             when the_method_is_post {
                 let method = "POST";
@@ -3728,10 +3748,10 @@ mod lookup {
             }
             when the_request_accepts_br_and_gzip {
                 let storage = Storage::Br(Sibling::Absent);
-                to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                to serves_the_gzip_sibling { equal(in_context(gzip("gzip-bytes"))) }
                 when the_br_sibling_is_a_directory {
                     let storage = Storage::Br(Sibling::Directory);
-                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                    to serves_the_gzip_sibling { equal(in_context(gzip("gzip-bytes"))) }
                 }
                 when the_br_sibling_has_no_permissions {
                     let storage = Storage::Br(Sibling::WithoutReadPermission);
@@ -3739,30 +3759,30 @@ mod lookup {
                 }
                 when the_br_sibling_is_a_symlink_to_the_file_of_a_published_page {
                     let storage = Storage::Br(Sibling::LinkToAPage);
-                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                    to serves_the_gzip_sibling { equal(in_context(gzip("gzip-bytes"))) }
                 }
                 when the_br_sibling_is_a_symlink_to_a_fifo {
                     let storage = Storage::Br(Sibling::LinkToAFifo);
-                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                    to serves_the_gzip_sibling { equal(in_context(gzip("gzip-bytes"))) }
                 }
             }
             when the_request_accepts_gzip {
                 let storage = Storage::GzipSibling(Gz::LinkToARegularFile, Accepting::Gzip);
-                to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                to serves_the_gzip_sibling { equal(in_context(gzip("gzip-bytes"))) }
                 when the_gzip_sibling_is_a_hard_link_to_the_file_of_a_published_page {
                     let storage = Storage::GzipSibling(Gz::HardLinkToAPage, Accepting::Gzip);
-                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                    to serves_the_gzip_sibling { equal(in_context(gzip("Published Page"))) }
                 }
                 when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
                     let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
-                    to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                    to serves_the_file { equal(in_context(file("world!"))) }
                     when the_file_of_the_page_is_in_another_directory {
                         let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
-                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                        to serves_the_file { equal(in_context(file("world!"))) }
                     }
                     when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
                         let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
-                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                        to serves_the_file { equal(in_context(file("world!"))) }
                     }
                     when the_metadata_directory_of_the_page_has_no_permissions {
                         let storage = Storage::GzipSibling(
@@ -3777,7 +3797,7 @@ mod lookup {
                     }
                     when the_request_accepts_br_and_the_br_sibling_is_a_symlink_to_that_file {
                         let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::BrAndGzip);
-                        to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                        to serves_the_file { equal(in_context(file("world!"))) }
                     }
                 }
                 when a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open {
@@ -3785,7 +3805,7 @@ mod lookup {
                         Gz::LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen,
                         Accepting::Gzip,
                     );
-                    to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                    to serves_the_file { equal(in_context(file("world!"))) }
                 }
             }
             when the_name_is_the_file_of_a_published_page {
@@ -3854,7 +3874,7 @@ mod lookup {
             }
             when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
                 let storage = Storage::HtmlWithoutARecordNextToAPage;
-                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                to serves_the_file { equal(in_context(file("own"))) }
             }
             when a_page_is_published_at_the_name_after_its_file_is_opened {
                 let storage = Storage::PagePublishedAfterTheOpen;
@@ -3862,7 +3882,7 @@ mod lookup {
             }
             when the_path_matches_the_template_of_a_page_that_does_not_list_the_method {
                 let page = Page::ForPostAtEachName;
-                to serves_the_file { equal(in_context(bare(Answered::without_fields(200)))) }
+                to serves_the_file { equal(in_context(file("world!"))) }
                 when the_method_is_delete {
                     let method = "DELETE";
                     to is_a_405 { equal(bare(Answered::refused_method("GET, HEAD, POST"))) }
@@ -3918,10 +3938,10 @@ mod lookup {
             }
             when the_route_is_the_package_service {
                 let route = Route::Package;
-                to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                to serves_the_file { equal(file("world!")) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                    to serves_the_file { equal(file("world!")) }
                 }
                 when nothing_is_at_the_name {
                     let storage = Storage::NoEntry;
@@ -3973,10 +3993,10 @@ mod lookup {
                 }
                 when the_request_accepts_br_and_gzip {
                     let storage = Storage::Br(Sibling::Absent);
-                    to serves_the_gzip_sibling { equal(gzip()) }
+                    to serves_the_gzip_sibling { equal(gzip("gzip-bytes")) }
                     when the_br_sibling_is_a_directory {
                         let storage = Storage::Br(Sibling::Directory);
-                        to serves_the_gzip_sibling { equal(gzip()) }
+                        to serves_the_gzip_sibling { equal(gzip("gzip-bytes")) }
                     }
                     when the_br_sibling_has_no_permissions {
                         let storage = Storage::Br(Sibling::WithoutReadPermission);
@@ -3984,22 +4004,22 @@ mod lookup {
                     }
                     when the_br_sibling_is_a_symlink_to_the_file_of_a_published_page {
                         let storage = Storage::Br(Sibling::LinkToAPage);
-                        to serves_the_gzip_sibling { equal(gzip()) }
+                        to serves_the_gzip_sibling { equal(gzip("gzip-bytes")) }
                     }
                 }
                 when the_request_accepts_gzip {
                     let storage = Storage::GzipSibling(Gz::LinkToARegularFile, Accepting::Gzip);
-                    to serves_the_gzip_sibling { equal(gzip()) }
+                    to serves_the_gzip_sibling { equal(gzip("gzip-bytes")) }
                     when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
                         let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
-                        to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                        to serves_the_file { equal(file("world!")) }
                         when the_file_of_the_page_is_in_another_directory {
                             let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
-                            to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                            to serves_the_file { equal(file("world!")) }
                         }
                         when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
                             let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
-                            to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                            to serves_the_file { equal(file("world!")) }
                         }
                         when the_request_refuses_identity {
                             let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::GzipWithoutIdentity);
@@ -4037,7 +4057,7 @@ mod lookup {
                 }
                 when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
                     let storage = Storage::HtmlWithoutARecordNextToAPage;
-                    to serves_the_file { equal(bare(Answered::without_fields(200))) }
+                    to serves_the_file { equal(file("own")) }
                 }
             }
         }

@@ -107,13 +107,21 @@ struct Answer {
     status: u16,
     /// Whether `PanicResponse::is_answer` takes it for the answer to a panic.
     answers_a_panic: bool,
+    /// The text of the body.
+    body: String,
 }
 
 impl Answer {
-    fn of(response: &HttpResponse) -> Self {
+    async fn of(mut response: HttpResponse) -> Self {
+        let status = response.status().as_u16();
+        let answers_a_panic = crate::PanicResponse::is_answer(&response);
+        let body = ntex::web::test::load_stream(response.take_body())
+            .await
+            .expect("the body of the answer ends");
         Self {
-            status: response.status().as_u16(),
-            answers_a_panic: crate::PanicResponse::is_answer(response),
+            status,
+            answers_a_panic,
+            body: String::from_utf8(body.to_vec()).expect("the body of the answer is text"),
         }
     }
 }
@@ -228,6 +236,9 @@ async fn destroyed_service() -> Result<(), ServerFnError> {
 
 struct AnswersWithTheProbe;
 
+/// The body of the answer that the future of [`AnswersWithTheProbe`] returns.
+const OUTPUT: &str = "the output of the middleware";
+
 impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
     for AnswersWithTheProbe
 {
@@ -250,7 +261,7 @@ impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerRespons
         let probe = expect_context::<Probe>();
         match probe.held {
             Held::ServiceFuture => Box::pin(
-                probe.holding(|| crate::NtexServerResponse::from(HttpResponse::Ok().build())),
+                probe.holding(|| crate::NtexServerResponse::from(HttpResponse::Ok().body(OUTPUT))),
             ),
             _ => {
                 let response = crate::NtexServerResponse::from(probe.holding_response());
@@ -410,11 +421,17 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                 (destroy_body(response, destroyed), None)
             }
         };
+        let reports = reports_on(std::thread::current().id(), &payload);
+        let caller_marker = use_context::<CallerMarker>().map(|marker| marker.0);
+        let answer = match response {
+            Some(response) => Some(Answer::of(response).await),
+            None => None,
+        };
         Seen {
             unwound,
-            reports: reports_on(std::thread::current().id(), &payload),
-            caller_marker: use_context::<CallerMarker>().map(|marker| marker.0),
-            answer: response.as_ref().map(Answer::of),
+            reports,
+            caller_marker,
+            answer,
         }
     })
 }
@@ -453,12 +470,12 @@ lets_expect! {
             when it_is_destroyed_after_its_output {
                 let destroyed = Destroyed::AfterReady;
                 to answers_the_panic_and_reports_it_once_at_the_handler {
-                    equal(Seen { unwound: false, reports: vec![Boundary::Handler], caller_marker: Some(7), answer: Some(Answer { status: 500, answers_a_panic: true }) })
+                    equal(Seen { unwound: false, reports: vec![Boundary::Handler], caller_marker: Some(7), answer: Some(Answer { status: 500, answers_a_panic: true, body: String::new() }) })
                 }
                 when the_destructor_sets_another_owner {
                     let effect = Effect::SetsAnotherOwner;
                     to answers_with_its_output_and_leaves_the_owner_of_the_caller_current {
-                        equal(Seen { unwound: false, reports: vec![], caller_marker: Some(7), answer: Some(Answer { status: 200, answers_a_panic: false }) })
+                        equal(Seen { unwound: false, reports: vec![], caller_marker: Some(7), answer: Some(Answer { status: 200, answers_a_panic: false, body: String::new() }) })
                     }
                 }
             }
@@ -528,12 +545,12 @@ lets_expect! {
             when it_is_destroyed_after_its_output {
                 let destroyed = Destroyed::AfterReady;
                 to answers_the_panic_and_reports_it_once_at_the_service {
-                    equal(Seen { unwound: false, reports: vec![Boundary::Service], caller_marker: Some(7), answer: Some(Answer { status: 500, answers_a_panic: true }) })
+                    equal(Seen { unwound: false, reports: vec![Boundary::Service], caller_marker: Some(7), answer: Some(Answer { status: 500, answers_a_panic: true, body: String::new() }) })
                 }
                 when the_destructor_sets_another_owner {
                     let effect = Effect::SetsAnotherOwner;
                     to answers_with_its_output_and_leaves_the_owner_of_the_caller_current {
-                        equal(Seen { unwound: false, reports: vec![], caller_marker: Some(7), answer: Some(Answer { status: 200, answers_a_panic: false }) })
+                        equal(Seen { unwound: false, reports: vec![], caller_marker: Some(7), answer: Some(Answer { status: 200, answers_a_panic: false, body: OUTPUT.to_owned() }) })
                     }
                 }
             }

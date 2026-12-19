@@ -1,0 +1,12 @@
+about = "an event of the regeneration stream of an idle static generation does not make its refresh due, so no refresh renders"
+spec = "tests/static_templates.rs"
+target = "static_templates"
+fails = [
+    "expect_static_render_template::to_uses_the_new_template_for_regeneration",
+    "expect_static_render_template::when_first_generation_is_on_demand::to_uses_the_new_template_for_regeneration",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Turn::Idle => {\n                open.refresh_due = true;\n                Step::Stay(())\n            }\n"
+replace = "            Turn::Idle => Step::Stay(()),\n"
