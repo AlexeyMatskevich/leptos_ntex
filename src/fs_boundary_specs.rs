@@ -4524,77 +4524,85 @@ enum Handed {
     Dropped,
 }
 
-/// Whether the descriptor `fd` of this process is open on the file of
-/// `object`.
-fn is_open_on(fd: std::os::fd::RawFd, object: crate::platform::Object) -> bool {
-    use rustix::fs::{Mode, OFlags};
-    rustix::fs::open(
-        format!("/dev/fd/{fd}"),
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()
-    .and_then(|fd| fs::File::from(fd).metadata().ok())
-    .is_some_and(|metadata| crate::platform::object(&metadata) == Some(object))
-}
-
 /// After a read of `a/page` that ends its shared lock of `a/lock` as
-/// `handed` says, with an unlock that `unlock` says: whether a publisher
-/// then locks `a/lock` exclusively without waiting, with the error of its
-/// lock as text; whether the descriptor on which that read held its lock is
-/// still open on `a/lock` before the publisher opens it; and how many lock
-/// entries that read and a second read opened by their names.
-fn after_a_read_ends_its_lock(unlock: Unlock, handed: Handed) -> (Result<bool, String>, bool, u64) {
-    use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
-    let site = TempRoot::new("lock_ends");
-    fs::create_dir(site.join("a")).unwrap();
-    fs::write(site.join("a/page"), "PAGE").unwrap();
-    fs::write(site.join("a/lock"), "").unwrap();
-    let (directory, _) = Directory::opened(&site, &site).unwrap();
-    let opened = watch(Observed::LockEntryOpened, Key::address(&directory));
-    let object = crate::platform::object(&fs::metadata(site.join("a/lock")).unwrap())
-        .expect("a lock entry with an object");
-    let _armed = match unlock {
-        Unlock::Succeeds => None,
-        Unlock::Fails => Some(arm_blocking(
-            BlockingStep::LockReleasing,
-            Key::Object(object),
-            BlockingAction::Fail(io::ErrorKind::Other),
-        )),
-    };
-    let read = |handed: Handed| {
-        let file = crate::path::AssetPath::parse("a/page", 0).expect("an accepted path");
-        directory
-            .read(file.relative(), |located| {
-                let lock = match located.shared_lock(Path::new("lock")) {
-                    Ok(Some(lock)) => lock,
-                    Ok(None) => panic!("the lock entry is not found"),
-                    Err(error) => panic!("the lock entry is not locked: {error}"),
-                };
-                let fd = std::os::fd::AsRawFd::as_raw_fd(
-                    lock.lock.file.as_ref().expect("a lock that holds its file"),
-                );
-                match handed {
-                    Handed::Kept => lock.release().keep(),
-                    Handed::Dropped => drop(lock),
-                }
-                fd
-            })
-            .unwrap_or_else(|fault| panic!("the page is not found: {fault:?}"))
-    };
-    let fd = read(handed);
-    let still_open = is_open_on(fd, object);
-    let publisher = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(site.join("a/lock"))
-        .unwrap();
-    let published = match FileLock::try_acquire(super::Opened::of(publisher), LockMode::Exclusive) {
-        Ok(lock) => Ok(lock.is_some()),
-        Err(error) => Err(error.to_string()),
-    };
-    read(Handed::Kept);
-    (published, still_open, opened.passes())
+/// `handed` says, with an unlock that `unlock` says, the `Debug` text of:
+/// whether a publisher then locks `a/lock` exclusively without waiting, with
+/// the error of its lock as text; whether the descriptor on which that read
+/// held its lock is still open on `a/lock` before the publisher opens it; and
+/// how many lock entries that read and a second read opened by their names.
+/// The scenario plays in a child process of the leaf, where no other leaf
+/// runs: a failed unlock leaves the lock to the close of its file, which a
+/// process that another thread starts holds a copy of until its exec, and
+/// the descriptor is looked up by its number.
+fn after_a_read_ends_its_lock(unlock: Unlock, handed: Handed) -> String {
+    use crate::tests::support::process;
+    process::play(|_| {
+        use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
+        /// Whether the descriptor `fd` of this process is open on the file
+        /// of `object`.
+        fn is_open_on(fd: std::os::fd::RawFd, object: crate::platform::Object) -> bool {
+            use rustix::fs::{Mode, OFlags};
+            rustix::fs::open(
+                format!("/dev/fd/{fd}"),
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()
+            .and_then(|fd| fs::File::from(fd).metadata().ok())
+            .is_some_and(|metadata| crate::platform::object(&metadata) == Some(object))
+        }
+        let site = TempRoot::new("lock_ends");
+        fs::create_dir(site.join("a")).unwrap();
+        fs::write(site.join("a/page"), "PAGE").unwrap();
+        fs::write(site.join("a/lock"), "").unwrap();
+        let (directory, _) = Directory::opened(&site, &site).unwrap();
+        let opened = watch(Observed::LockEntryOpened, Key::address(&directory));
+        let object = crate::platform::object(&fs::metadata(site.join("a/lock")).unwrap())
+            .expect("a lock entry with an object");
+        let _armed = match unlock {
+            Unlock::Succeeds => None,
+            Unlock::Fails => Some(arm_blocking(
+                BlockingStep::LockReleasing,
+                Key::Object(object),
+                BlockingAction::Fail(io::ErrorKind::Other),
+            )),
+        };
+        let read = |handed: Handed| {
+            let file = crate::path::AssetPath::parse("a/page", 0).expect("an accepted path");
+            directory
+                .read(file.relative(), |located| {
+                    let lock = match located.shared_lock(Path::new("lock")) {
+                        Ok(Some(lock)) => lock,
+                        Ok(None) => panic!("the lock entry is not found"),
+                        Err(error) => panic!("the lock entry is not locked: {error}"),
+                    };
+                    let fd = std::os::fd::AsRawFd::as_raw_fd(
+                        lock.lock.file.as_ref().expect("a lock that holds its file"),
+                    );
+                    match handed {
+                        Handed::Kept => lock.release().keep(),
+                        Handed::Dropped => drop(lock),
+                    }
+                    fd
+                })
+                .unwrap_or_else(|fault| panic!("the page is not found: {fault:?}"))
+        };
+        let fd = read(handed);
+        let still_open = is_open_on(fd, object);
+        let publisher = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(site.join("a/lock"))
+            .unwrap();
+        let published =
+            match FileLock::try_acquire(super::Opened::of(publisher), LockMode::Exclusive) {
+                Ok(lock) => Ok(lock.is_some()),
+                Err(error) => Err(error.to_string()),
+            };
+        read(Handed::Kept);
+        process::observed((published, still_open, opened.passes()));
+    });
+    process::fresh(&process::this_test(), "a read that ends its lock").observation
 }
 
 // A read that ends its lock leaves the lock entry free for a publisher, and
@@ -4604,17 +4612,17 @@ lets_expect! {
     expect(after_a_read_ends_its_lock(unlock, handed)) as the_lock_entry_of_a_read_that_ended_its_lock {
         let unlock = Unlock::Succeeds;
         let handed = Handed::Kept;
-        to is_free_and_serves_the_next_read_without_an_open { equal((Ok(true), true, 1)) }
+        to is_free_and_serves_the_next_read_without_an_open { equal("(Ok(true), true, 1)".to_owned()) }
         when its_unlock_fails {
             let unlock = Unlock::Fails;
-            to is_closed_free_and_opened_again_by_the_next_read { equal((Ok(true), false, 2)) }
+            to is_closed_free_and_opened_again_by_the_next_read { equal("(Ok(true), false, 2)".to_owned()) }
         }
         when the_read_drops_its_lock {
             let handed = Handed::Dropped;
-            to is_closed_free_and_opened_again_by_the_next_read { equal((Ok(true), false, 2)) }
+            to is_closed_free_and_opened_again_by_the_next_read { equal("(Ok(true), false, 2)".to_owned()) }
             when its_unlock_fails {
                 let unlock = Unlock::Fails;
-                to is_closed_free_and_opened_again_by_the_next_read { equal((Ok(true), false, 2)) }
+                to is_closed_free_and_opened_again_by_the_next_read { equal("(Ok(true), false, 2)".to_owned()) }
             }
         }
     }
