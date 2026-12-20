@@ -1,0 +1,12 @@
+about = "a read that finds no publication lock drops the metadata record of the page, so it takes the page for one stored without a record"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "read_only::expect_a_read_only_static_deployment::to_serves_the_persisted_representation_without_rendering",
+    "read_only::expect_a_read_only_static_deployment::when_the_html_does_not_match_its_metadata::to_rejects_the_inconsistent_representation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let pinned = pin_snapshot(lockless)??;\n"
+replace = "        let pinned = pin_snapshot(lockless)??;\n        let pinned = if lockless { (pinned.0, None) } else { pinned };\n"

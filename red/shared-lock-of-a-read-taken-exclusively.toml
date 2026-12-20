@@ -1,0 +1,11 @@
+about = "a read takes the lock of its lock entry exclusively, so the reads of one directory hold their locks one after the other"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_three_reads_in_one_directory_hold_their_locks_at_once::to_opens_an_entry_for_each_and_keeps_two",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let lock = FileLock::acquire_known(shareable.file, shareable.object, LockMode::Shared)?;\n"
+replace = "        let lock = FileLock::acquire_known(shareable.file, shareable.object, LockMode::Exclusive)?;\n"

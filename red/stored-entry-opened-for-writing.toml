@@ -1,0 +1,12 @@
+about = "the open of a stored entry for reading asks for writing too, which a read-only deployment refuses"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_the_read_only_long_artifact::to_reads_the_complete_saved_representation",
+    "expect_the_read_only_long_artifact::when_the_artifact_has_no_metadata::to_reads_the_legacy_representation",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "    open_entry_as(dir, name, Access::Read)\n"
+replace = "    open_entry_as(dir, name, Access::ReadWrite)\n"

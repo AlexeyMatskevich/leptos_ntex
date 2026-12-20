@@ -1,0 +1,11 @@
+about = "a read that finds no publication lock fails with a refusal instead of reading the page without the lock"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_the_read_only_long_artifact::to_reads_the_complete_saved_representation",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Err(error) if error.is_not_found() => return Ok(None),\n            Err(error) => return Err(error.into()),\n"
+replace = "            Err(error) if error.is_not_found() => return Err(io::ErrorKind::PermissionDenied.into()),\n            Err(error) => return Err(error.into()),\n"

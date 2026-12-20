@@ -1,0 +1,11 @@
+about = "a read takes a page stored without a metadata record for an inconsistent one instead of reading it"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_the_read_only_long_artifact::when_the_artifact_has_no_metadata::to_reads_the_legacy_representation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    let Some(metadata) = metadata else {\n        return Ok((opened, None));\n    };\n"
+replace = "    let Some(metadata) = metadata else {\n        return Err(Unread::inconsistent());\n    };\n"

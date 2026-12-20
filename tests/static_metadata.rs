@@ -46,6 +46,26 @@ impl SiteRoot {
         }
         restrict(&self.0);
     }
+    /// A new site root with a copy of the directories and regular files of
+    /// this one.
+    #[cfg(unix)]
+    fn copied(&self) -> Self {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    std::fs::create_dir(&target).unwrap();
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let copied = Self::new();
+        copy(&self.0, &copied.0);
+        copied
+    }
 }
 impl Drop for SiteRoot {
     fn drop(&mut self) {
@@ -120,13 +140,22 @@ enum Operation {
     Conditional,
 }
 
+/// The site root that the request after the one that publishes the page
+/// reads.
 #[derive(Clone, Copy)]
 enum Artifact {
+    /// The published root, read by the application that published it.
     Complete,
+    /// A copy of the published root without its lock files, read by an
+    /// application of its own before any other.
     #[cfg(unix)]
     MissingLock,
+    /// [`Artifact::MissingLock`] whose page holds a body that does not match
+    /// its metadata.
     #[cfg(unix)]
     MismatchedBody,
+    /// The published root, read by the application that published it; a
+    /// read-only deployment takes every permission bit from its lock files.
     #[cfg(unix)]
     UnreadableLock,
 }
@@ -239,22 +268,26 @@ async fn observe(case: RequestCase) -> Observation {
             view! { <main>{format!("revision:{revision}; Привет")}</main> }
         }
     };
-    let routes = vec![NtexRouteListing::new(
-        "/page".to_owned(),
-        SsrMode::Static(StaticRoute::new()),
-        [Method::Get],
-        vec![],
-    )];
-    let options = LeptosOptions::builder()
-        .output_name("static_metadata")
-        .site_root(root.0.to_string_lossy().into_owned())
-        .build();
-    let connect = MemoryPeer::connector(
-        SharedCfg::default(),
-        App::new()
-            .with_config(ntex::web::WebAppConfig::new().set_value(options))
-            .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
-    );
+    let connect_to = |site_root: &std::path::Path| {
+        let routes = vec![NtexRouteListing::new(
+            "/page".to_owned(),
+            SsrMode::Static(StaticRoute::new()),
+            [Method::Get],
+            vec![],
+        )];
+        let options = LeptosOptions::builder()
+            .output_name("static_metadata")
+            .site_root(site_root.to_string_lossy().into_owned())
+            .build();
+        let app_fn = app_fn.clone();
+        MemoryPeer::connector(
+            SharedCfg::default(),
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
+        )
+    };
+    let connect = connect_to(&root.0);
     let publishing = match case.publishing {
         Publishing::Get => Call::get("/page"),
         Publishing::Head => Call::head("/page"),
@@ -271,23 +304,25 @@ async fn observe(case: RequestCase) -> Observation {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
         .collect::<Vec<_>>();
-    match case.artifact {
-        Artifact::Complete => {}
+    let copied = match case.artifact {
+        Artifact::Complete => None,
         #[cfg(unix)]
         Artifact::MissingLock | Artifact::MismatchedBody => {
+            let copied = root.copied();
             for lock in &lock_files {
-                std::fs::remove_file(lock).unwrap();
+                std::fs::remove_file(copied.0.join(lock.file_name().unwrap())).unwrap();
             }
             if matches!(case.artifact, Artifact::MismatchedBody) {
-                std::fs::write(&file, b"mismatched-body").unwrap();
+                std::fs::write(copied.0.join("page.html"), b"mismatched-body").unwrap();
             }
+            Some(copied)
         }
         #[cfg(unix)]
-        Artifact::UnreadableLock => {}
-    }
+        Artifact::UnreadableLock => None,
+    };
     #[cfg(unix)]
     if case.read_only {
-        root.make_read_only();
+        copied.as_ref().unwrap_or(&root).make_read_only();
         if matches!(case.artifact, Artifact::UnreadableLock) {
             for lock in &lock_files {
                 support::mode::set(lock, 0o000).unwrap();
@@ -304,6 +339,10 @@ async fn observe(case: RequestCase) -> Observation {
             "if-none-match",
             validator.expect("the response that publishes the page has an ETag"),
         ),
+    };
+    let connect = match &copied {
+        Some(copied) => connect_to(&copied.0),
+        None => connect,
     };
     let before = renders.load(Ordering::Relaxed);
     let (head, body) = exchange(&connect, request).await;

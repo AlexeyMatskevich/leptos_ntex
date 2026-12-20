@@ -1,0 +1,11 @@
+about = "a read that finds no publication lock drops the metadata record of the page, so it takes the page for one stored without a record"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_the_read_only_long_artifact::to_reads_the_complete_saved_representation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let pinned = pin_snapshot(lockless)??;\n"
+replace = "        let pinned = pin_snapshot(lockless)??;\n        let pinned = if lockless { (pinned.0, None) } else { pinned };\n"

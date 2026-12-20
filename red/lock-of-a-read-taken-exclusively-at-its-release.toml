@@ -1,0 +1,11 @@
+about = "the release of a lock takes its file exclusively instead of unlocking it, so the reads of one directory that release their locks together wait for one another"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entries_that_a_directory_keeps_open::when_three_reads_in_one_directory_hold_their_locks_at_once::to_opens_an_entry_for_each_and_keeps_two",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        fs4::FileExt::unlock(file)\n    }\n}\nimpl Drop for FileLock {\n"
+replace = "        fs4::FileExt::lock(file)\n    }\n}\nimpl Drop for FileLock {\n"

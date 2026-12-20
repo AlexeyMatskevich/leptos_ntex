@@ -4390,15 +4390,42 @@ lets_expect! {
 enum Reads {
     /// One read after the other, in the directories that it names.
     OneAfterTheOther(&'static [&'static str]),
-    /// This many reads in `a` that hold their locks at once.
+    /// This many reads in `a`, each on a thread of its own, that hold their
+    /// locks at once: each waits at a gate with its lock taken until every
+    /// read has arrived at its gate.
     AtOnceInA(usize),
+}
+
+/// Reads the file `page` of the directory `name` of `directory`, takes the
+/// shared lock of `lock` beside it, passes `held` with the lock taken, and
+/// keeps the lock entry.
+fn read_in(directory: &Directory, name: &str, held: Option<crate::tests::support::gate::Pass>) {
+    let held = std::cell::Cell::new(held);
+    let file = crate::path::AssetPath::parse(&format!("{name}/page"), 0).expect("an accepted path");
+    directory
+        .read(file.relative(), |located| {
+            let lock = located.shared_lock(Path::new("lock"));
+            if let Some(pass) = held.take() {
+                pass.through_blocking();
+            }
+            match lock {
+                Ok(Some(lock)) => lock.release().keep(),
+                Ok(None) => panic!("the lock entry of {name} is not found"),
+                Err(error) => panic!("the lock entry of {name} is not locked: {error}"),
+            }
+        })
+        .unwrap_or_else(|fault| panic!("the page of {name} is not found: {fault:?}"));
 }
 
 /// How many lock entries the reads of `reads` opened by their names below a
 /// [`Directory`] whose reads keep at most two of them open, and how many it
-/// keeps open after them.
-fn kept_by_a_directory_with_room_for_two(reads: Reads) -> (u64, usize) {
-    use crate::checkpoint::{Key, Observed, watch};
+/// keeps open after them; `Err` with the message of the step when a read of
+/// [`Reads::AtOnceInA`] did not arrive at its gate, or did not return after
+/// the gates opened, within the step deadline.
+fn kept_by_a_directory_with_room_for_two(reads: Reads) -> Result<(u64, usize), String> {
+    use crate::checkpoint::{Observed, watch_of};
+    use crate::tests::support::gate::gate;
+    use std::sync::Arc;
     let site = TempRoot::new("kept_locks");
     for name in ["a", "b", "c"] {
         fs::create_dir(site.join(name)).unwrap();
@@ -4407,40 +4434,52 @@ fn kept_by_a_directory_with_room_for_two(reads: Reads) -> (u64, usize) {
     }
     let (mut directory, _) = Directory::opened(&site, &site).unwrap();
     directory.kept = KeptLocks::new(2);
-    let opened = watch(Observed::LockEntryOpened, Key::address(&directory));
-    let read_in = |name: &str, held: &std::sync::Barrier| {
-        let file =
-            crate::path::AssetPath::parse(&format!("{name}/page"), 0).expect("an accepted path");
-        directory
-            .read(file.relative(), |located| {
-                let lock = located.shared_lock(Path::new("lock"));
-                held.wait();
-                match lock {
-                    Ok(Some(lock)) => lock.release().keep(),
-                    Ok(None) => panic!("the lock entry of {name} is not found"),
-                    Err(error) => panic!("the lock entry of {name} is not locked: {error}"),
-                }
-            })
-            .unwrap_or_else(|fault| panic!("the page of {name} is not found: {fault:?}"));
-    };
-    match reads {
+    let directory = Arc::new(directory);
+    let opened = watch_of(Observed::LockEntryOpened, &directory);
+    let met = match reads {
         Reads::OneAfterTheOther(names) => {
-            let alone = std::sync::Barrier::new(1);
             for name in names {
-                read_in(name, &alone);
+                read_in(&directory, name, None);
             }
+            Ok(())
         }
         Reads::AtOnceInA(count) => {
-            let together = std::sync::Barrier::new(count);
-            std::thread::scope(|scope| {
+            let directory = Arc::clone(&directory);
+            // The leaf waits for the reads only in the steps of this run;
+            // it does not join their threads.
+            support::runtime::run(move || async move {
+                let mut gates = Vec::new();
+                let mut ends = Vec::new();
                 for _ in 0..count {
-                    scope.spawn(|| read_in("a", &together));
+                    let (gate, pass) = gate();
+                    let (returned, end) = futures::channel::oneshot::channel::<()>();
+                    let directory = Arc::clone(&directory);
+                    std::thread::spawn(move || {
+                        read_in(&directory, "a", Some(pass));
+                        let _ = returned.send(());
+                    });
+                    gates.push(gate);
+                    ends.push(end);
                 }
-            });
+                // The gates belong to the future, which opens them when it
+                // ends, so a read that did arrive does not wait for a read
+                // that did not.
+                for gate in &mut gates {
+                    gate.arrived("a read of a holds its lock beside the others")
+                        .await?;
+                }
+                drop(gates);
+                for end in ends {
+                    support::runtime::happened("a read of a returns after the gates opened", end)
+                        .await?
+                        .map_err(|_| "a read of a ended without returning".to_owned())?;
+                }
+                Ok::<_, String>(())
+            })
         }
-    }
+    };
     let kept = directory.kept.entries.lock().unwrap().count;
-    (opened.passes(), kept)
+    met.map(|()| (opened.passes(), kept))
 }
 
 // A directory keeps the lock entries that its reads opened for the reads
@@ -4449,22 +4488,22 @@ fn kept_by_a_directory_with_room_for_two(reads: Reads) -> (u64, usize) {
 lets_expect! {
     expect(kept_by_a_directory_with_room_for_two(reads)) as the_lock_entries_that_a_directory_keeps_open {
         let reads = Reads::OneAfterTheOther(&["a", "a"]);
-        to keeps_the_entry_that_the_first_read_opened_for_the_second { equal((1, 1)) }
+        to keeps_the_entry_that_the_first_read_opened_for_the_second { equal(Ok((1, 1))) }
         when reads_in_two_directories_fill_its_room {
             let reads = Reads::OneAfterTheOther(&["a", "b", "a", "b"]);
-            to keeps_both_entries { equal((2, 2)) }
+            to keeps_both_entries { equal(Ok((2, 2))) }
         }
         when a_read_in_a_third_directory_comes {
             let reads = Reads::OneAfterTheOther(&["a", "b", "c"]);
-            to keeps_its_entry_in_place_of_another { equal((3, 2)) }
+            to keeps_its_entry_in_place_of_another { equal(Ok((3, 2))) }
             when it_reads_again {
                 let reads = Reads::OneAfterTheOther(&["a", "b", "c", "c"]);
-                to opens_nothing { equal((3, 2)) }
+                to opens_nothing { equal(Ok((3, 2))) }
             }
         }
         when three_reads_in_one_directory_hold_their_locks_at_once {
             let reads = Reads::AtOnceInA(3);
-            to opens_an_entry_for_each_and_keeps_two { equal((3, 2)) }
+            to opens_an_entry_for_each_and_keeps_two { equal(Ok((3, 2))) }
         }
     }
 }

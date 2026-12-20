@@ -563,6 +563,10 @@ fn explicit() -> Install {
 /// Four threads that one barrier releases at once, each a lazy and an
 /// explicit entry, `first` of them first, then a call of `poll_local`: their
 /// outcomes, in the order in which the threads were started.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a starting line that releases its threads at once: a thread reaches it before any code of the library, in a child process whose end the leaf awaits with a bound"
+)]
 fn on_several_threads(first: First) -> Vec<Outcome> {
     let barrier = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
