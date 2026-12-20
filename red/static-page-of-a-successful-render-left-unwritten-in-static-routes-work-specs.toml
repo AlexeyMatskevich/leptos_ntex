@@ -1,0 +1,11 @@
+about = "a static render whose status is not an error is kept inline with the status 200 and not written to disk"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::to_publishes_successive_misses_with_reusable_capacity",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    status.filter(|status| status.is_client_error() || status.is_server_error())\n"
+replace = "    status\n        .filter(|status| status.is_client_error() || status.is_server_error())\n        .or(Some(StatusCode::OK))\n"

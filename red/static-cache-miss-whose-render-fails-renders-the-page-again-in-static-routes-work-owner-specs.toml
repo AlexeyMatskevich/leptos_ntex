@@ -1,0 +1,13 @@
+about = "a cache miss whose render fails renders the page again and still answers with the failure"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    let rendered = runtime\n                        .render(PageRender {\n                            demand: Demand::Request,\n                            site_root: root.clone(),\n                            artifact,\n                            app_fn,\n                            additional_context,\n                            regenerate,\n                            listings: None,\n                        })\n                        .await;\n"
+replace = "                    let again = PageRender {\n                        demand: Demand::Request,\n                        site_root: root.clone(),\n                        artifact: artifact.clone(),\n                        app_fn: app_fn.clone(),\n                        additional_context: additional_context.clone(),\n                        regenerate: regenerate.clone(),\n                        listings: None,\n                    };\n                    let rendered = runtime\n                        .render(PageRender {\n                            demand: Demand::Request,\n                            site_root: root.clone(),\n                            artifact,\n                            app_fn,\n                            additional_context,\n                            regenerate,\n                            listings: None,\n                        })\n                        .await;\n                    if rendered.is_err() {\n                        let _ = runtime.render(again).await;\n                    }\n"

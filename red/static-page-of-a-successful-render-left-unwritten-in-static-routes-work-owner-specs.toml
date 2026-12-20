@@ -1,0 +1,13 @@
+about = "a static render whose status is not an error is kept inline with the status 200 and not written to disk"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    status.filter(|status| status.is_client_error() || status.is_server_error())\n"
+replace = "    status\n        .filter(|status| status.is_client_error() || status.is_server_error())\n        .or(Some(StatusCode::OK))\n"

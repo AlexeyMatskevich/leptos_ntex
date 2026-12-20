@@ -1,0 +1,11 @@
+about = "each chunk of the body of an answer is sent twice"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_request_for_a_static_page::to_serves_the_page_it_published",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "                Poll::Ready(Some(Ok(chunk))) => return Poll::Ready(Some(Ok(chunk))),\n"
+replace = "                Poll::Ready(Some(Ok(chunk))) => {\n                    return Poll::Ready(Some(Ok(Bytes::from(chunk.repeat(2)))));\n                }\n"

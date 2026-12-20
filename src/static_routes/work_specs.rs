@@ -185,6 +185,9 @@ struct Misses {
     statuses: Vec<StatusCode>,
     /// The body of the answer to each miss.
     bodies: Vec<Content>,
+    /// What the file of each page holds once both misses are answered; `None`
+    /// when it does not read as a regular file.
+    files: Vec<Option<Content>>,
     /// How often the app rendered for the misses.
     renders: usize,
     /// Whether the asset that the site root held before is unchanged.
@@ -291,6 +294,13 @@ async fn requests(case: RequestCase) -> Misses {
         statuses.push(response.status());
         bodies.push(Content::of(&test::read_body(response).await));
     }
+    let files = ["pages/one.html", "pages/two.html"]
+        .map(|file| {
+            fs::read(root.join(file))
+                .ok()
+                .map(|bytes| Content::of(&bytes))
+        })
+        .into();
     let preserved = fs::read_to_string(root.join("asset.txt")).unwrap() == "existing site asset";
     let created = signals.created.load(Ordering::SeqCst);
     signals.close();
@@ -306,6 +316,7 @@ async fn requests(case: RequestCase) -> Misses {
     Misses {
         statuses,
         bodies,
+        files,
         renders: renders.load(Ordering::SeqCst),
         asset_preserved: preserved,
         subscriptions: created,
@@ -1088,30 +1099,30 @@ lets_expect! {
     // says whether it clears on its own.
     expect(run(move || requests(case))) as managed_static_request {
         let case = RequestCase::Admitted;
-        to publishes_successive_misses_with_reusable_capacity { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheRenderedPage("/pages/one".to_owned()), Content::TheRenderedPage("/pages/two".to_owned())], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+        to publishes_successive_misses_with_reusable_capacity { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheRenderedPage("/pages/one".to_owned()), Content::TheRenderedPage("/pages/two".to_owned())], files: vec![Some(Content::TheRenderedPage("/pages/one".to_owned())), Some(Content::TheRenderedPage("/pages/two".to_owned()))], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         when render_capacity_is_zero {
             let case = RequestCase::RenderFull;
-            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             when the_policy_is_bound_after_the_handlers_are_registered {
                 let case = RequestCase::RenderFullBoundAfterTheRegistration;
-                to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+                to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 0, asset_preserved: true, subscriptions: 0 }) }
             }
         }
         when waiter_capacity_is_zero {
             let case = RequestCase::WaiterFull;
-            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_invoking_the_factory { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when subscription_demand_exceeds_capacity {
             let case = RequestCase::SubscriptionFull;
-            to refuses_without_constructing_subscriptions { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_without_constructing_subscriptions { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when cached_artifacts_exist_with_zero_work_capacity {
             let case = RequestCase::Cached;
-            to serves_the_cached_artifacts { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheCachedPage(CACHED[0]), Content::TheCachedPage(CACHED[1])], renders: 0, asset_preserved: true, subscriptions: 0 }) }
+            to serves_the_cached_artifacts { equal(Misses { statuses: vec![StatusCode::OK; 2], bodies: vec![Content::TheCachedPage(CACHED[0]), Content::TheCachedPage(CACHED[1])], files: vec![Some(Content::TheCachedPage(CACHED[0])), Some(Content::TheCachedPage(CACHED[1]))], renders: 0, asset_preserved: true, subscriptions: 0 }) }
         }
         when publication_exceeds_storage_capacity {
             let case = RequestCase::StorageFull;
-            to refuses_and_preserves_existing_data { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+            to refuses_and_preserves_existing_data { equal(Misses { statuses: vec![StatusCode::SERVICE_UNAVAILABLE; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 2, asset_preserved: true, subscriptions: 0 }) }
             when the_limit_is_of_namespace_entries {
                 let case = RequestCase::EntriesFull;
                 to refuses_and_preserves_existing_data {
@@ -1122,7 +1133,7 @@ lets_expect! {
         }
         when the_publisher_is_not_bound_to_the_stored_policy {
             let case = RequestCase::Unbound;
-            to reports_the_configuration_fault { equal(Misses { statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2], bodies: vec![Content::Empty, Content::Empty], renders: 2, asset_preserved: true, subscriptions: 0 }) }
+            to reports_the_configuration_fault { equal(Misses { statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2], bodies: vec![Content::Empty, Content::Empty], files: vec![None, None], renders: 2, asset_preserved: true, subscriptions: 0 }) }
         }
         when the_record_of_the_root_was_lost_and_installed_again {
             let case = RequestCase::Reinstalled;

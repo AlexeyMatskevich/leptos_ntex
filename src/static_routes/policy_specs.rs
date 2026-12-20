@@ -2833,6 +2833,9 @@ mod installation {
     /// resolve to none.
     type Params = Arc<std::sync::Mutex<Option<BoxFuture<'static, ()>>>>;
 
+    /// The text of the render of `/page` by [`app`].
+    const PAGE_TEXT: &str = "Rendered for [/page]";
+
     fn app(
         renders: Arc<AtomicUsize>,
         params: Params,
@@ -2857,7 +2860,7 @@ mod installation {
                             ssr=SsrMode::Static(route)
                             view=move || {
                                 renders.fetch_add(1, Ordering::SeqCst);
-                                "page"
+                                PAGE_TEXT
                             }
                         />
                     </Routes>
@@ -3353,6 +3356,27 @@ mod installation {
         opened: Result<(), PolicyErrorValue>,
         /// What the generation gave.
         generated: Generated,
+        /// What the file of the page holds once the generation returned;
+        /// `None` when it does not read as a regular file.
+        page: Option<PageFile>,
+    }
+
+    /// What the file of the page of `/page` holds.
+    #[derive(Debug, PartialEq)]
+    enum PageFile {
+        /// Text that holds [`PAGE_TEXT`].
+        TheRender,
+        Other(String),
+    }
+
+    impl PageFile {
+        /// The content of a file whose bytes are `bytes`.
+        fn of(bytes: &[u8]) -> Self {
+            match String::from_utf8_lossy(bytes).into_owned() {
+                text if text.contains(PAGE_TEXT) => Self::TheRender,
+                text => Self::Other(text),
+            }
+        }
     }
 
     /// An open whose installation panics as it starts, then a generation
@@ -3372,9 +3396,13 @@ mod installation {
         );
         let opened = open(&site).await.map(drop);
         let mut unbound = Unbound::new(starter, Arc::default());
+        let generated = unbound.generate(&options(&site)).await;
         AfterAPanic {
             opened,
-            generated: unbound.generate(&options(&site)).await,
+            generated,
+            page: std::fs::read(site.join("page.html"))
+                .ok()
+                .map(|bytes| PageFile::of(&bytes)),
         }
     }
 
@@ -3625,11 +3653,11 @@ mod installation {
         expect(crate::tests::support::runtime::run(move || after_a_panicking_installation(starter))) as an_unbound_generation_after_a_panicking_installation {
             when a_cache_miss_starts_it {
                 let starter = Starter::CacheMiss;
-                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1) }) }
+                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1), page: Some(PageFile::TheRender) }) }
             }
             when try_generate_starts_it {
                 let starter = Starter::TryGenerate;
-                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1) }) }
+                to publishes_its_page { equal(AfterAPanic { opened: Err(INSTALLATION_INCOMPLETE), generated: Generated::reported(1), page: Some(PageFile::TheRender) }) }
             }
         }
     }

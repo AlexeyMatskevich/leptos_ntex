@@ -68,6 +68,26 @@ const SERVED: Answer = Answer {
     body: Body::ThePage,
 };
 
+/// What the file of the page holds right before a cache miss of the page, the
+/// answer of that miss, and what the file holds once it is answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Miss {
+    /// What the file of the page holds right before the miss is made; `None`
+    /// when it does not read as a regular file.
+    file_before: Option<Body>,
+    answer: Answer,
+    /// What the file of the page holds once the miss is answered; `None` when
+    /// it does not read as a regular file.
+    file: Option<Body>,
+}
+
+/// The page, absent before the miss, served and published by it.
+const PUBLISHED: Miss = Miss {
+    file_before: None,
+    answer: SERVED,
+    file: Some(Body::ThePage),
+};
+
 /// What happens to the worker that started the generation of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
@@ -176,9 +196,9 @@ struct Aftermath {
     /// The status of the cache miss on another worker that joined the
     /// render; `None` when it did not come within the step deadline.
     joiner: Option<StatusCode>,
-    /// The answer of the next cache miss of the page on that worker, made
-    /// once the joiner was answered.
-    next_miss: Option<Answer>,
+    /// The next cache miss of the page on that worker, made once the joiner
+    /// was answered, with the file of the page right before and after it.
+    next_miss: Option<Miss>,
     /// The answer of a request for the page on another worker, made once the
     /// fate of the worker played out, when the standing is not
     /// [`Standing::RenderingForACaller`] and the holders are [`Holders::Kept`];
@@ -934,13 +954,13 @@ async fn owner(
 /// The worker whose cache miss joins the render of the owner: once the owner
 /// says the render runs, it misses and says when it was admitted. It reports
 /// the answer of its miss and, once the aftermath of the owner is observed,
-/// the answer of its next miss.
+/// its next miss with the file of the page read right before and after it.
 async fn joiner(
     site: Site,
     go: oneshot::Receiver<()>,
     admitted: oneshot::Sender<()>,
     observed: oneshot::Receiver<()>,
-) -> (Option<StatusCode>, Option<Answer>) {
+) -> (Option<StatusCode>, Option<Miss>) {
     let app = app(site.clone()).await;
     within("the owner says that the render runs", go)
         .await
@@ -957,8 +977,23 @@ async fn joiner(
     within("the aftermath of the owner is observed", observed)
         .await
         .unwrap();
+    let file = || {
+        std::fs::read(site.root.join("pages/held.html"))
+            .ok()
+            .map(|bytes| Body::of(&bytes))
+    };
     let next = match answer {
-        Some(_) => within_deadline(miss(&app)).await.map(Result::unwrap),
+        Some(_) => {
+            let file_before = file();
+            within_deadline(miss(&app))
+                .await
+                .map(Result::unwrap)
+                .map(|answer| Miss {
+                    file_before,
+                    answer,
+                    file: file(),
+                })
+        }
         None => None,
     };
     (answer, next)
@@ -1841,7 +1876,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_awaited_generations_ended { have(reports) equal(vec![AWAITED_GENERATION_ENDED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(PUBLISHED)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
             }
             when awaiting_a_slot_for_a_refresh {
@@ -1876,7 +1911,7 @@ lets_expect! {
                 to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(PUBLISHED)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
@@ -1928,7 +1963,7 @@ lets_expect! {
                 to leaves_no_open_work { have(generations) equal(Some(NO_GENERATION)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
-                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(SERVED)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(PUBLISHED)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;

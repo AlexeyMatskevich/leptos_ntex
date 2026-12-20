@@ -1,0 +1,12 @@
+about = "a static render whose status is not an error is kept inline with the status 200 and not written to disk"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_after_a_panicking_installation::when_a_cache_miss_starts_it::to_publishes_its_page",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_after_a_panicking_installation::when_try_generate_starts_it::to_publishes_its_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    status.filter(|status| status.is_client_error() || status.is_server_error())\n"
+replace = "    status\n        .filter(|status| status.is_client_error() || status.is_server_error())\n        .or(Some(StatusCode::OK))\n"

@@ -214,13 +214,14 @@ async fn site(
     (runtime, policy, app)
 }
 
-/// The status and the body of the answer of `app` to a request for [`PAGE`].
+/// The status and the bytes of the body of the answer of `app` to a request
+/// for [`PAGE`].
 async fn miss(
     app: &ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
-) -> (StatusCode, Body) {
+) -> (StatusCode, Vec<u8>) {
     let response = test::call_service(app, test::TestRequest::with_uri(PAGE).to_request()).await;
     let status = response.status();
-    (status, Body::of(&test::read_body(response).await))
+    (status, test::read_body(response).await.to_vec())
 }
 
 /// Who waits for the generation of the page that fails.
@@ -361,13 +362,46 @@ async fn refused_misses(between: Between) -> Vec<String> {
     reports.notes()
 }
 
-/// A request for a page whose stored file could not be read.
+/// What the file of [`PAGE`] holds once a cache miss of it is answered,
+/// compared with the body of that answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PageFile {
+    /// The file does not read as a regular file.
+    Unreadable,
+    /// The file holds the bytes of the body of the answer.
+    TheBodyOfTheAnswer,
+    /// The file holds other bytes, whose body is this.
+    Other(Body),
+}
+
+/// A cache miss of [`PAGE`]: its answer and what it left.
 #[derive(Debug)]
 struct Served {
     status: StatusCode,
     body: Body,
+    /// What the file of the page holds once the miss is answered, compared
+    /// with the body of the answer.
+    file: PageFile,
     /// The lines of the static runtime afterwards.
     reports: Vec<String>,
+}
+
+impl Served {
+    /// A miss under the site root `root` answered with `status` and the bytes
+    /// `body`, after which the static runtime wrote `reports`.
+    fn after(root: &Path, (status, body): (StatusCode, Vec<u8>), reports: Vec<String>) -> Self {
+        let file = match fs::read(root.join("pages/live.html")) {
+            Err(_) => PageFile::Unreadable,
+            Ok(file) if file == body => PageFile::TheBodyOfTheAnswer,
+            Ok(file) => PageFile::Other(Body::of(&file)),
+        };
+        Self {
+            status,
+            body: Body::of(&body),
+            file,
+            reports,
+        }
+    }
 }
 
 /// A page stored before this process started, without metadata, whose
@@ -387,12 +421,7 @@ async fn unreadable_stored_page() -> Served {
             Err(io::Error::other("the stored page cannot be read"))
         })),
     );
-    let (status, body) = miss(&app).await;
-    Served {
-        status,
-        body,
-        reports: reports.notes(),
-    }
+    Served::after(&root, miss(&app).await, reports.notes())
 }
 
 /// What happens at the start of a read of a stored page.
@@ -468,12 +497,7 @@ async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let _reads = AtRead::at_reads(&file, &[first, reopened]);
-    let (status, body) = miss(&app).await;
-    Served {
-        status,
-        body,
-        reports: reports.notes(),
-    }
+    Served::after(&root, miss(&app).await, reports.notes())
 }
 
 /// A cache miss of [`PAGE`] while a directory is under the staging name of
@@ -488,12 +512,7 @@ async fn staging_name_taken(part: scratch::Part) -> Served {
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
-    let (status, body) = miss(&app).await;
-    Served {
-        status,
-        body,
-        reports: reports.notes(),
-    }
+    Served::after(&root, miss(&app).await, reports.notes())
 }
 
 /// A route `/docs/:slug` whose prerendered values are `plain` and `index`.
@@ -548,12 +567,7 @@ async fn regeneration_without_route_parameters() -> Served {
             .leptos_routes(routes, || PAGE_TEXT),
     )
     .await;
-    let (status, body) = miss(&app).await;
-    Served {
-        status,
-        body,
-        reports: reports.notes(),
-    }
+    Served::after(&root, miss(&app).await, reports.notes())
 }
 
 /// The page [`PAGE`] of `try_generate`, which renders with the status `404`.
@@ -859,7 +873,7 @@ lets_expect! {
         let first = AtRead::Nothing;
         let reopened = AtRead::Nothing;
 
-        to serves_the_page_it_published { have(status) equal(StatusCode::OK), have(body.clone()) equal(Body::ThePage) }
+        to serves_the_page_it_published { have(status) equal(StatusCode::OK), have(body.clone()) equal(Body::ThePage), have(file.clone()) equal(PageFile::TheBodyOfTheAnswer) }
         to reports_nothing { have(reports) equal(Vec::<String>::new()) }
         when the_published_file_is_removed_before_it_is_read {
             let reopened = AtRead::TheFileIsRemoved;
