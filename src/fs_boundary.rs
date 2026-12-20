@@ -1421,9 +1421,10 @@ pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
     Opened::regular(dir, path).map(|opened| opened.file)
 }
 
-/// Where a lock or control entry is looked up: through an opened directory
-/// capability, or by ambient path when only search permission on the
-/// directory is available (for example an ancestor of the site root).
+/// Where an entry that the adapter names beside pages is looked up: through
+/// an opened directory capability, or by ambient path when only search
+/// permission on the directory is available (for example an ancestor of the
+/// site root).
 #[derive(Clone, Copy)]
 pub(crate) enum Anchor<'a> {
     Capability(&'a Dir),
@@ -1507,8 +1508,8 @@ pub(crate) fn open_or_make_lock_entry(
     }
 }
 
-/// What the lookup of a lock entry by its name reads, without following a
-/// symlink.
+/// What the lookup of an entry that the adapter names beside pages reads,
+/// without following a symlink.
 struct NamedEntry {
     /// Whether the entry is a regular file.
     regular: bool,
@@ -1552,9 +1553,16 @@ impl Anchor<'_> {
         }
     }
 
+    /// What the entry `name` of the directory is, read without following a
+    /// symlink: the one lookup of an entry that the adapter names beside
+    /// pages.
     fn entry(self, name: &Path) -> io::Result<NamedEntry> {
         #[cfg(test)]
-        crate::checkpoint::observed(crate::checkpoint::Observed::LockEntryLookedUp, self.key());
+        crate::checkpoint::noted(
+            crate::checkpoint::Observed::LockEntryLookedUp,
+            self.key(),
+            || name.display().to_string(),
+        );
         let (regular, object) = match self {
             Self::Capability(dir) => {
                 let metadata = dir.symlink_metadata(name)?;
@@ -1569,6 +1577,16 @@ impl Anchor<'_> {
             }
         };
         Ok(NamedEntry { regular, object })
+    }
+
+    /// Whether `name` holds an entry of any type, by [`Anchor::entry`]: an
+    /// error other than `NotFound` is returned as it is.
+    pub(crate) fn holds(self, name: &Path) -> io::Result<bool> {
+        match self.entry(name) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// What [`Anchor::accept`] gives for the open of the lock entry `name`

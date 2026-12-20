@@ -231,10 +231,10 @@ pub(crate) enum Observed {
     /// of its page by its name; the key is the [`Key::address`] of the
     /// [`crate::fs_boundary::Directory`] of the site root.
     LockEntryOpened,
-    /// [`crate::fs_boundary::Anchor::entry`] looks a lock or control entry up
-    /// by its name; the key is the [`Key::Object`] of the directory
-    /// capability that it is looked up through, or the path of the directory
-    /// that names it.
+    /// [`crate::fs_boundary::Anchor::entry`] looks an entry that the adapter
+    /// names beside pages up by its name; the key is the [`Key::Object`] of
+    /// the directory capability that it is looked up through, or the path of
+    /// the directory that names it, and the line of the pass is the name.
     LockEntryLookedUp,
 }
 

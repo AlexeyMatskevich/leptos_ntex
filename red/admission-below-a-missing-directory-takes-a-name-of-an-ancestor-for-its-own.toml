@@ -1,0 +1,13 @@
+about = "the admission of a page below a missing directory takes an entry of the deepest existing directory for a name that the publication makes below it"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_two_parent_directories_are_missing::when_the_lock_of_the_page_is_taken_in_the_site_root::to_charges_the_name_again",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_two_parent_directories_are_missing::when_the_publication_lock_is_taken_in_the_site_root::to_charges_the_name_again",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_two_parent_directories_are_missing::when_the_name_of_the_metadata_directory_is_taken_in_the_site_root::to_charges_the_name_again",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            entries = add(entries, made.len() as u64)?;\n"
+replace = "            entries = add(entries, made.iter().filter(|name| !dir.exists(name)).count() as u64)?;\n"

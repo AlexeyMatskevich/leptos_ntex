@@ -295,6 +295,45 @@ mod filesystem {
         let result = admit_page(&guard, "page.html", html, 16);
         (result, before == inventory(guard.dir()).unwrap())
     }
+    /// A name that a publication makes in the directory of its page beside
+    /// its two staged files.
+    #[derive(Clone, Copy)]
+    enum MadeName {
+        /// The scratch lock of the page.
+        LockOfThePage,
+        /// The publication lock.
+        PublicationLock,
+        /// The metadata directory.
+        MetadataDirectory,
+    }
+    /// What holds a [`MadeName`] before the policy is installed.
+    #[derive(Clone, Copy)]
+    enum Occupant {
+        /// An empty regular file.
+        File,
+        /// An empty directory.
+        Directory,
+        /// A symlink to a path that does not exist.
+        DanglingSymlink,
+        /// A FIFO.
+        Fifo,
+    }
+    /// Where a page lies, and where the entry that takes one of the names
+    /// its publication makes lies.
+    #[derive(Clone, Copy)]
+    enum Site {
+        /// `page.html`; the entry beside it in the site root.
+        Root,
+        /// `a/page.html` in an existing directory `a`; the entry beside it
+        /// in `a`.
+        Directory,
+        /// `a/page.html` in an existing directory `a`; the entry in the site
+        /// root.
+        AboveTheDirectory,
+        /// `a/b/page.html` below the missing directories `a` and `a/b`; the
+        /// entry in the site root.
+        BelowMissingDirectories,
+    }
     #[derive(Clone, Copy)]
     enum Layout {
         Short,
@@ -302,16 +341,30 @@ mod filesystem {
         Long,
         ExistingLocks,
         Replacement,
+        /// `a/page.html` in an existing directory `a`.
+        InDirectory,
+        /// The page at `site`, with one name that its publication makes
+        /// taken there.
+        Taken(Site, MadeName, Occupant),
     }
-    fn entry_admission(limit: u64, layout: Layout) -> (Result<(), StaticStorageError>, bool) {
+    /// A site root laid out as `layout`, its policy of `limit` namespace
+    /// entries, the path of the page that a publication admits there, and
+    /// the deepest existing directory of that path.
+    fn laid_out(limit: u64, layout: Layout) -> (TempRoot, Storage, PathBuf, PathBuf) {
         let root = TempRoot::new("static_storage_entries");
         let name = match layout {
             Layout::Long => format!("{}.html", "a".repeat(250)),
             _ => "page.html".to_owned(),
         };
-        let relative = match layout {
-            Layout::Nested => PathBuf::from("a/b").join(&name),
-            _ => PathBuf::from(&name),
+        let (relative, deepest) = match layout {
+            Layout::Nested | Layout::Taken(Site::BelowMissingDirectories, ..) => {
+                (PathBuf::from("a/b").join(&name), root.to_path_buf())
+            }
+            Layout::InDirectory | Layout::Taken(Site::Directory | Site::AboveTheDirectory, ..) => {
+                fs::create_dir(root.join("a")).unwrap();
+                (PathBuf::from("a").join(&name), root.join("a"))
+            }
+            _ => (PathBuf::from(&name), root.to_path_buf()),
         };
         if matches!(layout, Layout::ExistingLocks) {
             fs::write(
@@ -330,15 +383,57 @@ mod filesystem {
             )
             .unwrap();
         }
+        if let Layout::Taken(site, made, occupant) = layout {
+            let dir = match site {
+                Site::Directory => deepest.clone(),
+                _ => root.to_path_buf(),
+            };
+            let entry = dir.join(match made {
+                MadeName::LockOfThePage => crate::static_routes::lock_name(Path::new(&name)),
+                MadeName::PublicationLock => PathBuf::from(crate::static_routes::PUBLICATION_LOCK),
+                MadeName::MetadataDirectory => {
+                    PathBuf::from(crate::static_routes::METADATA_DIRECTORY)
+                }
+            });
+            match occupant {
+                Occupant::File => fs::write(&entry, b"").unwrap(),
+                Occupant::Directory => fs::create_dir(&entry).unwrap(),
+                Occupant::DanglingSymlink => symlink("absent", &entry).unwrap(),
+                Occupant::Fifo => crate::tests::support::fifo::fifo(&entry, 0o600),
+            }
+        }
         let storage = install(
             &root,
             StaticStorageLimits::new().with_namespace_entries(limit),
         )
         .unwrap();
+        (root, storage, relative, deepest)
+    }
+    /// The admission of the page of a site root laid out as `layout` under
+    /// a policy of `limit` namespace entries: its outcome, whether the site
+    /// root is unchanged, and the names that it looks up through
+    /// `Anchor::entry` in the deepest existing directory of the page.
+    fn entry_admission(
+        limit: u64,
+        layout: Layout,
+    ) -> (Result<(), StaticStorageError>, bool, Vec<String>) {
+        let (_root, storage, page, deepest) = laid_out(limit, layout);
         let guard = coordinate(Publisher::Bound(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
-        let result = admit_page(&guard, relative, 4, 2);
-        (result, before == inventory(guard.dir()).unwrap())
+        let deepest = Dir::open_ambient_dir(&deepest, ambient_authority()).unwrap();
+        let lookups = crate::checkpoint::watch(
+            crate::checkpoint::Observed::LockEntryLookedUp,
+            Key::Object(
+                crate::platform::capability_object(&deepest.dir_metadata().unwrap())
+                    .expect("a directory has an object on Unix"),
+            ),
+        );
+        let result = admit_page(&guard, page, 4, 2);
+        (
+            result,
+            before == inventory(guard.dir()).unwrap(),
+            lookups.notes(),
+        )
     }
 
     #[derive(Clone, Copy)]
@@ -1730,23 +1825,82 @@ mod filesystem {
         expect(entry_admission(limit, layout)) as static_storage_entry_admission {
             let limit = 6;
             let layout = Layout::Short;
-            to accepts_two_locks_the_metadata_directory_and_two_staging_entries { equal((Ok(()), true)) }
+            let looked_up = vec![".leptos-static-18.lock".to_owned(), ".leptos-static-publish.lock".to_owned(), ".leptos-static-metadata".to_owned()];
+            to accepts_two_locks_the_metadata_directory_and_two_staging_entries { equal((Ok(()), true, looked_up.clone())) }
             when one_entry_is_missing {
                 let limit = 5;
-                to refuses_before_creating_entries { equal((Err(exceeded("namespace entries", 5, 6)), true)) }
+                to refuses_before_creating_entries { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) }
             }
+            // Below a missing directory no name is looked up: each is charged.
             when two_parent_directories_are_missing {
                 let layout = Layout::Nested;
-                to charges_both_directories { equal((Err(exceeded("namespace entries", 6, 8)), true)) }
+                let looked_up = Vec::<String>::new();
+                to charges_both_directories { equal((Err(exceeded("namespace entries", 6, 8)), true, looked_up.clone())) }
+                // A name taken in the site root is not the name in the directory of the page.
+                when the_lock_of_the_page_is_taken_in_the_site_root { let limit = 8; let layout = Layout::Taken(Site::BelowMissingDirectories, MadeName::LockOfThePage, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 8, 9)), true, looked_up.clone())) } }
+                when the_publication_lock_is_taken_in_the_site_root { let limit = 8; let layout = Layout::Taken(Site::BelowMissingDirectories, MadeName::PublicationLock, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 8, 9)), true, looked_up.clone())) } }
+                when the_name_of_the_metadata_directory_is_taken_in_the_site_root { let limit = 8; let layout = Layout::Taken(Site::BelowMissingDirectories, MadeName::MetadataDirectory, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 8, 9)), true, looked_up.clone())) } }
             }
-            when the_name_reaches_the_filename_limit { let layout = Layout::Long; to charges_no_extra_entry { equal((Ok(()), true)) } }
+            when the_name_reaches_the_filename_limit { let layout = Layout::Long; let looked_up = vec![".leptos-static-31.lock".to_owned(), ".leptos-static-publish.lock".to_owned(), ".leptos-static-metadata".to_owned()]; to charges_no_extra_entry { equal((Ok(()), true, looked_up.clone())) } }
             when locks_already_exist {
                 let layout = Layout::ExistingLocks;
-                to counts_only_new_staging_entries { equal((Ok(()), true)) }
+                to counts_only_new_staging_entries { equal((Ok(()), true, looked_up.clone())) }
             }
             when an_old_pair_will_be_replaced {
                 let layout = Layout::Replacement;
-                to keeps_two_new_staging_entries_in_the_peak { equal((Err(exceeded("namespace entries", 6, 8)), true)) }
+                to keeps_two_new_staging_entries_in_the_peak { equal((Err(exceeded("namespace entries", 6, 8)), true, looked_up.clone())) }
+            }
+            // An entry of any type at a name that the publication makes is
+            // already in the inventory: one entry over the limit either way.
+            when the_lock_of_the_page_is_taken {
+                let limit = 5;
+                let layout = Layout::Taken(Site::Root, MadeName::LockOfThePage, Occupant::File);
+                to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) }
+                when it_is_a_directory { let layout = Layout::Taken(Site::Root, MadeName::LockOfThePage, Occupant::Directory); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_dangling_symlink { let layout = Layout::Taken(Site::Root, MadeName::LockOfThePage, Occupant::DanglingSymlink); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_fifo { let layout = Layout::Taken(Site::Root, MadeName::LockOfThePage, Occupant::Fifo); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+            }
+            when the_publication_lock_is_taken {
+                let limit = 5;
+                let layout = Layout::Taken(Site::Root, MadeName::PublicationLock, Occupant::File);
+                to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) }
+                when it_is_a_directory { let layout = Layout::Taken(Site::Root, MadeName::PublicationLock, Occupant::Directory); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_dangling_symlink { let layout = Layout::Taken(Site::Root, MadeName::PublicationLock, Occupant::DanglingSymlink); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_fifo { let layout = Layout::Taken(Site::Root, MadeName::PublicationLock, Occupant::Fifo); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+            }
+            when the_name_of_the_metadata_directory_is_taken {
+                let limit = 5;
+                let layout = Layout::Taken(Site::Root, MadeName::MetadataDirectory, Occupant::File);
+                to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) }
+                when it_is_a_directory { let layout = Layout::Taken(Site::Root, MadeName::MetadataDirectory, Occupant::Directory); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_dangling_symlink { let layout = Layout::Taken(Site::Root, MadeName::MetadataDirectory, Occupant::DanglingSymlink); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+                when it_is_a_fifo { let layout = Layout::Taken(Site::Root, MadeName::MetadataDirectory, Occupant::Fifo); to charges_the_name_once { equal((Err(exceeded("namespace entries", 5, 6)), true, looked_up.clone())) } }
+            }
+            when the_page_lies_in_an_existing_directory {
+                let layout = Layout::InDirectory;
+                to looks_the_names_up_in_that_directory { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) }
+                // The type of the entry is read by `Anchor::holds` alone, which
+                // takes the directory and the name as arguments and does not
+                // branch on them: each type meets one name.
+                when the_lock_of_the_page_is_taken_there {
+                    let layout = Layout::Taken(Site::Directory, MadeName::LockOfThePage, Occupant::File);
+                    to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) }
+                    when it_is_a_directory { let layout = Layout::Taken(Site::Directory, MadeName::LockOfThePage, Occupant::Directory); to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) } }
+                }
+                when the_publication_lock_is_taken_there {
+                    let layout = Layout::Taken(Site::Directory, MadeName::PublicationLock, Occupant::File);
+                    to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) }
+                    when it_is_a_dangling_symlink { let layout = Layout::Taken(Site::Directory, MadeName::PublicationLock, Occupant::DanglingSymlink); to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) } }
+                }
+                when the_name_of_the_metadata_directory_is_taken_there {
+                    let layout = Layout::Taken(Site::Directory, MadeName::MetadataDirectory, Occupant::File);
+                    to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) }
+                    when it_is_a_fifo { let layout = Layout::Taken(Site::Directory, MadeName::MetadataDirectory, Occupant::Fifo); to charges_the_name_once { equal((Err(exceeded("namespace entries", 6, 7)), true, looked_up.clone())) } }
+                }
+                // The type is not read for a name taken outside the directory of the page.
+                when the_lock_of_the_page_is_taken_in_the_site_root { let limit = 7; let layout = Layout::Taken(Site::AboveTheDirectory, MadeName::LockOfThePage, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 7, 8)), true, looked_up.clone())) } }
+                when the_publication_lock_is_taken_in_the_site_root { let limit = 7; let layout = Layout::Taken(Site::AboveTheDirectory, MadeName::PublicationLock, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 7, 8)), true, looked_up.clone())) } }
+                when the_name_of_the_metadata_directory_is_taken_in_the_site_root { let limit = 7; let layout = Layout::Taken(Site::AboveTheDirectory, MadeName::MetadataDirectory, Occupant::File); to charges_the_name_again { equal((Err(exceeded("namespace entries", 7, 8)), true, looked_up.clone())) } }
             }
         }
         expect(bounded("the inventory of a site root", move || scanned(contents))) as storage_inventory {

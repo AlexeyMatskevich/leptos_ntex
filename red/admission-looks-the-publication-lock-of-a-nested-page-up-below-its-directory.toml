@@ -1,0 +1,12 @@
+about = "the admission of a page in a directory looks the publication lock up at the path of the page instead of in the directory of the page"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_the_page_lies_in_an_existing_directory::to_looks_the_names_up_in_that_directory",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_the_page_lies_in_an_existing_directory::when_the_publication_lock_is_taken_there::to_charges_the_name_once",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            PathBuf::from(super::PUBLICATION_LOCK),\n"
+replace = "            file.as_path().with_file_name(super::PUBLICATION_LOCK),\n"

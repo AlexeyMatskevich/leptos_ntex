@@ -1,0 +1,13 @@
+about = "the admission of a publication looks the names that the publication makes up by a status of its own instead of the lookup of an entry by its name"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::to_accepts_two_locks_the_metadata_directory_and_two_staging_entries",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_the_publication_lock_is_taken::to_charges_the_name_once",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_the_page_lies_in_an_existing_directory::to_looks_the_names_up_in_that_directory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                if !Anchor::Capability(dir).holds(entry)? {\n"
+replace = "                if !match dir.symlink_metadata(entry) {\n                    Ok(_) => true,\n                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,\n                    Err(error) => return Err(error.into()),\n                } {\n"

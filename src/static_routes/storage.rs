@@ -11,7 +11,7 @@ use std::{
     ffi::OsString,
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -734,7 +734,9 @@ impl PublicationGuard {
     /// Accounts the complete publication peak of `file`, whose directories
     /// `probe` looked up, against the bound limits, over the inventory of
     /// the site root changed by `ledger`, or checks that an unlimited
-    /// destination is not managed.
+    /// destination is not managed. A name that the publication makes and
+    /// that an entry of any type holds is not charged again; below a
+    /// missing directory no name is looked up.
     pub(super) fn admit(
         &self,
         probe: &Probe<'_>,
@@ -770,19 +772,20 @@ impl PublicationGuard {
         usage.bytes = add(add(usage.bytes, html_bytes)?, metadata_bytes)?;
         let name = Path::new(name);
         let mut entries = add(missing_parents, 2)?;
+        // What the publication makes beside its two staged files.
+        let made = [
+            super::lock_name(name),
+            PathBuf::from(super::PUBLICATION_LOCK),
+            PathBuf::from(super::METADATA_DIRECTORY),
+        ];
         if missing_parents != 0 {
-            // Scratch lock, publication lock and the metadata directory.
-            entries = add(entries, 3)?;
+            entries = add(entries, made.len() as u64)?;
         } else {
-            entries = add(entries, missing_entry(dir, &super::lock_name(name))?)?;
-            entries = add(
-                entries,
-                missing_entry(dir, Path::new(super::PUBLICATION_LOCK))?,
-            )?;
-            entries = add(
-                entries,
-                missing_entry(dir, Path::new(super::METADATA_DIRECTORY))?,
-            )?;
+            for entry in &made {
+                if !Anchor::Capability(dir).holds(entry)? {
+                    entries = add(entries, 1)?;
+                }
+            }
         }
         usage.entries = add(usage.entries, entries)?;
         check_limits(usage, managed.storage.0.limits)?;
@@ -868,13 +871,6 @@ impl PublicationGuard {
             _ => None,
         };
         managed.storage.remember(cached);
-    }
-}
-fn missing_entry(dir: &Dir, path: &Path) -> Result<u64, StaticStorageError> {
-    match dir.symlink_metadata(path) {
-        Ok(_) => Ok(0),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(1),
-        Err(error) => Err(error.into()),
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
