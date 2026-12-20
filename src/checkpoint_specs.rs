@@ -337,6 +337,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::Publication(_)
         | BlockingStep::PairRecording
         | BlockingStep::LockContended
+        | BlockingStep::LockReleasing
         | BlockingStep::AssetOpening
         | BlockingStep::AssetChosen
         | BlockingStep::PolicyStorageOpening

@@ -93,6 +93,7 @@ pub(super) const TEST_ONLY: &[(&str, &str)] = &[
     ("src/files.rs", "if let Err"),
     ("src/fs_boundary.rs", "fn key"),
     ("src/fs_boundary.rs", "if let Some"),
+    ("src/fs_boundary.rs", "if let Some"),
     ("src/platform.rs", "if matches!"),
     ("src/platform.rs", "if let Some"),
     ("src/static_routes.rs", "let object"),

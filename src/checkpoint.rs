@@ -89,6 +89,12 @@ pub(crate) enum BlockingStep {
     ///
     /// [`FileLock::acquire`]: crate::fs_boundary::FileLock::acquire
     LockContended,
+    /// A [`FileLock`] unlocks its file next, when it is dropped or gives its
+    /// file up; the key is the [`Key::Object`] of the file. An error of the
+    /// action is the error of the unlock, and the file stays locked.
+    ///
+    /// [`FileLock`]: crate::fs_boundary::FileLock
+    LockReleasing,
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.
     AssetOpening,

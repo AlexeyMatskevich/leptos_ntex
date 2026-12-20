@@ -1,0 +1,11 @@
+about = "the end of a lock drops the error of its unlock, so a released lock keeps an entry that is still locked"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entry_of_a_read_that_ended_its_lock::when_its_unlock_fails::to_is_closed_free_and_opened_again_by_the_next_read",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Self::unlock(file, object)\n"
+replace = "        let _ = Self::unlock(file, object);\n        Ok(())\n"

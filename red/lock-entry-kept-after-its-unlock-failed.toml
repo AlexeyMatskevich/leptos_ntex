@@ -1,0 +1,11 @@
+about = "a released lock keeps its lock entry open for the next read when its unlock failed, so the entry stays locked"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_entry_of_a_read_that_ended_its_lock::when_its_unlock_fails::to_is_closed_free_and_opened_again_by_the_next_read",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Self::end(&file, self.object).ok()?;\n"
+replace = "        let _ = Self::end(&file, self.object);\n"

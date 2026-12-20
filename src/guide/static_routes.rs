@@ -132,6 +132,9 @@
 //! while cooperating processes are serving or publishing. A read that serves a
 //! stored page keeps its lock file open, at most 64 per site root; a later read
 //! locks a kept file without opening it, so permission changes do not reach it.
+//! Kept lock files stay open while nothing is read: they take up to 64 file
+//! descriptors per site root, which count against `RLIMIT_NOFILE`. A lock file
+//! that a read could not unlock is closed, not kept.
 //! Below the site root, files are kept only on Unix targets and taken only while
 //! the lock name in the directory of the page names them. For a page in the site
 //! root, after the file is removed or replaced, a read can lock another file than

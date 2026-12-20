@@ -1103,6 +1103,7 @@ impl<'a> Located<'a> {
     }
 }
 
+/// An open lock entry on which this process holds no lock.
 #[derive(Debug)]
 struct Shareable {
     file: fs::File,
@@ -1196,11 +1197,11 @@ pub(crate) struct SharedLock<'a> {
 }
 
 impl<'a> SharedLock<'a> {
-    /// Unlocks; the entry stays open.
+    /// Unlocks; the entry stays open when the unlock succeeds.
     pub(crate) fn release(self) -> Released<'a> {
+        let entry = self.lock.unlocked();
         Released {
-            entry: self.lock.unlocked(),
-            key: self.key,
+            kept: self.key.zip(entry),
             home: self.home,
         }
     }
@@ -1208,16 +1209,16 @@ impl<'a> SharedLock<'a> {
 
 /// An unlocked entry; dropped, it is closed.
 pub(crate) struct Released<'a> {
-    entry: Shareable,
-    key: Option<KeptBy>,
+    /// `None` when the entry is closed or not kept.
+    kept: Option<(KeptBy, Shareable)>,
     home: &'a KeptLocks,
 }
 
 impl Released<'_> {
     /// Hands the entry to [`KeptLocks::keep`], or closes it without a key.
     pub(crate) fn keep(self) {
-        if let Some(key) = self.key {
-            self.home.keep(key, self.entry);
+        if let Some((key, entry)) = self.kept {
+            self.home.keep(key, entry);
         }
     }
 }
@@ -1658,7 +1659,8 @@ fn with_held<T>(f: impl FnOnce(&mut Vec<crate::platform::Object>) -> T) -> Optio
 }
 
 /// An advisory lock whose lease ends explicitly when the guard drops, or
-/// when [`FileLock::unlocked`] takes its file.
+/// when [`FileLock::unlocked`] takes its file; a file that does not unlock
+/// is closed.
 ///
 /// A concurrent fork can retain a reference to this open file description
 /// until exec. Closing our descriptor alone would then prolong the lease
@@ -1763,21 +1765,22 @@ impl FileLock {
             .as_mut()
             .expect("a lock holds its file until `FileLock::unlocked` takes it")
     }
-    /// Ends the lease as a drop does and gives the open file.
-    fn unlocked(mut self) -> Shareable {
+    /// Ends the lease as a drop does and gives the open file, or `None`
+    /// when the unlock fails and the file is closed.
+    fn unlocked(mut self) -> Option<Shareable> {
         let file = self
             .file
             .take()
             .expect("a lock holds its file until `FileLock::unlocked` takes it");
-        Self::end(&file, self.object);
-        Shareable {
+        Self::end(&file, self.object).ok()?;
+        Some(Shareable {
             file,
             object: self.object,
-        }
+        })
     }
-    /// Unlocks `file` and forgets `object` among the locks of this thread.
-    fn end(file: &fs::File, object: Option<crate::platform::Object>) {
-        let _ = fs4::FileExt::unlock(file);
+    /// Forgets `object` among the locks of this thread and unlocks `file`,
+    /// with the error of the unlock.
+    fn end(file: &fs::File, object: Option<crate::platform::Object>) -> io::Result<()> {
         if let Some(object) = object {
             with_held(|held| {
                 if let Some(index) = held.iter().position(|held| *held == object) {
@@ -1785,12 +1788,27 @@ impl FileLock {
                 }
             });
         }
+        Self::unlock(file, object)
+    }
+    /// Unlocks `file`; in a test build an error of the checkpoint
+    /// `LockReleasing` of `object` is returned in place of the unlock, and
+    /// the file stays locked.
+    fn unlock(file: &fs::File, _object: Option<crate::platform::Object>) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(object) = _object {
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::LockReleasing,
+                crate::checkpoint::Key::Object(object),
+            )?;
+        }
+        fs4::FileExt::unlock(file)
     }
 }
 impl Drop for FileLock {
     fn drop(&mut self) {
         if let Some(file) = &self.file {
-            Self::end(file, self.object);
+            // The file closes right after, and its close ends the lease.
+            let _ = Self::end(file, self.object);
         }
     }
 }
