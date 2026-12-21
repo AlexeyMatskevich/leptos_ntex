@@ -576,7 +576,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   canonical spelling of a path or is not UTF-8 once percent-decoded, and
   report it with a warning, as the rustdoc of `generate_route_list` gives.
   In 0.8.0, the route `a%41b` had a listing, and no request reached its
-  page.
+  page. The route `a^b` had a listing as well, and a request for `/a^b`
+  reached its page while the application resolved `url` to 2.5.8.
+  Migration: write the text of such a segment as `a%5Eb` and link to
+  `/a%5Eb`.
 - Copy into a buffer of its length each chunk of the body that the stream
   returned by `try_into_stream` of `NtexRequest` yields. In 0.8.0, an item of
   that stream could share the allocation of a larger `ntex::util::BytesMut`
