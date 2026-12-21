@@ -287,8 +287,8 @@
 //! canonical spelling. In the canonical spelling, each segment of the path is
 //! percent-decoded, where a `%` that two hex digits do not follow is the
 //! character `%`, and is encoded again: the ASCII characters from `!` to `~`
-//! other than `"`, `#`, `%`, `/`, `<`, `>`, `?`, `\`, `` ` ``, `{` and `}` are
-//! written as they are, and every other byte as `%XX` with uppercase hex digits.
+//! other than `"`, `#`, `%`, `/`, `<`, `>`, `?`, `\`, `^`, `` ` ``, `{` and `}`
+//! are written as they are, and every other byte as `%XX` with uppercase hex digits.
 //! A static route answers a request whose path is in another spelling with `404`
 //! before a published page is read or a render starts: `/%61bout`, whose
 //! canonical spelling is `/about`, is answered with `404` whether or not the page
@@ -329,9 +329,11 @@
 //! it removes dot segments, decodes percent-encoded ASCII letters, digits, `-`,
 //! `.`, `_` and `~`, and writes other escapes with uppercase hex digits, so
 //! `/<prefix>/x/../about` and `/<prefix>/%61bout` reach the page of
-//! `/<prefix>/about`; `%2F` and empty segments stay. It also percent-encodes `[`,
-//! `]`, `^` and `|`, which the canonical spelling writes as they are, so a page
-//! whose path has one of them is then answered with `404` in any spelling.
+//! `/<prefix>/about`; `%2F` and empty segments stay. It also percent-encodes `^`,
+//! as the canonical spelling does, so `/<prefix>/a^b` reaches the page of
+//! `/<prefix>/a%5Eb`, and `[`, `]` and `|`, which the canonical spelling writes as
+//! they are, so a page whose path has one of them is then answered with `404` in
+//! any spelling.
 //!
 //! Static routes match `index` and `.html` in any ASCII case and without the code
 //! points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,

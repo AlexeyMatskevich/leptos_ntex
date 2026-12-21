@@ -1,0 +1,15 @@
+about = "the canonical spelling of a path writes ^ as it is, which url 2.5.9 writes as %5E, so the Leptos router reads another path than the request spells"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_artifact_path::when_a_segment_begins_and_ends_with_a_caret_and_holds_one_inside::to_renders_the_encoded_path_and_names_the_text",
+    "path::specs::expect_the_bytes_a_route_writes_as_they_are::to_are_printable_ascii_but_the_delimiters_and_the_characters_that_url_parsers_encode",
+    "path::specs::expect_the_route_of_one_byte::when_leptos_parses_it_from_a_url::to_is_kept_as_the_path_for_each_byte",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = """
+    .add(b'^')
+"""
+replace = ""

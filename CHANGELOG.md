@@ -446,7 +446,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these routes, gives the
   canonical spelling, and gives their answer to such a request. 0.8.0 handed
   the Leptos router of these routes the path as the request spelled it.
-  `leptos_router` 0.8.15 reads that URL with `url` 2.5.8, which removes a `.`
+  `leptos_router` 0.8.15 reads that URL with `url` 2.5.9, which removes a `.`
   segment and a `..` segment with the segment before it, with
   their dots spelled `.`, `%2e` or `%2E`, and reads `\` as `/`: for a request
   for `/<prefix>/../admin`, `/<prefix>/%2e%2E/admin`, `/<prefix>/.%2e/admin`
@@ -457,6 +457,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads it: with the Leptos routes `/:prefix/about` and `/:prefix/:slug`, a
   request for `/<prefix>/%61bout`, whose canonical spelling is
   `/<prefix>/about`, rendered `/:prefix/:slug`.
+  The canonical spelling writes `^` as `%5E`, as `url` 2.5.9 does in a path;
+  2.5.8 leaves `^` as it is, and both leave `%5E`, so the Leptos router reads
+  the canonical spelling alike under either.
 - Refuse the path value `/<TAB>/other.test/form` in the same-origin check of
   the form redirect of a server function, which accepted it in 0.8.0: against
   an `http` base, the `url` crate, a parser of the WHATWG URL Standard,

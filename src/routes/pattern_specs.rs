@@ -2049,9 +2049,9 @@ lets_expect! {
 
 /// The ASCII characters that the canonical spelling of a path writes as they
 /// are: those from `!` to `~` other than `"`, `#`, `%`, `/`, `<`, `>`, `?`,
-/// `\`, `` ` ``, `{` and `}`.
+/// `\`, `^`, `` ` ``, `{` and `}`.
 const AS_IT_IS: &str =
-    "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz|~";
+    "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz|~";
 
 /// What the walk of the routes does with a route of one static segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

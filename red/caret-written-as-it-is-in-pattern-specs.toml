@@ -1,0 +1,16 @@
+about = "the canonical spelling of a path writes ^ as it is, which url 2.5.9 writes as %5E, so the Leptos router reads another path than the request spells"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::to_have_a_cause_that_names_the_text_and_its_spelling",
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::when_the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits::to_have_a_cause_that_names_the_text_and_its_spelling",
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::when_the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits::to_have_a_cause_that_names_the_text_and_its_spelling",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = """
+    .add(b'^')
+"""
+replace = ""

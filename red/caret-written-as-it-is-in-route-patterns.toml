@@ -1,0 +1,14 @@
+about = "the canonical spelling of a path writes ^ as it is, which url 2.5.9 writes as %5E, so the Leptos router reads another path than the request spells"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::to_are_those_of_ascii_characters_that_the_canonical_spelling_writes_as_they_are",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits::to_are_those_of_octets_that_the_canonical_spelling_does_not_write_as_they_are",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = """
+    .add(b'^')
+"""
+replace = ""

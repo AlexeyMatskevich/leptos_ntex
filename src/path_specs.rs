@@ -471,6 +471,13 @@ lets_expect! {
             to renders_the_encoded_path_and_names_the_text { equal(page("/x%23y", "x#y.html")) }
         }
 
+        when a_segment_begins_and_ends_with_a_caret_and_holds_one_inside {
+            let path = "/^a^b^";
+            to renders_the_encoded_path_and_names_the_text {
+                equal(page("/%5Ea%5Eb%5E", "^a^b^.html"))
+            }
+        }
+
         when a_segment_holds_a_percent_sign_that_encodes_nothing {
             let path = "/50%";
             to renders_the_encoded_sign_and_names_the_text { equal(page("/50%25", "50%.html")) }
@@ -1047,7 +1054,7 @@ lets_expect! {
     expect(literal_bytes()) as the_bytes_a_route_writes_as_they_are {
         to are_printable_ascii_but_the_delimiters_and_the_characters_that_url_parsers_encode {
             equal(
-                "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz|~"
+                "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz|~"
                     .to_owned()
             )
         }
@@ -1066,15 +1073,21 @@ enum Spelling {
     Uppercase,
 }
 
-/// The path `/a<byte>b` with the byte written as `spelling`, if the spelling
+/// The path `/<byte>a<byte>b<byte>`, whose segment begins and ends with the
+/// byte and holds it inside, with each written as `spelling`, if the spelling
 /// can write it.
+///
+/// [`RoutePath::canonical`] encodes a segment byte by byte, and the handlers
+/// compare the whole path of a request with its result, so where a byte
+/// stands and how often is covered here and not for each handler.
 fn spelled(byte: u8, spelling: Spelling) -> Option<String> {
     match spelling {
         Spelling::Literal => {
-            (byte.is_ascii() && byte != b'/').then(|| format!("/a{}b", char::from(byte)))
+            let c = char::from(byte);
+            (byte.is_ascii() && byte != b'/').then(|| format!("/{c}a{c}b{c}"))
         }
-        Spelling::Lowercase => Some(format!("/a%{byte:02x}b")),
-        Spelling::Uppercase => Some(format!("/a%{byte:02X}b")),
+        Spelling::Lowercase => Some(format!("/%{byte:02x}a%{byte:02x}b%{byte:02x}")),
+        Spelling::Uppercase => Some(format!("/%{byte:02X}a%{byte:02X}b%{byte:02X}")),
     }
 }
 

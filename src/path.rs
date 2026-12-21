@@ -155,6 +155,10 @@ impl AssetPath {
 
 /// The ASCII bytes that [`RoutePath::canonical`] writes as `%XX`;
 /// `percent_encode` writes every byte outside ASCII that way as well.
+///
+/// Every byte that `url` writes as `%XX` in a path is here, so that the
+/// Leptos router reads the canonical spelling as it is. `url` 2.5.9 writes `^`
+/// that way; 2.5.8 leaves it as it is, and both leave `%5E`.
 const ROUTE_ENCODED: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -165,6 +169,7 @@ const ROUTE_ENCODED: &AsciiSet = &CONTROLS
     .add(b'>')
     .add(b'?')
     .add(b'\\')
+    .add(b'^')
     .add(b'`')
     .add(b'{')
     .add(b'}');
@@ -181,8 +186,8 @@ impl RoutePath {
     /// Each segment of `raw` is percent-decoded, where a `%` that two hex
     /// digits do not follow stays the character `%`, and is encoded again:
     /// ASCII from `!` to `~` other than `"`, `#`, `%`, `/`, `<`, `>`, `?`,
-    /// `\`, `` ` ``, `{` and `}` is written as it is, and every other byte as
-    /// `%XX` with uppercase hex digits. Two paths whose segments decode to the
+    /// `\`, `^`, `` ` ``, `{` and `}` is written as it is, and every other byte
+    /// as `%XX` with uppercase hex digits. Two paths whose segments decode to the
     /// same bytes therefore have one spelling. Empty segments and a final `/`
     /// are kept. A segment that decodes to `.` or `..` is refused.
     pub(crate) fn canonical(raw: &str) -> Result<Self, PathRefusal> {

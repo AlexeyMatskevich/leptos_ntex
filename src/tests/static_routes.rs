@@ -2908,6 +2908,78 @@ lets_expect::lets_expect! {
                 })
             }
         }
+        when the_value_holds_a_caret {
+            let slug = "x^y";
+            let file = "t/x^y.html";
+            let uri = "/t/x%5Ey";
+            to is_stored_and_served_under_its_name {
+                equal(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("x^y".to_owned()),
+                    rendered_at: Some("/t/x%5Ey".to_owned()),
+                    served: (StatusCode::OK, Some("x^y".to_owned()), 0),
+                })
+            }
+            when the_request_writes_the_caret_as_it_is {
+                let uri = "/t/x^y";
+                to is_stored_under_its_name_and_not_served {
+                    equal(ParamGeneration {
+                        generated: Ok(1),
+                        stored: Some("x^y".to_owned()),
+                        rendered_at: Some("/t/x%5Ey".to_owned()),
+                        served: (StatusCode::NOT_FOUND, None, 0),
+                    })
+                }
+            }
+        }
+        when the_value_begins_with_a_caret {
+            let slug = "^x";
+            let file = "t/^x.html";
+            let uri = "/t/%5Ex";
+            to is_stored_and_served_under_its_name {
+                equal(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("^x".to_owned()),
+                    rendered_at: Some("/t/%5Ex".to_owned()),
+                    served: (StatusCode::OK, Some("^x".to_owned()), 0),
+                })
+            }
+            when the_request_writes_the_caret_as_it_is {
+                let uri = "/t/^x";
+                to is_stored_under_its_name_and_not_served {
+                    equal(ParamGeneration {
+                        generated: Ok(1),
+                        stored: Some("^x".to_owned()),
+                        rendered_at: Some("/t/%5Ex".to_owned()),
+                        served: (StatusCode::NOT_FOUND, None, 0),
+                    })
+                }
+            }
+        }
+        when the_value_ends_with_a_caret {
+            let slug = "x^";
+            let file = "t/x^.html";
+            let uri = "/t/x%5E";
+            to is_stored_and_served_under_its_name {
+                equal(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("x^".to_owned()),
+                    rendered_at: Some("/t/x%5E".to_owned()),
+                    served: (StatusCode::OK, Some("x^".to_owned()), 0),
+                })
+            }
+            when the_request_writes_the_caret_as_it_is {
+                let uri = "/t/x^";
+                to is_stored_under_its_name_and_not_served {
+                    equal(ParamGeneration {
+                        generated: Ok(1),
+                        stored: Some("x^".to_owned()),
+                        rendered_at: Some("/t/x%5E".to_owned()),
+                        served: (StatusCode::NOT_FOUND, None, 0),
+                    })
+                }
+            }
+        }
         when the_value_holds_text_outside_ascii {
             let slug = "été";
             let file = "t/été.html";

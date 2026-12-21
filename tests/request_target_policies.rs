@@ -248,7 +248,7 @@ const PREFIXES: [&str; 4] = ["/page", "/static", "/pkg", ""];
 /// percent-encoded; an empty segment; an encoded separator; characters
 /// outside the set that `ntex::url` writes in a path as they are; other
 /// escapes; and targets that the validation of ntex refuses.
-const FORMS: [&str; 42] = [
+const FORMS: [&str; 43] = [
     "about",
     "post",
     "app.js",
@@ -278,6 +278,7 @@ const FORMS: [&str; 42] = [
     "a%7Cb",
     "[x]",
     "a^b",
+    "a%5Eb",
     "a{b",
     "%7B",
     "%21",
@@ -684,20 +685,62 @@ lets_expect! {
         }
 
         when the_path_of_a_page_has_a_character_that_ntex_percent_encodes_in_normalization {
-            let targets = vec!["/page/a|b", "/page/[x]", "/page/a^b", "/static/a|b"];
+            let targets = vec!["/page/a|b", "/page/[x]", "/static/a|b"];
             to are_the_pages_of_that_path {
-                equal(vec![page("/page/a|b"), page("/page/[x]"), page("/page/a^b"), page("/static/a|b")])
+                equal(vec![page("/page/a|b"), page("/page/[x]"), page("/static/a|b")])
             }
             when ntex_validates_targets {
                 let policy = Policy::Validated;
                 to are_the_pages_of_that_path {
-                    equal(vec![page("/page/a|b"), page("/page/[x]"), page("/page/a^b"), page("/static/a|b")])
+                    equal(vec![page("/page/a|b"), page("/page/[x]"), page("/static/a|b")])
                 }
             }
             when ntex_normalizes_targets {
                 let policy = Policy::Normalized;
                 to are_refused_by_the_adapter {
-                    equal(vec![empty_404(), empty_404(), empty_404(), empty_404()])
+                    equal(vec![empty_404(), empty_404(), empty_404()])
+                }
+            }
+        }
+
+        when the_path_of_a_page_has_a_caret {
+            let targets = vec![
+                "/page/^a", "/page/a^b", "/page/a^", "/page/%5Ea", "/page/a%5Eb", "/page/a%5E",
+            ];
+            to are_the_pages_for_the_percent_encoded_carets_only {
+                equal(vec![
+                    empty_404(),
+                    empty_404(),
+                    empty_404(),
+                    page("/page/%5Ea"),
+                    page("/page/a%5Eb"),
+                    page("/page/a%5E"),
+                ])
+            }
+            when ntex_validates_targets {
+                let policy = Policy::Validated;
+                to are_the_pages_for_the_percent_encoded_carets_only {
+                    equal(vec![
+                        empty_404(),
+                        empty_404(),
+                        empty_404(),
+                        page("/page/%5Ea"),
+                        page("/page/a%5Eb"),
+                        page("/page/a%5E"),
+                    ])
+                }
+            }
+            when ntex_normalizes_targets {
+                let policy = Policy::Normalized;
+                to are_the_pages_for_either_spelling {
+                    equal(vec![
+                        page("/page/%5Ea"),
+                        page("/page/a%5Eb"),
+                        page("/page/a%5E"),
+                        page("/page/%5Ea"),
+                        page("/page/a%5Eb"),
+                        page("/page/a%5E"),
+                    ])
                 }
             }
         }
