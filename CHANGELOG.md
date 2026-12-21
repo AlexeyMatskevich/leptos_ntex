@@ -1549,7 +1549,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raise the minimum versions of direct dependencies to the versions that this
   repository's `Cargo.lock` held when they were raised: `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`
   0.8.13, `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34,
-  `serde_json` 1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
+  `serde_json` 1.0.157, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
   `tracing` feature, `tracing` 0.1.44. On the manifest of 0.8.0,
   `cargo update -Z direct-minimal-versions` found no resolution: the
   requirement `2.3` on `percent-encoding` selected 2.3.0, while `url` =2.5.0,
