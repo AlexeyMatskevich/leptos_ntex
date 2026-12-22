@@ -111,7 +111,7 @@ pub fn backend() -> Backend {
         Backend::Neon
     } else {
         panic!(
-            "backend() is written for the default and tokio runtimes of ntex-rt 4.9, whose \
+            "backend() is written for the default and tokio runtimes of ntex-rt 4.12, whose \
              JoinError is in rt or rt_tokio; revisit it for {name}"
         )
     }

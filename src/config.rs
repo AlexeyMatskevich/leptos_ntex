@@ -57,17 +57,16 @@ pub struct LeptosServerFnConfig {
     /// `#[middleware]` expressions of the server function are evaluated, when
     /// the first value of its `Content-Length` declares more than this limit
     /// or is not text that `u64::from_str` reads. The
-    /// HTTP/1 service of ntex 4.8 answers a request whose `Content-Length` is
+    /// HTTP/1 service of ntex 4.13 answers a request whose `Content-Length` is
     /// not a number of decimal digits within the range of `u64` with `400`
-    /// before any route runs. ntex-h2 4.5, with which the HTTP/2 service of
-    /// ntex 4.8 serves a connection, checks the first `content-length` value
-    /// of a request whose header block it accepts as the start of a stream,
-    /// and resets the stream with `RST_STREAM` and `PROTOCOL_ERROR` before any
-    /// route runs, so the client receives no status, when that value is not
-    /// at most 19 decimal digits, or when its digits give a number other than
-    /// zero and the `HEADERS` frame that opens the request has the
-    /// `END_STREAM` flag; it reads an empty first `content-length` value as
-    /// zero and hands that request on to the HTTP/2 service.
+    /// before any route runs. ntex-h2 4.10, with which the HTTP/2 service of
+    /// ntex 4.13 serves a connection, checks each `content-length` value of a
+    /// request whose header block it accepts as the start of a stream, and
+    /// resets the stream with `RST_STREAM` and `PROTOCOL_ERROR` before any
+    /// route runs, so the client receives no status, when a value is not one
+    /// to 19 decimal digits, when two values give different numbers, or when
+    /// they give a number other than zero and the `HEADERS` frame that opens
+    /// the request has the `END_STREAM` flag.
     /// Buffered and streaming input also fail when
     /// the accumulated bytes exceed the limit. A route of server functions
     /// returns `413` if it observes that failure before returning the response.
@@ -89,7 +88,7 @@ pub struct LeptosServerFnConfig {
     /// The routes that the functions of this crate build, and the future that
     /// [`handle_response_inner`](crate::handle_response_inner) returns, leave
     /// two bodies as they are, as the last paragraph gives: the body that the
-    /// HTTP/2 service of ntex 4.8 makes for a request
+    /// HTTP/2 service of ntex 4.13 makes for a request
     /// ([`Payload::H2`](ntex::http::Payload::H2)), and the body of a request
     /// whose head has the upgrade flag that
     /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. They
@@ -121,18 +120,18 @@ pub struct LeptosServerFnConfig {
     /// "Header fields" of the rustdoc of
     /// [`ResponseOptions`](crate::ResponseOptions) give what that answer
     /// takes of them.
-    /// For the body that the HTTP/1 service of ntex 4.8 handed to the route,
+    /// For the body that the HTTP/1 service of ntex 4.13 handed to the route,
     /// the end or a reset of the connection before the end of the body is
     /// such an error while the route reads the body; at any other point it
     /// does not drop the work, as the rustdoc of
     /// [`NtexExecutor`](crate::NtexExecutor) says.
     /// When it stops, for this limit or for the 5 seconds without a piece,
-    /// before the end of the body that the HTTP/1 service of ntex 4.8 handed
+    /// before the end of the body that the HTTP/1 service of ntex 4.13 handed
     /// to the route, or does not read that body for its declared
     /// `Content-Length`, that service closes the connection after the
     /// response unless it had already decoded that body to its end; a read
     /// that reaches the end of the body does not make it close the connection.
-    /// It closes it by the graceful shutdown of ntex-io 4.7, which the
+    /// It closes it by the graceful shutdown of ntex-io 4.10, which the
     /// `shutdown_timeout` of the `IoConfig` of the server bounds, as the
     /// rustdoc of
     /// [`IoConfig::set_shutdown_timeout`](ntex::io::IoConfig::set_shutdown_timeout)

@@ -9,10 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Require `ntex` 4.8 and `ntex-files` 4.4, and Rust 1.97, the
+- Require `ntex` 4.13 and `ntex-files` 4.8, and Rust 1.97, the
   `rust-version` of both; an application depends on `ntex = "4"`. With 0.8.0,
   the crate required `ntex` 3, `ntex-files` 3 and Rust 1.88.
   Migration:
+  - Over HTTP/1.1, send one valid `Host` line with each request, health
+    checks included, percent-encode bytes outside ASCII in the path and the
+    query, and send `Connection: upgrade` with `Upgrade: websocket` in
+    WebSocket handshakes alone. The guides `src/guide/proxy_headers.rs` and
+    `src/guide/static_routes.rs` say when ntex 4.13 answers `400`.
+    Over HTTP/2, it resets a request whose `content-length` is empty or
+    repeated with another value.
+  - For slow clients over HTTP/1, raise
+    `HttpServiceConfig::set_write_timeout`, 10 seconds by default
+    (`Seconds::ZERO` turns it off). `IoConfig::set_write_backpressure` is now
+    about 256 KiB, and `thread_pool_limit` 64 threads for each arbiter.
   - Type parameters `Err: ErrorRenderer` are now `St: State`, and the
     functions that build an ntex route or service also take `In`, the
     request state of the place that registers them; drop
@@ -35,11 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `extract_with_state(&state)` takes `T: FromRequest<St>`.
   - Give a scope that holds the routes
     `.default_service(file_and_error_handler(shell))`: a scope without a
-    `default_service` answers a request that it took and none of its services
-    takes with an empty `404`, as an `App` without one does, and does not
-    hand it to the `default_service` of the `App`, as the rustdoc of
-    `LeptosRoutes` says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
-    scope `/app` went to the `default_service` of the `App`.
+    `default_service` does not hand a request that it took and none of its
+    services takes to the `default_service` of the `App`, as the rustdoc of
+    `LeptosRoutes` says. With 0.8.0, `PUT /app/page` to a page of `GET`
+    registered in the scope `/app` went to the `default_service` of the `App`.
 - Read a form redirect of a server function against the origin that ntex 4
   gives, as the section "Form redirect" of the rustdoc of
   `get_server_fn_service` says. With 0.8.0, `Forwarded` and `X-Forwarded-*`
@@ -130,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its canonical spelling before it reads a published page or starts a render,
   so a cache hit and a cache miss are answered alike: a request for
   `/%61bout`, whose canonical spelling is `/about`, is answered with 404, and
-  so are requests for `/caf%c3%a9` and for `/café` sent without
+  so are requests for `/caf%c3%a9` and, over HTTP/2, for `/café` sent without
   percent-encoding, whose canonical spelling is `/caf%C3%A9`. In 0.8.0, a
   cache hit for `/%61bout` read the page published in `about.html`, and a
   cache miss for `/%61bout` went on to the render of `/%61bout` as it was
@@ -416,8 +426,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client, such as with a timeout around the wait for a resource; the code
   after an `.await` of a handler now runs for a client that left.
 - Let ntex IO buffer more of a server-function WebSocket connection before
-  pressing back: with ntex-io 4.7.3 defaults, writes press back at the
-  capacity of a 64 KiB page of ntex-bytes and reads at that of a 32 KiB page.
+  pressing back: with ntex-io 4.10.5 defaults, writes press back at the
+  capacity of a 256 KiB page and reads of a 32 KiB page.
   An exchange that ends at the Close frame of a client now answers it also
   when the client ended its stream right after it. With 0.8.0, on ntex-io
   =3.13.1, both watermarks were 16360 bytes, and that client received no
@@ -966,9 +976,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a **present but malformed** declaration — non-numeric, or a number larger
   than `usize` can hold — up-front with `413`": the note describes the check
   of the route of a server function. The rustdoc of
-  `LeptosServerFnConfig::payload_limit` gives what the HTTP/1 service of ntex
-  4.8 answers to such a request before any route runs, and a request of this
-  kind that its HTTP/2 service passes on to the route.
+  `LeptosServerFnConfig::payload_limit` gives what the services of ntex 4.13 do
+  with such a request before any route runs.
 - Correct the 0.5.0 release notes that describe five changes as mirroring
   `leptos_axum` or `leptos_actix`: the LRU bound on the static header cache,
   the `Accept` parsing, the `Content-Type` hardening, the atomic static writes
@@ -1000,12 +1009,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   although the
   rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
   request context until the task finished.
+- Return an error from `Server::spawn` of `NtexServerFnBackend` for a task that
+  ntex refuses when it is spawned, and report such a task of `NtexExecutor`,
+  for example one of `leptos::task::spawn`, as an error. With 0.8.0, both
+  panicked on a thread without a runtime.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
   for a path without a file. 0.8.0 handed this body to `ntex` =3.12.3, whose
   HTTP/1 dispatcher polls a sized or streamed body to its end for HEAD
-  although it writes none of it; the HTTP/1 and HTTP/2 services of `ntex` 4.8
-  do not poll the body of a response to HEAD.
+  although it writes none of it; the HTTP services of `ntex` 4.13 do not poll
+  it.
 - End the route walk of `generate_route_list*` before the function returns, as
   the documentation of `generate_route_list` describes. The Owner that was
   current where the function was called is current again. The adapter cleans
@@ -1076,7 +1089,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The section "Status" of the rustdoc of `ResponseOptions` gives the rule.
 - Send the `404` of the adapter, the `500` that it answers in place of an
   informational status and the `304` of a stored file without
-  `Content-Encoding` under the `Compress` middleware of ntex 4.8, which does
+  `Content-Encoding` under the `Compress` middleware of ntex 4.13, which does
   not encode an absent or empty body; the guide `src/guide/compress.rs` says
   which responses it leaves unencoded. 0.8.0, on ntex 3, handed their empty
   body to ntex as `ResponseBody::Body`, which the `Compress` middleware of
@@ -1091,7 +1104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `ResponseOptions` give the rule.
 - Send a streamed response of a handler of the adapter to an HTTP/1.0
   request without chunked transfer coding, which a response to HTTP/1.0 must
-  not use (RFC 9112, section 6.1): ntex 4.8 writes the status line of a
+  not use (RFC 9112, section 6.1): ntex 4.13 writes the status line of a
   response to HTTP/1.0 as `HTTP/1.1`, and when it sends a streamed body
   without a length there, it sends `connection: close`, the close of the
   connection ends that body, and a request that the client sent before that
@@ -1105,13 +1118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned that response with the head that the function or its middleware
   gave it.
 - Over HTTP/1, send a response of the service of `get_server_fn_service`
-  with the status `204` or `304` without its body and `Content-Length`,
-  answer `500` in place of one with an informational status other than
-  `101`, and send a `101` without `Transfer-Encoding`, as ntex 4.8 does. With 0.8.0, a body
+  with the status `204` or `304` without its body and `Content-Length`, send
+  one with `205` without its body and with `Content-Length: 0`, answer `500`
+  in place of one with an informational status other than `101`, and send a
+  `101` without `Transfer-Encoding`, as ntex 4.13 does. With 0.8.0, a body
   of known length followed the head of a `204` or `304`, where the client
   read the status line of its next response, and a streamed `103` or `101`
-  went in chunks. The rustdoc of `get_server_fn_service` gives the rule for
-  `205`.
+  went in chunks.
 - Turn chunked coding on for a streamed body to an HTTP/1.1 request when
   the head of its response turned it off (`no_chunking`), as a
   server-function middleware can do, and the status of that response is
@@ -1127,7 +1140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after a read of it failed, or once ntex has read the end of the stream of
   the client, holds no undecoded byte of the connection and does not keep
   half-closed connections (`HttpServiceConfig::set_half_close`). The HTTP/1
-  dispatcher of ntex 4.8 watches the connection while a body waits; the
+  dispatcher of ntex 4.13 watches the connection while a body waits; the
   adapter sets no timer for it. Known limitation: while ntex holds an
   undecoded byte of the connection, such as a later request, the end of the
   stream of the client does not release a waiting body; while such bytes hold
@@ -1192,7 +1205,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestHead::upgrade` reads without reading its body first, in the route
   of `handle_server_fns_with_context` when no server function at its path
   takes its method; the rustdoc of `handle_server_fns_with_context` gives
-  the answer. ntex 4.8 sets that flag for a WebSocket handshake, which
+  the answer. ntex 4.13 sets that flag for a WebSocket handshake, which
   declares no body, and gives the rest of the connection to the handler as
   its body. 0.8.0 read that body before the route answered a handshake to a
   path without a server function, or to a path whose functions do not take
@@ -1202,7 +1215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LeptosServerFnConfig::payload_limit` gives, the body of a request whose
   head does not have the upgrade flag that `RequestHead::upgrade` reads,
   when nothing else reads it, except the body that the HTTP/2 service of
-  ntex 4.8 makes for a request (`Payload::H2`): the body of a request over
+  ntex 4.13 makes for a request (`Payload::H2`): the body of a request over
   HTTP/1, or a stream that a middleware of the application put in place of
   the body of a request over HTTP/1 or HTTP/2. In 0.8.0 only
   the route of `handle_server_fns_with_context` read such a body, before
@@ -1212,11 +1225,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Drop the work of a handler and answer `400 Bad Request` with an empty body
   when the body of its request yields an error to the read of the route
   before the handler answered, such as when the client ends the connection
-  before the end of a body that the HTTP/1 service of ntex 4.8 handed to
+  before the end of a body that the HTTP/1 service of ntex 4.13 handed to
   the route, in the routes that the functions of this crate build and in
   the future of `handle_response_inner`, for a request whose head does not
   have the upgrade flag, whose body is not the one that the HTTP/2 service
-  of ntex 4.8 makes (`Payload::H2`) and whose body no reader holds, as the
+  of ntex 4.13 makes (`Payload::H2`) and whose body no reader holds, as the
   rustdoc of `LeptosServerFnConfig::payload_limit` gives; the rustdoc of
   `ResponseOptions` gives what that `400` takes of it.
   In 0.8.0 the routes of `render_app_*`, `file_and_error_handler*` and
@@ -1341,7 +1354,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `200` and `Content-Encoding: gzip`.
 - Read each field line of `Accept` in `redirect` and in `NtexRequest::accepts`,
   and take no origin for the form redirect of a server function from a request
-  with more than one `Host` field line. Both now decode each line of `Accept`
+  with more than one `Host` field line, which ntex 4.13 hands on over HTTP/2
+  alone. Both now decode each line of `Accept`
   by `String::from_utf8_lossy`, and `NtexRequest::accepts` gives the lines in
   their order, joined with `", "`; the section "Form redirect" of the rustdoc of
   `get_server_fn_service` gives the rule of the origin. For the lines
@@ -1376,7 +1390,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgrade the connection of a server-function WebSocket handshake whose
   `Connection` field is `keep-alive, Upgrade` and whose `Content-Length: 0`
   line follows its `Upgrade` line by the rules for any other handshake, which
-  the rustdoc of `NtexRequest::try_into_websocket` gives; ntex 4.8 flags such
+  the rustdoc of `NtexRequest::try_into_websocket` gives; ntex 4.13 flags such
   a request of HTTP/1.1 as an upgrade. With 0.8.0, on ntex =3.12.3, which did
   not, such a handshake that met the other requirements was refused with the
   reason phrase `No WebSocket UPGRADE header found`.
@@ -1424,10 +1438,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page that renders `<Redirect/>` got `200`, the page, its `Location` and
   `serverfnredirect`.
 - Send the part of a file that the `Range` of a request selects with the
-  `Content-Length` of that part, as `NamedFile` of ntex-files 4.4 builds it:
-  to `GET` of a file of six bytes with `Range: bytes=1-2`, the `206` carries
-  `Content-Length: 2` and no `Transfer-Encoding`. 0.8.0, on ntex-files =3.2,
-  sent a part shorter than the file as a stream without a `Content-Length`.
+  `Content-Length` of that part: to `GET` of a file of six bytes with
+  `Range: bytes=1-2`, the `206` carries `Content-Length: 2` and no
+  `Transfer-Encoding`. 0.8.0, on ntex-files =3.2, sent a part shorter than the
+  file as a stream without a `Content-Length`.
 - Hand out the body of a response to HEAD as the body of any other response,
   so a middleware of the application that reads it reads what the handler
   built for that request. For HEAD, 0.8.0 ended the body of a page, of a
@@ -2023,12 +2037,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rustdoc of `StaticRouteGenerator::try_generate` gives. In 0.8.0,
   `try_generate` rendered and counted the page once for each such path.
 - Send the `filename*` of the `Content-Disposition` of a stored file whose
-  name is not ASCII as ntex-files 4.4 encodes it: for `é-=@.txt`,
+  name is not ASCII as ntex-files 4.8 encodes it: for `é-=@.txt`,
   `UTF-8''%C3%A9-%3D%40.txt`. With 0.8.0 and ntex-files =3.2, it was
   `UTF-8''%C3%A9%2D=@.txt`.
 - Split a UTF-8 line of `If-Match` or `If-None-Match` of a request for a
   stored file at each comma that an even number of the double quotes of
-  the line precedes, as ntex-files 4.4 reads it: `"a,b", "e"` is the tags
+  the line precedes, as ntex-files 4.8 reads it: `"a,b", "e"` is the tags
   `a,b` and `e`, and `"x, "e"` no tag. With 0.8.0 and ntex-files =3.2, both
   were the tag `e`.
 - Point the warning about an executor installed outside the adapter, which
@@ -2039,7 +2053,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caveats.
 - Leave unread, in the route of `handle_server_fns` and
   `handle_server_fns_with_context`, the body that the HTTP/2 service of
-  ntex 4.8 makes for a request (`Payload::H2`) when the route gives the
+  ntex 4.13 makes for a request (`Payload::H2`) when the route gives the
   request the `400` or the `405` that the rustdoc of
   `handle_server_fns_with_context` names for a request with no server
   function at its path and its method: the route drops that body without
@@ -2085,9 +2099,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
   unit-returning implementation it chose for releases such as `ntex-rt`
   =3.15.7, which declared `Runner::block_on` without a return value.
-  `RequestRuntime` implements `block_on` as `ntex-rt` 4.9.2 declares it,
-  returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
-  `~4.9.2`.
+  `RequestRuntime` implements `block_on` as `ntex-rt` 4.12.1 declares it,
+  returning `Result<(), Box<dyn Any + Send>>`.
 - Remove the `docsrs` documentation configuration: the crate attribute
   `#![cfg_attr(docsrs, feature(doc_cfg))]` and the `rustdoc-args` of
   `[package.metadata.docs.rs]`. docs.rs still documents all features. In

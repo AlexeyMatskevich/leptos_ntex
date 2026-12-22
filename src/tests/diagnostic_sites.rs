@@ -277,23 +277,37 @@ where
     F: std::future::Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    #[cfg(all(test, feature = "tracing"))]
-    let make = {
-        let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        move || {
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "the dispatcher of the calling thread is already registered, so this registers none"
-            )]
-            let installed = tracing::dispatcher::set_default(&dispatch);
-            let future = make();
-            async move {
-                let _installed = installed;
-                future.await
-            }
+    let subscribe = subscriber_of_this_thread();
+    super::support::runtime::run(move || {
+        let subscribed = subscribe();
+        let future = make();
+        async move {
+            let _subscribed = subscribed;
+            future.await
         }
-    };
-    super::support::runtime::run(make)
+    })
+}
+
+/// Keeps a default subscriber of tracing of its thread; without `tracing`,
+/// nothing.
+pub(crate) struct Subscribed {
+    #[cfg(all(test, feature = "tracing"))]
+    _installed: tracing::subscriber::DefaultGuard,
+}
+
+/// A closure that makes the default subscriber of tracing of this thread the
+/// default of the thread that calls it, until its value is dropped.
+pub(crate) fn subscriber_of_this_thread() -> impl FnOnce() -> Subscribed + Send + 'static {
+    #[cfg(all(test, feature = "tracing"))]
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    move || Subscribed {
+        #[cfg(all(test, feature = "tracing"))]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the dispatcher of the calling thread is already registered, so this registers none"
+        )]
+        _installed: tracing::dispatcher::set_default(&dispatch),
+    }
 }
 
 /// [`reach`] of `site`, or `panicked` when a panic left it.

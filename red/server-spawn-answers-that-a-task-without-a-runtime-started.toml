@@ -1,0 +1,14 @@
+about = "spawn does not ask whether ntex destroyed the task instead of starting it, so Server::spawn returns Ok(()) on a thread without a running runtime and while the runtime of the thread stops"
+spec = "src/tests/executor.rs"
+target = "lib"
+fails = [
+    "tests::executor::expect_a_task_given_to_the_server_function_backend::when_no_runtime_runs_on_the_thread::to_is_destroyed_and_reported_as_not_started",
+    "tests::executor::expect_a_task_given_to_the_server_function_backend::when_no_runtime_runs_on_the_thread::when_the_caller_runs_in_a_reactive_scope::to_is_destroyed_and_reported_as_not_started",
+    "tests::executor::expect_a_task_given_to_the_server_function_backend::when_the_runtime_of_the_thread_is_stopping::to_is_destroyed_and_reported_as_not_started",
+    "tests::executor::expect_a_task_given_to_the_server_function_backend::when_the_runtime_of_the_thread_is_stopping::when_the_caller_runs_in_a_reactive_scope::to_is_destroyed_and_reported_as_not_started",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                return Err(Refused::NoRuntime);\n"
+replace = ""

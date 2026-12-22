@@ -489,7 +489,7 @@ fn live(sent: std::sync::mpsc::Sender<Event>, lives: u8, holder: Holder) -> Run 
                     Holder::AHandleNeverDropped => {
                         let parking = PARKING.with(|place| place.borrow().clone());
                         let spawned = crate::owner::spawn(Box::pin(async {}), parking);
-                        Some(spawned == Err(crate::owner::Refused))
+                        Some(spawned == Err(crate::owner::Refused::Ending))
                     }
                     Holder::ATaskOfServerSpawnThatWaits | Holder::HandleDroppedAsTheScopeCloses => {
                         None
@@ -794,8 +794,6 @@ struct WhileDestroyed {
     panics_before_the_reach: usize,
     /// The panics that began as it reached the scope.
     panics_in_the_reach: usize,
-    /// The panics that began then in one `System::try_current`.
-    panics_of_a_read: usize,
 }
 
 /// Reaches the scope of its thread as `reach` says while it is destroyed,
@@ -837,18 +835,12 @@ impl Drop for ReachesAsItDrops {
             };
             (answer, panics::begun() - begun)
         });
-        let (ntex_gone, panics_of_a_read) = panics::quiet(|| {
-            let begun = panics::begun();
-            let _ = std::panic::catch_unwind(ntex::rt::System::try_current);
-            let panics_of_a_read = panics::begun() - begun;
-            (the_system_of_the_thread_is_destroyed(), panics_of_a_read)
-        });
+        let ntex_gone = panics::quiet(the_system_of_the_thread_is_destroyed);
         let _ = self.sent.send(WhileDestroyed {
             ntex_gone,
             answer,
             panics_before_the_reach,
             panics_in_the_reach,
-            panics_of_a_read,
         });
     }
 }
@@ -901,33 +893,19 @@ fn reached_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
     received.recv_timeout(DEADLINE).unwrap()
 }
 
-/// What [`reached_while_destroyed`] sends after `before` for `reach`, when
-/// `a_read` panics begin in one `System::try_current`: the scope that the
-/// adapter opened is still open, and without a System there is none. Only
-/// where the adapter has no scope does it read the destroyed System to open
-/// one, and the panics of that read are the only ones that begin.
-fn due_while_destroyed(before: Before, reach: Reach, a_read: usize) -> WhileDestroyed {
-    let refused = |panics_in_the_reach| WhileDestroyed {
+/// What [`reached_while_destroyed`] sends after `before`: the scope that the
+/// adapter opened is still open, and without a System there is none; no panic
+/// begins.
+fn due_while_destroyed(before: Before) -> WhileDestroyed {
+    WhileDestroyed {
         ntex_gone: true,
-        answer: Answer::Refused(RequestAccessError::MissingScope),
-        panics_before_the_reach: 0,
-        panics_in_the_reach,
-        panics_of_a_read: a_read,
-    };
-    match (before, reach) {
-        (Before::NoSystem, Reach::TheCurrentScope) => refused(0),
-        (Before::NoSystem, Reach::AValueOfTheAdapter | Reach::StaticWork) => refused(a_read),
-        (
+        answer: match before {
+            Before::NoSystem => Answer::Refused(RequestAccessError::MissingScope),
             Before::AScopeOpenedAfterItsSystemUnwound
-            | Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound,
-            Reach::TheCurrentScope | Reach::AValueOfTheAdapter | Reach::StaticWork,
-        ) => WhileDestroyed {
-            ntex_gone: true,
-            answer: Answer::Registered,
-            panics_before_the_reach: 0,
-            panics_in_the_reach: 0,
-            panics_of_a_read: a_read,
+            | Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound => Answer::Registered,
         },
+        panics_before_the_reach: 0,
+        panics_in_the_reach: 0,
     }
 }
 
@@ -946,13 +924,54 @@ fn departure_while_destroyed() -> Option<String> {
             Reach::StaticWork,
         ] {
             let seen = reached_while_destroyed(before, reach);
-            let due = due_while_destroyed(before, reach, seen.panics_of_a_read);
+            let due = due_while_destroyed(before);
             if seen != due {
                 return Some(format!("{before:?}, {reach:?}: {seen:?}, not {due:?}"));
             }
         }
     }
     None
+}
+
+/// A value in the storage of a System that creates a value of the adapter as
+/// it is destroyed, and sends what the adapter answered.
+struct CreatesAValueAsItDrops(Mutex<std::sync::mpsc::Sender<Answer>>);
+
+impl Drop for CreatesAValueAsItDrops {
+    fn drop(&mut self) {
+        let answer = crate::tests::support::panics::quiet(|| {
+            std::panic::catch_unwind(|| Affine::try_new(0u8).map(drop))
+        });
+        let _ = self.0.get_mut().unwrap().send(match answer {
+            Ok(Ok(())) => Answer::Registered,
+            Ok(Err(error)) => Answer::Refused(error),
+            Err(_) => Answer::Panicked,
+        });
+    }
+}
+
+/// What a [`CreatesAValueAsItDrops`] of a System that unwound on a thread
+/// sends as the next System starts there, and whether that System then ran.
+fn reached_as_the_next_system_starts() -> (Answer, bool) {
+    let (sent, answer) = std::sync::mpsc::channel();
+    let (running, ran) = std::sync::mpsc::channel();
+    on_a_thread(Box::new(move || {
+        after_a_system_unwound(Box::new(move || {
+            ntex::rt::System::current()
+                .get_value(|| Arc::new(CreatesAValueAsItDrops(Mutex::new(sent))));
+            ready()
+        }));
+        on_a_system(
+            ntex::rt::DefaultRuntime,
+            Box::pin(async move {
+                let _ = running.send(());
+            }),
+        );
+    }));
+    (
+        answer.recv_timeout(DEADLINE).unwrap(),
+        ran.recv_timeout(DEADLINE).is_ok(),
+    )
 }
 
 /// The events of [`lives_when`] for a scope of a thread of a System that
@@ -1755,7 +1774,11 @@ lets_expect! {
     // in the reverse order of their first access; each cell checks that those
     // of ntex are gone.
     expect(departure_while_destroyed()) as the_scope_of_a_thread_looked_for_while_the_thread_destroys_its_thread_local_values {
-        to answers_as_its_scope_says_and_begins_a_panic_only_where_it_must_read_the_system { equal(None) }
+        to answers_as_its_scope_says_and_begins_no_panic { equal(None) }
+    }
+
+    expect(reached_as_the_next_system_starts()) as the_scope_of_a_thread_looked_for_as_the_start_of_a_system_destroys_the_one_that_unwound_there {
+        to is_missing_and_the_later_system_runs { equal((Answer::Refused(RequestAccessError::MissingScope), true)) }
     }
 
     expect(departure_of_panicking_destructors(side)) as a_native_request_that_panics_as_the_scope_the_adapter_opens_destroys_it {

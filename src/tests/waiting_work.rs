@@ -95,9 +95,9 @@ impl Waiting {
 const BODY_LIMIT: usize = 512 * 1024;
 
 /// The length of a body within [`BODY_LIMIT`] that runs beyond what ntex
-/// 4.8.0 decodes of a body ahead of a handler that does not read it: the
+/// 4.13.4 decodes of a body ahead of a handler that does not read it: the
 /// dispatcher stops reading at 32 768 bytes held in the stream of the body
-/// (`HIGH_WATERMARK` of `ntex_util::channel::bstream` in ntex-util 4.11.0).
+/// (`HIGH_WATERMARK` of `ntex_util::channel::bstream` in ntex-util 4.12.1).
 const GIVEN: usize = 256 * 1024;
 
 /// The length of a body within what ntex decodes ahead, as [`GIVEN`] gives.

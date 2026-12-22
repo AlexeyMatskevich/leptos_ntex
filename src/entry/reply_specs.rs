@@ -131,7 +131,7 @@ struct Lifetime {
 }
 /// Finishes, for HEAD, a reply of a page owned by a life whose HTML a
 /// [`Producer`] that the life holds yields, and drops its body unpolled, as
-/// the HTTP/1 and HTTP/2 services of ntex 4.8 drop it.
+/// the HTTP/1 and HTTP/2 services of ntex 4.13 drop it.
 async fn head_reply_of_a_life() -> Lifetime {
     let caller = Owner::new();
     caller.set();
@@ -2094,7 +2094,7 @@ struct HeadFraming {
 ///
 /// The lines are varied for a streamed body alone: the head that is handed
 /// out keeps none of them whatever the size of the body, and the HTTP/1
-/// encoder of ntex 4.8 writes them only for a streamed body that it does
+/// encoder of ntex 4.13 writes them only for a streamed body that it does
 /// not chunk. A request of HTTP/1.0 is left out: the version of a request
 /// does not reach `frame`, so it gets the head of HTTP/1.1.
 fn framing_handed_to_ntex(

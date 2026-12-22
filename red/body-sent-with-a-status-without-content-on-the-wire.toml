@@ -1,10 +1,9 @@
-about = "the body of a response whose status is 205 or 304 is handed to ntex as it is, so the bytes or the chunks of a 205 follow its head and the Compress middleware of ntex gives a streamed 304 a Content-Encoding"
+about = "the body of a response whose status is 205 or 304 is handed to ntex as it is, so the Compress middleware of ntex gives a streamed one a Content-Encoding"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [
     "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_205::to_carry_empty_content",
     "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_304::to_carry_neither_content_nor_its_framing",
-    "tests::reply_contract::expect_the_answer_of_the_middleware_of_a_function_by_its_status_and_its_body::when_its_status_is_205::to_is_sent_with_a_length_of_zero_and_without_content_before_the_next_response",
 ]
 
 [[edit]]

@@ -42,7 +42,7 @@ use crate::static_routes::handle_static_route;
 /// The route of a listing takes the methods of the listing, `HEAD` with
 /// `GET`. A request that no service takes, as a request of another method
 /// to the path of a listing is when no other service takes it, goes to the
-/// default service of the router that it reached last. In ntex 4.8.0 that
+/// default service of the router that it reached last. In ntex 4.13.4 that
 /// router is the `App`, whose services include those registered on a
 /// `ServiceConfig` of `App::configure`, or a scope that took the request: a
 /// router hands a scope that it holds only a request whose path the prefix
@@ -50,8 +50,9 @@ use crate::static_routes::handle_static_route;
 /// request that a guard of the scope rejects stays with the router that
 /// holds the scope, where another service can take it and the default
 /// service of the scope does not answer it. An `App` or a scope without a
-/// default service answers the request with an empty `404`, and a scope
-/// that took the request does not hand it to the default service of the
+/// default service answers a request to the path of a listing that no service
+/// takes with an empty `404`, or `501` when its method is `CONNECT`, and a
+/// scope that took the request does not hand it to the default service of the
 /// `App`. [`file_and_error_handler`](crate::file_and_error_handler) there
 /// answers as the section "Methods" of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)

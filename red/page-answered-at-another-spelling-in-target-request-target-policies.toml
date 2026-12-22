@@ -1,0 +1,11 @@
+about = "a static route does not compare a parsed request path with the spelling that `RoutePath::canonical` gives it, so over HTTP/2 it answers the raw path of its page with the page instead of the 404 of the adapter"
+spec = "tests/request_target_policies.rs"
+target = "request_target_policies"
+fails = [
+    "expect_the_answers_over_http_2_to_targets_with_bytes_outside_ascii::to_are_the_refusals_of_the_adapter_for_the_paths_and_what_the_paths_before_the_queries_name",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            if artifact.route().as_str() != requested {\n                return Reply::refused(Refusal::NotFound, None);\n            }\n"
+replace = ""

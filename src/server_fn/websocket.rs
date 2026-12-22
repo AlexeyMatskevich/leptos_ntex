@@ -610,7 +610,7 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
             // The disconnect wakes this future once ntex released the
             // transport. The end of the stream of the client wakes only the
             // task in which ntex dispatches the connection, and only once the
-            // HTTP/1 dispatcher of ntex 4.8 watched the connection in a poll.
+            // HTTP/1 dispatcher of ntex 4.13 watched the connection in a poll.
             // It does not in the poll in which it finds the payload of the
             // request dropped, which for a handshake is the poll in which this
             // service ran, and it does in each later poll. So the watch of a

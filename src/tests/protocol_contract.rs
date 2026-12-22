@@ -343,13 +343,38 @@ struct MethodRefusal {
 /// is not among them, as in `server_function_dispatch`.
 const OTHER_METHODS: [&str; 6] = ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
 
-/// The answer to the lines of `support::ws::handshake`, sent in HTTP/1.1
-/// with `method` and without a body to the probed function in memory.
-fn answered_in(method: &'static str) -> MethodRefusal {
-    let call = Call {
+/// Which of the two lines that ask for an upgrade to WebSocket a request
+/// has: `connection: upgrade` and `upgrade: websocket`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum UpgradeLines {
+    Both,
+    /// `upgrade: websocket` with `connection: keep-alive`.
+    WithoutTheConnection,
+    /// `connection: upgrade` alone.
+    WithoutTheUpgrade,
+}
+
+impl UpgradeLines {
+    /// `call`, which has both lines, with these.
+    fn of(self, call: Call) -> Call {
+        match self {
+            Self::Both => call,
+            Self::WithoutTheConnection => {
+                replaced(call, "connection", ConnectionLine::KeepAlive.value())
+            }
+            Self::WithoutTheUpgrade => without(call, "upgrade"),
+        }
+    }
+}
+
+/// The answer to the lines of `support::ws::handshake`, of which those that
+/// ask for the upgrade are `lines`, sent in HTTP/1.1 with `method` and
+/// without a body to the probed function in memory.
+fn answered_in(method: &'static str, lines: UpgradeLines) -> MethodRefusal {
+    let call = lines.of(Call {
         method,
         ..support::ws::handshake(ProbedWebsocket::PATH)
-    };
+    });
     let (head, body_ran) = answer_head_to(call, Version::Http11);
     MethodRefusal {
         status: head.status,
@@ -369,12 +394,51 @@ fn refused_allowing_get(method: &'static str) -> (&'static str, MethodRefusal) {
     (method, refusal)
 }
 
-/// Each of `methods` with [`answered_in`] it.
-fn answered_in_each(methods: &[&'static str]) -> Vec<(&'static str, MethodRefusal)> {
-    methods
+/// `method` with the refusal of ntex: 400 without an `allow` line, before
+/// the function ran.
+fn refused_by_ntex(method: &'static str) -> (&'static str, MethodRefusal) {
+    let refusal = MethodRefusal {
+        status: 400,
+        allow: vec![],
+        body_ran: false,
+    };
+    (method, refusal)
+}
+
+/// Each of [`OTHER_METHODS`] with [`answered_in`] it with `lines`.
+fn answered_in_each_other_method(lines: UpgradeLines) -> Vec<(&'static str, MethodRefusal)> {
+    OTHER_METHODS
         .iter()
-        .map(|&method| (method, answered_in(method)))
+        .map(|&method| (method, answered_in(method, lines)))
         .collect()
+}
+
+/// The status and the body of the answer to a call of [`EchoName`], a
+/// function of `POST`, with `name=Alice` and `lines`, sent in HTTP/1.1.
+fn answer_to_a_form_post(lines: UpgradeLines) -> (u16, String) {
+    support::runtime::run(move || async move {
+        let call = lines
+            .of(Call::post(EchoName::PATH)
+                .header("host", "example.test")
+                .header("connection", "upgrade")
+                .header("upgrade", "websocket"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "application/json")
+            .body(["name=Alice"]);
+        let mut peer =
+            MemoryPeer::serve(App::new().route("/api/{tail}*", handle_server_fns())).await;
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let answer = peer.response(&call).await;
+        let body = match answer.body {
+            wire::Body::Complete(body) => String::from_utf8_lossy(&body).into_owned(),
+            wire::Body::Forbidden => String::new(),
+        };
+        (answer.head.status, body)
+    })
 }
 
 /// The values of the `connection` lines of the answer to `shape`, sent to
@@ -894,11 +958,37 @@ lets_expect! {
         }
     }
     // GET, the method of a handshake, is the main scenario of
-    // `a_handshake_to_a_websocket_function`; the route refuses another method
-    // before it checks the lines of the handshake.
-    expect(answered_in_each(&OTHER_METHODS)) as the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method {
-        to are_answered_405_that_allows_get_before_the_function_runs {
-            equal(OTHER_METHODS.map(refused_allowing_get).to_vec())
+    // `a_handshake_to_a_websocket_function`; ntex refuses the two lines that
+    // ask for WebSocket in another method, and the route refuses the method
+    // when one of them is missing.
+    expect(answered_in_each_other_method(lines)) as the_lines_of_a_handshake_sent_to_a_websocket_function_in_another_method {
+        let lines = UpgradeLines::Both;
+        to are_answered_400_of_ntex_before_the_function_runs {
+            equal(OTHER_METHODS.map(refused_by_ntex).to_vec())
+        }
+        when the_connection_line_asks_for_no_upgrade {
+            let lines = UpgradeLines::WithoutTheConnection;
+            to are_answered_405_that_allows_get_before_the_function_runs {
+                equal(OTHER_METHODS.map(refused_allowing_get).to_vec())
+            }
+        }
+        when there_is_no_upgrade_line {
+            let lines = UpgradeLines::WithoutTheUpgrade;
+            to are_answered_405_that_allows_get_before_the_function_runs {
+                equal(OTHER_METHODS.map(refused_allowing_get).to_vec())
+            }
+        }
+    }
+    expect(answer_to_a_form_post(lines)) as a_form_post_to_a_function_with_the_lines_that_ask_for_websocket {
+        let lines = UpgradeLines::Both;
+        to is_answered_400_of_ntex_with_an_empty_body { equal((400, String::new())) }
+        when the_connection_line_asks_for_no_upgrade {
+            let lines = UpgradeLines::WithoutTheConnection;
+            to is_answered_by_the_function { equal((200, "\"Hello, Alice\"".to_owned())) }
+        }
+        when there_is_no_upgrade_line {
+            let lines = UpgradeLines::WithoutTheUpgrade;
+            to is_answered_by_the_function { equal((200, "\"Hello, Alice\"".to_owned())) }
         }
     }
 }
@@ -1697,7 +1787,7 @@ lets_expect! {
 }
 
 /// The length of the body of the call of [`refused_with_a_body`]: far more
-/// than the 64 KiB at most that ntex-net 4.12.3 reads from a socket and drops
+/// than the 64 KiB at most that ntex-net 4.15.2 reads from a socket and drops
 /// before it closes it. On Linux, a route that answers without taking this
 /// body leaves the write of the client unfinished or the connection reset.
 const BODY: usize = 64 * 1024 * 1024;

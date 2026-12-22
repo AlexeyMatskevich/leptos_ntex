@@ -535,8 +535,8 @@ async fn framed_by_its_middleware() -> Result<String, ServerFnError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
     /// Wraps the body in [`Suffixed`] and turns chunked coding back on, as
-    /// the `Compress` middleware of ntex 4.8 does with a body that it
-    /// encodes.
+    /// the `Compress` middleware of ntex 4.13 does with a body that it
+    /// encodes as it is sent.
     Reencoding,
     /// Wraps the body in [`Suffixed`].
     Appending,
@@ -547,7 +547,7 @@ enum Layer {
     /// the body of `ResponseBody::Other` to `ResponseBody::Body`.
     Swapping,
     /// Wraps the body in [`SizeKept`], as the `Logger` middleware of ntex
-    /// 4.8 wraps it.
+    /// 4.13 wraps it.
     Wrapping,
     /// Leaves the body as it is.
     Leaving,
@@ -1743,7 +1743,7 @@ where
 /// A peer of the HTTP/1 service of ntex that serves the application of
 /// `entry` over `site` with the middleware of `stack`.
 ///
-/// ntex 4.8 passes a request through the middleware of an `App` in the
+/// ntex 4.13 passes a request through the middleware of an `App` in the
 /// order in which they were added and a response in the reverse order, so
 /// `Compress`, added first, sees the response last.
 async fn served_in(stack: Stack, entry: Entry, site: Site) -> MemoryPeer {
@@ -1893,7 +1893,10 @@ fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
                     on_stand(entry, move || async move {
                         let site = site(entry).await;
                         let root = site.root.clone();
-                        let peer = H2Peer::connector(application!(entry, site))();
+                        let peer = H2Peer::connector(
+                            ntex::SharedCfg::default(),
+                            application!(entry, site),
+                        )();
                         let head = peer.response(&call).await.head;
                         drop(root);
                         authored(&head)
@@ -2402,7 +2405,7 @@ impl Pair<'_> {
                 )
             }
             (Protocol::Http2, Pairing::OneConnection) => {
-                let peer = H2Peer::connector(app)();
+                let peer = H2Peer::connector(ntex::SharedCfg::default(), app)();
                 let of_head = peer.response(self.head).await;
                 let of_get = peer.response(self.get).await;
                 let after_head = streamed(&of_head);
@@ -2410,7 +2413,7 @@ impl Pair<'_> {
             }
             (Protocol::Http2, Pairing::MissesOfOneGeneration) => {
                 let _order = self.one_generation();
-                let connect = H2Peer::connector(app);
+                let connect = H2Peer::connector(ntex::SharedCfg::default(), app);
                 let (for_head, for_get) = (connect(), connect());
                 let (of_head, of_get) =
                     futures::join!(for_head.response(self.head), for_get.response(self.get));
@@ -2420,7 +2423,7 @@ impl Pair<'_> {
             (Protocol::Http2, Pairing::MissesOfTwoGenerations) => {
                 use futures::channel::oneshot;
                 let (_order, mut get_missed, mut head_missed) = self.two_generations();
-                let connect = H2Peer::connector(app);
+                let connect = H2Peer::connector(ntex::SharedCfg::default(), app);
                 let (for_head, for_get) = (connect(), connect());
                 let (send_head, head_due) = oneshot::channel::<()>();
                 let (get_read, after_get) = oneshot::channel::<()>();
@@ -2773,7 +2776,7 @@ table! {
 }
 
 /// The lengths of the parts that a request asks, from the second byte: one
-/// below the 1 KiB from which the `Compress` middleware of ntex 4.8 encodes a
+/// below the 1 KiB from which the `Compress` middleware of ntex 4.13 encodes a
 /// body of a known length, and that length itself.
 const PART_LENGTHS: [usize; 2] = [2, 1024];
 
@@ -2893,7 +2896,7 @@ impl Asked {
     }
 
     /// The `connection` lines due on the response, as the HTTP/1 encoder of
-    /// ntex 4.8 writes them, and whether the request after it is answered.
+    /// ntex 4.13 writes them, and whether the request after it is answered.
     fn due(self) -> (&'static [&'static str], bool) {
         match self {
             Self::Http10KeepAlive => (&["keep-alive"], true),
@@ -3497,15 +3500,16 @@ struct SwitchedOverHttp11 {
 }
 
 /// What a client of HTTP/1.1 reads of the response to the request of
-/// [`SwitchedByItsMiddleware`] that asks to upgrade the connection to
-/// `websocket`, without a body, when an application whose one route, at the
+/// [`SwitchedByItsMiddleware`] that asks to upgrade the connection to a
+/// protocol other than `websocket`, which ntex upgrades to in a `GET` only,
+/// without a body, when an application whose one route, at the
 /// path of that function, is [`returns_the_service_response`] returns that
 /// response.
 fn read_of_switched_over_http_11() -> Result<SwitchedOverHttp11, String> {
     let call = Call::post(SwitchedByItsMiddleware::PATH)
         .header("host", "example.test")
         .header("connection", "upgrade")
-        .header("upgrade", "websocket")
+        .header("upgrade", "example")
         .header("accept", "application/json");
     let bytes = on_the_wire(&call, Version::Http11, Framing::ContentLength);
     on_stand(Entry::FunctionMiddleware, move || async move {
@@ -4016,6 +4020,43 @@ fn delivered_unlike(
     })
 }
 
+/// Each body, and `POST` or `HEAD`, for which the answer `205` of the
+/// middleware of [`AnsweredAsAsked`], returned over HTTP/2 by
+/// [`returns_the_service_response`], is not one with the `content-length`
+/// lines `lengths` and without a byte of content, with what was read.
+fn resets_unlike_over_http_2(
+    lengths: Vec<String>,
+) -> Result<Vec<(Produced, &'static str, String)>, String> {
+    on_stand(Entry::FunctionMiddleware, move || async move {
+        let peer = H2Peer::connector(
+            ntex::SharedCfg::default(),
+            App::new().route(
+                AnsweredAsAsked::PATH,
+                ntex::web::route().to(returns_the_service_response),
+            ),
+        )();
+        let mut unlike = Vec::new();
+        for &body in Produced::ALL {
+            for method in ["POST", "HEAD"] {
+                let asked = asking(Cell {
+                    status: 205,
+                    body,
+                    method,
+                    version: Version::Http11,
+                });
+                let read = peer.response(&asked).await;
+                if read.head.status != 205
+                    || lines(&read.head, "content-length") != lengths
+                    || !read.data.is_empty()
+                {
+                    unlike.push((body, method, format!("{read:?}")));
+                }
+            }
+        }
+        unlike
+    })
+}
+
 /// What a client of HTTP/1.0 reads of the response to the
 /// [`request_over_http_10`] of [`Entry::FunctionStream`] in `form`, sent to
 /// its application under [`BodyLayer`] of `layer`, by [`read_from`].
@@ -4110,20 +4151,20 @@ fn provocations_answered_otherwise() -> Vec<(RefusalKind, Entry)> {
 const BODY_LIMIT: usize = 512 * 1024;
 
 /// The length of a body within [`BODY_LIMIT`] that a request of
-/// [`responses_after`] carries: far above what ntex 4.8.0 decodes of a body
+/// [`responses_after`] carries: far above what ntex 4.13.4 decodes of a body
 /// ahead of a handler that does not read it. In one poll, the HTTP/1
 /// dispatcher decodes every item that its read buffer holds, and it stops
 /// reading once the stream of the body holds 32 768 bytes (`HIGH_WATERMARK`
-/// of `ntex_util::channel::bstream` in ntex-util 4.11.0). Once it decoded the
+/// of `ntex_util::channel::bstream` in ntex-util 4.12.1). Once it decoded the
 /// end of the body, it drops its side of the stream, and neither the
 /// `Connection: close` of `send_response` nor the `PayloadDropped` of
 /// `poll_request_payload_inner` follows from a handler that dropped the body.
 const GIVEN: usize = 256 * 1024;
 
 /// The length of the body of [`GivenBody::Short`]: within what ntex decodes
-/// ahead, as [`GIVEN`] gives. ntex 4.8.0 hands a body of that length whose
+/// ahead, as [`GIVEN`] gives. ntex 4.13.4 hands a body of that length whose
 /// `content-length` the head declares, and which came whole with the head,
-/// to the handler without a stream (`buffered_payload`), so a handler that
+/// to the handler without a stream (`Payload::complete`), so a handler that
 /// drops it does not end the connection.
 const SHORT: usize = 1024;
 
@@ -4832,6 +4873,10 @@ lets_expect! {
             let finish = Finish::SetsTheBody(304);
             to carries_no_content_coding { equal(Ok(Vec::<String>::new())) }
         }
+        when the_handler_sets_205_and_keeps_the_body {
+            let finish = Finish::KeepsTheBody(205);
+            to carries_the_negotiated_coding { equal(Ok(vec!["gzip".to_owned()])) }
+        }
         when the_handler_sets_205_and_removes_the_body {
             let finish = Finish::ResetsTheContent;
             to carries_no_content_coding { equal(Ok(Vec::<String>::new())) }
@@ -4855,13 +4900,13 @@ lets_expect! {
         }
         when the_handler_sets_205_and_keeps_the_body {
             let finish = Finish::KeepsTheBody(205);
-            to carries_the_body_as_its_content_after_a_head_with_its_length {
+            to carries_a_length_of_zero_and_is_followed_by_the_next_response_right_after_its_head {
                 equal(Ok(ReadUpToTheNextResponse {
                     status: 205,
-                    content_length: vec!["14".to_owned()],
+                    content_length: vec!["0".to_owned()],
                     transfer_encoding: vec![],
                     cache_control: vec![],
-                    before_the_next_status_line: "\"Hello, Alice\"".to_owned(),
+                    before_the_next_status_line: String::new(),
                     next: Some((200, NEXT_BODY.to_owned())),
                 }))
             }
@@ -4910,13 +4955,13 @@ lets_expect! {
             }
             when its_status_is_205 {
                 let output = Output::AnswerToAPanic(205);
-                to carries_the_body_as_its_content_after_a_head_with_its_length {
+                to carries_a_length_of_zero_and_is_followed_by_the_next_response_right_after_its_head {
                     equal(Ok(ReadUpToTheNextResponse {
                         status: 205,
-                        content_length: vec![PANIC_BODY.len().to_string()],
+                        content_length: vec!["0".to_owned()],
                         transfer_encoding: vec![],
                         cache_control: vec![],
-                        before_the_next_status_line: PANIC_BODY.to_owned(),
+                        before_the_next_status_line: String::new(),
                         next: Some((200, NEXT_BODY.to_owned())),
                     }))
                 }
@@ -4981,6 +5026,9 @@ lets_expect! {
                 }
             }
         }
+    }
+    expect(resets_unlike_over_http_2(vec!["0".to_owned()])) as the_205_of_the_service_of_a_function_returned_by_a_handler_of_the_application_over_http_2 {
+        to is_sent_with_a_length_of_zero_and_without_content { equal(Ok(Vec::<(Produced, &'static str, String)>::new())) }
     }
     expect(delivered_unlike(walk, delivered)) as the_answer_of_the_middleware_of_a_function_by_its_status_and_its_body {
         let returned_by = ReturnedBy::TheAdapter;
@@ -5154,7 +5202,6 @@ lets_expect! {
             }
             when its_status_is_205 {
                 let statuses: &'static [u16] = &[205];
-                let bodies: &'static [Produced] = &[Produced::Unset, Produced::Empty];
                 let delivered = ReadUpToTheNextResponse {
                     status: 205,
                     content_length: vec!["0".to_owned()],
@@ -5163,99 +5210,7 @@ lets_expect! {
                     before_the_next_status_line: String::new(),
                     next: Some((200, NEXT_BODY.to_owned())),
                 };
-                to is_sent_with_a_length_of_zero_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                when its_body_has_no_size {
-                    let bodies: &'static [Produced] = &[Produced::WithoutASize];
-                    let methods: &'static [&'static str] = &["POST"];
-                    to is_sent_with_a_length_of_zero_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    when the_request_is_head {
-                        let methods: &'static [&'static str] = &["HEAD"];
-                        let delivered = ReadUpToTheNextResponse {
-                            status: 205,
-                            content_length: vec![],
-                            transfer_encoding: vec![],
-                            cache_control: vec![],
-                            before_the_next_status_line: String::new(),
-                            next: Some((200, NEXT_BODY.to_owned())),
-                        };
-                        to is_sent_without_framing_lines_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    }
-                }
-                when its_body_has_a_known_length {
-                    let bodies: &'static [Produced] = &[Produced::Sized];
-                    let methods: &'static [&'static str] = &["POST"];
-                    let delivered = ReadUpToTheNextResponse {
-                        status: 205,
-                        content_length: vec!["13".to_owned()],
-                        transfer_encoding: vec![],
-                        cache_control: vec![],
-                        before_the_next_status_line: "asked content".to_owned(),
-                        next: Some((200, NEXT_BODY.to_owned())),
-                    };
-                    to carries_the_body_after_its_length_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    when the_request_is_head {
-                        let methods: &'static [&'static str] = &["HEAD"];
-                        let delivered = ReadUpToTheNextResponse {
-                            status: 205,
-                            content_length: vec!["13".to_owned()],
-                            transfer_encoding: vec![],
-                            cache_control: vec![],
-                            before_the_next_status_line: String::new(),
-                            next: Some((200, NEXT_BODY.to_owned())),
-                        };
-                        to is_sent_with_the_length_of_the_body_alone_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    }
-                }
-                when its_body_is_streamed {
-                    let bodies: &'static [Produced] = &[Produced::Streamed];
-                    let methods: &'static [&'static str] = &["POST"];
-                    let versions: &'static [Version] = &[Version::Http11];
-                    let delivered = ReadUpToTheNextResponse {
-                        status: 205,
-                        content_length: vec![],
-                        transfer_encoding: vec!["chunked".to_owned()],
-                        cache_control: vec![],
-                        before_the_next_status_line: "6\r\nasked \r\n7\r\ncontent\r\n0\r\n\r\n".to_owned(),
-                        next: Some((200, NEXT_BODY.to_owned())),
-                    };
-                    to carries_the_body_in_chunks_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    when the_request_is_http_10 {
-                        let versions: &'static [Version] = &[Version::Http10];
-                        let delivered = ReadUpToTheNextResponse {
-                            status: 205,
-                            content_length: vec![],
-                            transfer_encoding: vec![],
-                            cache_control: vec![],
-                            before_the_next_status_line: "asked content".to_owned(),
-                            next: None,
-                        };
-                        to carries_the_body_to_the_end_of_the_connection { equal(Ok(Vec::<(Cell, String)>::new())) }
-                    }
-                    when the_request_is_head {
-                        let methods: &'static [&'static str] = &["HEAD"];
-                        let delivered = ReadUpToTheNextResponse {
-                            status: 205,
-                            content_length: vec![],
-                            transfer_encoding: vec!["chunked".to_owned()],
-                            cache_control: vec![],
-                            before_the_next_status_line: String::new(),
-                            next: Some((200, NEXT_BODY.to_owned())),
-                        };
-                        to is_sent_with_chunked_coding_alone_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                        when the_request_is_http_10 {
-                            let versions: &'static [Version] = &[Version::Http10];
-                            let delivered = ReadUpToTheNextResponse {
-                                status: 205,
-                                content_length: vec![],
-                                transfer_encoding: vec![],
-                                cache_control: vec![],
-                                before_the_next_status_line: String::new(),
-                                next: Some((200, NEXT_BODY.to_owned())),
-                            };
-                            to is_sent_without_framing_lines_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
-                        }
-                    }
-                }
+                to is_sent_with_a_length_of_zero_and_without_content_before_the_next_response { equal(Ok(Vec::<(Cell, String)>::new())) }
             }
             when its_status_is_200 {
                 let statuses: &'static [u16] = &[200];
@@ -5723,7 +5678,7 @@ lets_expect! {
             }
         }
     }
-    // The HTTP/1 service of ntex 4.8, for a body that no route of the
+    // The HTTP/1 service of ntex 4.13, for a body that no route of the
     // adapter holds.
     expect(responses_after_a_route_of_ntex_that_reads_no_body(path, body)) as a_route_of_ntex_that_leaves_the_body_of_its_request_unread {
         let path = "/";
@@ -5744,7 +5699,7 @@ lets_expect! {
         }
     }
     // No route of the adapter holds the body at this exit: what becomes of
-    // the connection is what the HTTP/1 service of ntex 4.8 does.
+    // the connection is what the HTTP/1 service of ntex 4.13 does.
     expect(answered_otherwise_after_the_service_of_a_function_that_took_a_part(&bodies, responses)) as the_service_of_a_function_run_by_a_handler_of_the_application_given_a_request_body {
         let bodies = [GivenBody::Short(Framing::ContentLength), GivenBody::Short(Framing::Chunked)];
         let responses = 2;

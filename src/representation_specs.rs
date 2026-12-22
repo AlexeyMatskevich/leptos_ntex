@@ -1195,7 +1195,7 @@ lets_expect! {
 struct Tags {
     /// The `ETag` of the [`Validators::of`] the status of the file.
     ours: Option<String>,
-    /// The `ETag` that `ntex_files::NamedFile` of ntex-files 4.4.0 writes,
+    /// The `ETag` that `ntex_files::NamedFile` of ntex-files 4.8.5 writes,
     /// with its own validators, for the file to a GET without header fields.
     of_ntex_files: Option<String>,
 }
@@ -1310,7 +1310,7 @@ lets_expect! {
     }
 }
 
-/// What `ntex_files::NamedFile` of ntex-files 4.4.0, with its validators
+/// What `ntex_files::NamedFile` of ntex-files 4.8.5, with its validators
 /// turned off as [`body`] turns them off, answers to a GET with the header
 /// lines `headers` for the [`page`] file: its status.
 fn named_file_without_its_validators(headers: Vec<(&'static str, &'static [u8])>) -> u16 {
@@ -1331,7 +1331,7 @@ fn named_file_without_its_validators(headers: Vec<(&'static str, &'static [u8])>
 }
 
 // The fields of a request that `NamedFile::into_response` of ntex-files
-// 4.4.0 reads, one per context; [`body`] hands it a request with none of
+// 4.8.5 reads, one per context; [`body`] hands it a request with none of
 // them but the range that the adapter selected.
 lets_expect! {
     expect(named_file_without_its_validators(headers)) as the_answers_of_ntex_files_without_its_validators {
@@ -1364,7 +1364,7 @@ lets_expect! {
     }
 }
 
-/// What `ntex_files::NamedFile` of ntex-files 4.4.0 answers to a GET with
+/// What `ntex_files::NamedFile` of ntex-files 4.8.5 answers to a GET with
 /// `Range: range` for a file of the six bytes `abcdef`, with its own
 /// validators: the status and the `Content-Range`. The adapter asks it only
 /// for a part `bytes=start-end` that [`decide`] selected.
@@ -1418,7 +1418,7 @@ struct NamedFileAnswer {
     last_modified: Option<String>,
 }
 
-/// What `ntex_files::NamedFile` of ntex-files 4.4.0 answers, with its own
+/// What `ntex_files::NamedFile` of ntex-files 4.8.5 answers, with its own
 /// validators, to a GET without header fields for a file of six bytes last
 /// modified ten seconds before the Unix epoch.
 #[cfg(all(test, unix))]
@@ -1450,6 +1450,59 @@ fn named_file_before_the_epoch() -> NamedFileAnswer {
 lets_expect! {
     expect(named_file_before_the_epoch()) as the_answer_of_ntex_files_for_a_file_modified_before_the_epoch {
         to is_the_file_without_validators { equal(NamedFileAnswer { status: 200, etag: None, last_modified: None }) }
+    }
+}
+
+/// The body of the response of [`respond`] for `decision` of the [`page`]
+/// chosen as `coding` says, and how many tasks the blocking thread pool
+/// started while it was read, from the time the response was built.
+fn read_to_its_end(coding: Coding, decision: Decision) -> (String, u64) {
+    crate::tests::support::runtime::run(move || async move {
+        let request = ntex::web::test::TestRequest::default().to_http_request();
+        let response = respond(page(coding), decision, StatusCode::OK, &request).unwrap();
+        let system = ntex::rt::System::current();
+        let started = system.pool_metrics().tasks;
+        let body = ntex::web::test::read_body(response).await;
+        (
+            String::from_utf8(body.to_vec()).unwrap(),
+            system.pool_metrics().tasks - started,
+        )
+    })
+}
+
+lets_expect! {
+    expect(read_to_its_end(coding, decision)) as the_body_of_a_file_read_to_its_end {
+        let coding = Coding::Identity;
+        let decision = Decision::Full;
+        to is_read_in_the_blocking_thread_pool { equal(("abcdef".to_owned(), 1)) }
+        when a_range_is_selected {
+            let decision = partial(1, 2);
+            to is_read_in_the_blocking_thread_pool { equal(("bc".to_owned(), 1)) }
+        }
+        when accept_encoding_was_not_read {
+            let coding = Coding::NotNegotiated;
+            to is_read_in_the_blocking_thread_pool { equal(("abcdef".to_owned(), 1)) }
+            when a_range_is_selected {
+                let decision = partial(1, 2);
+                to is_read_in_the_blocking_thread_pool { equal(("bc".to_owned(), 1)) }
+            }
+        }
+        when the_brotli_sibling_was_selected {
+            let coding = Coding::Precompressed(Precompressed::Br);
+            to is_read_in_the_blocking_thread_pool { equal(("abcdef".to_owned(), 1)) }
+            when a_range_is_selected {
+                let decision = partial(1, 2);
+                to is_read_in_the_blocking_thread_pool { equal(("bc".to_owned(), 1)) }
+            }
+        }
+        when the_gzip_sibling_was_selected {
+            let coding = Coding::Precompressed(Precompressed::Gzip);
+            to is_read_in_the_blocking_thread_pool { equal(("abcdef".to_owned(), 1)) }
+            when a_range_is_selected {
+                let decision = partial(1, 2);
+                to is_read_in_the_blocking_thread_pool { equal(("bc".to_owned(), 1)) }
+            }
+        }
     }
 }
 

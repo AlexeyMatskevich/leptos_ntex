@@ -22,7 +22,7 @@ pub(crate) struct InvalidTarget;
 /// scheme of its own, so ntex resolves the scheme `http`.
 ///
 /// `route` is parsed first with [`Url::parse_target`], the parse that the
-/// `TestRequest` of ntex 4.8.0 unwraps, and a route that it refuses is
+/// `TestRequest` of ntex 4.13.4 unwraps, and a route that it refuses is
 /// refused as [`InvalidTarget`]. It refuses a route longer than 65535
 /// bytes, and a route that begins with `//` longer than 65533 bytes, since
 /// it keeps `/.` before such a target; it refuses no route for its

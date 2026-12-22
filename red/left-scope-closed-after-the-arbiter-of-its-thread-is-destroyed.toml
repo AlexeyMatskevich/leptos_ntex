@@ -2,7 +2,7 @@ about = "the adapter reads the arbiter of its thread to close a scope left by an
 spec = "src/request/scope_specs.rs"
 target = "lib"
 fails = [
-    "request::scope_specs::expect_the_scope_of_a_thread_looked_for_while_the_thread_destroys_its_thread_local_values::to_answers_as_its_scope_says_and_begins_a_panic_only_where_it_must_read_the_system",
+    "request::scope_specs::expect_the_scope_of_a_thread_looked_for_while_the_thread_destroys_its_thread_local_values::to_answers_as_its_scope_says_and_begins_no_panic",
 ]
 
 [[edit]]

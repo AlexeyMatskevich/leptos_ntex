@@ -82,8 +82,9 @@ pub struct Exchange {
 
 impl H2Peer {
     /// A maker of peers that one HTTP/2 service of `app`, `HttpService::h2`,
-    /// serves on the current runtime, each over a new transport.
-    pub fn connector<U, S>(app: U) -> impl Fn() -> Self
+    /// serves on the current runtime, each over a new transport whose server
+    /// half carries `shared` as its configuration.
+    pub fn connector<U, S>(shared: SharedCfg, app: U) -> impl Fn() -> Self
     where
         U: IntoServiceFactory<S, (), Request>,
         S: ServiceFactory<(), Request> + 'static,
@@ -96,7 +97,7 @@ impl H2Peer {
             let (client, server) = IoTest::create();
             client.remote_buffer_cap(usize::MAX);
             server.remote_buffer_cap(usize::MAX);
-            let io = Io::new(server, SharedCfg::default());
+            let io = Io::new(server, shared.clone());
             let service = Rc::clone(&service);
             ntex::rt::spawn(async move {
                 let _ = service.call(io).await;

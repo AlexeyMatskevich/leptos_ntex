@@ -135,7 +135,7 @@ Give a scope that holds the routes
 `.default_service(file_and_error_handler(shell))`, as the example of
 `leptos_routes_service` does. The rustdoc of `LeptosRoutes` gives to which
 default service a request goes that no service takes, such as one of a method
-that a listing does not take, and what an `App` or a scope of ntex 4.8.0
+that a listing does not take, and what an `App` or a scope of ntex 4.13.4
 answers without a default service.
 
 No route and no service of this crate authenticates a request, checks a CSRF
@@ -147,7 +147,7 @@ from a `?next=` parameter, checks it, as the rustdoc of `redirect` says. The
 rustdoc of `NtexServerFnBackend` says on which `#[server]` functions of a
 binary to name it.
 
-ntex 4.8 passes a response through the middleware of an `App` in the reverse
+ntex 4.13 passes a response through the middleware of an `App` in the reverse
 of the order in which they were added, so a middleware that is to see what
 `Compress` made of a response is added before `Compress`.
 

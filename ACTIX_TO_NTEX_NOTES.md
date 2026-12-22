@@ -90,7 +90,7 @@ not stylistic:
   `HttpServer::new(...).run().await` → `ntex::web::server(...)` with
   an async factory.
 - **Application state and verbose bounds on `LeptosRoutes for App<...>`.**
-  ntex 4.8 parametrises the application as
+  ntex 4.13 parametrises the application as
   `App<St: State, In, Out, M, F>`, where `St` is the one state type of the
   application and its `State::Error` selects the error domain of the
   application. The functions of the adapter that build a route take the
@@ -113,7 +113,7 @@ not stylistic:
   the adapter: its rustdoc describes it, the rustdoc of `try_init_executor`
   says what installing it returns, and the guide `src/guide/runtime.rs`
   says what the installation does not check.
-- **HEAD.** A route of ntex 4.8 that `web::get()` builds takes only `GET`, so
+- **HEAD.** A route of ntex 4.13 that `web::get()` builds takes only `GET`, so
   the adapter registers the route of a `GET` listing for `GET` and `HEAD`.
 - **Server-fn mount.** Mount `handle_server_fns()` /
   `handle_server_fns_with_context()` at the tail pattern `/api/{tail}*`. In
@@ -123,7 +123,7 @@ not stylistic:
 
 ### State threading
 
-ntex 4.8 gives an `App` one application state type `St: State`, which
+ntex 4.13 gives an `App` one application state type `St: State`, which
 handlers registered with `Route::to_with_state` receive. Typed values are
 kept apart from `St`: `WebAppConfig::set_value` stores one value per type,
 and `HttpRequest::app_value` reads it. `ntex::web::types` has no `State`

@@ -536,7 +536,7 @@ impl Life {
     /// life with the root Owner of the life as its scope, as [`InLife`]
     /// says. The body is asked for its size once, here, as `InLife::measure`
     /// says, and reports that size from then on: the HTTP/1 dispatcher of
-    /// ntex 4.8 asks for it after the handler returned the response.
+    /// ntex 4.13 asks for it after the handler returned the response.
     /// `Err` of the cause that `InLife::measure` returns.
     pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
         let (response, body) = response.into_parts();
@@ -1245,9 +1245,14 @@ impl<T: Unpin> Unbound<T> {
     }
 }
 
-/// The answer of [`spawn`] for a task that it destroyed at once.
+/// Why [`spawn`] destroyed a task at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Refused;
+pub(crate) enum Refused {
+    /// An [`Ending`] is held on this thread.
+    Ending,
+    /// ntex destroyed the task instead of starting it.
+    NoRuntime,
+}
 
 /// Starts `task` in `place`, as an [`Unowned`] future, which is destroyed
 /// as such; `life` is the life of `place`, when it exists and is not
@@ -1256,15 +1261,16 @@ pub(crate) struct Refused;
 /// - While an [`Ending`] is held on this thread, `task` is destroyed
 ///   at once.
 /// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
-/// - Otherwise `task` is spawned on the ntex runtime of this thread and
-///   polled there. Each poll of `task` and its destruction run in `place`,
-///   as [`Life::here`] says. A panic of a poll ends the task and is reported
-///   once, at [`Boundary::Task`]; while the life of `place` exists, the
-///   panic also stops it. The task holds that life weakly.
+/// - Otherwise `task` is handed to `ntex::rt::spawn`. Each poll of `task`
+///   and its destruction run in `place`, as [`Life::here`] says. A panic of
+///   a poll ends the task and is reported once, at [`Boundary::Task`]; while
+///   the life of `place` exists, the panic also stops it. The task holds
+///   that life weakly.
 ///
 /// # Errors
 ///
-/// [`Refused`] in the first case above.
+/// [`Refused::Ending`] in the first case above, and [`Refused::NoRuntime`]
+/// when ntex destroys `task` at once.
 pub(crate) fn spawn(
     task: Pin<Box<dyn Future<Output = ()>>>,
     place: Option<Place>,
@@ -1273,11 +1279,15 @@ pub(crate) fn spawn(
     match place.as_ref().and_then(Place::life) {
         _ if ENDING.get() > 0 => {
             drop(task);
-            return Err(Refused);
+            return Err(Refused::Ending);
         }
         Some(life) if life.0.tasks == Tasks::Park => life.0.parked.borrow_mut().push(task),
         _ => {
-            ntex::rt::spawn(TaskShell { task, place });
+            // Finished before its first poll, a task was destroyed by ntex
+            // instead of being started.
+            if ntex::rt::spawn(TaskShell { task, place }).is_finished() {
+                return Err(Refused::NoRuntime);
+            }
         }
     }
     Ok(())

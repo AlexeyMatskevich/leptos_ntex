@@ -7,7 +7,8 @@
 //! a server whose policy processes a target answers as the server of the
 //! default configuration answers the path of the processed target, which
 //! `ntex::url`, the parser that ntex applies, gives; a target that the
-//! policy refuses is answered with `400` by ntex.
+//! policy refuses is answered with `400` by ntex, and so is, over HTTP/1
+//! under each policy, a target with bytes outside ASCII.
 
 mod support;
 
@@ -28,7 +29,8 @@ use lets_expect::*;
 use ntex::{SharedCfg, http::HttpServiceConfig, url::Url, web::WebAppConfig};
 use std::collections::{BTreeSet, HashMap};
 use support::{
-    http::Call,
+    h2::H2Peer,
+    http::{Call, Head},
     root::TempRoot,
     wire::{self, Body, Framing, MemoryPeer, Version},
 };
@@ -36,7 +38,8 @@ use support::{
 /// A request-target policy of ntex 4, set by `HttpServiceConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Policy {
-    /// The target is handed on as received, the default.
+    /// The target is handed on as received, except one with bytes outside
+    /// ASCII over HTTP/1, which is refused; the default.
     AsReceived,
     /// A malformed target is refused, a valid one is handed on as received.
     Validated,
@@ -79,7 +82,8 @@ fn Site() -> impl IntoView {
 }
 
 /// The listings: the pages of `/page/{tail}*`, rendered for each request,
-/// and the static pages of `/static/post` and `/static/a|b`.
+/// and the static pages of `/static/post`, `/static/a|b` and
+/// `/static/café`, whose pattern ntex compares with the decoded path.
 fn listings() -> Vec<NtexRouteListing> {
     let static_page = |path: &str| {
         NtexRouteListing::new(
@@ -98,6 +102,7 @@ fn listings() -> Vec<NtexRouteListing> {
         ),
         static_page("/static/post"),
         static_page("/static/a|b"),
+        static_page("/static/caf\u{e9}"),
     ]
 }
 
@@ -209,19 +214,48 @@ async fn exchange(connect: &impl Fn() -> MemoryPeer, target: &str) -> (Answer, S
         Body::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Body::Forbidden => String::new(),
     };
-    let answer = Answer {
-        status: response.head.status,
-        cache_control: response.head.field("cache-control"),
-        content_type: response
-            .head
-            .values("content-type")
-            .into_iter()
-            .map(|value| String::from_utf8_lossy(value).into_owned())
-            .collect(),
-        shown: shown(&body),
-    };
-    (answer, body)
+    (answer(&response.head, &body), body)
 }
+
+/// The answer with `head` and `body`.
+fn answer(head: &Head, body: &str) -> Answer {
+    Answer {
+        status: head.status,
+        cache_control: head.field("cache-control"),
+        content_type: head.lines("content-type"),
+        shown: shown(body),
+    }
+}
+
+/// [`answers`] over HTTP/2, each on a stream of one connection.
+fn answers_over_http_2(policy: Policy, targets: Vec<&'static str>) -> Vec<Answer> {
+    support::runtime::run(move || async move {
+        let (root, options) = site();
+        let peer = H2Peer::connector(policy.shared(), application!(options))();
+        let mut all = Vec::new();
+        for target in targets {
+            let response = peer.response(&Call::get(target)).await;
+            all.push(answer(
+                &response.head,
+                &String::from_utf8_lossy(&response.data),
+            ));
+        }
+        drop(root);
+        all
+    })
+}
+
+/// Targets with bytes outside ASCII: in the path of a page, of a static page
+/// and of the fallback, and in the query of a page, of a static page and of a
+/// file.
+const NOT_ASCII: [&str; 6] = [
+    "/page/caf\u{e9}",
+    "/static/caf\u{e9}",
+    "/caf\u{e9}",
+    "/page/x?q=\u{e9}",
+    "/static/post?q=\u{e9}",
+    "/hello.txt?q=\u{e9}",
+];
 
 /// The answers to `GET` requests for `targets`, in order, each over a
 /// connection of its own, from the application under `policy`.
@@ -351,7 +385,7 @@ fn departures(policy: Policy) -> Vec<String> {
         let connect = MemoryPeer::connector(policy.shared(), application!(options.clone()));
         let default = MemoryPeer::connector(SharedCfg::default(), application!(options));
         // Each server publishes the static pages before the probes.
-        for page in ["/static/post", "/static/a|b"] {
+        for page in ["/static/post", "/static/a|b", "/static/caf%C3%A9"] {
             exchange(&connect, page).await;
             exchange(&default, page).await;
         }
@@ -746,16 +780,51 @@ lets_expect! {
         }
 
         when the_target_is_malformed {
-            let targets = vec!["/page/%ZZ", "/café"];
-            to are_refused_by_the_adapter { equal(vec![empty_404(), empty_404()]) }
+            let targets = vec!["/page/%ZZ"];
+            to are_refused_by_the_adapter { equal(vec![empty_404()]) }
             when ntex_validates_targets {
                 let policy = Policy::Validated;
-                to are_refused_by_ntex { equal(vec![bad_request(), bad_request()]) }
+                to are_refused_by_ntex { equal(vec![bad_request()]) }
             }
             when ntex_normalizes_targets {
                 let policy = Policy::Normalized;
-                to are_refused_by_ntex { equal(vec![bad_request(), bad_request()]) }
+                to are_refused_by_ntex { equal(vec![bad_request()]) }
             }
+        }
+
+        when the_target_has_bytes_outside_ascii {
+            let targets = NOT_ASCII.to_vec();
+            to are_refused_by_ntex { equal(vec![bad_request(); 6]) }
+            when ntex_validates_targets {
+                let policy = Policy::Validated;
+                to are_refused_by_ntex { equal(vec![bad_request(); 6]) }
+            }
+            when ntex_normalizes_targets {
+                let policy = Policy::Normalized;
+                to are_refused_by_ntex { equal(vec![bad_request(); 6]) }
+            }
+        }
+    }
+
+    expect(answers_over_http_2(policy, NOT_ASCII.to_vec())) as the_answers_over_http_2_to_targets_with_bytes_outside_ascii {
+        let policy = Policy::AsReceived;
+        to are_the_refusals_of_the_adapter_for_the_paths_and_what_the_paths_before_the_queries_name {
+            equal(vec![
+                empty_404(),
+                empty_404(),
+                empty_404(),
+                page("/page/x"),
+                static_post(),
+                file("hello", "text/plain"),
+            ])
+        }
+        when ntex_validates_targets {
+            let policy = Policy::Validated;
+            to are_refusals_of_ntex { equal(vec![bad_request(); 6]) }
+        }
+        when ntex_normalizes_targets {
+            let policy = Policy::Normalized;
+            to are_refusals_of_ntex { equal(vec![bad_request(); 6]) }
         }
     }
 

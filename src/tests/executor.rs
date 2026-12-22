@@ -1,6 +1,7 @@
 use super::*;
 use lets_expect::lets_expect;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 // ----- the route walk of `generate_route_list*` ------------------------
@@ -641,6 +642,278 @@ lets_expect! {
                         equal(AfterTheWalk { caller_context: Some(41), work_alive: false, alive_where_spawned: vec![], router_collecting: false, escaped: None, escaped_the_generator: None, reports: vec![crate::owner::Boundary::Destructor], answers: vec![] })
                     }
                 }
+            }
+        }
+    }
+}
+
+// ----- `Server::spawn` of `NtexServerFnBackend` ------------------------
+
+// Characteristics: the ntex runtime of the calling thread (`SpawnRuntime`)
+// and whether the caller runs in a reactive scope of the adapter
+// (`SpawnCaller`). The refusal while such a scope ends is specified with the
+// route walk above.
+
+/// The ntex runtime of the thread that spawns a task.
+#[derive(Clone, Copy, Debug)]
+enum SpawnRuntime {
+    Running,
+    Absent,
+    /// The runtime destroys its waiting tasks because its System ended, and
+    /// the destructor of one of them makes the call.
+    Stopping,
+}
+
+/// Where the thread calls `Server::spawn`.
+#[derive(Clone, Copy)]
+enum SpawnCaller {
+    OutsideAReactiveScope,
+    InAReactiveScope,
+}
+
+/// What a call that spawns a task did with it.
+#[derive(Debug, PartialEq)]
+struct SpawnedTask<A> {
+    answer: A,
+    /// Whether the future of the task was alive as the call returned.
+    alive_as_the_call_returned: bool,
+    /// Whether the task ran.
+    ran: bool,
+}
+
+type ServerSpawnedTask = SpawnedTask<Result<(), ServerFnError>>;
+
+/// What a call that spawned a task returned, whether the future of the task
+/// was alive then, and a receiver to which the task sends when it runs.
+type SpawnCall<A> = (A, bool, futures::channel::oneshot::Receiver<()>);
+
+/// Calls `spawn` with a task that sends to the returned receiver when it
+/// runs.
+fn call_spawn<A>(
+    spawn: impl FnOnce(Pin<Box<dyn Future<Output = ()> + Send>>) -> A,
+) -> SpawnCall<A> {
+    let (runs, ran) = futures::channel::oneshot::channel();
+    let probe = Arc::new(());
+    let alive = Arc::downgrade(&probe);
+    let answer = spawn(Box::pin(async move {
+        let _probe = probe;
+        let _ = runs.send(());
+    }));
+    (answer, alive.upgrade().is_some(), ran)
+}
+
+/// Calls `Server::spawn` as `caller` says.
+fn call_server_spawn(caller: SpawnCaller) -> SpawnCall<Result<(), ServerFnError>> {
+    let call = || {
+        call_spawn(<crate::NtexServerFnBackend as server_fn::server::Server<ServerFnError>>::spawn)
+    };
+    match caller {
+        SpawnCaller::OutsideAReactiveScope => call(),
+        SpawnCaller::InAReactiveScope => {
+            crate::owner::Life::root(crate::owner::Tasks::Run, None, None)
+                .enter(call)
+                .unwrap()
+        }
+    }
+}
+
+/// What `call` did with its task on a thread whose runtime starts no task.
+fn spawned_without_a_start<A>(call: impl FnOnce() -> SpawnCall<A>) -> SpawnedTask<A> {
+    let (answer, alive_as_the_call_returned, mut ran) = call();
+    SpawnedTask {
+        answer,
+        alive_as_the_call_returned,
+        ran: matches!(ran.try_recv(), Ok(Some(()))),
+    }
+}
+
+/// What `call` did with its task on a thread whose runtime is as `runtime`
+/// says.
+fn spawned_on<A: Send + 'static>(
+    runtime: SpawnRuntime,
+    call: impl FnOnce() -> SpawnCall<A> + Send + 'static,
+) -> SpawnedTask<A> {
+    use super::support::{panics, runtime};
+    match runtime {
+        SpawnRuntime::Running => runtime::run(move || async move {
+            let (answer, alive_as_the_call_returned, ran) = call();
+            SpawnedTask {
+                answer,
+                alive_as_the_call_returned,
+                ran: runtime::within("the task runs or is destroyed", ran)
+                    .await
+                    .is_ok(),
+            }
+        }),
+        SpawnRuntime::Absent => panics::under(0, move || spawned_without_a_start(call)),
+        SpawnRuntime::Stopping => {
+            let (sent, received) = std::sync::mpsc::channel();
+            runtime::run(move || async move {
+                let (polled, first_poll) = futures::channel::oneshot::channel();
+                let (never, waits) = futures::channel::oneshot::channel::<()>();
+                // Nothing completes the wait, so only the end of the runtime
+                // destroys the task.
+                std::mem::forget(never);
+                let calls = WhenDropped(Some(Box::new(move || {
+                    let _ = sent.send(spawned_without_a_start(call));
+                })));
+                drop(ntex::rt::spawn(async move {
+                    let _calls = calls;
+                    let _ = polled.send(());
+                    let _ = waits.await;
+                }));
+                runtime::within("the waiting task is polled", first_poll)
+                    .await
+                    .unwrap();
+            });
+            received
+                .recv_timeout(super::step_deadline())
+                .expect("the runtime destroys its waiting task as it stops")
+        }
+    }
+}
+
+fn server_spawn(runtime: SpawnRuntime, caller: SpawnCaller) -> ServerSpawnedTask {
+    spawned_on(runtime, move || call_server_spawn(caller))
+}
+
+/// A task that the runtime of the thread started and ran.
+fn started_and_run() -> ServerSpawnedTask {
+    SpawnedTask {
+        answer: Ok(()),
+        alive_as_the_call_returned: true,
+        ran: true,
+    }
+}
+
+/// A task that ntex destroyed instead of starting it.
+fn destroyed_without_a_runtime() -> ServerSpawnedTask {
+    SpawnedTask {
+        answer: Err(ServerFnError::ServerError(
+            "Server::spawn did not start the task: no ntex runtime runs on this thread, or the one that runs is stopping".to_owned(),
+        )),
+        alive_as_the_call_returned: false,
+        ran: false,
+    }
+}
+
+lets_expect! {
+    expect(server_spawn(runtime, caller)) as a_task_given_to_the_server_function_backend {
+        let runtime = SpawnRuntime::Running;
+        let caller = SpawnCaller::OutsideAReactiveScope;
+
+        to runs { equal(started_and_run()) }
+        when the_caller_runs_in_a_reactive_scope {
+            let caller = SpawnCaller::InAReactiveScope;
+            to runs { equal(started_and_run()) }
+        }
+        when no_runtime_runs_on_the_thread {
+            let runtime = SpawnRuntime::Absent;
+            to is_destroyed_and_reported_as_not_started { equal(destroyed_without_a_runtime()) }
+            when the_caller_runs_in_a_reactive_scope {
+                let caller = SpawnCaller::InAReactiveScope;
+                to is_destroyed_and_reported_as_not_started { equal(destroyed_without_a_runtime()) }
+            }
+        }
+        when the_runtime_of_the_thread_is_stopping {
+            let runtime = SpawnRuntime::Stopping;
+            to is_destroyed_and_reported_as_not_started { equal(destroyed_without_a_runtime()) }
+            when the_caller_runs_in_a_reactive_scope {
+                let caller = SpawnCaller::InAReactiveScope;
+                to is_destroyed_and_reported_as_not_started { equal(destroyed_without_a_runtime()) }
+            }
+        }
+    }
+}
+
+// ----- the tasks of `NtexExecutor` -------------------------------------
+
+// Characteristics: the ntex runtime of the calling thread (`SpawnRuntime`)
+// and the method of the executor that the call reaches (`ExecutorCall`).
+// `any_spawner` gives the caller no answer, so the diagnostics say what
+// became of the task.
+
+/// The function that gives a task to the executor.
+#[derive(Clone, Copy, Debug)]
+enum ExecutorCall {
+    /// `leptos::task::spawn`.
+    Spawn,
+    /// `leptos::task::spawn_local`.
+    SpawnLocal,
+}
+
+/// The diagnostics of a call of `call` with a task on a thread whose runtime
+/// is as `runtime` says, and what became of the task.
+fn executor_spawn(runtime: SpawnRuntime, call: ExecutorCall) -> (Vec<String>, Option<String>) {
+    use super::diagnostic_sites::{Reached, diagnosed, subscriber_of_this_thread};
+    let cases = [
+        SpawnRuntime::Running,
+        SpawnRuntime::Absent,
+        SpawnRuntime::Stopping,
+    ]
+    .map(|runtime| [ExecutorCall::Spawn, ExecutorCall::SpawnLocal].map(|call| (runtime, call)))
+    .concat();
+    diagnosed(&cases, (runtime, call), |(runtime, call)| {
+        let _ = crate::try_init_executor();
+        let subscribe = subscriber_of_this_thread();
+        let task = spawned_on(runtime, move || {
+            let _subscribed = subscribe();
+            call_spawn(|task| match call {
+                ExecutorCall::Spawn => leptos::task::spawn(task),
+                ExecutorCall::SpawnLocal => leptos::task::spawn_local(task),
+            })
+        });
+        let state = if task.alive_as_the_call_returned {
+            "alive"
+        } else {
+            "destroyed"
+        };
+        let ran = if task.ran { "ran" } else { "did not run" };
+        Reached {
+            outcome: format!("{state} as the call returned, {ran}"),
+            varying: None,
+        }
+    })
+}
+
+/// A task that ran, without a diagnostic.
+fn run_in_silence() -> (Vec<String>, Option<String>) {
+    (vec![], Some("alive as the call returned, ran".to_owned()))
+}
+
+/// A task that ntex destroyed instead of starting it, with its one
+/// diagnostic.
+fn destroyed_with_an_error() -> (Vec<String>, Option<String>) {
+    (
+        vec!["error: NtexExecutor did not start a task: no ntex runtime runs on this thread, or the one that runs is stopping".to_owned()],
+        Some("destroyed as the call returned, did not run".to_owned()),
+    )
+}
+
+lets_expect! {
+    expect(executor_spawn(runtime, call)) as a_task_given_to_the_executor {
+        let runtime = SpawnRuntime::Running;
+        let call = ExecutorCall::Spawn;
+
+        to runs_without_a_diagnostic { equal(run_in_silence()) }
+        when it_is_a_local_task {
+            let call = ExecutorCall::SpawnLocal;
+            to runs_without_a_diagnostic { equal(run_in_silence()) }
+        }
+        when no_runtime_runs_on_the_thread {
+            let runtime = SpawnRuntime::Absent;
+            to is_destroyed_and_reported_as_an_error { equal(destroyed_with_an_error()) }
+            when it_is_a_local_task {
+                let call = ExecutorCall::SpawnLocal;
+                to is_destroyed_and_reported_as_an_error { equal(destroyed_with_an_error()) }
+            }
+        }
+        when the_runtime_of_the_thread_is_stopping {
+            let runtime = SpawnRuntime::Stopping;
+            to is_destroyed_and_reported_as_an_error { equal(destroyed_with_an_error()) }
+            when it_is_a_local_task {
+                let call = ExecutorCall::SpawnLocal;
+                to is_destroyed_and_reported_as_an_error { equal(destroyed_with_an_error()) }
             }
         }
     }

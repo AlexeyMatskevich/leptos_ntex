@@ -1,0 +1,11 @@
+about = "the adapter reads the System of its thread without catching the panic of that read while ntex replaces the System that unwound on the thread, so the panic leaves the adapter for the destructor of a value in the storage of that System"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_the_scope_of_a_thread_looked_for_as_the_start_of_a_system_destroys_the_one_that_unwound_there::to_is_missing_and_the_later_system_runs",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    std::panic::catch_unwind(ntex::rt::System::try_current)\n        .ok()\n        .flatten()\n        .map(|system| system.id())\n"
+replace = "    ntex::rt::System::try_current().map(|system| system.id())\n"

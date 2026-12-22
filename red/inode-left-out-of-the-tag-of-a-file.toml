@@ -1,4 +1,4 @@
-about = "the inode of a file is read as 0 on Unix, so that the ETag of the file is not the one that ntex-files 4.4.0 writes for it"
+about = "the inode of a file is read as 0 on Unix, so that the ETag of the file is not the one that ntex-files 4.8.5 writes for it"
 spec = "src/representation_specs.rs"
 target = "lib"
 fails = [

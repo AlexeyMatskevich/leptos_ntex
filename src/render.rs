@@ -397,7 +397,7 @@ impl PageSelection {
 /// request as well when `method` is [`Method::Get`]. What becomes of a
 /// request of another method depends on how the application registers the
 /// route, as for any route of ntex with a guard. Registered with the `route`
-/// method of an `App`, a `ServiceConfig` or a scope of ntex 4.8.0, the route
+/// method of an `App`, a `ServiceConfig` or a scope of ntex 4.13.4, the route
 /// does not take such a request. Given to `Resource::route`, the route leaves
 /// such a request to the resource, which answers it, when no other route of
 /// the resource takes it, with its own default service or, without one, with

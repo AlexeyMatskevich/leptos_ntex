@@ -292,8 +292,9 @@
 //! A static route answers a request whose path is in another spelling with `404`
 //! before a published page is read or a render starts: `/%61bout`, whose
 //! canonical spelling is `/about`, is answered with `404` whether or not the page
-//! of `/about` is published, and so are `/caf%c3%a9` and `/café` sent without
-//! percent-encoding, whose canonical spelling is `/caf%C3%A9`. Link to static
+//! of `/about` is published, and so is `/caf%c3%a9`, whose canonical spelling is
+//! `/caf%C3%A9`. A raw `/café` gets that `404` over HTTP/2; over HTTP/1, ntex
+//! 4.13 answers a target with a byte outside ASCII with `400`. Link to static
 //! pages in the canonical spelling. [`try_generate`] renders the page of a resolved
 //! path for the canonical spelling of that path.
 //!
@@ -322,7 +323,8 @@
 //! refusal.
 //!
 //! The paths of the two paragraphs above are the paths that ntex hands to the
-//! application; by default, ntex 4.8.0 hands on the request target as received.
+//! application; by default, ntex 4.13.4 hands on a request target that it does not
+//! refuse as received.
 //! With `HttpServiceConfig::set_request_target_normalization(true)`, ntex answers
 //! a malformed target, such as `/%ZZ` or a raw `/café`, with `400`, as
 //! `set_request_target_validation(true)` alone does, and normalizes a valid one:
@@ -386,15 +388,17 @@
 //! [`site_pkg_dir_service`], reads the page of a static route, publishes a
 //! page and installs a policy, each in a task of `ntex::rt::spawn_blocking`,
 //! and sets no time limit on such a task; the work limits of a policy
-//! ([`StaticWorkLimits`]) do not bound the reads of cache hits. In ntex-rt 4.9.2,
-//! `spawn_blocking` runs a task in the blocking thread pool of the
-//! current ntex System of the calling thread, and on the calling thread itself
+//! ([`StaticWorkLimits`]) do not bound the reads of cache hits. In ntex-rt 4.12.1,
+//! `spawn_blocking` runs a task in the blocking thread pool of the arbiter of the
+//! calling thread, in that of the primary arbiter of the current ntex System when
+//! the thread runs no arbiter of it, and on the calling thread itself
 //! when that thread has no current System. When no idle thread of that pool takes
 //! a task and the number of its threads that have started and not exited is at
-//! least `thread_pool_limit` of the System builder (64 for each available CPU
-//! unless it is set, and one when it is set to zero), the task waits in a queue
+//! least `thread_pool_limit` of the System builder (64 unless it is set, and one
+//! when it is set to zero), the task waits in a queue
 //! without a bound. A lookup or an open that does not return, such as on a
-//! network volume that hangs, keeps its task and the thread that runs it;
+//! network volume that hangs, keeps its task and the thread that runs it,
+//! so that enough of them leave a worker of the server no thread of its pool;
 //! bounding that is left to the operator of the deployment.
 //!
 //! To opt into admission

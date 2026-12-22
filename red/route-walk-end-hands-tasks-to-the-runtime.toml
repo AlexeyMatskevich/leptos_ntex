@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        _ if ENDING.get() > 0 => {\n            drop(task);\n            return Err(Refused);\n        }\n"
+find = "        _ if ENDING.get() > 0 => {\n            drop(task);\n            return Err(Refused::Ending);\n        }\n"
 replace = ""

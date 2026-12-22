@@ -1767,20 +1767,23 @@ lets_expect! {
     }
 
     expect(item_macros()) as the_macros_written_as_items_in_ntex_web {
-        to are_the_thirteen_known_names {
+        to are_the_sixteen_known_names {
             equal(vec![
                 "all_tuples!".to_owned(),
                 "all_tuples_enumerated!".to_owned(),
                 "assert_handler!".to_owned(),
                 "assert_handler_st!".to_owned(),
                 "forward!".to_owned(),
+                "forward_to_deserialize_any!".to_owned(),
                 "macro_rules! assert_handler".to_owned(),
                 "macro_rules! assert_handler_st".to_owned(),
                 "macro_rules! factory_tuple".to_owned(),
                 "macro_rules! factory_tuple_no_state".to_owned(),
+                "macro_rules! parse_fields".to_owned(),
                 "macro_rules! tuple_from_req".to_owned(),
                 "macro_rules! tuple_routes".to_owned(),
                 "macro_rules! tuple_web_service".to_owned(),
+                "parse_fields!".to_owned(),
                 "thread_local!".to_owned(),
             ])
         }

@@ -342,7 +342,7 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// middleware turned it off, unless the status of the response is
 /// informational (`1xx`) or `204`, `205` or `304`; for those statuses it
 /// stays as the function or its middleware set it. The HTTP/1 encoder of
-/// ntex 4.8 uses chunked coding only in a response to a request of HTTP/1.1.
+/// ntex 4.13 uses chunked coding only in a response to a request of HTTP/1.1.
 ///
 /// # Status and body
 ///
@@ -364,36 +364,35 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// The handler that runs the service decides the status with which it
 /// returns a response of the service, after the service returns it. A
 /// response with the status `204`, `205` or `304` has no content (RFC 9110,
-/// sections 6.4.1, 15.3.6 and 15.4.5). The HTTP/1 service of ntex 4.8 sends
+/// sections 6.4.1, 15.3.6 and 15.4.5). The HTTP/1 service of ntex 4.13 sends
 /// neither the body nor a `Content-Length` or `Transfer-Encoding` line of a
-/// response with the status `204` or `304`, and gives the status `205` no
-/// such treatment. Before a handler returns, with the status `205`, a
-/// response of the service, it is to put `ResponseBody::Other(Body::Empty)`
-/// in place of the body of that response with `Response::map_body`, as the
-/// function `reset` of the example below does; ntex 4.8 sends that body with
-/// `Content-Length: 0`. A handler returns the answer to a panic, which
+/// response with the status `204` or `304`, and sends a `205` with
+/// `Content-Length: 0` and without its body. Under the `Compress` middleware
+/// of ntex 4.13, a `205` or a `304` whose body is streamed or has a known
+/// length of at least 1 KiB can get a `Content-Encoding`. To keep `Compress`
+/// from adding one, a handler puts, with `Response::map_body`,
+/// `ResponseBody::Other(Body::Empty)` in place of the body of a `205`, as the
+/// function `reset` of the example below does, and
+/// `ResponseBody::Other(Body::None)` in place of that of a `304`. A handler
+/// returns the answer to a panic, which
 /// [`PanicResponse::is_answer`](crate::PanicResponse::is_answer) tells
 /// apart, with the status that the documentation of `PanicResponse` gives
 /// it, and so with `reset` when that status is `205`, as the function
-/// `reset_content` of the example below does. Under the `Compress`
-/// middleware of ntex 4.8, a `304` whose body is streamed or has a known
-/// length of at least 1 KiB can get a `Content-Encoding`; a handler puts
-/// `ResponseBody::Other(Body::None)` in place of such a body to send the
-/// `304` without one.
+/// `reset_content` of the example below does.
 ///
 /// A handler is not to return a response of the service with an
 /// informational status, which is not the status of a final response (RFC
-/// 9110, section 15.2). The HTTP/1 service of ntex 4.8 answers `500` with an
+/// 9110, section 15.2). The HTTP/1 service of ntex 4.13 answers `500` with an
 /// empty body in place of such a response other than `101`, and sends a
 /// `101` without `Content-Length` and `Transfer-Encoding` lines and serves no
 /// next request on its connection.
 ///
-/// The `Compress` middleware of ntex 4.8 decides by the size of a body, not
+/// The `Compress` middleware of ntex 4.13 decides by the size of a body, not
 /// by the variant of `ResponseBody` that holds it (`Encoder::response`), so
-/// a `304` whose body `Response::set_body` replaces with `Body::None` is
-/// sent without a `Content-Encoding` as well. A middleware of the application that wraps the handler can put another
-/// body in place of the body that the handler returns; what it hands to ntex
-/// is up to that middleware.
+/// a `304` whose body `Response::set_body` replaces with `Body::None` gets no
+/// `Content-Encoding` from it either. A middleware of the application that
+/// wraps the handler can put another body in place of the body that the
+/// handler returns; what it hands to ntex is up to that middleware.
 ///
 /// ```
 /// use leptos_ntex_unofficial::{NtexRequest, PanicResponse, get_server_fn_service};
@@ -437,14 +436,16 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// back to the page of its form, that service settles the redirect before the
 /// middleware gets the response. It reads the `Location` against the origin
 /// of the request: none when the request has more than one `Host` field line,
-/// and otherwise the scheme and the host that `HttpRequest::connection_info`
-/// gives for it. ntex 4.8 takes them from the request and its `WebAppConfig`,
-/// the one given to `App::with_config` or, without that call, the one of the
-/// `SharedCfg` of the listener:
+/// as one over HTTP/2 can, and otherwise the scheme and the host that
+/// `HttpRequest::connection_info` gives for it. ntex 4.13 takes them from the
+/// request and its `WebAppConfig`, the one given to `App::with_config` or,
+/// without that call, the one of the `SharedCfg` of the listener:
 ///
-/// - The scheme is the one of the request target when it has one, otherwise
+/// - The scheme is the one of the request target, or the `:scheme` of a
+///   request over HTTP/2, when there is one, otherwise
 ///   `https` after `WebAppConfig::set_secure` and `http` without it.
-/// - The host is the host and port of the request target when it has them,
+/// - The host is the host and port of the request target, or of the
+///   `:authority` of a request over HTTP/2, when there is one,
 ///   otherwise the `Host` value when it is a `host[:port]`, otherwise the host
 ///   of the configuration: `localhost:8080`, or the one given to
 ///   `WebAppConfig::set_host`.

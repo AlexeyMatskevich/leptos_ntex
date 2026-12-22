@@ -1,0 +1,19 @@
+about = "NtexExecutor drops the answer that ntex destroyed a task instead of starting it, so nothing tells the application that the task is lost"
+spec = "src/tests/executor.rs"
+target = "lib"
+fails = [
+    "tests::executor::expect_a_task_given_to_the_executor::when_no_runtime_runs_on_the_thread::to_is_destroyed_and_reported_as_an_error",
+    "tests::executor::expect_a_task_given_to_the_executor::when_no_runtime_runs_on_the_thread::when_it_is_a_local_task::to_is_destroyed_and_reported_as_an_error",
+    "tests::executor::expect_a_task_given_to_the_executor::when_the_runtime_of_the_thread_is_stopping::to_is_destroyed_and_reported_as_an_error",
+    "tests::executor::expect_a_task_given_to_the_executor::when_the_runtime_of_the_thread_is_stopping::when_it_is_a_local_task::to_is_destroyed_and_reported_as_an_error",
+]
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = """        Err(Refused::NoRuntime) => crate::diag::report(crate::diag::Level::Error, || {
+            "NtexExecutor did not start a task: no ntex runtime runs on this thread, or the one \\
+             that runs is stopping"
+                .to_owned()
+        }),
+"""
+replace = "        Err(Refused::NoRuntime) => {}\n"

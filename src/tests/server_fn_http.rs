@@ -1807,13 +1807,13 @@ struct OverHttp2 {
     next_call_answered: bool,
 }
 
-/// A call of [`Watched`] with `method`, the `content-length` `declared` and
-/// the DATA frames `body`, sent over HTTP/2 to [`application`] of a payload
-/// limit of 64 bytes and of each way of `ways`, each over a connection of
-/// its own.
+/// A call of [`Watched`] with `method`, a `content-length` of each value of
+/// `declared` and the DATA frames `body`, sent over HTTP/2 to
+/// [`application`] of a payload limit of 64 bytes and of each way of `ways`,
+/// each over a connection of its own.
 async fn watched_over_http_2(
     method: &'static str,
-    declared: Option<&'static str>,
+    declared: &'static [&'static str],
     body: Vec<String>,
     ways: &'static [Registration],
 ) -> Vec<(Registration, OverHttp2)> {
@@ -1824,13 +1824,13 @@ async fn watched_over_http_2(
     }
     .header("content-type", "application/x-www-form-urlencoded")
     .header("accept", "application/json");
-    if let Some(value) = declared {
-        call = call.header("content-length", value);
+    for value in declared {
+        call = call.header("content-length", *value);
     }
     let call = call.body(body);
     let mut answers = Vec::new();
     for &registration in ways {
-        let peer = H2Peer::connector(application(64, registration))();
+        let peer = H2Peer::connector(ntex::SharedCfg::default(), application(64, registration))();
         let before = WATCHED_RUNS.with(std::cell::Cell::get);
         let exchange = peer.exchange(&call).await;
         support::runtime::settle().await;
@@ -2982,69 +2982,82 @@ lets_expect! {
     // A call over HTTP/2 through the HTTP/2 service of ntex, against a
     // payload limit of 64 bytes, on each way of serving the function. The
     // classes follow the rules that decide the call: ntex-h2 reads the
-    // `content-length` of the HEADERS frame (not digits or more than 19 of
-    // them, or a number other than zero on HEADERS that end the stream,
-    // reset the stream) and holds the DATA frames to it; ntex hands the
-    // route no body when the HEADERS end the stream and the body of the
-    // stream otherwise; the adapter refuses a declared length beyond the
-    // limit or one that `u64` does not read, and the function refuses a body
-    // that it reads beyond the limit. ntex-h2 hands over each DATA frame
-    // apart and keeps the rest of the declared length from frame to frame,
-    // and the function counts what it read over all frames. The stand sends
-    // each DATA frame after the server has acted on what came before it.
+    // `content-length` of the HEADERS frame (a value that is empty, is not
+    // digits or has more than 19 of them, a repeated one with another value,
+    // or a number other than zero on HEADERS that end the stream, resets the
+    // stream) and holds the DATA frames to it; ntex hands the route no body
+    // when the HEADERS end the stream and the body of the stream otherwise;
+    // the adapter refuses a declared length beyond the limit, and the
+    // function refuses a body that it reads beyond the limit. ntex-h2 hands
+    // over each DATA frame apart and keeps the rest of the declared length
+    // from frame to frame, and the function counts what it read over all
+    // frames. The stand sends each DATA frame after the server has acted on
+    // what came before it.
     expect(support::runtime::run(move || watched_over_http_2(method, declared, body, ways))) as a_call_of_a_server_function_over_http_2 {
         let method = "POST";
-        let declared = None;
+        let declared: &'static [&'static str] = &[];
         let body = Vec::<String>::new();
         let ways: &'static [Registration] = &Registration::ALL;
         when its_headers_end_the_stream {
             to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
             when the_declared_length_is_zero {
-                let declared = Some("0");
+                let declared: &'static [&'static str] = &["0"];
                 to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
             }
             when the_declared_length_is_zero_in_19_digits {
-                let declared = Some("0000000000000000000");
+                let declared: &'static [&'static str] = &["0000000000000000000"];
                 to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
             }
             when the_declared_length_is_zero_in_20_digits {
-                let declared = Some("00000000000000000000");
+                let declared: &'static [&'static str] = &["00000000000000000000"];
                 to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
             }
             when the_declared_length_is_not_digits {
-                let declared = Some("abc");
+                let declared: &'static [&'static str] = &["abc"];
                 to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
             }
             when the_declared_length_is_a_number_within_the_limit {
-                let declared = Some("10");
+                let declared: &'static [&'static str] = &["10"];
                 to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
             }
             when the_declared_length_exceeds_the_limit {
-                let declared = Some("65");
+                let declared: &'static [&'static str] = &["65"];
                 to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
             }
             when the_declared_length_is_empty {
-                let declared = Some("");
-                to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(0))) }
+                let declared: &'static [&'static str] = &[""];
+                to is_reset_before_the_route_on_every_way { equal(each_way_over_http_2(reset_before_the_route(0))) }
             }
         }
         when data_follows_its_headers {
             let body = vec!["name=Alice".to_owned()];
             to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
             when the_declared_length_is_that_of_the_body {
-                let declared = Some("10");
+                let declared: &'static [&'static str] = &["10"];
                 to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
             }
             when the_declared_length_is_shorter_than_the_body {
-                let declared = Some("5");
+                let declared: &'static [&'static str] = &["5"];
                 to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
             }
             when the_declared_length_is_empty {
-                let declared = Some("");
-                to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(1))) }
+                let declared: &'static [&'static str] = &[""];
+                to is_reset_before_the_route_and_takes_no_body_on_every_way { equal(each_way_over_http_2(reset_before_the_route(1))) }
+            }
+            when two_different_lengths_are_declared {
+                let declared: &'static [&'static str] = &["10", "65"];
+                to is_reset_before_the_route_and_takes_no_body_on_every_way { equal(each_way_over_http_2(reset_before_the_route(1))) }
+            }
+            when the_length_of_the_body_is_declared_twice {
+                let declared: &'static [&'static str] = &["10", "10"];
+                to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
+            }
+            when the_declared_length_has_20_digits {
+                let declared: &'static [&'static str] = &["00000000000000000010"];
+                to is_reset_before_the_route_and_takes_no_body_on_every_way { equal(each_way_over_http_2(reset_before_the_route(1))) }
             }
             when the_declared_length_is_not_digits {
-                let declared = Some("abc");
+                let declared: &'static [&'static str] = &["abc"];
                 to is_reset_before_the_route_and_takes_no_body_on_every_way { equal(each_way_over_http_2(reset_before_the_route(1))) }
             }
             // Three frames, as two do not tell the sum of all frames from the
@@ -3054,21 +3067,21 @@ lets_expect! {
                 let body = vec!["na".to_owned(), "me=Alic".to_owned(), "e".to_owned()];
                 to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
                 when the_declared_length_is_that_of_the_body {
-                    let declared = Some("10");
+                    let declared: &'static [&'static str] = &["10"];
                     to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("5"))) }
                 }
                 when the_declared_length_is_shorter_than_the_body {
-                    let declared = Some("5");
+                    let declared: &'static [&'static str] = &["5"];
                     to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(OverHttp2 { unsent: 1, ..reset_after_the_middleware() })) }
                 }
                 when the_declared_length_is_longer_than_the_body {
-                    let declared = Some("11");
+                    let declared: &'static [&'static str] = &["11"];
                     to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
                 }
             }
             when the_body_equals_the_limit {
                 let body = vec![format!("name={}", "A".repeat(59))];
-                let declared = Some("64");
+                let declared: &'static [&'static str] = &["64"];
                 to runs_the_middleware_and_the_function_on_every_way { equal(each_way_over_http_2(ran_over_http_2("59"))) }
                 when it_arrives_in_three_frames {
                     let body = vec!["name=".to_owned(), "A".repeat(58), "A".to_owned()];
@@ -3088,7 +3101,7 @@ lets_expect! {
                     ])
                 }
                 when the_declared_length_is_that_of_the_body {
-                    let declared = Some("65");
+                    let declared: &'static [&'static str] = &["65"];
                     to is_refused_as_too_large_before_the_middleware_on_every_way { equal(each_way_over_http_2(refused_over_http_2(1))) }
                 }
                 when it_arrives_in_three_frames {
@@ -3107,11 +3120,11 @@ lets_expect! {
                 let body = vec![String::new()];
                 to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
                 when the_declared_length_is_zero {
-                    let declared = Some("0");
+                    let declared: &'static [&'static str] = &["0"];
                     to runs_the_middleware_and_answers_the_missing_arguments_on_every_way { equal(each_way_over_http_2(missing_arguments())) }
                 }
                 when the_declared_length_is_longer_than_the_body {
-                    let declared = Some("10");
+                    let declared: &'static [&'static str] = &["10"];
                     to is_reset_after_the_middleware_ran_on_every_way { equal(each_way_over_http_2(reset_after_the_middleware())) }
                 }
             }
@@ -3128,7 +3141,7 @@ lets_expect! {
                     ])
                 }
                 when the_declared_length_is_that_of_the_body {
-                    let declared = Some("10");
+                    let declared: &'static [&'static str] = &["10"];
                     to is_answered_405_without_waiting_for_the_body_on_every_mount {
                         equal(vec![
                             (Registration::Mounted(Mount::CatchAll), wrong_method_over_http_2()),

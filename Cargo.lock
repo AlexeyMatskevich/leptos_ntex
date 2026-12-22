@@ -599,6 +599,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
+name = "derive-new"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cdc8d50f426189eef89dac62fabfa0abb27d5cc008f25bf4156a0203325becc"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "derive-where"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1830,9 +1841,9 @@ dependencies = [
 
 [[package]]
 name = "ntex"
-version = "4.8.0"
+version = "4.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74e8ef109f871d6e340323c5d7f3cd3f9ce7fb49c019c6af2f6140b85ee823f"
+checksum = "46f5a491de858ef34f70692bf5df6f1475d9c7fb43e1dac4e9ee53c158843e66"
 dependencies = [
  "atoi_simd",
  "base64 0.23.1",
@@ -1846,6 +1857,7 @@ dependencies = [
  "httparse",
  "httpdate",
  "log",
+ "memchr",
  "mime",
  "ntex-bytes",
  "ntex-codec",
@@ -1869,6 +1881,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "simdutf8",
+ "slab",
  "thiserror 2.0.21",
  "urly",
  "uuid",
@@ -1878,9 +1891,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-bytes"
-version = "1.15.4"
+version = "1.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cdda494c2768eb94bcbe248d874ec433f828f44f5bff112c4609104ae3e6631"
+checksum = "d45eb65dd12b423b6aa05c6523921a278805df647b6d2eeaa65de73fee272948"
 dependencies = [
  "bytes",
  "serde",
@@ -1898,9 +1911,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-dispatcher"
-version = "4.4.1"
+version = "4.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52a5843a55131cf719fddb22a17cb542c2151e78d7e1d1b7d00cadf1926b1e3f"
+checksum = "5ab4a0be6b1d82b8ccdc35e066be6146f08cf85ba0b3c48dd269d7dbed04d0da"
 dependencies = [
  "log",
  "ntex-codec",
@@ -1923,36 +1936,38 @@ dependencies = [
 
 [[package]]
 name = "ntex-files"
-version = "4.4.0"
+version = "4.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f11cc078979c375aea1273789921385fe3f38d97486c85ddf71498477d084b21"
+checksum = "71242e053288892f014f117a32c062b4c55288cfff335a11f4ede8178b3f8e59"
 dependencies = [
  "bitflags",
  "futures",
  "http",
  "httpdate",
  "language-tags",
+ "libc",
  "log",
  "mime",
  "mime_guess",
  "ntex",
  "ntex-http",
  "percent-encoding",
- "regex",
  "thiserror 2.0.21",
  "unicase",
+ "v_html5escape",
  "v_htmlescape",
 ]
 
 [[package]]
 name = "ntex-h2"
-version = "4.5.1"
+version = "4.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c2ab82126a310eab8c293de6b5f3342c6ee7ba7b4be94c4e734f0fdc2572e55"
+checksum = "a15fac7722db3ce05b00bde15facc0b05468c059ca491068e52f2cc739b3fbce"
 dependencies = [
  "bitflags",
  "fastrand",
  "foldhash",
+ "hashbrown",
  "log",
  "ntex-bytes",
  "ntex-codec",
@@ -1969,9 +1984,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-http"
-version = "2.2.0"
+version = "2.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52f5c2916347dfb81fcfb87df76d650197781a4fe54501acc7c7ecec1ade9714"
+checksum = "7420907018dce3632769f3382a19c9d12ae61ab67600defe6b25f4e11c84f45e"
 dependencies = [
  "foldhash",
  "futures-core",
@@ -1985,18 +2000,18 @@ dependencies = [
 
 [[package]]
 name = "ntex-httparse"
-version = "2.4.2"
+version = "2.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97cb46332c754436d816a71b875d6e4b85c5c5335b062bbc51e76528289e8196"
+checksum = "1284cc52c7ffe8546f9cc7ba558634d31b04ad4793f0b03ac89a16f936392d1a"
 dependencies = [
  "simdutf8",
 ]
 
 [[package]]
 name = "ntex-io"
-version = "4.7.3"
+version = "4.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03cd9f94ea536a520dd17afd7a2082174c9cecdaf768e0db67786de43c52d16a"
+checksum = "ab897ba03f63793a9306975c014bcf175e70b996edffb8ca70bea6e5cabcca2c"
 dependencies = [
  "bitflags",
  "log",
@@ -2024,9 +2039,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-macros"
-version = "4.7.0"
+version = "4.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d263f56f29d2d8bf70d12fb53f68d521a95bce7d0b2e0cfe8af2c429cff25117"
+checksum = "bde4d914b32eb6f558371a9bf446cc25cf45ffc3e542917bbdc4a4e2bec02e43"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2035,9 +2050,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-net"
-version = "4.12.3"
+version = "4.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce38ec56a25537b1b2571be081fe139a4f7c21b75f229b0aebccf027d695112b"
+checksum = "dd2ac05056fbf8839e41e5b97b2938a7d9de11bd0c7df595b1d6faff78ae1d14"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -2063,9 +2078,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-polling"
-version = "4.3.0"
+version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9e543f337adfb0bf486062939da559d6a68774845039cc6f470ddbc7e987200"
+checksum = "07d6c01cf3c91969e1515487bc4d3752e209acd504625964bc31abfb666b05b0"
 dependencies = [
  "cfg-if",
  "concurrent-queue",
@@ -2089,9 +2104,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-rt"
-version = "4.9.2"
+version = "4.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ceff9bd8bd32101baeb135d92ecfb7374ea6ebc45b226e4f1045f34b25ca36ad"
+checksum = "fc91d05a264987a6ba26a26555f0abab40494d01c2d12c2b82711850f73c1484"
 dependencies = [
  "async-channel",
  "atomic-waker",
@@ -2117,9 +2132,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-server"
-version = "4.6.1"
+version = "4.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a9385d4487cc1b12d9cc123eb0410ee53b8f1858f1ec3fed08c38542e98efa1"
+checksum = "e3139cd71ebbaa9ac3f6ee5a396a8d7f4acd1a76fd73f76fff837ec9ad9beb59"
 dependencies = [
  "async-channel",
  "event-listener",
@@ -2141,9 +2156,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-service"
-version = "5.7.5"
+version = "5.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d27e336b7b56b33bcfb755927911e98f2a042d8d36437f902d3dccb2597e628"
+checksum = "f4417dd94507a9e8cd6a477eef2d244bad429a084a2f0a91e858225ff48a8ccf"
 dependencies = [
  "foldhash",
  "log",
@@ -2153,9 +2168,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-tls"
-version = "4.8.0"
+version = "4.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94890868264e04ba1d63fcc810e317340e474541e091b83fd985e0bba9e7b37b"
+checksum = "a2ce8188301a93409560bd9b61882d5cfc62e7ccb62851b25e586041bbad794d"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -2166,6 +2181,7 @@ dependencies = [
  "ntex-net",
  "ntex-service",
  "ntex-util",
+ "pin-project-lite",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "x509-parser",
@@ -2174,9 +2190,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-util"
-version = "4.11.0"
+version = "4.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ccfbc525b3b9db6f5be352f75ceb42febf1234ab97b01e8d2fd85f37275cbec"
+checksum = "2136d415222a1f7a6b9ab8c7f7c3ab7ae0c14e374e211acd344062a968f5b1cc"
 dependencies = [
  "backoff",
  "bitflags",
@@ -3382,9 +3398,9 @@ dependencies = [
 
 [[package]]
 name = "urly"
-version = "1.4.1"
+version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "073de4d561f3a66a8cab95efe5e9ddcaad55b665a6fcd8636baf74e24dd2cf0e"
+checksum = "b72dab80f8eae440625ffdec3f784c391a1ab84745ad80cd130e81127aa8e3dd"
 dependencies = [
  "http",
  "ntex-bytes",
@@ -3419,15 +3435,27 @@ dependencies = [
 
 [[package]]
 name = "v_escape-base"
-version = "0.1.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1212fce830b75af194b578e55b3db9049f2c8c45f58d397fb25602fdb50fb3d"
+checksum = "7897bbe638237baabf00e7532573c4bd654b8dcf285d1285d81fb3cf373479ac"
+dependencies = [
+ "derive-new",
+]
+
+[[package]]
+name = "v_html5escape"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a027f8a715299553f018e487f050d4f513bf42cb188635c4557656de59e6dea"
+dependencies = [
+ "v_escape-base",
+]
 
 [[package]]
 name = "v_htmlescape"
-version = "0.17.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "befb3d53c9e3ec641417685896cbc8cc5bd264d6a2e190c56aaef1af24740d99"
+checksum = "dd21759dc06249d7d3cd7ae488ca13f15afa62f21254d4078d04fee2e931e04f"
 dependencies = [
  "v_escape-base",
 ]

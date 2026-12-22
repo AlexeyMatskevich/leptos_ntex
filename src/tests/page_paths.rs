@@ -21,6 +21,7 @@ use crate::NtexRouteListing;
 use crate::path::PathRefusal;
 use crate::render::PageUrl;
 use crate::tests::support::{
+    h2::H2Peer,
     http::{Call, Head, call},
     runtime,
     surface::{Runs, SURFACE},
@@ -396,13 +397,16 @@ enum Stand {
     /// The bytes of the request in the HTTP version, without a `connection`
     /// line, read by the HTTP/1 service of ntex.
     Wire(Version),
+    /// A stream of the HTTP/2 service of ntex.
+    Http2,
 }
 
 impl Stand {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::InProcess,
         Self::Wire(Version::Http11),
         Self::Wire(Version::Http10),
+        Self::Http2,
     ];
 }
 
@@ -476,6 +480,10 @@ fn answers(
         let root = crate::tests::support::root::TempRoot::new("page_paths");
         let site = root.to_string_lossy().into_owned();
         let service = test::init_service(application!(routes(), site.clone())).await;
+        let http_2 = H2Peer::connector(
+            ntex::SharedCfg::default(),
+            application!(routes(), site.clone()),
+        )();
         let mut all = Vec::new();
         for stand in Stand::ALL {
             for mounted in routes() {
@@ -513,6 +521,10 @@ fn answers(
                             }
                             Version::Http10 => to_the_end(peer.read_to_end().await, &request),
                         }
+                    }
+                    Stand::Http2 => {
+                        let response = http_2.response(&request).await;
+                        (response.head, response.data)
                     }
                 };
                 let seen = Seen {
@@ -614,6 +626,19 @@ fn named(name: &'static str, method: &'static str) -> Vec<(String, Seen)> {
 fn refused(method: &'static str) -> Vec<(String, Seen)> {
     each_cell(method, |_, _| Seen {
         answered: Answered::refusal(404),
+        content_type: Vec::new(),
+        text: Some(String::new()),
+    })
+}
+
+/// [`refused`] where the path reaches the adapter, and the `400` of ntex over
+/// HTTP/1, whose decoder refuses a target with bytes outside ASCII.
+fn refused_outside_ascii(method: &'static str) -> Vec<(String, Seen)> {
+    each_cell(method, |stand, _| Seen {
+        answered: match stand {
+            Stand::InProcess | Stand::Http2 => Answered::refusal(404),
+            Stand::Wire(_) => Answered::without_fields(400),
+        },
         content_type: Vec::new(),
         text: Some(String::new()),
     })
@@ -842,16 +867,16 @@ lets_expect! {
 
         when a_segment_holds_text_outside_ascii {
             let rest = "/caf\u{e9}";
-            to is_404_with_an_empty_body { equal(refused(method)) }
+            to is_400_of_ntex_over_http_1_and_404_with_an_empty_body_elsewhere { equal(refused_outside_ascii(method)) }
 
             when the_method_is_head {
                 let method = "HEAD";
-                to is_404_with_an_empty_body { equal(refused(method)) }
+                to is_400_of_ntex_over_http_1_and_404_with_an_empty_body_elsewhere { equal(refused_outside_ascii(method)) }
             }
 
             when the_method_is_post {
                 let method = "POST";
-                to is_404_with_an_empty_body { equal(refused(method)) }
+                to is_400_of_ntex_over_http_1_and_404_with_an_empty_body_elsewhere { equal(refused_outside_ascii(method)) }
             }
         }
 

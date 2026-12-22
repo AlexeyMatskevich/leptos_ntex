@@ -41,7 +41,8 @@ pub use response::NtexServerResponse;
 /// The rustdoc of [`try_init_executor`](crate::try_init_executor) says what
 /// installs this executor, and when. Installation itself does not require a
 /// running arbiter; spawning a task on `ntex::rt` does require an active
-/// ntex runtime.
+/// ntex runtime, and the adapter reports as an error a task that ntex refuses
+/// when it is spawned.
 ///
 /// A task that it spawns on `ntex::rt` is not tied to the request that
 /// spawned it and may run after the response of that request ended.
@@ -93,7 +94,7 @@ pub use response::NtexServerResponse;
 /// A client that ends or resets the connection of a request over HTTP/1
 /// whose head does not have the upgrade flag ends none of these scopes by
 /// itself: the adapter does not watch that connection. While the adapter
-/// builds the response, the HTTP/1 service of ntex 4.8 does not drop the
+/// builds the response, the HTTP/1 service of ntex 4.13 does not drop the
 /// future of the handler for it, so the work goes on to its answer, as for a
 /// client that stays. While the body of the response waits for its next
 /// chunk, that service drops the body once it finds the connection no longer
@@ -108,7 +109,7 @@ pub use response::NtexServerResponse;
 /// work of a WebSocket server function.
 ///
 /// Over HTTP/2 the adapter watches neither the stream of a request nor its
-/// connection; ntex-h2 4.5, with which the HTTP/2 service of ntex 4.8 serves
+/// connection; ntex-h2 4.10, with which the HTTP/2 service of ntex 4.13 serves
 /// a connection, decides what ends. That service waits for the handler and
 /// sends the body of the response inside the one call that ntex-h2 makes of
 /// it for the head of the request. ntex-h2 drops that call once it has
@@ -119,19 +120,12 @@ pub use response::NtexServerResponse;
 /// and the body of the response while the body waits for its next chunk or
 /// while a chunk of it is written.
 ///
-/// There is one exception: once ntex-io 4.7 has released the socket of the
-/// connection, ntex-h2 stops watching a call that it polls again while it
-/// holds no error of the stream of that call or of the connection, and does
-/// not drop it. Once ntex-h2 has failed the stream of such a call, the
-/// HTTP/2 service drops the body of its response when it then writes the
-/// head of the response, a chunk of the body or its end.
-///
-/// While the write backpressure of ntex-io 4.7
+/// While the write backpressure of ntex-io 4.10
 /// ([`IoConfig::set_write_backpressure`](ntex::io::IoConfig::set_write_backpressure))
 /// is on for the connection, as when the client does not read the
 /// connection, the write of a chunk waits until that backpressure ends, also
 /// while the flow-control windows of the client are open, and
-/// ntex-dispatcher 4.4 pauses the decoding of the frames of the connection,
+/// ntex-dispatcher 4.6 pauses the decoding of the frames of the connection,
 /// so a `RST_STREAM` of the client can stay undecoded.
 /// [`IoConfig::set_write_timeout`](ntex::io::IoConfig::set_write_timeout),
 /// which is off by default, bounds each such wait: when it expires, the body
@@ -139,7 +133,7 @@ pub use response::NtexServerResponse;
 /// ntex-h2 ends such a wait:
 /// [`Http2ServiceConfig::set_capacity_timeout`](ntex::http::h2::Http2ServiceConfig::set_capacity_timeout),
 /// 5 seconds by default, bounds only the wait of a write for a flow-control
-/// window, and ntex-dispatcher 4.4, while the other time limits of ntex-io
+/// window, and ntex-dispatcher 4.6, while the other time limits of ntex-io
 /// are at their defaults, takes the timeout of a keep-alive ping that the
 /// client does not answer
 /// ([`Http2ServiceConfig::set_ping_timeout`](ntex::http::h2::Http2ServiceConfig::set_ping_timeout),
@@ -204,15 +198,28 @@ pub use response::NtexServerResponse;
 #[non_exhaustive]
 pub struct NtexExecutor;
 
-// `any_spawner` takes no answer from an executor, so a task that
-// `crate::owner::spawn` refuses is only destroyed, as that function says.
+/// Starts `task` by [`crate::owner::spawn`] in the place of the caller.
+/// `any_spawner` takes no answer from an executor, so a task that ntex
+/// refused is reported here.
+fn start(task: any_spawner::PinnedLocalFuture<()>) {
+    use crate::owner::{Life, Refused, spawn};
+    match spawn(task, Life::here()) {
+        Ok(()) | Err(Refused::Ending) => {}
+        Err(Refused::NoRuntime) => crate::diag::report(crate::diag::Level::Error, || {
+            "NtexExecutor did not start a task: no ntex runtime runs on this thread, or the one \
+             that runs is stopping"
+                .to_owned()
+        }),
+    }
+}
+
 impl any_spawner::CustomExecutor for NtexExecutor {
     fn spawn(&self, fut: any_spawner::PinnedFuture<()>) {
-        let _refused = crate::owner::spawn(fut, crate::owner::Life::here());
+        start(fut);
     }
 
     fn spawn_local(&self, fut: any_spawner::PinnedLocalFuture<()>) {
-        let _refused = crate::owner::spawn(fut, crate::owner::Life::here());
+        start(fut);
     }
 
     fn poll_local(&self) {}
@@ -306,6 +313,8 @@ pub struct ExecutorConstruction;
 /// [`generate_route_list`](crate::generate_route_list) defines goes as that
 /// documentation says. A panic of any other task that `Server::spawn` started
 /// outside the scopes above ends the task and is reported once.
+/// `Server::spawn` returns an error for a task that ntex refuses when it is
+/// spawned, as ntex-rt 4.12 does when no runtime runs on the calling thread.
 ///
 /// A panic of the task while it keeps one of the reactive scopes that
 /// [`NtexExecutor`] names, or the scope of a regeneration function that it
@@ -375,12 +384,18 @@ where
             }
             None => crate::owner::spawn(Box::pin(future), crate::owner::Life::here()),
         };
-        started.map_err(|crate::owner::Refused| {
-            Error::from_server_fn_error(ServerFnErrorErr::ServerError(
-                "Server::spawn did not start the task: it was called while the adapter ends a \
-                 reactive scope on this thread"
-                    .to_owned(),
-            ))
+        started.map_err(|refused| {
+            let text = match refused {
+                crate::owner::Refused::Ending => {
+                    "Server::spawn did not start the task: it was called while the adapter ends a \
+                     reactive scope on this thread"
+                }
+                crate::owner::Refused::NoRuntime => {
+                    "Server::spawn did not start the task: no ntex runtime runs on this thread, \
+                     or the one that runs is stopping"
+                }
+            };
+            Error::from_server_fn_error(ServerFnErrorErr::ServerError(text.to_owned()))
         })
     }
 }

@@ -636,9 +636,11 @@ pub(crate) fn ensure_scope() -> bool {
     .unwrap_or(false)
 }
 
-/// The current ntex System of this thread. ntex-rt 4.9 reads it with
-/// `LocalKey::with`, which panics once the thread destroyed it; the panic is
-/// caught here, so the panic hook still runs and a build with
+/// The current ntex System of this thread. As the next System starts on a
+/// thread, ntex-rt 4.12 destroys the one that unwound there, with the values
+/// of its storage, while it holds the cell of the current System mutably
+/// borrowed; this read then panics in a destructor of such a value. The
+/// panic is caught here, so the panic hook still runs and a build with
 /// `panic = "abort"` aborts. Only [`ensure_scope`] reads it, when no scope
 /// is open.
 #[allow(
@@ -654,7 +656,7 @@ fn current_system() -> Option<ntex::rt::Id> {
 
 /// The arbiter of this thread, read as [`current_system`] reads the System,
 /// by [`ensure_scope`] when no scope is open and by [`close_left_scope`];
-/// `None` also where no arbiter runs.
+/// `None` where no arbiter runs, and once the thread destroyed it.
 #[allow(
     clippy::disallowed_methods,
     reason = "the one place that reads the arbiter of a thread"
@@ -708,7 +710,7 @@ impl LazySlot {
 /// [`StorageItem`] calls it as ntex drops that item. While the thread
 /// destroys the ntex storage, it returns before it reads the arbiter. When
 /// ntex clears the storage as the next System starts on the thread, the
-/// arbiter is that of the next System, which ntex-rt 4.9 records just before.
+/// arbiter is that of the next System, which ntex-rt 4.12 records just before.
 fn close_left_scope() {
     let open = LAZY
         .try_with(|lazy| lazy.open.borrow().is_some())
@@ -758,7 +760,7 @@ fn storage_alive() -> bool {
 }
 
 /// The item of the ntex storage of a thread that says its runner has not
-/// returned without a panic: ntex-rt 4.9 removes the items of that storage
+/// returned without a panic: ntex-rt 4.12 removes the items of that storage
 /// after the runner returned without a panic and before the `on_stop`
 /// callbacks of the arbiter of the thread, and keeps them when the runner
 /// returned a panic or unwound. `ntex::rt::get_item` hands out clones, so

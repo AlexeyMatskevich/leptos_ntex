@@ -1628,6 +1628,37 @@ async fn stand_answers(
     answers
 }
 
+/// The path, the method, the status and the length of the body of the answer
+/// to a `PUT` and to a `CONNECT` of a page of `GET` that an application
+/// registers at `/page` and in the scope `/app`, neither with a default
+/// service.
+async fn untaken_without_a_default_service() -> Vec<(&'static str, &'static str, u16, usize)> {
+    let listings = || {
+        vec![NtexRouteListing::new(
+            "/page".to_owned(),
+            SsrMode::Async,
+            [Listed::Get],
+            Vec::new(),
+        )]
+    };
+    let app = App::new()
+        .service(ntex::web::scope("/app").service(crate::leptos_routes_service(listings(), page)))
+        .service(crate::leptos_routes_service(listings(), page));
+    let app = test::init_service(app).await;
+    let mut answers = Vec::new();
+    for path in ["/page", "/app/page"] {
+        for method in ["PUT", "CONNECT"] {
+            let request = test::TestRequest::with_uri(path)
+                .method(Method::from_bytes(method.as_bytes()).unwrap())
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status().as_u16();
+            answers.push((path, method, status, test::read_body(response).await.len()));
+        }
+    }
+    answers
+}
+
 /// The requests of [`beside_a_route_of_the_application`], as in
 /// [`MOUNTED_REQUESTS`]: methods that no route of the path takes.
 const UNTAKEN_REQUESTS: [(&str, &str, &str, bool); 2] = [
@@ -2803,6 +2834,11 @@ lets_expect! {
     // the application beside one page and a default service of its own; the
     // file of the site only puts `GET, HEAD` first, which the sixth table
     // holds.
+    expect(support::runtime::run(untaken_without_a_default_service)) as a_request_that_no_service_of_an_application_or_a_scope_without_a_default_service_takes {
+        to is_an_empty_404_and_501_for_connect {
+            equal(vec![("/page", "PUT", 404, 0), ("/page", "CONNECT", 501, 0), ("/app/page", "PUT", 404, 0), ("/app/page", "CONNECT", 501, 0)])
+        }
+    }
     expect(support::runtime::run(move || beside_a_route_of_the_application(default, own))) as the_answer_to_a_method_that_no_route_of_a_path_of_two_pages_takes {
         let default = ApplicationDefault::FileAndErrorHandler;
         let own = Option::<Order>::None;

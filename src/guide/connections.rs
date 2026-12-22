@@ -8,7 +8,7 @@
 //! truncated body as a failed response.
 //!
 //! For a request over HTTP/1.1 whose `Expect` field lists `100-continue`, the
-//! HTTP/1 service of ntex 4.8 writes `100 Continue` to the connection before it
+//! HTTP/1 service of ntex 4.13 writes `100 Continue` to the connection before it
 //! calls the application, unless a control service given to
 //! `HttpService::h1_control` answers the expectation itself
 //! (`h1::Control::Expect`); `web::server` gives none. The HTTP/2 service does the same on the stream of a
@@ -22,7 +22,7 @@
 //!
 //! HEAD still constructs the response, including SSR setup and any required
 //! prefetch, and the adapter hands out its body as it hands out the body of any
-//! other response. The HTTP/1 and HTTP/2 services of ntex 4.8 write no byte of
+//! other response. The HTTP/1 and HTTP/2 services of ntex 4.13 write no byte of
 //! that body and do not poll it. A middleware of the application that reads the
 //! body of a response to HEAD reads what the handler built for that request.
 //!
@@ -54,15 +54,17 @@
 //! the client of a request ends or resets its connection, or resets the stream of
 //! a request over HTTP/2.
 //!
-//! The HTTP/1 service of ntex 4.8 bounds by default the read of the head of a
-//! request (`HttpServiceConfig::set_headers_read_rate`). Two more of its time
-//! limits are off by default: `HttpServiceConfig::set_payload_read_rate`, for a
-//! request body that arrives slower than the setting allows, and
-//! `HttpServiceConfig::set_write_timeout`, for a connection whose client does not
-//! read enough of the response to end the write backpressure of the connection.
-//! Both are set in the `SharedCfg` of the listener, and the rustdoc of each says
-//! what ntex does when it expires. None of these settings changes HTTP/2. There,
-//! ntex-h2 4.5 has a capacity timeout, 5 seconds by default, for a stream that
+//! The HTTP/1 service of ntex 4.13 bounds by default the read of the head of a
+//! request (`HttpServiceConfig::set_headers_read_rate`) and, to 10 seconds, each
+//! write backpressure of a connection (`HttpServiceConfig::set_write_timeout`):
+//! it ends the connection of a client that does not read enough of the response in
+//! that time. That backpressure begins at about 256 KiB of unwritten output and
+//! ends at half of it, unless `IoConfig::set_write_backpressure` is called.
+//! `HttpServiceConfig::set_payload_read_rate`, for a request body that arrives
+//! slower than the setting allows, is off by default.
+//! These settings are given in the `SharedCfg` of the listener, and the rustdoc of
+//! each says what it does. Those of `HttpServiceConfig` do not change HTTP/2. There,
+//! ntex-h2 4.10 has a capacity timeout, 5 seconds by default, for a stream that
 //! waits for flow-control send capacity; the rustdoc of
 //! `Http2ServiceConfig::set_capacity_timeout` of `ntex::http::h2` says when it
 //! resets the stream. The rustdoc of [`NtexExecutor`] says what bounds the write of

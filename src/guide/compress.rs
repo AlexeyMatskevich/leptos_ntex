@@ -5,7 +5,7 @@
 //! says in which order ntex passes a response through the middleware of an
 //! `App`.
 //!
-//! The `Compress` middleware of ntex 4.8 does not encode a response that has a
+//! The `Compress` middleware of ntex 4.13 does not encode a response that has a
 //! `Content-Encoding` field or the status `101` or `204`, or whose body is absent,
 //! empty or of a known length below 1 KiB (`Encoder::response`). It therefore does
 //! not encode a response that a handler of this crate sends without content: a
@@ -23,7 +23,7 @@
 //! A response that sends the bytes of a precompressed `.br` or `.gz` sibling
 //! carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 //! The `206` with which this crate sends the part of a file that the `Range` of
-//! a request selects comes from `NamedFile` of ntex-files 4.4, which marks it as
+//! a request selects comes from `NamedFile` of ntex-files 4.8, which marks it as
 //! not to be encoded (`ContentEncoding::Identity`), so `Compress` leaves it as it
 //! is, whatever the length of the part.
 //! The adapter evaluates the conditional and range fields of a request for a

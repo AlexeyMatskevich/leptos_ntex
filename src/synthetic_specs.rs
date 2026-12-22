@@ -23,7 +23,7 @@ fn target_of(route: &str) -> Result<String, NotBuilt> {
     .map_err(NotBuilt::Refused)
 }
 
-// The bounds are those of `Url::parse_target` in urly 1.4.1: a target of at
+// The bounds are those of `Url::parse_target` in urly 1.4.2: a target of at
 // most 65535 bytes, and `/.` kept before a target that begins with `//`.
 lets_expect::lets_expect! {
     expect(target_of(&route)) as the_static_render_request {

@@ -1,0 +1,18 @@
+about = "the body of a file shorter than the threshold of ntex-files is read on the thread of the request instead of in the blocking thread pool"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_a_range_is_selected::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_accept_encoding_was_not_read::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_accept_encoding_was_not_read::when_a_range_is_selected::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_the_brotli_sibling_was_selected::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_the_brotli_sibling_was_selected::when_a_range_is_selected::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_the_gzip_sibling_was_selected::to_is_read_in_the_blocking_thread_pool",
+    "representation::specs::expect_the_body_of_a_file_read_to_its_end::when_the_gzip_sibling_was_selected::when_a_range_is_selected::to_is_read_in_the_blocking_thread_pool",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        .read_mode_threshold(0)\n"
+replace = ""

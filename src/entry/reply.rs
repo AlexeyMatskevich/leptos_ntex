@@ -429,7 +429,7 @@ fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
 /// leaves the chunked coding of `head` as it is. The version of the request
 /// and the end of the connection after the response are left to ntex.
 ///
-/// The HTTP/1 encoder of ntex 4.8 writes the `Transfer-Encoding` and
+/// The HTTP/1 encoder of ntex 4.13 writes the `Transfer-Encoding` and
 /// `Content-Length` lines of the head of a streamed body that it does not
 /// chunk, frames that body by that `Content-Length` line, and refuses to
 /// encode the head when that line is repeated or not a number, so the head
@@ -443,12 +443,10 @@ fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
 /// A response with an informational status, or with a status for which
 /// [`forbids_content`] holds, has no content whose end chunks would mark
 /// (RFC 9110, sections 15.2, 6.4.1, 15.3.6 and 15.4.5). Whatever the chunked
-/// coding of the head, the HTTP/1 encoder of ntex 4.8 writes no framing line
-/// for `101`, `204` and `304` and no byte of a body for `204` and `304`, and
-/// its HTTP/1 dispatcher answers `500` in place of another informational
-/// status. Of these statuses, the chunked coding of the head reaches the wire
-/// only for a `205` with a streamed body, which only [`Exit::Service`] hands
-/// out.
+/// coding of the head, the HTTP/1 encoder of ntex 4.13 writes no framing line
+/// for `101`, `204` and `304`, `Content-Length: 0` for `205` and no byte of a
+/// body for `204`, `205` and `304`, and its HTTP/1 dispatcher answers `500` in
+/// place of another informational status.
 fn frame(head: &mut ResponseHead, size: BodySize) {
     head.headers.remove(header::TRANSFER_ENCODING);
     head.headers.remove(header::CONTENT_LENGTH);
@@ -473,15 +471,13 @@ pub(crate) fn forbids_content(status: StatusCode) -> bool {
 /// The body without content of a response whose status is `status` and
 /// whose body has `size` (RFC 9110, sections 6.4.1, 8.6 and 15.3.6):
 ///
-/// - `Body::Empty` for `205`, whose body the HTTP/1 encoder of ntex 4.8
-///   writes as it writes the body of a status with content; it sends
-///   `Body::Empty` with `Content-Length: 0`;
-/// - `Body::None` for the other statuses for which [`forbids_content`]
-///   holds, `204` and `304`. That encoder writes neither a framing line nor
-///   a body for them; the body is replaced so that it is dropped without a
-///   poll and so that the `Compress` middleware of ntex 4.8 sets no
-///   `Content-Encoding` on a `304`, which it can set for a streamed body or
-///   one of at least 1 KiB;
+/// - `Body::Empty` for `205` and `Body::None` for the other statuses for
+///   which [`forbids_content`] holds, `204` and `304`. The HTTP/1 encoder of
+///   ntex 4.13 writes no body for them, and `Content-Length: 0` for `205`
+///   alone; the body is replaced so that it is dropped without a poll and so
+///   that the `Compress` middleware of ntex 4.13 sets no `Content-Encoding` on
+///   a `205` or a `304`, which it can set for a streamed body or one of at
+///   least 1 KiB;
 /// - for another status, `Body::None` for the size `None` and `Body::Empty`
 ///   for the size `Empty`, which that encoder sends with `Content-Length: 0`
 ///   except `Body::None` in a response to HEAD, and `None` for a size `Sized`
@@ -566,13 +562,13 @@ fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> 
 /// gives a body in its place. It reports the size of that body and yields
 /// its chunks. When that body fails and `io`, the connection of an HTTP/1
 /// request, is present, the connection is terminated before the error is
-/// returned. After the head was written, the HTTP/1 dispatcher of ntex 4.8
+/// returned. After the head was written, the HTTP/1 dispatcher of ntex 4.13
 /// answers a body error with the orderly close of the connection, which
 /// also ends a whole body that the close delimits; the termination resets
 /// the connection, so the client tells a cut body from a whole one.
 ///
 /// The body of a response to HEAD is handed out as the body of any other
-/// response. The HTTP/1 and HTTP/2 services of ntex 4.8 write no byte of it
+/// response. The HTTP/1 and HTTP/2 services of ntex 4.13 write no byte of it
 /// and do not poll it, so it is dropped unpolled with the response. A
 /// middleware of the application that reads the body of a response to HEAD
 /// reads its chunks.
@@ -581,7 +577,7 @@ fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> 
 ///
 /// When that body answers a poll with `Pending`, this body answers `Pending`
 /// and registers no waker of its own. While a body that it sends waits, the
-/// HTTP/1 dispatcher of ntex 4.8 registers its task on the connection
+/// HTTP/1 dispatcher of ntex 4.13 registers its task on the connection
 /// (`poll_send_payload`), and it drops the body, and with it the reactive
 /// `Owner` that the body holds, at the wake at which it finds either of:
 ///
@@ -806,7 +802,7 @@ impl RequestBody {
     ///   [`Finite::poll_drain`] gives.
     ///
     /// When it is ready, it wakes the task of `cx`. The HTTP/1 dispatcher of
-    /// ntex 4.8 returns `Pending` without a watch of the connection from
+    /// ntex 4.13 returns `Pending` without a watch of the connection from
     /// the poll in which it finds the body of the request dropped
     /// (`poll_request_payload_inner`); a later poll, with no body left to it,
     /// watches the connection (`poll_request`).
@@ -905,7 +901,7 @@ impl RequestBody {
     /// [`RequestBody::poll_unread`] of this body until it is ready, so the
     /// body is read once the reader is dropped, and then wakes the
     /// dispatcher of `io`, the connection of the request, when present;
-    /// otherwise nothing. The HTTP/1 dispatcher of ntex 4.8 that waits for
+    /// otherwise nothing. The HTTP/1 dispatcher of ntex 4.13 that waits for
     /// more of the body is not woken when its receiver is dropped while the
     /// stream of the body is below its high watermark.
     pub(super) fn read_once_released(&self, io: Option<IoRef>) {

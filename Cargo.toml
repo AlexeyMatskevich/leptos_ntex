@@ -54,8 +54,8 @@ leptos_integration_utils = ">=0.8.8, <=0.8.9"
 leptos_meta = { version = "0.8.7", features = ["ssr", "nonce"] }
 leptos_router = { version = "0.8.17", features = ["ssr"] }
 mime = "0.3.18"
-ntex = "~4.8.0"
-ntex-files = "~4.4.0"
+ntex = "~4.13.4"
+ntex-files = "~4.8.5"
 percent-encoding = "2.3.2"
 or_poisoned = "0.1.0"
 serde_json = "1.0.157"
@@ -71,27 +71,27 @@ rustix = { version = "1.1.6", features = ["fs"] }
 # tests/dependency_requirements.rs. `cfg(any())` is an `any` without
 # predicates, which the Rust Reference defines as false.
 [target.'cfg(any())'.dependencies]
-ntex-bytes = { version = "~1.15.4", default-features = false }
+ntex-bytes = { version = "~1.18.1", default-features = false }
 ntex-codec = { version = "~2.0.0", default-features = false }
-ntex-dispatcher = { version = "~4.4.1", default-features = false }
+ntex-dispatcher = { version = "~4.6.0", default-features = false }
 ntex-error = { version = "~3.1.0", default-features = false }
-ntex-h2 = { version = "~4.5.1", default-features = false }
-ntex-http = { version = "~2.2.0", default-features = false }
-ntex-httparse = { version = "~2.4.2", default-features = false }
-ntex-io = { version = "~4.7.3", default-features = false }
+ntex-h2 = { version = "~4.10.0", default-features = false }
+ntex-http = { version = "~2.2.2", default-features = false }
+ntex-httparse = { version = "~2.5.1", default-features = false }
+ntex-io = { version = "~4.10.5", default-features = false }
 ntex-io-uring = { version = "~1.2.0", default-features = false }
-ntex-macros = { version = "~4.7.0", default-features = false }
-ntex-net = { version = "~4.12.3", default-features = false }
-ntex-polling = { version = "~4.3.0", default-features = false }
+ntex-macros = { version = "~4.8.1", default-features = false }
+ntex-net = { version = "~4.15.2", default-features = false }
+ntex-polling = { version = "~4.4.0", default-features = false }
 ntex-router = { version = "~2.3.0", default-features = false }
 # The request scope that the adapter opens on a thread relies on the order in
 # which ntex-rt ends the threads of a System; tests/ntex_rt_stop_order.rs
 # specifies that order.
-ntex-rt = { version = "~4.9.2", default-features = false }
-ntex-server = { version = "~4.6.1", default-features = false }
-ntex-service = { version = "~5.7.5", default-features = false }
-ntex-tls = { version = "~4.8.0", default-features = false }
-ntex-util = { version = "~4.11.0", default-features = false }
+ntex-rt = { version = "~4.12.1", default-features = false }
+ntex-server = { version = "~4.10.0", default-features = false }
+ntex-service = { version = "~5.10.3", default-features = false }
+ntex-tls = { version = "~4.13.0", default-features = false }
+ntex-util = { version = "~4.12.1", default-features = false }
 # server_fn_macro_default =0.8.5 is built on syn 2 and admits releases of
 # server_fn_macro built on syn 3, with which it does not compile. Cargo would
 # keep it from the lockfile of an application that upgrades, so this
@@ -105,9 +105,9 @@ ciborium = "0.2.2"
 httparse = "1.10.1"
 lets_expect = "0.5.2"
 # `ntex::web::middleware::Compress` for the specs in src/tests/reply_contract.rs.
-ntex = { version = "~4.8.0", features = ["compress"] }
+ntex = { version = "~4.13.4", features = ["compress"] }
 # `ntex_h2::client::SimpleClient` for the HTTP/2 stand in tests/support/h2.rs.
-ntex-h2 = "~4.5.1"
+ntex-h2 = "~4.10.0"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 semver = "1.0.28"
@@ -125,7 +125,7 @@ yaml-rust2 = { version = "0.13.2", default-features = false }
 # `each_feature_set_with_and_without_the_runtime_feature_resolves_to_packages_in_the_lockfile`
 # in tests/locked_packages.rs.
 [target.'cfg(any())'.dev-dependencies]
-ntex = { version = "~4.8.0", features = ["tokio"] }
+ntex = { version = "~4.13.4", features = ["tokio"] }
 
 [[example]]
 name = "auth_extractor"

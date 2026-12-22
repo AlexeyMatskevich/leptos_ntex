@@ -51,7 +51,7 @@ impl Validators {
     /// seconds and nanoseconds of that time since the Unix epoch, and
     /// `Last-Modified` is that time. Otherwise there are neither.
     ///
-    /// That `ETag` is the one that `NamedFile` of ntex-files 4.4.0 writes,
+    /// That `ETag` is the one that `NamedFile` of ntex-files 4.8.5 writes,
     /// with its own validators, for a file to which [`dated`] gives a time.
     /// For a file last modified in the year 10000 or later, that `NamedFile`
     /// writes an `ETag` and no `Last-Modified`, and this function gives
@@ -645,7 +645,9 @@ pub(crate) fn respond(
 
 /// The response of the `ntex_files::NamedFile` of `representation`, handed
 /// the media type of `representation`, for a precompressed file the
-/// `ContentEncoding` of its coding, and its validators turned off. With
+/// `ContentEncoding` of its coding, its validators turned off, and a
+/// threshold of zero below which it would read the file on the thread of the
+/// request instead of in the blocking thread pool. With
 /// `range`, the bytes `start` to `end` are asked of it in a request that
 /// carries only `Range: bytes=start-end`; without `range`, it is handed
 /// `request` when that has none of `If-Match`, `If-None-Match`,
@@ -655,7 +657,7 @@ pub(crate) fn respond(
 /// The adapter evaluates the request in [`decide`] and sets the validators
 /// of the response in [`respond`]; `NamedFile` is asked only for the bytes
 /// that the decision selected. With its validators off, `NamedFile` of
-/// ntex-files 4.4.0 still evaluates a request: to a `GET` of a file of six
+/// ntex-files 4.8.5 still evaluates a request: to a `GET` of a file of six
 /// bytes, it answers `If-Match: "x"` with `412`, `If-None-Match: *` with
 /// `304` and `Range: bytes=3-4` with `206`, so a request with one of these
 /// fields is not handed to it. `If-Range` changes its answer only together
@@ -681,6 +683,7 @@ fn body(
     let mut file = named
         .use_etag(false)
         .use_last_modified(false)
+        .read_mode_threshold(0)
         .set_content_type(media_type);
     if let Coding::Precompressed(variant) = coding {
         file = file.set_content_encoding(variant.content_encoding());
@@ -717,7 +720,7 @@ fn body(
 /// that asks it for a range when `ranged` holds, streams the bytes of the
 /// file: `200` to a request without a range, `206` to a request for a range.
 /// To the request for the bytes `start` to `end`, `start` not above `end`,
-/// that [`body`] builds, `NamedFile` of ntex-files 4.4.0 answers `206` when
+/// that [`body`] builds, `NamedFile` of ntex-files 4.8.5 answers `206` when
 /// `start` is below the length that it read from the file, and `416`
 /// otherwise.
 fn streams(status: StatusCode, ranged: bool) -> bool {

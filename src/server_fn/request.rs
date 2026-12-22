@@ -335,10 +335,10 @@ where
     /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and
     /// its connection is available. A `Content-Length` field is not among
     /// them, and none of them reads the `Host` field;
-    /// [`HttpServiceConfig::set_host_validation`](ntex::http::HttpServiceConfig::set_host_validation)
-    /// turns on the check of that field by the HTTP/1 service of ntex 4.8.
+    /// [`guide::proxy_headers`](crate::guide::proxy_headers) says what ntex
+    /// checks of that field.
     /// For a request that it reads and that misses one of them, the call
-    /// returns an error for the first one that it misses. ntex 4.8 does not
+    /// returns an error for the first one that it misses. ntex 4.13 does not
     /// flag a `GET` request of HTTP/1.0 as an upgrade; the rustdoc of
     /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
     /// gives what the routes of this crate do with the body of such a request.
@@ -473,7 +473,7 @@ where
     /// that a control frame is at most 125 bytes long and is not
     /// fragmented, the check that a complete text or binary frame does not
     /// come inside a fragmented message, and the checks of the order of
-    /// fragments. The checks are those of `ntex::ws::Codec` of ntex 4.8 with
+    /// fragments. The checks are those of `ntex::ws::Codec` of ntex 4.13 with
     /// these limits. A frame that fails more than one of the following
     /// checks is refused by the first of them in this order: the check of
     /// size of a data frame; the check that a complete text or binary frame does
@@ -533,7 +533,7 @@ where
     /// `shutdown_timeout` of the `IoConfig` of the server has expired, a
     /// setting which
     /// [`IoConfig::set_shutdown_timeout`](ntex::io::IoConfig::set_shutdown_timeout)
-    /// sets and which is one second by default in ntex-io 4.7. That timer is
+    /// sets and which is one second by default in ntex-io 4.10. That timer is
     /// one of ntex, not one of the waits of one second of the previous
     /// paragraph.
     ///

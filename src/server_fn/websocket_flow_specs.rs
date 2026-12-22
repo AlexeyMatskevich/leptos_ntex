@@ -1624,7 +1624,7 @@ lets_expect! {
 
 /// The number of bytes that the client of [`written_through`] writes after
 /// the server decided to end the exchange: far more than the 64 KiB at most
-/// that ntex-net 4.12.3 reads from a socket and drops before it closes it.
+/// that ntex-net 4.15.2 reads from a socket and drops before it closes it.
 const IN_FLIGHT: usize = 64 * 1024 * 1024;
 
 /// The payload limit of the connections of [`written_through`].
@@ -2738,7 +2738,7 @@ fn an_output_ended_while_writes_are_pressed_back(
 // the first pass that reads its bytes, and with which cause, if any, the
 // `ScopeStop` of the connection was marked before the output ended. Apart
 // from them, `pump` returns only at a failed encoding of an output message,
-// and it encodes binary messages, which `ws::Codec` of ntex 4.8 refuses
+// and it encodes binary messages, which `ws::Codec` of ntex 4.13 refuses
 // only after a Close frame or inside a fragmented message that it encodes.
 lets_expect! {
     expect(an_output_ended_while_writes_are_pressed_back(pressed, scope, released)) as the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back {
