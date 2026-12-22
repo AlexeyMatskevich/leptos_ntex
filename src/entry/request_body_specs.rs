@@ -7,7 +7,7 @@
 //!
 //! Pruned: a payload of `Payload::H2`, whose `ntex::http::h2::Payload` a
 //! specification cannot make: `Payload::create` of ntex 4.8.0 takes an
-//! `ntex_h2::Capacity`, and `Capacity::new` of ntex-h2 4.5.0 is private.
+//! `ntex_h2::Capacity`, and `Capacity::new` of ntex-h2 4.5.1 is private.
 //! Of the payloads that panic:
 //! - When the last handle drops, for a declared length beyond the limit,
 //!   and for the upgrade flag, no poll of the payload comes first (the drop

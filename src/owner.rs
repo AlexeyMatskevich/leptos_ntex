@@ -282,7 +282,7 @@ impl Life {
     /// The life of a render, over the root Owner that `build_response`
     /// creates, in `scope`, as the documentation of [`Life`] says; with it,
     /// the future of the render and the shared context of that Owner.
-    /// `build_response` of `leptos_integration_utils` 0.8.8 runs
+    /// `build_response` of `leptos_integration_utils` 0.8.9 runs
     /// `additional_context` and `app_fn` in the first poll of the future that
     /// it returns, not when it is called; the caller polls that future in
     /// [`Life::work`].

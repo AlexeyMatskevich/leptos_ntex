@@ -1624,7 +1624,7 @@ lets_expect! {
 
 /// The number of bytes that the client of [`written_through`] writes after
 /// the server decided to end the exchange: far more than the 64 KiB at most
-/// that ntex-net 4.12.0 reads from a socket and drops before it closes it.
+/// that ntex-net 4.12.3 reads from a socket and drops before it closes it.
 const IN_FLIGHT: usize = 64 * 1024 * 1024;
 
 /// The payload limit of the connections of [`written_through`].

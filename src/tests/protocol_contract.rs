@@ -1697,7 +1697,7 @@ lets_expect! {
 }
 
 /// The length of the body of the call of [`refused_with_a_body`]: far more
-/// than the 64 KiB at most that ntex-net 4.12.0 reads from a socket and drops
+/// than the 64 KiB at most that ntex-net 4.12.3 reads from a socket and drops
 /// before it closes it. On Linux, a route that answers without taking this
 /// body leaves the write of the client unfinished or the connection reset.
 const BODY: usize = 64 * 1024 * 1024;

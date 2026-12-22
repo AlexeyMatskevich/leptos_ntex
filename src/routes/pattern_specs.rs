@@ -636,7 +636,7 @@ fn listing_router<C: MatchNestedRoutes>(
 /// Whether the Leptos router matches `routes` at `path`, or `None` when it
 /// panics there.
 ///
-/// `leptos_router` 0.8.15 counts a static segment `/` as matched text
+/// `leptos_router` 0.8.17 counts a static segment `/` as matched text
 /// without taking it from the path, and panics where the matched texts of
 /// the segments of one route are longer than the path.
 fn matched_by<C: MatchNestedRoutes>(routes: &RouteDefs<C>, path: &str) -> Option<bool> {

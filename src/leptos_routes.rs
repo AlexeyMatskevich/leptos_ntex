@@ -118,7 +118,7 @@ use crate::static_routes::handle_static_route;
 /// `#[middleware]` of the function or the function itself can make them; the
 /// `#[middleware]` runs for a request that a handler of this crate dispatches
 /// to the function, and not for a call of the function on the server, as in
-/// the render of a page, which server_fn_macro 0.8.10 under its `ssr` feature
+/// the render of a page, which server_fn_macro 0.8.12 under its `ssr` feature
 /// makes a call of the body of the function. For a page, its code can make
 /// them, and that code does not run for a request that a static route answers
 /// with a stored page.

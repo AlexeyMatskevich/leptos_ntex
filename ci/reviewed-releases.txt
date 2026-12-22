@@ -1,7 +1,18 @@
 # Releases reported by tests/newer_releases.rs and the outcome of their
 # review. An entry and its outcome are described at `reviews_of` there.
 
-ntex =4.9 held to the locked release line; its review did not build the adapter with this line
-ntex-files =4.6 held to the locked release line; its review did not build the adapter with this line
-ntex-macros =4.8 held to the locked release line; its review did not build the adapter with this line
-ntex-rt =4.10 held to the locked release line; its review did not build the adapter with this line
+ntex =4.13 held to the locked release line; a move to this line is a change of its own
+ntex-bytes =1.18 held to the locked release line; a move to this line is a change of its own
+ntex-dispatcher =4.6 held to the locked release line; a move to this line is a change of its own
+ntex-files =4.8 held to the locked release line; a move to this line is a change of its own
+ntex-h2 =4.10 held to the locked release line; a move to this line is a change of its own
+ntex-httparse =2.5 held to the locked release line; a move to this line is a change of its own
+ntex-io =4.10 held to the locked release line; a move to this line is a change of its own
+ntex-macros =4.8 held to the locked release line; a move to this line is a change of its own
+ntex-net =4.15 held to the locked release line; a move to this line is a change of its own
+ntex-polling =4.4 held to the locked release line; a move to this line is a change of its own
+ntex-rt =4.12 held to the locked release line; a move to this line is a change of its own
+ntex-server =4.10 held to the locked release line; a move to this line is a change of its own
+ntex-service =5.10 held to the locked release line; a move to this line is a change of its own
+ntex-tls =4.13 held to the locked release line; a move to this line is a change of its own
+ntex-util =4.12 held to the locked release line; a move to this line is a change of its own

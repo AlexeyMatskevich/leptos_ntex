@@ -122,7 +122,7 @@ fn static_route(map: Option<StaticParamsMap>, calls: Arc<AtomicUsize>) -> Static
 /// prerendered parameters `params`, which count their calls in `calls`.
 ///
 /// Each segment of the form is the path of a route nested in the route of
-/// the segment before it: `leptos_router` 0.8.15 counts a static segment `/`
+/// the segment before it: `leptos_router` 0.8.17 counts a static segment `/`
 /// as matched text without taking it from the path, and panics where the
 /// matched texts of the segments of one route are longer than the path.
 fn one_static_route(form: Form, params: Params, calls: Arc<AtomicUsize>) -> impl IntoView {

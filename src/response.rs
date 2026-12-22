@@ -427,19 +427,19 @@ impl PageBody {
 /// [`Refusal::stopped`] gives for the cause of the stop, without those parts.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
-/// `leptos_integration_utils` 0.8.8 in a [`Life`] of `scope`. The
+/// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`. The
 /// `crossorigin` attribute of each prefetch link that it registers is
 /// `anonymous`, where `from_app` writes
 /// `use_nonce().map(|n| n.to_string()).unwrap_or_default()`. The
 /// `modulepreload` link also carries the nonce of the page, as `use_nonce()`
 /// returns it, in its `nonce` attribute, which `from_app` does not write, so
 /// that a policy whose `script-src` allows scripts by nonce allows the
-/// preload. `Link` of `leptos_meta` 0.8.6 has no `nonce` property, so the
+/// preload. `Link` of `leptos_meta` 0.8.7 has no `nonce` property, so the
 /// attribute is spread onto it, and a build with `--cfg erase_components`
 /// drops it. The response
 /// is built in [`Life::work`], and the reply holds a handle of the life;
 /// [`Life`] says when the Owner of the page is cleaned up. `from_app` of
-/// 0.8.8 cleans it up after the last item of the body stream.
+/// 0.8.9 cleans it up after the last item of the body stream.
 #[allow(
     clippy::too_many_arguments,
     reason = "render::page passes each part of the page that it renders"

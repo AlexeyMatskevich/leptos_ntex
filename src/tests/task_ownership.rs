@@ -16,7 +16,7 @@
 //!
 //! How the task is spawned is a third characteristic: through `Server::spawn`
 //! of `NtexServerFnBackend`, or through `leptos::task::spawn_local` and
-//! `spawn`, which run on `NtexExecutor`; `spawn` of leptos 0.8.20 wraps the
+//! `spawn`, which run on `NtexExecutor`; `spawn` of leptos 0.8.23 wraps the
 //! task in a `ScopedFuture` of the Owner current where it is called. A task
 //! of the executor does not hold the scope it is spawned in: its rows take
 //! one end for each place, and its first poll and what it reads after the

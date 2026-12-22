@@ -480,13 +480,13 @@ impl Drop for Settled {
 /// `configure` sets, and with the latency sampler of ntex off, whatever
 /// `configure` sets for it.
 ///
-/// With the sampler on, ntex-rt 4.9 runs on the thread of the System and of
+/// With the sampler on, ntex-rt 4.9.2 runs on the thread of the System and of
 /// each of its arbiters a task that sleeps for the sampling interval, 100 ms
 /// by default, and starts for the System a watchdog thread that logs an
-/// arbiter without a sample for longer than that interval and the ping
-/// threshold. A System of this function runs no such task and no such
-/// thread, so no sampler runs in the turns of [`settle`], and a leaf that
-/// blocks the thread of its System is not reported as a stalled arbiter.
+/// arbiter whose sample is late by more than the ping threshold. A System of
+/// this function runs no such task and no such thread, so no sampler runs in
+/// the turns of [`settle`], and a leaf that blocks the thread of its System is
+/// not reported as a stalled arbiter.
 /// Its arbiters, and the System of a `super::wire::server` started on
 /// it, take its configuration and so sample nothing either.
 ///

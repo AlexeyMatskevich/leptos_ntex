@@ -221,7 +221,7 @@ impl Generation {
             }
         };
         use leptos::prelude::GetUntracked;
-        // `RawParamsMap` of `leptos_router` 0.8.15 is a private alias of this
+        // `RawParamsMap` of `leptos_router` 0.8.17 is a private alias of this
         // public `ArcMemo` type.
         // Keep this integration lookup aligned with ResolvedStaticPath::build
         // when updating Leptos.

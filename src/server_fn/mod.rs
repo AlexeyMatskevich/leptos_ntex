@@ -273,10 +273,10 @@ pub struct ExecutorConstruction;
 /// undefined behavior. The functions of another Leptos server integration
 /// linked into the same binary are in that registry too, so such a binary
 /// is not supported.
-/// server_fn_macro 0.8.10 and 0.8.11, which expand `#[server]`, give a
-/// function a backend of the `axum` or the `actix` module of `server_fn` in
-/// place of the backend that `server =` names when their `ssr` feature and
-/// one of their `axum`, `actix` and `generic` features are enabled.
+/// server_fn_macro 0.8.12, which expands `#[server]`, gives a function a
+/// backend of the `axum` or the `actix` module of `server_fn` in place of the
+/// backend that `server =` names when its `ssr` feature and one of its
+/// `axum`, `actix` and `generic` features are enabled.
 ///
 /// The handlers of this crate run a function of this backend without a check
 /// of authentication, of a CSRF token or of the `Origin` field; the rustdoc of

@@ -40,11 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     hand it to the `default_service` of the `App`, as the rustdoc of
     `LeptosRoutes` says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
     scope `/app` went to the `default_service` of the `App`.
-  - From a `Cargo.lock` written with 0.7.1, run
-    `cargo update -p server_fn_macro_default` before building; from the
-    `Cargo.lock` of the `v0.7.1` tag, Cargo otherwise updated
-    `server_fn_macro` to a release built on `syn` 3 and kept a
-    `server_fn_macro_default` built on `syn` 2, which then did not compile.
 - Read a form redirect of a server function against the origin that ntex 4
   gives, as the section "Form redirect" of the rustdoc of
   `get_server_fn_service` says. With 0.8.0, `Forwarded` and `X-Forwarded-*`
@@ -110,7 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendered the path as it was spelled: a first request for `/%61bout` that a
   static route answered stored in `about.html` the page of the route that
   Leptos matched for `/%61bout` (with the routes `/about` and `/:slug` and
-  `leptos_router` 0.8.15, the page of `/:slug`), and later requests for
+  `leptos_router` 0.8.17, the page of `/:slug`), and later requests for
   `/about` were served that page. The render of a resolved path
   that held a space panicked, and a resolved path that held `?` or `#` was
   rendered as the path before that character; such paths are now rendered in
@@ -153,7 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `index.html`, the file of `/`, and the page of `/x/index` in the file of
   `/x/`: a first request for `/index` that a static route answered stored in
   `index.html` the page of the route that Leptos matched for `/index` (with
-  the routes `/`, `/about` and `/:slug` and `leptos_router` 0.8.15, the page
+  the routes `/`, `/about` and `/:slug` and `leptos_router` 0.8.17, the page
   of `/:slug`), and later requests for `/` were served that page. 0.8.0 stored
   the page of `/docs/guide.html/x` in the directory `docs/guide.html`: after a
   request for it, requests for `/docs/guide` were answered with 500, and after
@@ -215,7 +210,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tachys` 0.2.19 wrote the key of each item of a keyed list, serialized as
   JSON, into the branch marker of the item, for example `<!--bo-item-1-->`, both
   in its streamed rendering (`to_html_async_with_buf`) and in its synchronous
-  rendering (`to_html_with_buf`), which `leptos` 0.8.20 uses for the fallback of
+  rendering (`to_html_with_buf`), which `leptos` 0.8.23 uses for the fallback of
   a pending `<Suspense>` in an out-of-order stream and for the fallback of an
   `<ErrorBoundary>`. In these fallbacks and with `tachys/islands`, `tachys`
   =0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as
@@ -223,7 +218,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `leptos/islands-router`, and its streamed rendering wrote these markers with
   an empty key, `<!--bo-item--->`. `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8
   enable `tachys/islands` under their `islands-router` feature. `<For>` of
-  `leptos` 0.8.20 requires its key type to implement `SerializableKey`; with
+  `leptos` 0.8.23 requires its key type to implement `SerializableKey`; with
   `tachys/islands`, `tachys` 0.2.19 implements it only for types that implement
   `serde::Serialize`, and without it for every type. `tachys` 0.2.19 wrote the
   key into the marker, an HTML comment, without escaping it, so a key whose JSON
@@ -421,7 +416,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client, such as with a timeout around the wait for a resource; the code
   after an `.await` of a handler now runs for a client that left.
 - Let ntex IO buffer more of a server-function WebSocket connection before
-  pressing back: with ntex-io 4.7.2 defaults, writes press back at the
+  pressing back: with ntex-io 4.7.3 defaults, writes press back at the
   capacity of a 64 KiB page of ntex-bytes and reads at that of a 32 KiB page.
   An exchange that ends at the Close frame of a client now answers it also
   when the client ended its stream right after it. With 0.8.0, on ntex-io
@@ -446,14 +441,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these routes, gives the
   canonical spelling, and gives their answer to such a request. 0.8.0 handed
   the Leptos router of these routes the path as the request spelled it.
-  `leptos_router` 0.8.15 reads that URL with `url` 2.5.9, which removes a `.`
+  `leptos_router` 0.8.17 reads that URL with `url` 2.5.9, which removes a `.`
   segment and a `..` segment with the segment before it, with
   their dots spelled `.`, `%2e` or `%2E`, and reads `\` as `/`: for a request
   for `/<prefix>/../admin`, `/<prefix>/%2e%2E/admin`, `/<prefix>/.%2e/admin`
   or `/<prefix>/..\admin` to one of these routes mounted at
   `/<prefix>/{tail}*`, with a `<prefix>` of ASCII letters, `-` and `_`, the
   Leptos router read the path `/admin`.
-  `leptos_router` 0.8.15 matches the Leptos routes against the path as it
+  `leptos_router` 0.8.17 matches the Leptos routes against the path as it
   reads it: with the Leptos routes `/:prefix/about` and `/:prefix/:slug`, a
   request for `/<prefix>/%61bout`, whose canonical spelling is
   `/<prefix>/about`, rendered `/:prefix/:slug`.
@@ -623,7 +618,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attribute of the `modulepreload` link that a page registers for its lazy
   routes, so that a Content Security Policy whose `script-src` allows scripts
   by nonce allows the preload. In a build with `--cfg erase_components`,
-  `leptos_meta` 0.8.6 drops the attribute. 0.8.0 wrote no `nonce` attribute.
+  `leptos_meta` 0.8.7 drops the attribute. 0.8.0 wrote no `nonce` attribute.
 - Keep a failed write to stderr and, when panics unwind, a panicking `tracing`
   subscriber from turning the report about a missing request scope or the
   warning about a foreign executor into a panic. 0.8.0 emitted each inside a
@@ -895,11 +890,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `writer` found for `BytesMut`). The requirements of this release are listed
   under Breaking and Changed. With them, the same application, built without
   `--locked` with Rust 1.100.0 on Linux from the `Cargo.lock` of the `v0.8.0`
-  tag and, after `cargo update -p server_fn_macro_default`, the step of the
-  migration under Breaking, from that of the `v0.7.1` tag, answered a page, a
-  server function and a statically generated page with status 200 and the
-  expected body. The application depended on `leptos`, `leptos_meta`,
-  `leptos_router`, `ntex`, `server_fn`, `serde` and, by path, on this crate.
+  tag and from that of the `v0.7.1` tag, answered a page, a server function and
+  a statically generated page with status 200 and the expected body. The
+  application depended on `leptos`, `leptos_meta`, `leptos_router`, `ntex`,
+  `server_fn`, `serde` and, by path, on this crate.
 - Correct the 0.8.0 release notes, which left out or only partly described
   these changes from 0.7.1:
   - `Request::into_inner` panics when it is called after the request scope of
@@ -1160,7 +1154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   app of another leaves. The
   rustdoc of `try_init_executor` says when a resource that a task of an
   executor other than `NtexExecutor` creates during a walk of these functions
-  on another thread does not load. `leptos_server` 0.8.7 keeps the flag that
+  on another thread does not load. `leptos_server` 0.8.8 keeps the flag that
   suppresses the loading of resources during a walk in one static of the
   process. In 0.8.0 a resource that a page created on another thread while a
   walk ran did not load, and a page that awaited such a resource did not end
@@ -1539,7 +1533,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted each path value that held only visible ASCII, spaces and tabs and
   whose second byte was neither `/` nor `\`, while it refused an absolute URI
   of the origin that held a space or a tab in its path or query, which `Uri`
-  of `http` 1.5.0 does not parse.
+  of `http` 1.6.0 does not parse.
 - Settle the redirect that `server_fn` gives an HTML form post in the service
   of the server function, inside its middleware, by the rule of the section
   "Form redirect" of the rustdoc of `get_server_fn_service`. The service that
@@ -1553,13 +1547,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handlers of 0.8.0 did, for example for a response that a server-function
   middleware gave in place of the response of the function.
 - Raise the minimum versions of direct dependencies to the versions that this
-  repository's `Cargo.lock` held when they were raised: `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`
-  0.8.13, `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34,
-  `serde_json` 1.0.157, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
-  `tracing` feature, `tracing` 0.1.44. On the manifest of 0.8.0,
-  `cargo update -Z direct-minimal-versions` found no resolution: the
-  requirement `2.3` on `percent-encoding` selected 2.3.0, while `url` =2.5.0,
-  which `leptos_router` =0.8.13 required as `2.5`, required
+  repository's `Cargo.lock` held when they were raised: `leptos` 0.8.23,
+  `leptos_meta` 0.8.7, `leptos_router` 0.8.17, `server_fn` 0.8.13,
+  `hydration_context` 0.3.2, `bytes` 1.12.2, `fs4` 1.1.1, `futures` 0.3.34,
+  `serde_json` 1.0.157, `mime` 0.3.18, `percent-encoding` 2.3.2, on Unix
+  `rustix` 1.1.6 and, with the `tracing` feature, `tracing` 0.1.45. A
+  requirement on `server_fn_macro_default` excludes =0.8.5, which the
+  `Cargo.lock` of the `v0.8.0` tag and that of the `v0.7.1` tag hold and which
+  does not compile with the `server_fn_macro` that `leptos` 0.8.23 brings in.
+  On the manifest of 0.8.0, `cargo update -Z direct-minimal-versions` found no
+  resolution: the requirement `2.3` on `percent-encoding` selected 2.3.0, while
+  `url` =2.5.0, which `leptos_router` =0.8.13 required as `2.5`, required
   `percent-encoding` >=2.3.1.
 - Hold every ntex crate in `Cargo.lock` to its minor release line there. The
   requirements on `ntex` and `ntex-files` are now tilde requirements, and the
@@ -2087,9 +2085,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
   unit-returning implementation it chose for releases such as `ntex-rt`
   =3.15.7, which declared `Runner::block_on` without a return value.
-  `RequestRuntime` implements `block_on` as `ntex-rt` 4.9.0 declares it,
+  `RequestRuntime` implements `block_on` as `ntex-rt` 4.9.2 declares it,
   returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
-  `~4.9.0`.
+  `~4.9.2`.
 - Remove the `docsrs` documentation configuration: the crate attribute
   `#![cfg_attr(docsrs, feature(doc_cfg))]` and the `rustdoc-args` of
   `[package.metadata.docs.rs]`. docs.rs still documents all features. In

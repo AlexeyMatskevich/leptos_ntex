@@ -188,7 +188,7 @@ signatures, and runnable snippets.
 Nothing is enabled by default.
 
 With `islands-router`, `tachys` 0.2.19 implements `SerializableKey`, which
-`<For>` of `leptos` 0.8.20 requires of its key type, only for types that
+`<For>` of `leptos` 0.8.23 requires of its key type, only for types that
 implement `serde::Serialize`; implement it for the key type, for example by
 deriving it. For a key type of another crate that does not implement it, key
 `<For>` items by a local type that wraps the key and implements

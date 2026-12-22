@@ -1640,7 +1640,7 @@ mod keyed_lists {
         r#"<!--bo-item-"--><b>ada</b>"--><li>item</li><!--bc-item-"--><b>ada</b>"-->"#;
 
     // The children of the `<Suspense>` of this fixture resolve to a view, which
-    // leptos 0.8.20 awaits in an in-order or async route and renders in place
+    // leptos 0.8.23 awaits in an in-order or async route and renders in place
     // of the fallback, so the fallback of that `<Suspense>` while it is pending
     // is a place of the out-of-order and partially blocked routes only.
     lets_expect! {

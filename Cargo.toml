@@ -38,22 +38,22 @@ all-features = true
 [dependencies]
 any_spawner = "0.3.0"
 base64 = "0.22.1"
-bytes = "1.12.1"
+bytes = "1.12.2"
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
-fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
+fs4 = { version = "1.1.1", default-features = false, features = ["sync"] }
 futures = "0.3.34"
-http = "1.5.0"
-hydration_context = "0.3.1"
-leptos = { version = "0.8.20", features = ["ssr", "nonce"] }
+http = "1.6.0"
+hydration_context = "0.3.2"
+leptos = { version = "0.8.23", features = ["ssr", "nonce"] }
 # The range lists the releases whose `ExtendResponse::from_app` this crate's
 # own page pipeline has been compared with. Extend it only together with such
 # a comparison. Its form: see the spec `the_leptos_integration_utils_requirement`
 # in tests/dependency_requirements.rs.
 leptos_integration_utils = ">=0.8.8, <=0.8.9"
-leptos_meta = { version = "0.8.6", features = ["ssr", "nonce"] }
-leptos_router = { version = "0.8.15", features = ["ssr"] }
-mime = "0.3.17"
+leptos_meta = { version = "0.8.7", features = ["ssr", "nonce"] }
+leptos_router = { version = "0.8.17", features = ["ssr"] }
+mime = "0.3.18"
 ntex = "~4.8.0"
 ntex-files = "~4.4.0"
 percent-encoding = "2.3.2"
@@ -62,36 +62,41 @@ serde_json = "1.0.157"
 sha2 = "0.10.9"
 server_fn = { version = "0.8.13", features = ["ssr"] }
 tachys = { version = "0.2.19", default-features = false, optional = true }
-tracing = { version = "0.1.44", optional = true }
+tracing = { version = "0.1.45", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["fs"] }
 
 # Requirements on the ntex crates: see the spec `the_ntex_family` in
 # tests/dependency_requirements.rs. `cfg(any())` is an `any` without
 # predicates, which the Rust Reference defines as false.
 [target.'cfg(any())'.dependencies]
-ntex-bytes = { version = "~1.15.2", default-features = false }
+ntex-bytes = { version = "~1.15.4", default-features = false }
 ntex-codec = { version = "~2.0.0", default-features = false }
 ntex-dispatcher = { version = "~4.4.1", default-features = false }
 ntex-error = { version = "~3.1.0", default-features = false }
-ntex-h2 = { version = "~4.5.0", default-features = false }
+ntex-h2 = { version = "~4.5.1", default-features = false }
 ntex-http = { version = "~2.2.0", default-features = false }
-ntex-httparse = { version = "~2.4.0", default-features = false }
-ntex-io = { version = "~4.7.2", default-features = false }
+ntex-httparse = { version = "~2.4.2", default-features = false }
+ntex-io = { version = "~4.7.3", default-features = false }
 ntex-io-uring = { version = "~1.2.0", default-features = false }
 ntex-macros = { version = "~4.7.0", default-features = false }
-ntex-net = { version = "~4.12.0", default-features = false }
+ntex-net = { version = "~4.12.3", default-features = false }
 ntex-polling = { version = "~4.3.0", default-features = false }
 ntex-router = { version = "~2.3.0", default-features = false }
 # The request scope that the adapter opens on a thread relies on the order in
 # which ntex-rt ends the threads of a System; tests/ntex_rt_stop_order.rs
 # specifies that order.
-ntex-rt = { version = "~4.9.0", default-features = false }
-ntex-server = { version = "~4.6.0", default-features = false }
-ntex-service = { version = "~5.7.2", default-features = false }
+ntex-rt = { version = "~4.9.2", default-features = false }
+ntex-server = { version = "~4.6.1", default-features = false }
+ntex-service = { version = "~5.7.5", default-features = false }
 ntex-tls = { version = "~4.8.0", default-features = false }
 ntex-util = { version = "~4.11.0", default-features = false }
+# server_fn_macro_default =0.8.5 is built on syn 2 and admits releases of
+# server_fn_macro built on syn 3, with which it does not compile. Cargo would
+# keep it from the lockfile of an application that upgrades, so this
+# requirement excludes it.
+server_fn_macro_default = { version = "0.8.6", default-features = false }
 
 [dev-dependencies]
 # `any_spawner::Executor::init_tokio` for tests/foreign_tokio_executor.rs.
@@ -102,18 +107,18 @@ lets_expect = "0.5.2"
 # `ntex::web::middleware::Compress` for the specs in src/tests/reply_contract.rs.
 ntex = { version = "~4.8.0", features = ["compress"] }
 # `ntex_h2::client::SimpleClient` for the HTTP/2 stand in tests/support/h2.rs.
-ntex-h2 = "~4.5.0"
+ntex-h2 = "~4.5.1"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-pulldown-cmark = { version = "0.13.4", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 server_fn = { version = "0.8.13", features = ["cbor"] }
-socket2 = "0.6.5"
+socket2 = "0.6.7"
 syn = { version = "2.0.119", default-features = false, features = ["derive", "extra-traits", "full", "parsing", "visit"] }
 tempfile = { version = "3.27.0", default-features = false }
-toml = { version = "1.1.6", default-features = false, features = ["parse", "serde"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 url = "2.5.9"
-yaml-rust2 = { version = "0.13.0", default-features = false }
+yaml-rust2 = { version = "0.13.2", default-features = false }
 
 # Records in Cargo.lock the packages that `--features ntex/tokio` adds: see
 # the spec

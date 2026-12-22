@@ -566,11 +566,12 @@ fn reference_adapters_in_the_sources(root: &Path) -> Vec<String> {
 /// as a requirement ([`unconfirmed_versions`]). Declared rather than read
 /// from `Cargo.lock`, so that such a version is still compared after its
 /// crate leaves the lockfile.
-const CRATES: [&str; 35] = [
+const CRATES: [&str; 36] = [
     "backoff",
     "bytes",
     "cap-fs-ext",
     "cap-primitives",
+    "fs4",
     "futures",
     "futures-channel",
     "http",
@@ -594,7 +595,7 @@ const CRATES: [&str; 35] = [
     "ntex-util",
     "paste",
     "percent-encoding",
-    "proc-macro-error2",
+    "rustix",
     "serde_json",
     "server_fn",
     "server_fn_macro",

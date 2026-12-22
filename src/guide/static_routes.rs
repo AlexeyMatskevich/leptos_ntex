@@ -386,16 +386,16 @@
 //! [`site_pkg_dir_service`], reads the page of a static route, publishes a
 //! page and installs a policy, each in a task of `ntex::rt::spawn_blocking`,
 //! and sets no time limit on such a task; the work limits of a policy
-//! ([`StaticWorkLimits`]) do not bound the reads of cache hits. In ntex-rt 4.9.0,
+//! ([`StaticWorkLimits`]) do not bound the reads of cache hits. In ntex-rt 4.9.2,
 //! `spawn_blocking` runs a task in the blocking thread pool of the
 //! current ntex System of the calling thread, and on the calling thread itself
 //! when that thread has no current System. When no idle thread of that pool takes
 //! a task and the number of its threads that have started and not exited is at
-//! least `thread_pool_limit` of the System builder (256 unless it is set, and one
-//! when it is set to zero), the task waits in a queue without a bound. A lookup
-//! or an open that does not return, such as on a network volume that hangs,
-//! keeps its task and the thread that runs it; bounding that is left to the
-//! operator of the deployment.
+//! least `thread_pool_limit` of the System builder (64 for each available CPU
+//! unless it is set, and one when it is set to zero), the task waits in a queue
+//! without a bound. A lookup or an open that does not return, such as on a
+//! network volume that hangs, keeps its task and the thread that runs it;
+//! bounding that is left to the operator of the deployment.
 //!
 //! To opt into admission
 //! limits, open one [`StaticRoutePolicy`] per process and bind it to the route

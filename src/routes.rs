@@ -841,7 +841,7 @@ impl NtexRouteListing {
 /// adapter, and `RouteList::is_generating` returns `false` on this thread
 /// afterwards.
 ///
-/// With `leptos_router` 0.8.15 and `leptos_server` 0.8.7, a walk
+/// With `leptos_router` 0.8.17 and `leptos_server` 0.8.8, a walk
 /// suppresses the loading of resources through one flag of the process,
 /// which the end of any walk clears. The walks of the `generate_route_list*`
 /// functions on different threads run one at a time, so the end of one of

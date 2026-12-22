@@ -234,7 +234,7 @@ fn unbounded_integration_utils_in(root: &Path) -> Vec<String> {
         return Vec::new();
     }
     vec![format!(
-        "leptos_integration_utils {version}: the requirement \"{}\" is not a range with an \
+        "leptos_integration_utils ={version}: the requirement \"{}\" is not a range with an \
          inclusive upper bound that holds this version; write leptos_integration_utils = \
          \">={version}, <={version}\"",
         requirement.req
@@ -545,7 +545,7 @@ lets_expect! {
             let tables = "[dependencies]\nleptos_integration_utils = \"0.8.8\"\n";
             to names_the_requirement_to_write {
                 equal(vec![
-                    "leptos_integration_utils 0.8.8: the requirement \"^0.8.8\" is not a range with an inclusive upper bound that holds this version; write leptos_integration_utils = \">=0.8.8, <=0.8.8\"".to_string(),
+                    "leptos_integration_utils =0.8.8: the requirement \"^0.8.8\" is not a range with an inclusive upper bound that holds this version; write leptos_integration_utils = \">=0.8.8, <=0.8.8\"".to_string(),
                 ])
             }
 
