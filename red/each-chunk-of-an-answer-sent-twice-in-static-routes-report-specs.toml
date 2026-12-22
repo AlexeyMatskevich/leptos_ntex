@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "                Poll::Ready(Some(Ok(chunk))) => return Poll::Ready(Some(Ok(chunk))),\n"
-replace = "                Poll::Ready(Some(Ok(chunk))) => {\n                    return Poll::Ready(Some(Ok(Bytes::from(chunk.repeat(2)))));\n                }\n"
+find = "                    self.rest = chunk;\n"
+replace = "                    self.rest = Bytes::from(chunk.repeat(2));\n"

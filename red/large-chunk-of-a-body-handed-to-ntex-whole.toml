@@ -1,0 +1,19 @@
+about = "Contained splits no more than the last piece off a chunk, so what a client has to take within one write timeout grows with the length of the response"
+spec = "src/tests/slow_clients.rs"
+target = "lib"
+fails = [
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_the_connection_closes_after_it::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_a_handler_of_the_application_returns_it_from_the_service_of_the_function::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_the_result_of_a_function_as_bytes::to_asks_for_a_bounded_part_of_it_at_a_time",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_one_item_of_the_stream_of_a_function::to_asks_for_a_bounded_part_of_it_at_a_time",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_the_error_of_a_function::to_asks_for_a_bounded_part_of_it_at_a_time",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_the_answer_of_the_middleware_of_a_function::to_asks_for_a_bounded_part_of_it_at_a_time",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_a_rendered_page::to_asks_for_a_bounded_part_of_it_at_a_time",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_it_is_a_static_page_that_is_not_published::to_asks_for_a_bounded_part_of_it_at_a_time",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "const PIECE: usize = 64 * 1024;\n"
+replace = "const PIECE: usize = usize::MAX;\n"

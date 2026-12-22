@@ -59,7 +59,15 @@
 //! write backpressure of a connection (`HttpServiceConfig::set_write_timeout`):
 //! it ends the connection of a client that does not read enough of the response in
 //! that time. That backpressure begins at about 256 KiB of unwritten output and
-//! ends at half of it, unless `IoConfig::set_write_backpressure` is called.
+//! ends at half of it, unless `IoConfig::set_write_backpressure` is called. What
+//! the client reads meanwhile does not extend the time. Over HTTP/1, the adapter
+//! hands ntex a chunk of the body longer than that threshold in pieces of at most
+//! 64 KiB and a last one as long as the threshold, so a client has to take at most
+//! about half the threshold and the longer of the two within a backpressure that
+//! begins while the body is sent, whatever the length of the response, unless a
+//! middleware of the application joins the pieces. That counts what the socket of
+//! the server takes, which can pause while the client reads what the socket
+//! buffers hold. `Seconds::ZERO` turns the limit off.
 //! `HttpServiceConfig::set_payload_read_rate`, for a request body that arrives
 //! slower than the setting allows, is off by default.
 //! These settings are given in the `SharedCfg` of the listener, and the rustdoc of

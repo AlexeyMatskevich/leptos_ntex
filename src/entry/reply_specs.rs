@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use lets_expect::*;
 use ntex::{
     http::Method,
-    io::{Io, testing::IoTest},
+    io::{Io, IoConfig, testing::IoTest},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -2549,6 +2549,159 @@ lets_expect! {
             when the_request_is_head {
                 let method = Method::HEAD;
                 to yields_its_chunks_also_for_head { equal((BodySize::Stream, "abc".to_owned())) }
+            }
+        }
+    }
+}
+
+/// How a body of [`read_in_pieces`] ends after its chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyEnd {
+    Ends,
+    Fails,
+}
+
+/// A streamed body that yields its items as they are, an empty chunk
+/// included, which `BodyStream` of ntex 4.13 leaves out.
+struct AsGiven(VecDeque<Result<Bytes, Rc<dyn Error>>>);
+
+impl MessageBody for AsGiven {
+    fn size(&self) -> BodySize {
+        BodySize::Stream
+    }
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        Poll::Ready(self.0.pop_front())
+    }
+}
+
+/// A body that [`contain`] handed out, read to its end.
+#[derive(Debug, PartialEq, Eq)]
+struct InPieces {
+    /// The lengths of the chunks that it yielded.
+    lengths: Vec<usize>,
+    /// Those chunks, joined, are the bytes of the body of the response.
+    same_bytes: bool,
+    /// The connection was active each time a chunk was yielded.
+    connected_until_the_end: bool,
+    end: BodyEnd,
+}
+
+/// Reads, as [`contain`] hands it out for a request of `version` over a
+/// connection with the write backpressure `threshold`, a body that yields a
+/// chunk of each of `chunks`, a length, and then `end`.
+async fn read_in_pieces(
+    version: Version,
+    threshold: usize,
+    chunks: &'static [usize],
+    end: BodyEnd,
+) -> InPieces {
+    let (_peer, transport) = IoTest::create();
+    let shared =
+        ntex::SharedCfg::new("pieces").add(IoConfig::new().set_write_backpressure(threshold));
+    let io = Io::new(transport, shared);
+    // 251 is prime, so no piece of a power of two looks like another.
+    let whole: Vec<u8> = (0..=250u8).cycle().take(chunks.iter().sum()).collect();
+    let mut rest = Bytes::from(whole.clone());
+    let mut items: VecDeque<Result<Bytes, Rc<dyn Error>>> = chunks
+        .iter()
+        .map(|&length| Ok(rest.split_to(length)))
+        .collect();
+    if end == BodyEnd::Fails {
+        items.push_back(Err(Rc::new(std::io::Error::other("the body fails"))));
+    }
+    let response = HttpResponse::Ok().body(Body::from_message(AsGiven(items)));
+    let mut body = contain(version, Some(io.get_ref().clone()), response, Exit::Reply).take_body();
+    let mut read = InPieces {
+        lengths: Vec::new(),
+        same_bytes: false,
+        connected_until_the_end: true,
+        end: BodyEnd::Ends,
+    };
+    let mut joined = Vec::new();
+    while let Some(piece) = poll_fn(|cx| body.poll_next_chunk(cx)).await {
+        let Ok(piece) = piece else {
+            read.end = BodyEnd::Fails;
+            break;
+        };
+        read.connected_until_the_end &= io.is_active();
+        read.lengths.push(piece.len());
+        joined.extend_from_slice(&piece);
+    }
+    read.same_bytes = joined == whole;
+    read
+}
+
+/// A body whose bytes arrived in chunks of `lengths`, before its `end`.
+fn arrived_in(lengths: &[usize], end: BodyEnd) -> InPieces {
+    InPieces {
+        lengths: lengths.to_vec(),
+        same_bytes: true,
+        connected_until_the_end: true,
+        end,
+    }
+}
+
+lets_expect! {
+    expect(support::runtime::run(move || read_in_pieces(version, threshold, chunks, end))) as the_chunks_of_a_body_handed_out {
+        let version = Version::HTTP_11;
+        let threshold = 131_072;
+        let chunks: &'static [usize] = &[131_072];
+        let end = BodyEnd::Ends;
+
+        to keep_their_length { equal(arrived_in(&[131_072], BodyEnd::Ends)) }
+        when a_chunk_is_empty {
+            let chunks: &'static [usize] = &[0, 3];
+            to keep_their_length { equal(arrived_in(&[0, 3], BodyEnd::Ends)) }
+        }
+        when a_chunk_is_longer_than_the_write_backpressure_threshold {
+            let chunks: &'static [usize] = &[131_073];
+            to end_with_one_of_the_threshold { equal(arrived_in(&[1, 131_072], BodyEnd::Ends)) }
+            when it_is_longer_by_64_kib {
+                let chunks: &'static [usize] = &[196_608];
+                to end_with_one_of_the_threshold { equal(arrived_in(&[65_536, 131_072], BodyEnd::Ends)) }
+                when the_request_is_http_10 {
+                    let version = Version::HTTP_10;
+                    to end_with_one_of_the_threshold { equal(arrived_in(&[65_536, 131_072], BodyEnd::Ends)) }
+                }
+            }
+            when it_is_longer_by_several_times_64_kib {
+                let chunks: &'static [usize] = &[327_681];
+                to are_split_at_each_64_kib_before_one_of_the_threshold { equal(arrived_in(&[65_536, 65_536, 65_536, 1, 131_072], BodyEnd::Ends)) }
+            }
+            when it_is_between_shorter_chunks {
+                let chunks: &'static [usize] = &[3, 131_073, 5];
+                to are_split_and_not_joined { equal(arrived_in(&[3, 1, 131_072, 5], BodyEnd::Ends)) }
+            }
+            when the_body_fails_after_it {
+                let end = BodyEnd::Fails;
+                to all_come_before_the_failure { equal(arrived_in(&[1, 131_072], BodyEnd::Fails)) }
+            }
+        }
+        when the_threshold_is_256_kib {
+            let threshold = 262_144;
+            let chunks: &'static [usize] = &[196_608];
+            to keep_their_length_up_to_it { equal(arrived_in(&[196_608], BodyEnd::Ends)) }
+        }
+        when the_threshold_is_shorter_than_64_kib {
+            let threshold = 16_384;
+            let chunks: &'static [usize] = &[65_537];
+            to end_with_one_of_the_threshold { equal(arrived_in(&[49_153, 16_384], BodyEnd::Ends)) }
+        }
+        // The threshold is that of an HTTP/1 connection.
+        when the_request_is_http_2 {
+            let version = Version::HTTP_2;
+            let chunks: &'static [usize] = &[65_536];
+            to keep_their_length_up_to_64_kib { equal(arrived_in(&[65_536], BodyEnd::Ends)) }
+            when a_chunk_is_longer_than_64_kib {
+                let chunks: &'static [usize] = &[65_537];
+                to are_split_at_64_kib { equal(arrived_in(&[65_536, 1], BodyEnd::Ends)) }
+            }
+            when a_chunk_has_several_times_64_kib {
+                let chunks: &'static [usize] = &[196_609];
+                to are_split_at_each_64_kib_to_the_end { equal(arrived_in(&[65_536, 65_536, 65_536, 1], BodyEnd::Ends)) }
             }
         }
     }

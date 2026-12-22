@@ -1,0 +1,13 @@
+about = "Contained splits a chunk to its end over HTTP/1 too, so almost the whole threshold can be unwritten at the end of a response"
+spec = "src/tests/slow_clients.rs"
+target = "lib"
+fails = [
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_the_connection_closes_after_it::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+    "tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_a_handler_of_the_application_returns_it_from_the_service_of_the_function::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            .map_or(0, |io| io.cfg().write_backpressure());\n"
+replace = "            .map_or(0, |_| 0);\n"

@@ -1,0 +1,12 @@
+about = "Contained applies the length of a piece to the first piece of a chunk alone and splits the rest into pieces of twice that length"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_it_is_longer_by_several_times_64_kib::to_are_split_at_each_64_kib_before_one_of_the_threshold",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_the_request_is_http_2::when_a_chunk_has_several_times_64_kib::to_are_split_at_each_64_kib_to_the_end",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        if !self.rest.is_empty() {\n            return Poll::Ready(Some(Ok(self.piece())));\n"
+replace = "        if !self.rest.is_empty() {\n            let length = self.rest.len().min(2 * PIECE);\n            return Poll::Ready(Some(Ok(self.rest.split_to(length))));\n"

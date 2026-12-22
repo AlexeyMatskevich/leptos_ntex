@@ -554,18 +554,25 @@ fn contained(body: ResponseBody<Body>, io: Option<IoRef>) -> ResponseBody<Body> 
         size: body.size(),
         body: Some(body),
         io,
+        rest: Bytes::new(),
     }))
 }
+
+/// The most that [`Contained`] splits off a longer chunk at once. The HTTP/1
+/// dispatcher of ntex 4.13 encodes a chunk whole, so the length of a chunk
+/// adds to what a client has to take within one write timeout.
+const PIECE: usize = 64 * 1024;
 
 /// The body that [`contain`] hands out around the body of a response: at
 /// [`Exit::Service`], and at [`Exit::Reply`] unless [`without_content`]
 /// gives a body in its place. It reports the size of that body and yields
-/// its chunks. When that body fails and `io`, the connection of an HTTP/1
-/// request, is present, the connection is terminated before the error is
-/// returned. After the head was written, the HTTP/1 dispatcher of ntex 4.13
-/// answers a body error with the orderly close of the connection, which
-/// also ends a whole body that the close delimits; the termination resets
-/// the connection, so the client tells a cut body from a whole one.
+/// its chunks, a longer one in the pieces of [`Contained::piece`]. When that
+/// body fails and `io`, the connection of an HTTP/1 request, is present, the
+/// connection is terminated before the error is returned. After the head was
+/// written, the HTTP/1 dispatcher of ntex 4.13 answers a body error with the
+/// orderly close of the connection, which also ends a whole body that the
+/// close delimits; the termination resets the connection, so the client tells
+/// a cut body from a whole one.
 ///
 /// The body of a response to HEAD is handed out as the body of any other
 /// response. The HTTP/1 and HTTP/2 services of ntex 4.13 write no byte of it
@@ -598,6 +605,8 @@ struct Contained {
     body: Option<ResponseBody<Body>>,
     /// The size of the body of the response.
     size: BodySize,
+    /// What is left of the last chunk of `body`.
+    rest: Bytes,
     io: Option<IoRef>,
 }
 
@@ -610,6 +619,9 @@ impl MessageBody for Contained {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        if !self.rest.is_empty() {
+            return Poll::Ready(Some(Ok(self.piece())));
+        }
         if let Some(body) = &mut self.body {
             match body.poll_next_chunk(cx) {
                 Poll::Ready(None) => {}
@@ -620,11 +632,36 @@ impl MessageBody for Contained {
                     return Poll::Ready(Some(Err(error)));
                 }
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(chunk))) => return Poll::Ready(Some(Ok(chunk))),
+                Poll::Ready(Some(Ok(chunk))) => {
+                    self.rest = chunk;
+                    return Poll::Ready(Some(Ok(self.piece())));
+                }
             }
             self.body = None;
         }
         Poll::Ready(None)
+    }
+}
+
+impl Contained {
+    /// The next piece of `rest`: at most [`PIECE`] while more than the write
+    /// backpressure threshold of `io` is left, and then all of it. Without
+    /// `io`, at most [`PIECE`] each time.
+    ///
+    /// ntex 4.13 can close an HTTP/1 connection after any response, and gives
+    /// what is unwritten then a limited time alone. A last piece as long as
+    /// the threshold starts a write backpressure, unless the socket takes a
+    /// part of it at once, and at most half the threshold is unwritten when
+    /// that ends.
+    fn piece(&mut self) -> Bytes {
+        let length = self.rest.len();
+        let last = self
+            .io
+            .as_ref()
+            .map_or(0, |io| io.cfg().write_backpressure());
+        let before = length.saturating_sub(last).min(PIECE);
+        self.rest
+            .split_to(if before == 0 { length } else { before })
     }
 }
 

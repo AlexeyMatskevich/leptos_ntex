@@ -769,6 +769,7 @@ mod route_patterns;
 mod route_walks;
 mod scope_probe;
 mod server_fn_http;
+mod slow_clients;
 mod static_route_forms;
 mod static_routes;
 mod system_lifetime;

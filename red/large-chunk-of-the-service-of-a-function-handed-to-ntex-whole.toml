@@ -1,0 +1,9 @@
+about = "contain hands ntex the body with a length of the service of get_server_fn_service as it is, outside Contained"
+spec = "src/tests/slow_clients.rs"
+target = "lib"
+fails = ["tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::when_a_handler_of_the_application_returns_it_from_the_service_of_the_function::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            None => contained(body, io),\n"
+replace = "            None if matches!(exit, Exit::Service) && matches!(body.size(), BodySize::Sized(_)) => body,\n            None => contained(body, io),\n"

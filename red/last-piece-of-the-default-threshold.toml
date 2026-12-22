@@ -1,0 +1,17 @@
+about = "Contained keeps the last piece of a chunk to the default threshold of ntex and not to that of the connection"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::to_end_with_one_of_the_threshold",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_it_is_longer_by_64_kib::to_end_with_one_of_the_threshold",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_it_is_longer_by_64_kib::when_the_request_is_http_10::to_end_with_one_of_the_threshold",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_it_is_longer_by_several_times_64_kib::to_are_split_at_each_64_kib_before_one_of_the_threshold",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_it_is_between_shorter_chunks::to_are_split_and_not_joined",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_a_chunk_is_longer_than_the_write_backpressure_threshold::when_the_body_fails_after_it::to_all_come_before_the_failure",
+    "entry::reply::specs::expect_the_chunks_of_a_body_handed_out::when_the_threshold_is_shorter_than_64_kib::to_end_with_one_of_the_threshold",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            .map_or(0, |io| io.cfg().write_backpressure());\n"
+replace = "            .map_or(0, |_| 256 * 1024);\n"

@@ -1,0 +1,9 @@
+about = "Contained yields the rest of a chunk from its end, so the pieces after the first come in the wrong order"
+spec = "src/tests/slow_clients.rs"
+target = "lib"
+fails = ["tests::slow_clients::expect_a_large_response_to_a_client_that_reads_slowly::to_asks_for_a_bounded_part_of_it_at_a_time_and_at_its_end"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        if !self.rest.is_empty() {\n            return Poll::Ready(Some(Ok(self.piece())));\n"
+replace = "        if !self.rest.is_empty() {\n            let start = self.rest.len().saturating_sub(PIECE);\n            return Poll::Ready(Some(Ok(self.rest.split_off(start))));\n"

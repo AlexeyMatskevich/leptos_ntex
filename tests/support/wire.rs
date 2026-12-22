@@ -951,6 +951,22 @@ impl MemoryPeer {
         bytes.to_vec()
     }
 
+    /// Reads, as the named step `more of the response` of
+    /// `super::runtime::within`, the bytes that the server writes next, at
+    /// most [`READ_ALLOWANCE`] of them, sets the allowance to zero, lets the
+    /// runtime settle, and returns their number, which is zero when the server
+    /// ended the connection. The bytes stay for the next read of the peer.
+    pub async fn more(&mut self) -> usize {
+        self.client.remote_buffer_cap(READ_ALLOWANCE);
+        let bytes = within("more of the response", self.client.read())
+            .await
+            .expect("the transport of ntex::io::testing reads without errors");
+        self.client.remote_buffer_cap(0);
+        self.unread.extend_from_slice(&bytes);
+        settle().await;
+        bytes.len()
+    }
+
     /// Reads from the transport, as the named step `unit_name` of
     /// `super::runtime::within`, until `unit` reads a unit at the start of the
     /// bytes that no unit has taken yet, and returns that unit, as [`TcpPeer`]

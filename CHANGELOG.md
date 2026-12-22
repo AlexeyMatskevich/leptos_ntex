@@ -22,8 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     repeated with another value.
   - For slow clients over HTTP/1, raise
     `HttpServiceConfig::set_write_timeout`, 10 seconds by default
-    (`Seconds::ZERO` turns it off). `IoConfig::set_write_backpressure` is now
-    about 256 KiB, and `thread_pool_limit` 64 threads for each arbiter.
+    (`Seconds::ZERO` turns it off); the guide `src/guide/connections.rs` says
+    how much of a response a client has to take in that time.
+    `IoConfig::set_write_backpressure` is now about 256 KiB, and
+    `thread_pool_limit` 64 threads for each arbiter.
   - Type parameters `Err: ErrorRenderer` are now `St: State`, and the
     functions that build an ntex route or service also take `In`, the
     request state of the place that registers them; drop
