@@ -17,8 +17,9 @@ use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;
 use ntex::{
     SharedCfg,
+    codec::BytesCodec,
     http::HttpServiceConfig,
-    io::testing::IoTest,
+    io::{Io, testing::IoTest},
     rt::DefaultRuntime,
     util::{Bytes, BytesMut},
     web::{App, HttpRequest, HttpResponse, test::TestRequest},
@@ -1537,6 +1538,9 @@ fn dropping_a_worker() -> Ended<bool> {
 enum Spawned {
     FinishingOnItsFirstPoll,
     FinishingAfterEightYields,
+    /// On a runtime that counts no turns, on its first poll.
+    FinishingAfterEightTurnsOfTheRuntime,
+    FinishingAfterFourExchangesInMemory,
     WaitingForAnEventNeverSent,
     YieldingForever,
 }
@@ -1556,6 +1560,41 @@ async fn yield_once() {
     .await;
 }
 
+/// Yields until the runtime has ended `turns` turns; at once on a runtime
+/// that does not count them.
+async fn turns_of_the_runtime(turns: u64) {
+    let runtime = ntex::rt::Handle::current();
+    let begun = runtime.poll_count();
+    while runtime
+        .poll_count()
+        .zip(begun)
+        .is_some_and(|(now, begun)| now - begun < turns)
+    {
+        yield_once().await;
+    }
+}
+
+/// Sends a byte over a transport in memory and reads it back from a task
+/// that echoes it, `exchanges` times, one after the other.
+async fn exchanges_in_memory(exchanges: usize) {
+    let (here, there) = IoTest::create();
+    here.remote_buffer_cap(usize::MAX);
+    there.remote_buffer_cap(usize::MAX);
+    let here = Io::new(here, SharedCfg::default());
+    let there = Io::new(there, SharedCfg::default());
+    ntex::rt::spawn(async move {
+        while let Ok(Some(bytes)) = there.recv(&BytesCodec).await {
+            there.encode(bytes, &BytesCodec).expect("the echo");
+        }
+    });
+    for _ in 0..exchanges {
+        here.encode(Bytes::from_static(b"x"), &BytesCodec)
+            .expect("the byte is written");
+        let echoed = here.recv(&BytesCodec).await.expect("the transport is open");
+        assert_eq!(echoed.as_deref(), Some(&b"x"[..]));
+    }
+}
+
 /// Whether a task of `spawned`, spawned by the root future of a run, has
 /// finished when `settle` returns in that root future.
 fn finished_after_settle(spawned: Spawned) -> bool {
@@ -1571,6 +1610,8 @@ fn finished_after_settle(spawned: Spawned) -> bool {
                         yield_once().await;
                     }
                 }
+                Spawned::FinishingAfterEightTurnsOfTheRuntime => turns_of_the_runtime(8).await,
+                Spawned::FinishingAfterFourExchangesInMemory => exchanges_in_memory(4).await,
                 Spawned::WaitingForAnEventNeverSent => {
                     let _ = event.await;
                 }
@@ -2764,6 +2805,14 @@ lets_expect! {
         to has_finished_when_settle_returns { equal(true) }
         when it_finishes_after_eight_yields {
             let spawned = Spawned::FinishingAfterEightYields;
+            to has_finished_when_settle_returns { equal(true) }
+        }
+        when it_finishes_after_eight_turns_of_the_runtime {
+            let spawned = Spawned::FinishingAfterEightTurnsOfTheRuntime;
+            to has_finished_when_settle_returns { equal(true) }
+        }
+        when it_finishes_after_four_exchanges_in_memory {
+            let spawned = Spawned::FinishingAfterFourExchangesInMemory;
             to has_finished_when_settle_returns { equal(true) }
         }
         when it_waits_for_an_event_never_sent {

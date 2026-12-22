@@ -794,6 +794,8 @@ struct WhileDestroyed {
     panics_before_the_reach: usize,
     /// The panics that began as it reached the scope.
     panics_in_the_reach: usize,
+    /// The panics that began then in one `System::try_current`.
+    panics_of_a_read: usize,
 }
 
 /// Reaches the scope of its thread as `reach` says while it is destroyed,
@@ -804,6 +806,17 @@ struct ReachesAsItDrops {
     /// The panics begun when the job of its thread returned.
     prepared: usize,
     sent: std::sync::mpsc::Sender<WhileDestroyed>,
+}
+
+/// Whether this thread destroyed the thread-local value in which ntex keeps
+/// its System, told by the panic of std that `System::current` then begins;
+/// without a System in that value it panics with another payload.
+fn the_system_of_the_thread_is_destroyed() -> bool {
+    std::panic::catch_unwind(ntex::rt::System::current).is_err_and(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .is_some_and(|text| text.starts_with("cannot access a Thread Local Storage value"))
+    })
 }
 
 impl Drop for ReachesAsItDrops {
@@ -824,13 +837,18 @@ impl Drop for ReachesAsItDrops {
             };
             (answer, panics::begun() - begun)
         });
-        let ntex_gone =
-            panics::quiet(|| std::panic::catch_unwind(ntex::rt::System::try_current).is_err());
+        let (ntex_gone, panics_of_a_read) = panics::quiet(|| {
+            let begun = panics::begun();
+            let _ = std::panic::catch_unwind(ntex::rt::System::try_current);
+            let panics_of_a_read = panics::begun() - begun;
+            (the_system_of_the_thread_is_destroyed(), panics_of_a_read)
+        });
         let _ = self.sent.send(WhileDestroyed {
             ntex_gone,
             answer,
             panics_before_the_reach,
             panics_in_the_reach,
+            panics_of_a_read,
         });
     }
 }
@@ -883,21 +901,22 @@ fn reached_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
     received.recv_timeout(DEADLINE).unwrap()
 }
 
-/// What [`reached_while_destroyed`] sends after `before` for `reach`: the
-/// scope that the adapter opened is still open, and without a System there
-/// is none. A panic begins only where the adapter has no scope and reads
-/// the destroyed System to open one, which `System::try_current` of ntex-rt
-/// 4.9 answers with a panic that the adapter catches.
-fn due_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
+/// What [`reached_while_destroyed`] sends after `before` for `reach`, when
+/// `a_read` panics begin in one `System::try_current`: the scope that the
+/// adapter opened is still open, and without a System there is none. Only
+/// where the adapter has no scope does it read the destroyed System to open
+/// one, and the panics of that read are the only ones that begin.
+fn due_while_destroyed(before: Before, reach: Reach, a_read: usize) -> WhileDestroyed {
     let refused = |panics_in_the_reach| WhileDestroyed {
         ntex_gone: true,
         answer: Answer::Refused(RequestAccessError::MissingScope),
         panics_before_the_reach: 0,
         panics_in_the_reach,
+        panics_of_a_read: a_read,
     };
     match (before, reach) {
         (Before::NoSystem, Reach::TheCurrentScope) => refused(0),
-        (Before::NoSystem, Reach::AValueOfTheAdapter | Reach::StaticWork) => refused(1),
+        (Before::NoSystem, Reach::AValueOfTheAdapter | Reach::StaticWork) => refused(a_read),
         (
             Before::AScopeOpenedAfterItsSystemUnwound
             | Before::TheStorageReadThenAScopeOpenedAfterItsSystemUnwound,
@@ -907,6 +926,7 @@ fn due_while_destroyed(before: Before, reach: Reach) -> WhileDestroyed {
             answer: Answer::Registered,
             panics_before_the_reach: 0,
             panics_in_the_reach: 0,
+            panics_of_a_read: a_read,
         },
     }
 }
@@ -926,7 +946,7 @@ fn departure_while_destroyed() -> Option<String> {
             Reach::StaticWork,
         ] {
             let seen = reached_while_destroyed(before, reach);
-            let due = due_while_destroyed(before, reach);
+            let due = due_while_destroyed(before, reach, seen.panics_of_a_read);
             if seen != due {
                 return Some(format!("{before:?}, {reach:?}: {seen:?}, not {due:?}"));
             }

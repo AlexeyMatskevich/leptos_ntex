@@ -17,13 +17,6 @@ enum BuiltBy {
     Named,
 }
 
-impl BuiltBy {
-    /// Whether the System runs on the thread that calls the builder.
-    fn runs_on_the_calling_thread(self) -> bool {
-        matches!(self, Self::Named)
-    }
-}
-
 /// Runs the future that `make` creates on a new System of `builder`, and
 /// returns its output.
 #[allow(
@@ -64,8 +57,8 @@ enum Pool {
     /// The pool of a System of the [`BuiltBy`], whose run ends as the
     /// [`Ending`] says.
     OfASystem(BuiltBy, Ending),
-    /// The pool of the System of a `support::wire::server`, started
-    /// inside `support::runtime::run`, whose handler hands the work over.
+    /// The pool on which a handler of a `support::wire::server`, started
+    /// inside `support::runtime::run`, runs the work it hands over.
     OfATestServer,
 }
 
@@ -76,14 +69,13 @@ struct PoolWorker {
     /// than the thread that handed it over.
     ran_on_a_pool_worker: bool,
     /// The thread that ran the work ended within [`ending_bound`] after the
-    /// run of the System ended.
+    /// thread started for the System, or the run around the server, ended.
     ended: bool,
 }
 
-/// How long a leaf waits for the end of the worker after the run of the
-/// System ended. A worker ends when its System is dropped; a worker that
-/// ends only when its wait for work times out, after the default 60 s of
-/// ntex, does not end within it.
+/// How long a leaf waits for the end of the worker. A worker ends when ntex
+/// lets go of its pool; a worker that ends only when its wait for work times
+/// out, after the default 60 s of ntex, does not end within it.
 fn ending_bound() -> Duration {
     Duration::from_secs(5)
 }
@@ -163,33 +155,22 @@ impl Probe {
 }
 
 /// Runs a System on `pool` that runs the work, and observes the worker that
-/// ran it once the run of the System ended, and for a System that unwinds
-/// on the thread that calls its builder, once that thread, started for it,
-/// ended.
+/// ran it. The builder of a System is called on a thread started for it, and
+/// the worker is observed once that thread ended: ntex may keep the pool of a
+/// System for as long as the thread that ran it lives.
 fn a_pool_worker_of(pool: Pool) -> PoolWorker {
     let (ran, ran_on) = mpsc::channel();
     let (ending, ended) = mpsc::channel();
     let probe = Probe { ran, ending };
     match pool {
-        Pool::OfASystem(builder, Ending::Returns) => {
-            on_a_system_of(builder, move || probe.run_ending(Ending::Returns));
-        }
         Pool::OfASystem(builder, ending) => {
+            let unwinds = !matches!(ending, Ending::Returns);
             let run = move || {
                 let (): () = on_a_system_of(builder, move || probe.run_ending(ending));
             };
-            let outcome = if builder.runs_on_the_calling_thread() {
-                support::runtime::returned(thread::spawn(run).join(), Some(UNWIND))
-            } else {
-                support::runtime::caught(
-                    move || {
-                        run();
-                        Some(())
-                    },
-                    Some(UNWIND),
-                )
-            };
-            assert!(outcome.is_none(), "the run unwinds");
+            let outcome =
+                support::runtime::returned(thread::spawn(run).join(), unwinds.then_some(UNWIND));
+            assert_eq!(outcome.is_none(), unwinds, "the run ends as {ending:?}");
         }
         Pool::OfATestServer => support::runtime::run(move || async move {
             let server = support::wire::server(move |_: &()| {
@@ -296,7 +277,7 @@ lets_expect! {
         when the_system_is_built_with_a_name {
             let builder = BuiltBy::Named;
             let ending = Ending::Returns;
-            to ends_after_the_system_returned { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
+            to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
             when the_future_of_the_run_unwinds_in_its_first_poll {
                 let ending = Ending::UnwindsInItsFirstPoll;
                 to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
@@ -306,10 +287,9 @@ lets_expect! {
                 to ends_after_the_thread_of_the_system_ended { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }
             }
         }
-        // Only the return of the run: the pool of the test server ends with
-        // its System, which the drop of the server stops however the run
-        // ends, and a first poll of the run cannot wait for an answer of the
-        // server.
+        // Only the return of the run: the pool ends with the test server,
+        // which its drop stops however the run ends, and a first poll of the
+        // run cannot wait for an answer of the server.
         when the_system_is_the_one_of_a_test_server {
             let pool = Pool::OfATestServer;
             to ends_after_the_system_returned { have(ran_on_a_pool_worker) equal(true), have(ended) equal(true) }

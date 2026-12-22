@@ -424,10 +424,13 @@ pub(super) fn keep(root: &TempRoot) {
 /// Runs the future that `make` creates on the System of `runner` and returns
 /// its output, as `SystemRunner::block_on` does.
 ///
-/// Before it returns or resumes a panic of the future, it waits until the
-/// metrics of the blocking pool of that System show no running and no
-/// queued task, or until the step deadline has passed, and then drops its
-/// clones of the roots of `super::root` made on this thread during the call.
+/// Before it returns or resumes a panic of the future, it waits until
+/// `System::pool_metrics` shows no running and no queued blocking task, or
+/// until the step deadline has passed, and then drops its clones of the roots
+/// of `super::root` made on this thread during the call. That covers the
+/// blocking work that this thread handed over. Work that another arbiter of
+/// the System or a `super::wire::server` handed over may still run then: a
+/// leaf that needs its end waits for it with a named step.
 #[allow(
     clippy::disallowed_methods,
     reason = "the run of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
@@ -496,9 +499,10 @@ impl Drop for Settled {
 /// adapter, and its watchdog writes through `log`, for which no test of
 /// this package installs a logger.
 ///
-/// The function keeps no System. ntex drops its clones of a System once its
-/// run returned, or once the thread of a run that unwound ended; the workers
-/// of its blocking pool end when the last clone drops.
+/// The function keeps no System. Once the run of a System ended and its
+/// thread ended as well, ntex keeps no clone of it, and the workers of its
+/// blocking pools end. While that thread lives on, an idle worker may stay
+/// until its wait for work times out.
 #[allow(
     clippy::disallowed_methods,
     reason = "the builder of a System that the clippy.toml files of ci/clippy-library-tests and ci/clippy-integration-tests disallow elsewhere"
@@ -572,37 +576,48 @@ pub async fn whether_a_step_whose_event_comes_with_its_deadline_happened(
     happened(step, event).await
 }
 
-/// The number of times [`settle`] yields.
-const SETTLE_TURNS: usize = 64;
+/// The least number of times [`settle`] yields.
+const SETTLE_YIELDS: usize = 64;
 
-/// Yields to the runtime `SETTLE_TURNS` times, so that the other tasks of
+/// The least number of turns of the runtime that end while [`settle`] waits.
+const SETTLE_TURNS: u64 = 16;
+
+/// Yields to the runtime until it has yielded `SETTLE_YIELDS` times and
+/// `SETTLE_TURNS` turns of the runtime have ended, so that the other tasks of
 /// the runtime run in between.
 ///
+/// A turn polls a bounded batch of the ready tasks, and what a connection
+/// writes may reach its transport only when the turn ends. A runtime of Tokio
+/// counts no turns; on it only the yields are counted.
+///
 /// It uses no clock and does not wait for a timer or for another thread. A
-/// turn is a poll of the calling task and no span of time: where the tasks
-/// that a leaf observes after it are woken only on this thread, by the leaf
-/// and by one another, the load of the machine does not change what they
-/// have done when it returns. What a timer, another thread or the operating
-/// system wakes is not ordered with its turns. It serves a negative
-/// observation, that something has not happened, whose positive twin, the
-/// same observation once that thing has happened, is made after `settle` as
-/// well. Each turn wakes the calling task, so in the root future of a run it
-/// polls that future again by itself; a leaf that observes whether a wake
-/// reaches the root future does not call it there.
+/// yield is a poll of the calling task, and neither it nor a turn is a span
+/// of time: where the tasks that a leaf observes after it are woken only on
+/// this thread, by the leaf and by one another, the load of the machine does
+/// not change what they have done when it returns. What a timer, another
+/// thread or the operating system wakes is not ordered with its turns. It
+/// serves a negative observation, that something has not happened, whose
+/// positive twin, the same observation once that thing has happened, is made
+/// after `settle` as well. Each yield wakes the calling task, so in the root
+/// future of a run it polls that future again by itself; a leaf that observes
+/// whether a wake reaches the root future does not call it there.
 pub async fn settle() {
-    for _ in 0..SETTLE_TURNS {
-        let mut yielded = false;
-        poll_fn(|cx| {
-            if yielded {
-                Poll::Ready(())
-            } else {
-                yielded = true;
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        })
-        .await;
-    }
+    let runtime = ntex::rt::Handle::current();
+    let begun = runtime.poll_count();
+    let mut yields = 0;
+    poll_fn(|cx| {
+        let turned = runtime
+            .poll_count()
+            .zip(begun)
+            .is_none_or(|(now, begun)| now - begun >= SETTLE_TURNS);
+        if yields >= SETTLE_YIELDS && turned {
+            return Poll::Ready(());
+        }
+        yields += 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// A second runtime thread of a scenario, made by [`worker`].

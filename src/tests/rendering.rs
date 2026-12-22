@@ -410,8 +410,8 @@ enum Asks {
     /// A browser that loads the page as a document.
     DocumentLoad,
     /// A browser that loads the page as a document and takes the answer
-    /// that it was given only after the other tasks ran for twice as many
-    /// turns as `support::runtime::settle` yields.
+    /// that it was given only after the other tasks ran for as long as two
+    /// calls of `support::runtime::settle` let them.
     DocumentLoadTakenLate,
     /// The client of the islands router, which names itself by an
     /// `Islands-Router` field with the value that it sends.

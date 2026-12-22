@@ -834,7 +834,7 @@ pub struct MemoryPeer {
 
 /// The allowance, in bytes, that a read of a [`MemoryPeer`] sets for the server
 /// before each read of the transport.
-const READ_ALLOWANCE: usize = 64 * 1024;
+pub const READ_ALLOWANCE: usize = 64 * 1024;
 
 impl MemoryPeer {
     /// Serves `app` with the HTTP/1 service of ntex, `HttpService::h1`, on

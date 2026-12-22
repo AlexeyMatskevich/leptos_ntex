@@ -2558,6 +2558,13 @@ lets_expect! {
 /// the write backpressure threshold of its connection.
 const SMALL: usize = 6;
 
+/// The write backpressure threshold of the connections of
+/// [`after_the_client_left`]. A [`MemoryPeer`] that settles takes as many
+/// bytes, so what stays unsent after a first chunk of this length is too
+/// little to hold the backpressure, and the body is polled for its second.
+const WRITE_WATERMARK: usize = 64 * 1024;
+const _: () = assert!(WRITE_WATERMARK <= wire::READ_ALLOWANCE);
+
 /// The state of the connection, of the handler and of the response written
 /// before the body of a response waits for its next chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2569,7 +2576,7 @@ enum Wait {
     /// The handler returned its response at its first poll.
     ImmediateHandler,
     /// The first chunk is as long as the write backpressure threshold of the
-    /// connection.
+    /// connection, [`WRITE_WATERMARK`].
     LargeFirstChunk,
     /// `IoRef::notify_timeout`, which the timer of the connections of ntex-io
     /// calls, was called while the body waits.
@@ -2749,12 +2756,10 @@ async fn after_the_client_left(scene: Scene) -> Vec<Event> {
     let gates = Rc::new(RefCell::new(VecDeque::new()));
     let connection = Rc::new(RefCell::new(None));
     let (served_gates, served_connection) = (gates.clone(), connection.clone());
-    let shared = match half_close {
-        HalfClose::Off => ntex::SharedCfg::default(),
-        HalfClose::On => {
-            ntex::SharedCfg::from(ntex::http::HttpServiceConfig::new().set_half_close(true))
-        }
-    };
+    let shared = ntex::SharedCfg::new("waiting-body-stand")
+        .add(ntex::io::IoConfig::new().set_write_backpressure(WRITE_WATERMARK))
+        .add(ntex::http::HttpServiceConfig::new().set_half_close(half_close == HalfClose::On))
+        .build();
     let mut peer = MemoryPeer::connector(
         shared,
         ntex::web::App::new().route(
