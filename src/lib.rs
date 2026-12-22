@@ -5,6 +5,7 @@
 
 pub mod config;
 mod diag;
+mod digest;
 mod entry;
 mod environment;
 pub mod extract;

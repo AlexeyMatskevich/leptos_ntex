@@ -181,10 +181,9 @@ pub(super) fn publish(
     html: &str,
     parts: &ResponseParts,
 ) -> Result<(), StaticStorageError> {
-    use sha2::Digest;
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(file_path))?;
-    let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
+    let digest = crate::digest::sha256_hex(html.as_bytes());
     let record = MetadataRecord::encode(&digest, parts)?;
     let read = record
         .decode()

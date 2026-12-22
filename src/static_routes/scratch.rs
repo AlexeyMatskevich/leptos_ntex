@@ -40,9 +40,8 @@ impl Part {
 /// hexadecimal between `.leptos-` and `.tmp`, so its length does not
 /// depend on the destination.
 pub(super) fn staging_name(destination: &Path) -> PathBuf {
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(destination.as_os_str().as_encoded_bytes());
-    PathBuf::from(format!(".leptos-{digest:x}.tmp"))
+    let digest = crate::digest::sha256_hex(destination.as_os_str().as_encoded_bytes());
+    PathBuf::from(format!(".leptos-{digest}.tmp"))
 }
 
 /// The staging names of the page file `name` in `dir` that a regular

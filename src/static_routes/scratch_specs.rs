@@ -11,6 +11,19 @@ const PAGE_STAGING_NAME: &str =
 const METADATA_STAGING_NAME: &str =
     ".leptos-e6a6c17930d925dad81e0f4ab83a672fee9be1e3421d58c7d0dcfaf54c32ad33.tmp";
 
+// The number is the first byte of the SHA-256 digest of the name of the page
+// file modulo 32: 0xf2 for `page.html` and 0x67 for `other.html`.
+lets_expect! {
+    expect(lock_name(Path::new(page_file))) as the_name_of_the_lock_file_of_a_page_file {
+        let page_file = "page.html";
+        to is_numbered_by_the_digest_of_its_name { equal(PathBuf::from(".leptos-static-18.lock")) }
+        when the_number_has_one_digit {
+            let page_file = "other.html";
+            to is_padded_to_two_digits { equal(PathBuf::from(".leptos-static-07.lock")) }
+        }
+    }
+}
+
 /// What staging the HTML of `page.html` leaves when its staging name holds a
 /// symlink to a file outside the root.
 #[derive(Debug, PartialEq)]

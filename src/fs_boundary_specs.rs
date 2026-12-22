@@ -2047,20 +2047,35 @@ fn plant(site: &Path, configured: &Path, pins: bool, content: Option<&str>, stor
         }
         fs::write(site.join(name), html).expect("a page of the site");
         if let Storage::PairsUnderTheLock | Storage::PairsWithoutTheLock = storage {
-            use sha2::Digest;
-            let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
-            let metadata = (1_u8, digest, None::<u16>, Vec::<(String, Vec<u8>)>::new());
             fs::create_dir_all(site.join(".leptos-static-metadata"))
                 .expect("the metadata directory");
             fs::write(
                 site.join(".leptos-static-metadata").join(name),
-                serde_json::to_vec(&metadata).expect("the metadata of a page"),
+                record_of(html),
             )
             .expect("the metadata of a page");
         }
     }
     if let Storage::PairsUnderTheLock = storage {
         fs::write(site.join(".leptos-static-publish.lock"), "").expect("the publication lock");
+    }
+}
+
+/// The metadata record that 0.8.0 writes for a page with the HTML `html` and
+/// without a status or header fields. Its second value is the SHA-256 digest
+/// of `html`.
+fn record_of(html: &str) -> &'static str {
+    match html {
+        "PIN" => {
+            r#"[1,"709e58acb65ef4a59dbe454de9d7fd7a6f3d5c31b24d757285c60b850941071d",null,[]]"#
+        }
+        "BEFORE" => {
+            r#"[1,"c341c7fe1027f9487e8019198223ad7af0b9cfe1564d41c7e7c4d139cd0226f3",null,[]]"#
+        }
+        "AFTER" => {
+            r#"[1,"94c3f1415d2061d05e4cce4d33e43e26a5ad7ebcf6e89acace6e8b84240a629c",null,[]]"#
+        }
+        _ => panic!("no metadata record is given for the HTML {html:?}"),
     }
 }
 

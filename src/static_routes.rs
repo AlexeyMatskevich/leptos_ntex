@@ -1545,7 +1545,7 @@ fn body_digest(file: &mut fs::File) -> io::Result<String> {
         digest.update(&bytes[..size]);
     }
     file.rewind()?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(crate::digest::finished(digest))
 }
 
 /// Process-local memory of verified HTML/metadata pairs.

@@ -1,0 +1,11 @@
+about = "the number in the name of the lock file of a page file is taken modulo 16, so the adapter and an earlier release of it lock different files for one page"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_the_name_of_the_lock_file_of_a_page_file::to_is_numbered_by_the_digest_of_its_name",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "digest[0] % 32"
+replace = "digest[0] % 16"

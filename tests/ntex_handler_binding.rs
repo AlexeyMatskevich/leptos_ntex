@@ -337,7 +337,7 @@ fn reads_a_middleware_function(bound: &syn::Path) -> bool {
         && matches!(
             bound.segments.last().map(|segment| &segment.arguments),
             Some(PathArguments::Parenthesized(arguments))
-                if arguments.inputs.first().map(type_name).as_deref() == Some("WebRequest")
+                if arguments.inputs.first().map(|input| type_name(&input.ty)).as_deref() == Some("WebRequest")
         )
 }
 
@@ -436,9 +436,9 @@ impl<'a> Visit<'a> for Reach<'a, '_> {
         self.depth -= 1;
     }
 
-    fn visit_type_bare_fn(&mut self, ty: &'a syn::TypeBareFn) {
+    fn visit_type_fn_ptr(&mut self, ty: &'a syn::TypeFnPtr) {
         self.depth += 1;
-        syn::visit::visit_type_bare_fn(self, ty);
+        syn::visit::visit_type_fn_ptr(self, ty);
         self.depth -= 1;
     }
 
@@ -585,7 +585,7 @@ fn walk(file: &str, items: &[Item], select: Select<'_>, found: &mut Vec<Function
             }
             Item::Impl(block) => {
                 let owner = match &block.trait_ {
-                    Some((_, path, _)) => {
+                    Some((path, _)) => {
                         format!("<{} as {}>", type_name(&block.self_ty), last(path))
                     }
                     None => type_name(&block.self_ty),
@@ -1192,7 +1192,7 @@ impl<'ast> Visit<'ast> for RequestFile {
 
     fn visit_item_impl(&mut self, block: &'ast syn::ItemImpl) {
         let label = match &block.trait_ {
-            Some((_, path, _)) => format!("<{} as {}>", type_name(&block.self_ty), last(path)),
+            Some((path, _)) => format!("<{} as {}>", type_name(&block.self_ty), last(path)),
             None => type_name(&block.self_ty),
         };
         let owner = Owner::Impl {

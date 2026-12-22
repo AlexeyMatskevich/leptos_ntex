@@ -70,7 +70,8 @@ struct Publication {
     stored: Page,
     stray_entries: Result<usize, io::ErrorKind>,
     directory_kept: bool,
-    metadata_written: bool,
+    /// The text of the metadata record of the page.
+    record: Result<String, io::ErrorKind>,
     /// How many times the publication looked a lock entry of the site root
     /// up by its name.
     root_lock_entries_looked_up: u64,
@@ -120,10 +121,11 @@ async fn publication(before: Before) -> Publication {
         stored: stored(&root, &file),
         stray_entries: stray_entries(dir),
         directory_kept: file.is_dir(),
-        metadata_written: dir
-            .join(METADATA_DIRECTORY)
-            .join(file.file_name().expect("a page file has a name"))
-            .exists(),
+        record: fs::read_to_string(
+            dir.join(METADATA_DIRECTORY)
+                .join(file.file_name().expect("a page file has a name")),
+        )
+        .map_err(|error| error.kind()),
         root_lock_entries_looked_up,
     }
 }
@@ -132,6 +134,10 @@ lets_expect! {
     expect(support::runtime::run(move || publication(before))) as the_publication_of_a_static_page {
         let before = Before::Nothing;
         to stores_the_body_with_its_status { have(published) equal(Ok(())), have(stored) equal(Ok(("new-body".to_owned(), Some(StatusCode::CREATED)))) }
+        // The second value is the SHA-256 digest of `new-body`.
+        to records_the_digest_of_the_body_in_lowercase_hexadecimal {
+            have(record) equal(Ok(r#"[1,"5a2caac5c6628a8318d6618025f319733acb9c83e635aad6549ab92df19ba9f8",201,[]]"#.to_owned()))
+        }
         to leaves_no_staged_file { have(stray_entries) equal(Ok(0_usize)) }
         to looks_up_no_lock_entry_by_its_name { have(root_lock_entries_looked_up) equal(0_u64) }
         when the_directories_of_the_page_are_missing {
@@ -149,7 +155,7 @@ lets_expect! {
             let before = Before::Directory;
             to refuses_the_publication { have(published) be_err }
             to keeps_the_directory { have(directory_kept) be_true }
-            to writes_no_metadata_record { have(metadata_written) be_false }
+            to writes_no_metadata_record { have(record) equal(Err(io::ErrorKind::NotFound)) }
             to leaves_no_staged_file { have(stray_entries) equal(Ok(0_usize)) }
         }
     }

@@ -1,0 +1,13 @@
+about = "the digests that the adapter writes are in uppercase hexadecimal"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::to_are_the_tag_of_its_record_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_has_other_bytes::to_are_the_tag_of_those_bytes_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_is_empty::to_are_the_tag_of_no_bytes_and_its_time_of_modification",
+]
+
+[[edit]]
+file = "src/digest.rs"
+find = "hex::encode("
+replace = "hex::encode_upper("

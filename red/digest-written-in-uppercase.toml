@@ -1,0 +1,11 @@
+about = "the digests that the adapter writes are in uppercase hexadecimal"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::to_records_the_digest_of_the_body_in_lowercase_hexadecimal",
+]
+
+[[edit]]
+file = "src/digest.rs"
+find = "hex::encode("
+replace = "hex::encode_upper("

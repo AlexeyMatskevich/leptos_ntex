@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "    PathBuf::from(format!(\".leptos-{digest:x}.tmp\"))\n"
-replace = "    PathBuf::from(format!(\".leptos-{digest:x}.tmp.{}\", std::process::id()))\n"
+find = "    PathBuf::from(format!(\".leptos-{digest}.tmp\"))\n"
+replace = "    PathBuf::from(format!(\".leptos-{digest}.tmp.{}\", std::process::id()))\n"

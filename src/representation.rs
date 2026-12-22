@@ -111,8 +111,7 @@ pub(crate) struct RecordTag(String);
 impl RecordTag {
     /// The tag of the metadata record whose bytes are `record`.
     pub(crate) fn of(record: &[u8]) -> Self {
-        use sha2::Digest;
-        let digest = format!("{:x}", sha2::Sha256::digest(record));
+        let digest = crate::digest::sha256_hex(record);
         Self(digest[..32].to_owned())
     }
 }
