@@ -1,0 +1,15 @@
+about = "the adapter answers 400 to a request of HTTP/1.0 or HTTP/2 without a host line"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_of_the_adapter::when_over_http_2::to_are_each_answered_by_their_own_handler",
+    "tests::reply_contract::expect_a_partial_file::to_is_sent_with_the_length_of_its_part_and_keeps_the_connection",
+    "tests::reply_contract::expect_a_partial_file_behind_a_compressing_middleware::to_is_sent_uncompressed",
+    "tests::reply_contract::expect_the_entries_answering_http_10::to_frame_no_body_in_chunks_and_end_a_body_without_a_length_with_the_connection",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_204::to_carry_neither_content_nor_its_framing",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        let answered = exit.while_unread(answer).await;\n"
+replace = "        if request.version() != ntex::http::Version::HTTP_11\n            && !request.headers().contains_key(header::HOST)\n        {\n            return HttpResponse::BadRequest().build();\n        }\n        let answered = exit.while_unread(answer).await;\n"

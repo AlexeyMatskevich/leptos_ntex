@@ -216,7 +216,7 @@ async fn kept(requests: Requests, candidates: &'static [&'static str]) -> Kept {
                             .header("referer", candidate)
                             .body([Vec::new()]);
                         let mut peer = connect();
-                        peer.send(&wire::request(
+                        peer.send(&wire::request_with_host_lines_as_given(
                             &call,
                             Version::Http11,
                             Framing::ContentLength,

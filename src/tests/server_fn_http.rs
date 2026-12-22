@@ -1782,15 +1782,11 @@ async fn answer_to_a_declared_length(value: &'static str) -> (u16, usize) {
         .header("content-type", "application/x-www-form-urlencoded");
     let before = factory_runs();
     let mut peer = wire::MemoryPeer::serve(app).await;
-    peer.send(
-        format!(
-            "POST {} HTTP/1.1\r\nhost: example.test\r\n\
-             content-type: application/x-www-form-urlencoded\r\n\
-             content-length: {value}\r\n\r\n",
-            Counted::PATH
-        )
-        .as_bytes(),
-    );
+    let mut bytes = wire::request(&call, wire::Version::Http11, wire::Framing::ContentLength);
+    // The empty line that ends the head comes after the declared length.
+    bytes.truncate(bytes.len() - b"\r\n".len());
+    bytes.extend(format!("content-length: {value}\r\n\r\n").bytes());
+    peer.send(&bytes);
     let status = peer.response(&call).await.head.status;
     (status, factory_runs() - before)
 }

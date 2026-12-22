@@ -1,0 +1,13 @@
+about = "the adapter ends the connection of a request with a body before its answer"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_given_a_request_body::when_it_stalls_after_its_first_piece::to_end_the_connection_after_their_answer",
+    "tests::reply_contract::expect_the_entries_given_a_request_body::when_its_declared_length_exceeds_the_limit_and_it_runs_beyond_what_ntex_decodes_ahead::to_end_the_connection_after_their_answer",
+    "tests::reply_contract::expect_the_entries_given_a_request_body::when_it_exceeds_the_limit_once_read_by_more_than_ntex_decodes_ahead::to_end_the_connection_after_their_answer",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        let discarded = exit.discard().await;\n        exit.read_once_released(request.io().cloned());\n"
+replace = "        let discarded = exit.discard().await;\n        if let Some(io) = request.io() {\n            io.terminate();\n        }\n        exit.read_once_released(request.io().cloned());\n"

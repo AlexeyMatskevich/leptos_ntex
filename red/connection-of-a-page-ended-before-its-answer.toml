@@ -1,0 +1,19 @@
+about = "the adapter ends the connection of a page before its answer"
+spec = "src/tests/response_fields.rs"
+target = "lib"
+fails = [
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_keep_alive::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_proxy_connection::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_te::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_trailer::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_upgrade::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_a_websocket_field::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_connection::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_content_length::to_is_not_sent",
+    "tests::response_fields::expect_a_field_that_a_page_sets_through_response_options::when_the_field_belongs_to_the_transport::when_it_is_transfer_encoding::to_is_not_sent",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        let discarded = exit.discard().await;\n        exit.read_once_released(request.io().cloned());\n"
+replace = "        let discarded = exit.discard().await;\n        if let Some(io) = request.io() {\n            io.terminate();\n        }\n        exit.read_once_released(request.io().cloned());\n"

@@ -629,7 +629,9 @@ async fn on_one_connection(
         Sent::PostWithoutABody,
     ];
     let peers: [MemoryPeer; 4] = MemoryPeer::serve_each(app).await;
-    let next = Call::get("/next").header("connection", "close");
+    let next = Call::get("/next")
+        .header("host", "example.test")
+        .header("connection", "close");
     let mut answers = Vec::new();
     for (sent, mut peer) in sent.into_iter().zip(peers) {
         let call = match sent {
@@ -637,7 +639,8 @@ async fn on_one_connection(
             Sent::Head => Call::head(path),
             Sent::PostWithABody => Call::post(path).body([vec![b'a'; POSTED]]),
             Sent::PostWithoutABody => Call::post(path),
-        };
+        }
+        .header("host", "example.test");
         let mut bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
         bytes.extend(wire::request(
             &next,

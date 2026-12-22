@@ -2667,7 +2667,9 @@ mod methods {
                 let [path] = target.paths()[..] else {
                     panic!("the wire table asks one path of each target");
                 };
-                let call = Call::post(path).body([vec![b'a'; 1024 * 1024]]);
+                let call = Call::post(path)
+                    .header("host", "example.test")
+                    .body([vec![b'a'; 1024 * 1024]]);
                 let mut answers = Vec::new();
                 for _ in 0..2 {
                     let lookup = FileLookup::watch(&parent);

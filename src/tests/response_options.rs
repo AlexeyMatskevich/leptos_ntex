@@ -675,15 +675,17 @@ async fn requested(entry: Entry, kept: Kept) -> Option<(u16, bool)> {
         }
     };
     let call = match entry {
-        Entry::Page => Call::get("/"),
-        Entry::Shell => Call::get("/missing.txt"),
-        Entry::FoundFile => Call::get("/hello.txt"),
-        Entry::RefusedFile => {
-            Call::get("/hello.txt").header("accept-encoding", "identity;q=0,*;q=0")
-        }
+        Entry::Page => Call::get("/").header("host", "example.test"),
+        Entry::Shell => Call::get("/missing.txt").header("host", "example.test"),
+        Entry::FoundFile => Call::get("/hello.txt").header("host", "example.test"),
+        Entry::RefusedFile => Call::get("/hello.txt")
+            .header("host", "example.test")
+            .header("accept-encoding", "identity;q=0,*;q=0"),
         Entry::ServerFn => Call::post(KeepsItsOptions::PATH)
+            .header("host", "example.test")
             .header("content-type", "application/x-www-form-urlencoded"),
         Entry::PanickingServerFn => Call::post(KeepsItsOptionsAndPanics::PATH)
+            .header("host", "example.test")
             .header("content-type", "application/x-www-form-urlencoded"),
         Entry::WebSocket | Entry::WebSocketService => {
             support::ws::handshake(KeepsItsOptionsOverWebSocket::PATH)

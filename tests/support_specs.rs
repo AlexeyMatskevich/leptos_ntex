@@ -3165,7 +3165,8 @@ fn responses(script: Script, calls: &[Call]) -> Ended<Vec<Seen>> {
         let mut peer = TcpPeer::connect(address);
         let request: Vec<u8> = calls
             .iter()
-            .flat_map(|call| wire::request(call, Version::Http11, Framing::ContentLength))
+            .map(|call| call.clone().header("host", "example.test"))
+            .flat_map(|call| wire::request(&call, Version::Http11, Framing::ContentLength))
             .collect();
         peer.send(&request).expect("the peer takes the requests");
         peer.finish_writing();
@@ -3180,7 +3181,7 @@ fn the_first_chunk_of(answer: &'static [u8]) -> Ended<(String, Carried)> {
     let (address, _hold) = scripted(Script::Answers(answer));
     ended(|| {
         let mut peer = TcpPeer::connect(address);
-        let call = Call::get("/");
+        let call = get_on("/");
         let sent = peer.send(&wire::request(
             &call,
             Version::Http11,
@@ -3236,7 +3237,7 @@ fn the_response_of_a_silent_peer(setup: Setup) -> Ended<Seen> {
         run_with_deadline_ms(RUN_STEP_MS, move || async move {
             setup.perform();
             let mut peer = TcpPeer::connect(address);
-            let call = Call::get("/");
+            let call = get_on("/");
             peer.send(&wire::request(
                 &call,
                 Version::Http11,
@@ -3363,6 +3364,19 @@ fn after_the_end(
 /// The bytes of `call` on the wire, as text.
 fn on_the_wire(call: Call, version: Version, framing: Framing) -> Ended<String> {
     ended(|| String::from_utf8_lossy(&wire::request(&call, version, framing)).into_owned())
+}
+
+/// The bytes of `call` in HTTP/1.1, written with its host lines as given, as
+/// text.
+fn on_the_wire_with_host_lines_as_given(call: Call) -> Ended<String> {
+    ended(|| {
+        String::from_utf8_lossy(&wire::request_with_host_lines_as_given(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ))
+        .into_owned()
+    })
 }
 
 fn get_on(path: &str) -> Call {
@@ -3744,7 +3758,7 @@ fn the_reason_phrase(source: ReasonSource) -> String {
         ReasonSource::Peer(answer) => {
             let (address, _hold) = scripted(Script::Answers(answer));
             let mut peer = TcpPeer::connect(address);
-            let call = Call::get("/");
+            let call = get_on("/");
             peer.send(&wire::request(
                 &call,
                 Version::Http11,
@@ -4453,9 +4467,9 @@ lets_expect! {
             equal(Ended::Returned("GET /page?q=1 HTTP/1.1\r\nhost: example.test\r\n\r\n".to_owned()))
         }
         when it_repeats_a_header_and_has_a_value_that_is_not_utf8 {
-            let call = Call::get("/").header("x-a", "1").header("x-a", [0xff]);
+            let call = get_on("/").header("x-a", "1").header("x-a", [0xff]);
             to keep_each_line_and_its_bytes {
-                equal(Ended::Returned("GET / HTTP/1.1\r\nx-a: 1\r\nx-a: \u{fffd}\r\n\r\n".to_owned()))
+                equal(Ended::Returned("GET / HTTP/1.1\r\nhost: example.test\r\nx-a: 1\r\nx-a: \u{fffd}\r\n\r\n".to_owned()))
             }
         }
         when the_version_is_http_1_0 {
@@ -4465,31 +4479,31 @@ lets_expect! {
             }
         }
         when it_has_one_body_chunk {
-            let call = Call::post("/").body(["name=value"]);
+            let call = Call::post("/").header("host", "example.test").body(["name=value"]);
             to carry_it_with_its_length {
-                equal(Ended::Returned("POST / HTTP/1.1\r\ncontent-length: 10\r\n\r\nname=value".to_owned()))
+                equal(Ended::Returned("POST / HTTP/1.1\r\nhost: example.test\r\ncontent-length: 10\r\n\r\nname=value".to_owned()))
             }
             when the_chunk_is_empty {
-                let call = Call::post("/").body([""]);
+                let call = Call::post("/").header("host", "example.test").body([""]);
                 to carry_a_length_of_zero {
-                    equal(Ended::Returned("POST / HTTP/1.1\r\ncontent-length: 0\r\n\r\n".to_owned()))
+                    equal(Ended::Returned("POST / HTTP/1.1\r\nhost: example.test\r\ncontent-length: 0\r\n\r\n".to_owned()))
                 }
             }
         }
         when several_chunks_with_a_content_length {
-            let call = Call::post("/").body(["ab", "c"]);
+            let call = Call::post("/").header("host", "example.test").body(["ab", "c"]);
             to is_refused_by_the_stand {
                 equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver several chunks with a content-length: their boundaries would not reach the server".to_owned()))
             }
         }
         when the_framing_is_chunked {
             let framing = Framing::Chunked;
-            let call = Call::post("/").body(["ab", "c"]);
+            let call = Call::post("/").header("host", "example.test").body(["ab", "c"]);
             to carry_each_chunk_and_the_last_chunk {
-                equal(Ended::Returned("POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n".to_owned()))
+                equal(Ended::Returned("POST / HTTP/1.1\r\nhost: example.test\r\ntransfer-encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n".to_owned()))
             }
             when a_chunk_is_empty {
-                let call = Call::post("/").body(["ab", ""]);
+                let call = Call::post("/").header("host", "example.test").body(["ab", ""]);
                 to is_refused_by_the_stand {
                     equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver an empty chunk, which would end the body".to_owned()))
                 }
@@ -4502,9 +4516,98 @@ lets_expect! {
             }
         }
         when the_call_has_a_framing_header_line {
-            let call = Call::post("/").header("Content-Length", "3").body(["abc"]);
+            let call = Call::post("/").header("host", "example.test").header("Content-Length", "3").body(["abc"]);
             to is_refused_by_the_stand {
                 equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver a framing header line of the call, which the framing writes".to_owned()))
+            }
+        }
+        when it_has_no_host_line {
+            let call = Call::get("/");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand writes one valid host line; the call has no host line, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+            }
+            when the_version_is_http_1_0 {
+                let version = Version::Http10;
+                to are_its_request_line {
+                    equal(Ended::Returned("GET / HTTP/1.0\r\n\r\n".to_owned()))
+                }
+            }
+        }
+        when it_has_two_host_lines {
+            let call = get_on("/").header("Host", "example.test");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand writes one valid host line; the call has several host lines, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+            }
+            when the_version_is_http_1_0 {
+                let version = Version::Http10;
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has several host lines, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+            }
+        }
+        when its_host_line_has_a_port {
+            let call = Call::get("/").header("Host", "example.test:8080");
+            to carry_the_line_as_it_is {
+                equal(Ended::Returned("GET / HTTP/1.1\r\nHost: example.test:8080\r\n\r\n".to_owned()))
+            }
+        }
+        when its_host_line_is_not_valid {
+            when it_holds_user_information {
+                let call = Call::get("/").header("host", "user@example.test");
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+                when the_version_is_http_1_0 {
+                    let version = Version::Http10;
+                    to is_refused_by_the_stand {
+                        equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                    }
+                }
+            }
+            when it_is_empty {
+                let call = Call::get("/").header("host", "");
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+            }
+            when it_has_a_port_without_a_host {
+                let call = Call::get("/").header("host", ":8080");
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+            }
+            when it_holds_a_space {
+                let call = Call::get("/").header("host", "example test");
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+            }
+            when it_is_not_utf8 {
+                let call = Call::get("/").header("host", [0xff]);
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand writes one valid host line; the call has a host line whose value is not a host with an optional port, which only wire::request_with_host_lines_as_given writes, for a leaf about that line".to_owned()))
+                }
+            }
+        }
+    }
+
+    expect(on_the_wire_with_host_lines_as_given(call)) as the_bytes_of_a_request_with_its_host_lines_as_given {
+        when it_has_no_host_line {
+            let call = Call::get("/");
+            to have_none {
+                equal(Ended::Returned("GET / HTTP/1.1\r\n\r\n".to_owned()))
+            }
+        }
+        when it_has_two_host_lines {
+            let call = get_on("/").header("host", "other.test");
+            to keep_each_line {
+                equal(Ended::Returned("GET / HTTP/1.1\r\nhost: example.test\r\nhost: other.test\r\n\r\n".to_owned()))
+            }
+        }
+        when its_host_line_is_not_valid {
+            let call = Call::get("/").header("host", "user@example.test");
+            to keep_its_value {
+                equal(Ended::Returned("GET / HTTP/1.1\r\nhost: user@example.test\r\n\r\n".to_owned()))
             }
         }
     }

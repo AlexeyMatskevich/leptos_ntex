@@ -209,7 +209,9 @@ fn run_case(case: RequestCase) -> Observation {
 /// and reads the response: up to the end of the connection for HEAD, up to
 /// the end that its framing defines otherwise.
 async fn exchange(connect: &impl Fn() -> MemoryPeer, call: Call) -> (Head, Vec<u8>) {
-    let call = call.header("connection", "close");
+    let call = call
+        .header("host", "example.test")
+        .header("connection", "close");
     let mut peer = connect();
     peer.send(&wire::request(
         &call,

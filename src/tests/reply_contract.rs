@@ -338,6 +338,21 @@ fn request(entry: Entry) -> (Call, Framing) {
     }
 }
 
+/// The bytes of `call` on the wire, by [`wire::request`]; a call without a
+/// `host` line is given `host: example.test` in HTTP/1.1, which requires the
+/// line, and stays without it in HTTP/1.0.
+fn on_the_wire(call: &Call, version: Version, framing: Framing) -> Vec<u8> {
+    let named = call
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"));
+    if named || version == Version::Http10 {
+        return wire::request(call, version, framing);
+    }
+    let call = call.clone().header("host", "example.test");
+    wire::request(&call, version, framing)
+}
+
 /// A `Range` with a character outside ASCII: `bytes=1-2` and a no-break
 /// space in UTF-8.
 const RANGE_OUTSIDE_ASCII: &[u8] = b"bytes=1-2\xc2\xa0";
@@ -1224,7 +1239,7 @@ fn head_with(entry: Entry, fields: Fields) -> Result<Head, String> {
     let (call, framing) = request(entry);
     let call = call.header(SET, fields.value());
     exchanged(entry, move |mut peer| async move {
-        peer.send(&wire::request(&call, Version::Http11, framing));
+        peer.send(&on_the_wire(&call, Version::Http11, framing));
         peer.response(&call).await.head
     })
 }
@@ -1471,7 +1486,7 @@ fn cache_control_unlike_its_author(entries: &[Entry]) -> Vec<(Entry, String)> {
         .filter_map(|entry| {
             let (call, framing) = request(entry);
             let observed = exchanged(entry, move |mut peer| async move {
-                peer.send(&wire::request(&call, Version::Http11, framing));
+                peer.send(&on_the_wire(&call, Version::Http11, framing));
                 peer.response(&call).await.head
             });
             match observed {
@@ -1623,7 +1638,7 @@ fn stored_fields_not_of_the_file(entries: &[Entry]) -> Vec<(Entry, Form, String)
             let call = form.of(request(entry).0).header(SET, Fields::File.value());
             let framing = request(entry).1;
             let observed = exchanged(entry, move |mut peer| async move {
-                peer.send(&wire::request(&call, Version::Http11, framing));
+                peer.send(&on_the_wire(&call, Version::Http11, framing));
                 peer.response(&call).await.head
             });
             match observed {
@@ -1863,7 +1878,7 @@ fn misanswered(entries: &[Entry], protocol: Protocol) -> Vec<(Entry, String)> {
             let (call, framing) = request(entry);
             let observed = match protocol {
                 Protocol::Http11 => exchanged(entry, move |mut peer| async move {
-                    peer.send(&wire::request(&call, Version::Http11, framing));
+                    peer.send(&on_the_wire(&call, Version::Http11, framing));
                     authored(&peer.response(&call).await.head)
                 }),
                 Protocol::Http2 => {
@@ -2343,8 +2358,8 @@ impl Pair<'_> {
         let (of_get, get_body, of_head, after_head) = match (self.protocol, self.pairing) {
             (Protocol::Http11, Pairing::OneConnection) => {
                 let mut peer = MemoryPeer::connector(ntex::SharedCfg::default(), app)();
-                let mut bytes = wire::request(self.head, Version::Http11, self.framing);
-                bytes.extend(wire::request(self.get, Version::Http11, self.framing));
+                let mut bytes = on_the_wire(self.head, Version::Http11, self.framing);
+                bytes.extend(on_the_wire(self.get, Version::Http11, self.framing));
                 peer.send(&bytes);
                 let of_head = peer.response(self.head).await.head;
                 let of_get = peer.response(self.get).await;
@@ -2354,8 +2369,8 @@ impl Pair<'_> {
                 let _order = self.one_generation();
                 let connect = MemoryPeer::connector(ntex::SharedCfg::default(), app);
                 let (mut for_head, mut for_get) = (connect(), connect());
-                for_head.send(&wire::request(self.head, Version::Http11, self.framing));
-                for_get.send(&wire::request(self.get, Version::Http11, self.framing));
+                for_head.send(&on_the_wire(self.head, Version::Http11, self.framing));
+                for_get.send(&on_the_wire(self.get, Version::Http11, self.framing));
                 let of_head = for_head.response(self.head).await.head;
                 let after_head = for_head.written_while_settling().await;
                 let of_get = for_get.response(self.get).await;
@@ -2370,9 +2385,9 @@ impl Pair<'_> {
                 let (_order, mut get_missed, mut head_missed) = self.two_generations();
                 let connect = MemoryPeer::connector(ntex::SharedCfg::default(), app);
                 let (mut for_head, mut for_get) = (connect(), connect());
-                for_get.send(&wire::request(self.get, Version::Http11, self.framing));
+                for_get.send(&on_the_wire(self.get, Version::Http11, self.framing));
                 get_missed.reached("the cache miss of GET").await;
-                for_head.send(&wire::request(self.head, Version::Http11, self.framing));
+                for_head.send(&on_the_wire(self.head, Version::Http11, self.framing));
                 head_missed.reached("the cache miss of HEAD").await;
                 get_missed.open();
                 let of_get = for_get.response(self.get).await;
@@ -2637,8 +2652,8 @@ fn silenced_unlike(
                 },
             );
             let observed = exchanged_in(stack, entry, move |mut peer| async move {
-                let mut bytes = wire::request(&first, version, framing);
-                bytes.extend(wire::request(&next, Version::Http11, framing));
+                let mut bytes = on_the_wire(&first, version, framing);
+                bytes.extend(on_the_wire(&next, Version::Http11, framing));
                 peer.send(&bytes);
                 let first = peer.response(&first).await.head;
                 let next = peer.response(&next).await.head;
@@ -2668,7 +2683,7 @@ fn empty_answers_unlike_under_compress() -> (Vec<Entry>, Vec<(Entry, Stack, Stri
         let (call, framing) = request(entry);
         let call = negotiating(stack, call);
         exchanged_in(stack, entry, move |mut peer| async move {
-            peer.send(&wire::request(&call, Version::Http11, framing));
+            peer.send(&on_the_wire(&call, Version::Http11, framing));
             sent_of(&peer.response(&call).await.head)
         })
     };
@@ -2714,7 +2729,7 @@ fn stacks_not_encoding_a_page() -> Vec<(Stack, String)> {
             let (call, framing) = request(entry);
             let call = negotiating(stack, call);
             let observed = exchanged_in(stack, entry, move |mut peer| async move {
-                peer.send(&wire::request(&call, Version::Http11, framing));
+                peer.send(&on_the_wire(&call, Version::Http11, framing));
                 let head = peer.response(&call).await.head;
                 (lines(&head, "content-encoding"), lines(&head, "vary"))
             });
@@ -2873,7 +2888,7 @@ impl Asked {
             Self::Http11Close => (Version::Http11, vec![call.header("connection", "close")]),
         };
         sent.iter()
-            .flat_map(|call| wire::request(call, version, Framing::ContentLength))
+            .flat_map(|call| on_the_wire(call, version, Framing::ContentLength))
             .collect()
     }
 
@@ -3179,9 +3194,9 @@ async fn read_from(
     call: Call,
     framing: Framing,
 ) -> Result<ReadOverHttp1, String> {
-    let mut bytes = wire::request(&form.of(call.clone()), Version::Http10, framing);
+    let mut bytes = on_the_wire(&form.of(call.clone()), Version::Http10, framing);
     if form.keeps_the_connection() {
-        bytes.extend(wire::request(&call, Version::Http10, framing));
+        bytes.extend(on_the_wire(&call, Version::Http10, framing));
     }
     peer.send(&bytes);
     read_of(peer.read_to_end().await, form.is_head())
@@ -3252,7 +3267,7 @@ fn request_over_http_10(entry: Entry) -> (Call, Framing) {
 /// forbids a body.
 fn body_over_http_11(entry: Entry, call: Call, framing: Framing) -> Result<String, String> {
     exchanged(entry, move |mut peer| async move {
-        peer.send(&wire::request(&call, Version::Http11, framing));
+        peer.send(&on_the_wire(&call, Version::Http11, framing));
         match peer.response(&call).await.body {
             wire::Body::Forbidden => String::new(),
             wire::Body::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -3443,8 +3458,8 @@ fn read_of_unchunked_over_http_11(returned_by: ReturnedBy) -> Result<ReadOverHtt
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
         .body([""]);
-    let mut bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
-    bytes.extend(wire::request(
+    let mut bytes = on_the_wire(&call, Version::Http11, Framing::ContentLength);
+    bytes.extend(on_the_wire(
         &call.header("connection", "close"),
         Version::Http11,
         Framing::ContentLength,
@@ -3492,7 +3507,7 @@ fn read_of_switched_over_http_11() -> Result<SwitchedOverHttp11, String> {
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
         .header("accept", "application/json");
-    let bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
+    let bytes = on_the_wire(&call, Version::Http11, Framing::ContentLength);
     on_stand(Entry::FunctionMiddleware, move || async move {
         let mut peer = MemoryPeer::serve(App::new().route(
             SwitchedByItsMiddleware::PATH,
@@ -3655,8 +3670,8 @@ async fn read_up_to_the_next_response(
     let next = Call::get("/next")
         .header("host", "example.test")
         .header("connection", "close");
-    let mut bytes = wire::request(call, version, Framing::ContentLength);
-    bytes.extend(wire::request(&next, version, Framing::ContentLength));
+    let mut bytes = on_the_wire(call, version, Framing::ContentLength);
+    bytes.extend(on_the_wire(&next, version, Framing::ContentLength));
     peer.send(&bytes);
     let ended = peer.read_to_end().await;
     let Some(head) = ended.head else {
@@ -3763,11 +3778,7 @@ fn coding_of_a_finished_service_response_under_compress(
                 ),
             );
         let mut peer = MemoryPeer::serve(app).await;
-        peer.send(&wire::request(
-            &call,
-            Version::Http11,
-            Framing::ContentLength,
-        ));
+        peer.send(&on_the_wire(&call, Version::Http11, Framing::ContentLength));
         lines(&peer.response(&call).await.head, "content-encoding")
     })
 }
@@ -4249,12 +4260,10 @@ fn sent_with(call: Call, body: GivenBody) -> Vec<u8> {
 fn sent_in(version: Version, call: Call, body: GivenBody) -> Vec<u8> {
     let given = vec![b'a'; GIVEN];
     let mut bytes = match body {
-        GivenBody::Short(framing) => {
-            wire::request(&call.body([vec![b'a'; SHORT]]), version, framing)
-        }
-        GivenBody::Within(framing) => wire::request(&call.body([given]), version, framing),
+        GivenBody::Short(framing) => on_the_wire(&call.body([vec![b'a'; SHORT]]), version, framing),
+        GivenBody::Within(framing) => on_the_wire(&call.body([given]), version, framing),
         GivenBody::Stalled(framing) => {
-            let mut bytes = wire::request(&call.body([given]), version, framing);
+            let mut bytes = on_the_wire(&call.body([given]), version, framing);
             let head = bytes
                 .windows(4)
                 .position(|window| window == b"\r\n\r\n")
@@ -4266,18 +4275,18 @@ fn sent_in(version: Version, call: Call, body: GivenBody) -> Vec<u8> {
             bytes.truncate(head + size_line + SENT_BEFORE_THE_STALL);
             return bytes;
         }
-        GivenBody::DeclaredBeyond => wire::request(
+        GivenBody::DeclaredBeyond => on_the_wire(
             &call.body([vec![b'a'; BODY_LIMIT + GIVEN]]),
             version,
             Framing::ContentLength,
         ),
-        GivenBody::ReadBeyond => wire::request(
+        GivenBody::ReadBeyond => on_the_wire(
             &call.body([given.clone(), given, vec![b'a'; LAST_CHUNK]]),
             version,
             Framing::Chunked,
         ),
     };
-    bytes.extend(wire::request(
+    bytes.extend(on_the_wire(
         &next_request(),
         Version::Http11,
         Framing::ContentLength,

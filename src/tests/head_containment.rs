@@ -104,9 +104,9 @@ async fn deferred_fragment(method: &'static str) -> (u16, bool, usize) {
     .await;
     let page = Call {
         method,
-        ..Call::get("/")
+        ..Call::get("/").header("host", "example.test")
     };
-    let next = Call::get("/next");
+    let next = Call::get("/next").header("host", "example.test");
     let mut bytes = wire::request(&page, Version::Http11, Framing::ContentLength);
     bytes.extend(wire::request(
         &next,

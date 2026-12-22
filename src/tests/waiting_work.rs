@@ -1282,10 +1282,13 @@ fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(Answered, bool)> {
                 method: "PUT",
                 ..request(entry)
             },
-            AtTheFirstPoll::StaticOtherSpelling => Call::get("/%61bout"),
-            AtTheFirstPoll::FunctionWithoutAPath => Call::post("/api/without_a_function"),
+            AtTheFirstPoll::StaticOtherSpelling => {
+                Call::get("/%61bout").header("host", "example.test")
+            }
+            AtTheFirstPoll::FunctionWithoutAPath => {
+                Call::post("/api/without_a_function").header("host", "example.test")
+            }
         }
-        .header("host", "example.test")
         .body([vec![b'a'; SHORT]]);
         peer.send(&wire::request(
             &call,

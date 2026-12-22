@@ -1,0 +1,12 @@
+about = "the wire stand writes a request with several host lines"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_bytes_of_a_request::when_it_has_two_host_lines::to_is_refused_by_the_stand",
+    "expect_the_bytes_of_a_request::when_it_has_two_host_lines::when_the_version_is_http_1_0::to_is_refused_by_the_stand",
+]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        _ => refuse_the_host_lines(\"several host lines\"),\n"
+replace = "        _ => {}\n"

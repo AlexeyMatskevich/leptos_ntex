@@ -33,6 +33,7 @@ use ntex::{
     rt::System,
     service::{IntoServiceFactory, Pipeline, ServiceFactory},
     time::Seconds,
+    url::Authority,
     web::{WebAppConfig, test},
 };
 
@@ -55,7 +56,35 @@ pub enum Framing {
     Chunked,
 }
 
-/// The bytes of `call` on the wire, with `version` and `framing`.
+/// The bytes of `call` on the wire, with `version` and `framing`, as
+/// [`request_with_host_lines_as_given`] writes them, for a call that has one
+/// valid `host` line, or none in HTTP/1.0 (RFC 9112, section 3.2).
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` for a call with other
+/// `host` lines, and where [`request_with_host_lines_as_given`] does.
+pub fn request(call: &Call, version: Version, framing: Framing) -> Vec<u8> {
+    let hosts: Vec<&[u8]> = call
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.as_slice())
+        .collect();
+    match (hosts.as_slice(), version) {
+        ([], Version::Http10) => {}
+        ([], Version::Http11) => refuse_the_host_lines("no host line"),
+        ([host], _) if is_a_host(host) => {}
+        ([_], _) => {
+            refuse_the_host_lines("a host line whose value is not a host with an optional port")
+        }
+        _ => refuse_the_host_lines("several host lines"),
+    }
+    request_with_host_lines_as_given(call, version, framing)
+}
+
+/// The bytes of `call` on the wire, with `version` and `framing`, for a leaf
+/// about the `host` line: any number of those lines, with any value.
 ///
 /// The request line is the method, the target and the version; the header
 /// lines follow as the call has them, and the framing adds its own line.
@@ -74,7 +103,11 @@ pub enum Framing {
 /// with [`Version::Http10`], which has no chunked coding; and a header line
 /// of the call named `content-length` or `transfer-encoding`, which the
 /// framing writes.
-pub fn request(call: &Call, version: Version, framing: Framing) -> Vec<u8> {
+pub fn request_with_host_lines_as_given(
+    call: &Call,
+    version: Version,
+    framing: Framing,
+) -> Vec<u8> {
     if call.headers.iter().any(|(name, _)| {
         name.eq_ignore_ascii_case("content-length")
             || name.eq_ignore_ascii_case("transfer-encoding")
@@ -122,6 +155,21 @@ pub fn request(call: &Call, version: Version, framing: Framing) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// Whether `value` is a host with an optional port (RFC 9112, section 3.2).
+fn is_a_host(value: &[u8]) -> bool {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| Authority::new(value).ok())
+        .is_some_and(|authority| authority.userinfo().is_none() && !authority.host().is_empty())
+}
+
+fn refuse_the_host_lines(what: &str) -> ! {
+    fail(format!(
+        "the wire stand writes one valid host line; the call has {what}, which only \
+         wire::request_with_host_lines_as_given writes, for a leaf about that line"
+    ))
 }
 
 fn refuse(what: &str) -> ! {

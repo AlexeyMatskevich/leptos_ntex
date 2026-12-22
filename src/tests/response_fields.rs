@@ -56,7 +56,7 @@ fn sent(name: &'static str, values: &'static [&'static str]) -> Result<Vec<Strin
                     .route("/", crate::render_app_to_stream(page, Method::Get)),
             )
             .await;
-            let call = Call::get("/");
+            let call = Call::get("/").header("host", "example.test");
             peer.send(&wire::request(
                 &call,
                 Version::Http11,
@@ -121,7 +121,8 @@ fn two_calls_on_one_connection(answerer: Answerer, close: bool) -> Result<Vec<u1
                 Answerer::ServerFunction => Call::post("/api/close_connection")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body([if close { "close=true" } else { "close=false" }]),
-            };
+            }
+            .header("host", "example.test");
             let mut statuses = Vec::new();
             for _ in 0..2 {
                 peer.send(&wire::request(

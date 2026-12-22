@@ -1,0 +1,9 @@
+about = "the wire stand writes a request of HTTP/1.1 without a host line"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_request::when_it_has_no_host_line::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        ([], Version::Http11) => refuse_the_host_lines(\"no host line\"),\n"
+replace = "        ([], Version::Http11) => {}\n"
